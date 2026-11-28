@@ -236,9 +236,11 @@ it.each(["started", "standalone"] as const)(
       await vi.waitFor(() => expect(router.state.location.pathname).toContain(attachedId));
       expect(launches).toHaveLength(0);
     } else {
-      await expect.element(page.getByText("Standalone Work session")).toBeVisible();
       await vi.waitFor(() => expect(launches).toHaveLength(1));
-      expect(launches[0]?.threadId).toBe(threadId);
+      expect(launches[0]).toMatchObject({
+        threadId,
+        initialMessage: { text: "Remember the weekly update format." },
+      });
     }
   },
 );
