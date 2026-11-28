@@ -132,7 +132,7 @@ const ProjectCloneTool = Tool.make("t3_project_clone", {
 const ThreadLaunchTool = Tool.make("t3_thread_launch", {
   ...shared,
   description:
-    "Launch a top-level thread. Task in `message`. Inherit project, model and modes by default. Outside a thread, pass `projectId` or `scratch`. Modes cannot exceed yours. Reuse `clientRequestId` after errors or lost replies. Use `t3_thread_read` or `t3_thread_wait`. Cite its `link`.",
+    "Launch a top-level thread. Task in `message`. Inherit project, model and modes within caller limits. Outside a thread pass `projectId` or `scratch`. Reuse `clientRequestId` on retry. Use `t3_thread_read` or `t3_thread_wait`. Cite its `link`.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: Schema.optional(ProjectId),
@@ -155,7 +155,7 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     workspaceStrategy: Schema.optional(
       OrchestrationV2ThreadLaunchWorkspaceStrategy.annotate({
         description:
-          "'worktree': checkout from `baseRef` with no uncommitted edits. Honor a requested base. Else use the default `remote/branch` with `startFromOrigin: true`, or the local default if no remote. For dependent work or unpublished commits use the local base with `startFromOrigin: false`. 'existing_worktree': bind project `worktreePath`. 'root' (default): project checkout.",
+          "'worktree': clean checkout from `baseRef`. Honor requested bases, else use default `remote/branch` with `startFromOrigin: true` or local default without remote. For dependent work or unpublished commits use local base and `startFromOrigin: false`. 'existing_worktree': bind `worktreePath`. 'root': project checkout (default).",
       }),
     ),
     message: Schema.optional(
