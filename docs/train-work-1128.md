@@ -32,5 +32,6 @@ The merged tool catalog initially used 61,789 UTF-8 JSON bytes. Shorter thread l
 - Focused server suites passed 1,734 tests across MCP, relay, provider adapters and sessions, project, deliverables, and orchestration.
 - Web unit suites passed 137 tests. Chromium passed 53 of 54 tests in the batch. The existing ChatView right-panel shortcut timed out in the batch and passed by itself.
 - ACP Registry, OpenCode, provider-core, and shared suites passed 232 tests. The ACP Registry version fixture needed a 15-second allowance after its original five-second timeout. The OpenRouter isolation fixture passed separately.
-- The broader server sweep surfaced failures in unchanged suites. The agent-session scanner and one Claude skills case passed with a canonical macOS temporary path. The Claude skills case-sensitive directory fixture and the Antigravity SIGABRT fixture still failed on this host.
+- Both native admission fixtures passed in Node’s test runner with the synthetic Mac binding `ATUM_WORK_MAC_ID=mac`. They use `node:test`, so Vitest does not collect them.
+- The broader Vitest server sweep passed 3,263 tests and skipped three. Its six assertion failures were in unchanged suites. The agent-session scanner, Scratch symlink and one Claude skills case passed with a canonical macOS temporary path. Three fixtures still failed on this host: Claude skills case-sensitive directories, Antigravity SIGABRT classification, and POSIX setup’s expected syntax-error exit code.
 - Paid model evals were outside the local verification scope.
