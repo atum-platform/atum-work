@@ -90,7 +90,7 @@ function useAutoswitchLineText(): (line: ComposerAutoswitchLine) => string {
  */
 export function ComposerAutoswitchStatus(
   props: AutoswitchScope & {
-    /** The native resume (T3 manual continuation) and whether it may run now. */
+    /** Whether the session can be resumed manually. */
     readonly canResume: boolean;
     readonly onResume: () => void;
   },
