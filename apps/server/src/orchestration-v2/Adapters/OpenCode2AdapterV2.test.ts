@@ -96,6 +96,7 @@ const durable = { durable: { aggregateID: SESSION, seq: 1, version: 1 } };
 
 const mcpRules = [
   { action: "t3-code-*", resource: "*", effect: "deny" },
+  { action: "atum-work-*", resource: "*", effect: "deny" },
   { action: "t3-code-thread_opencode2-adapter_*", resource: "*", effect: "allow" },
 ];
 const t3Rules = [{ action: "*", resource: "*", effect: "allow" }, ...mcpRules];
@@ -341,6 +342,7 @@ const resumed = (
     readonly resolveExtractedTextPath?: (path: string) => Effect.Effect<string | undefined>;
     readonly fileSystem?: FileSystem.FileSystem;
     readonly onPrompt?: (input: unknown) => void;
+    readonly instanceId?: string;
   },
 ) =>
   Effect.gen(function* () {
@@ -378,6 +380,7 @@ const resumed = (
         ...(options?.borrowers === undefined ? {} : { borrowers: options.borrowers }),
         ...(options?.fileSystem === undefined ? {} : { fileSystem: options.fileSystem }),
         ...(options?.onPrompt === undefined ? {} : { onPrompt: options.onPrompt }),
+        ...(options?.instanceId === undefined ? {} : { instanceId: options.instanceId }),
         ...(options?.external === undefined ? {} : { external: options.external }),
         ...(options?.processExit === undefined ? {} : { processExit: options.processExit }),
         ...(options?.beforeResponse === undefined
@@ -754,6 +757,58 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         message: error.message,
         retryable: null,
       });
+    }),
+  );
+
+  it.effect("interrupts the free OpenRouter session before it retries a daily-limit 429", () =>
+    Effect.gen(function* () {
+      const { runtime, thread } = yield* resumed(
+        [
+          out("session.prompt", { sessionID: SESSION, text: "<any>" }),
+          promptAccepted,
+          event("session.retry.scheduled", {
+            sessionID: SESSION,
+            assistantMessageID: "msg_0eb735d5b001oAFVeY5jz3WD4Z",
+            attempt: 2,
+            at: 2001,
+            error: {
+              type: "provider.rate-limit",
+              status: 429,
+              message: "Upstream rate limit exceeded.",
+              response: {
+                body: '{"error":{"message":"Rate limit exceeded: free-models-per-day."}}',
+              },
+            },
+          }),
+          out("session.interrupt", { sessionID: SESSION }),
+          reply("session.interrupt", { interrupted: true }),
+          event("session.execution.interrupted", { sessionID: SESSION }),
+        ],
+        { instanceId: "openrouter-free" },
+      );
+      const now = yield* DateTime.now;
+      const collected = yield* runtime.events.pipe(
+        Stream.takeUntil((event) => event.type === "turn.terminal"),
+        Stream.runCollect,
+        Effect.forkScoped,
+      );
+      yield* runtime.startTurn(
+        turnInput(thread, { ...bigPickle, instanceId: ProviderInstanceId.make("openrouter-free") }),
+      );
+      const seen = yield* Fiber.join(collected);
+      assert.isFalse(errorRows(seen).some((row) => row.status === "running"));
+      const ended = seen.find((event) => event.type === "turn.terminal");
+      assert.equal(ended?.status, "failed");
+      assert.equal(ended?.failure?.class, "usage_limit");
+      assert.equal(ended?.failure?.retryable, false);
+      assert.equal(
+        ended?.failure?.resetAt,
+        DateTime.formatIso(DateTime.startOf(DateTime.add(now, { days: 1 }), "day")),
+      );
+      assert.match(
+        ended?.failure?.message ?? "",
+        /^You've used today's free OpenRouter requests\. They reset at .+\.$/,
+      );
     }),
   );
 
@@ -5591,6 +5646,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
             permissions: [
               { action: "*", resource: "*", effect: "allow" },
               { action: "t3-code-*", resource: "*", effect: "deny" },
+              { action: "atum-work-*", resource: "*", effect: "deny" },
               { action: `${server}_*`, resource: "*", effect: "allow" },
             ],
           }),
@@ -5640,12 +5696,13 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         "thread:delegated-task:command%3Amcp%3A48bef2bf-6d0e-4f7a-9c3b-2e5d8a1f7c40%3Adelegate-task%3Around1",
         "thread:delegated-task:command%3Amcp%3A48bef2bf-6d0e-4f7a-9c3b-2e5d8a1f7c40%3Adelegate-task%3Around2",
       ];
-      const names = yield* Effect.forEach(ids, t3McpServerName);
+      const names = yield* Effect.forEach(ids, (id) => t3McpServerName(id));
       for (const name of names) assert.match(name, /^t3-code-[A-Za-z0-9_-]{1,56}$/);
       assert.equal(new Set(names).size, ids.length);
-      assert.deepEqual(yield* Effect.forEach(ids, t3McpServerName), names);
+      assert.deepEqual(yield* Effect.forEach(ids, (id) => t3McpServerName(id)), names);
       assert.equal(names[0], "t3-code-63abb5df2b188bdd");
       assert.equal(yield* t3McpServerName(threadId), "t3-code-thread_opencode2-adapter");
+      assert.equal(yield* t3McpServerName(threadId, true), "atum-work-thread_opencode2-adapter");
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
@@ -7172,6 +7229,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
           permissions: [
             { action: "*", resource: "*", effect: "allow" },
             { action: "t3-code-*", resource: "*", effect: "deny" },
+            { action: "atum-work-*", resource: "*", effect: "deny" },
             { action: "t3-code-thread_opencode2-adapter_fork_*", resource: "*", effect: "allow" },
           ],
         }),

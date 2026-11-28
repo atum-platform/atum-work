@@ -17,3 +17,4 @@ Base: `6b2428b30` (`origin/feat/work-runtime-0.1.16`).
 - #14, #15, and #16 merged cleanly.
 - #19 shared the launch tool, handler, test harness and budget fixture with #16. Kept the scheduled-owner grant and replay checks for unattended Claude, plus the separate native direct-message grant and thread/message replay checks for learning. Retained the grant type and both sets of handler tests. The launch description keeps the learning key and the fixture uses the base ceiling pending measurement.
 - #20 merged the desktop bridge interface by keeping both the optional preview asset for deliverable opens and the learning submission method.
+- #21 added an OpenRouter quota message at the same location as the learning messages in ten locale files. Kept both sets of keys and checked each resolved file for valid JSON and duplicate keys.
