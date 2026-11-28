@@ -156,7 +156,7 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     workspaceStrategy: Schema.optional(
       OrchestrationV2ThreadLaunchWorkspaceStrategy.annotate({
         description:
-          "'worktree': checkout from `baseRef` with no uncommitted edits. Honor a requested base. Else use the default `remote/branch` with `startFromOrigin: true`, or the local default if no remote. For dependent work or unpublished commits use the local base with `startFromOrigin: false`. 'existing_worktree': bind project `worktreePath`. 'root' (default): project checkout.",
+          "'worktree': clean checkout from `baseRef`. Honor requested bases, else use default `remote/branch` with `startFromOrigin: true` or local default without remote. For dependent work or unpublished commits use local base and `startFromOrigin: false`. 'existing_worktree': bind `worktreePath`. 'root': project checkout (default).",
       }),
     ),
     message: Schema.optional(
@@ -172,6 +172,7 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     ),
     clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
     mcpServers: Schema.optional(OrchestratorMcpThreadServers),
+    cloudBrowserRelay: Schema.optional(Schema.Literal(true)),
     /** Set by a linked environment launching its agent's delegated task here; ignored otherwise. */
     delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
     /** Set by a linked environment whose workflow run this thread is a step of; ignored otherwise. */

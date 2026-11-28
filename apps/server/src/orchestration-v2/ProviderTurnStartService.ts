@@ -985,6 +985,7 @@ export const layer: Layer.Layer<
           modelSelection: run.modelSelection,
           runtimePolicy: resolvedRuntimePolicy,
           ...(projection.thread.unattended ? { unattended: true } : {}),
+          ...(projection.thread.cloudBrowserRelay ? { cloudBrowserRelay: true } : {}),
           ...(existingSessionProjection === undefined
             ? {}
             : { resumeFromSession: existingSessionProjection }),

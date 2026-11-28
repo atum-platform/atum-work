@@ -3680,6 +3680,8 @@ const make = Effect.gen(function* () {
       yield* assertLiveCallerForOtherThread(scope, parent, target);
       yield* assertTargetWithinLimits(limits, target.thread);
 
+      if (target.thread.cloudBrowserRelay !== input.cloudBrowserRelay)
+        return yield* ThreadMcpServers.cloudBrowserRelayRequired();
       const mode = input.mode ?? "auto";
       const key = yield* requestKey(input.clientRequestId);
       // Desktop can continue locally after a lost relay receipt. Both paths
@@ -3709,6 +3711,7 @@ const make = Effect.gen(function* () {
           threadId: input.threadId,
           commandId,
           servers: input.mcpServers,
+          cloudBrowserRelay: input.cloudBrowserRelay,
         },
         threadManagement
           .sendToThread({

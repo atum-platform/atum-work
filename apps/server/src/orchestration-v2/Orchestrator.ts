@@ -4109,6 +4109,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       title: command.title,
       ...(command.hidden === true ? { hidden: true } : {}),
       ...(command.unattended ? { unattended: true } : {}),
+      ...(command.cloudBrowserRelay ? { cloudBrowserRelay: true } : {}),
       ...(command.titleRenamed === true ? { titleRenamed: true } : {}),
       providerInstanceId: command.modelSelection.instanceId,
       modelSelection: command.modelSelection,

@@ -261,6 +261,11 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             : commandId,
         );
         const messageId = MessageId.make(commandId);
+        if (input.cloudBrowserRelay && (input.scratch !== true || input.hidden !== true))
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "Cloud browser relay requires a hidden scratch thread.",
+          });
         const attachments = input.attachments ?? [];
         if (
           input.unattended &&
@@ -365,6 +370,8 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             message: "The assistant launch has not been accepted.",
           });
         }
+        if (replaying && launched?.cloudBrowserRelay !== input.cloudBrowserRelay)
+          return yield* ThreadMcpServers.cloudBrowserRelayRequired();
         if (launched !== null && replaying && launched.projectId !== projectId)
           return yield* new OrchestratorMcpFailure({
             code: "invalid_request",
@@ -547,6 +554,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           title: input.title,
           ...(input.hidden === true || input.unattended ? { hidden: true } : {}),
           ...(input.unattended ? { unattended: true } : {}),
+          ...(input.cloudBrowserRelay ? { cloudBrowserRelay: true } : {}),
           ...(input.generateTitle === undefined ? {} : { generateTitle: input.generateTitle }),
           ...(input.generateTitle === true ? {} : { titleRenamed: true }),
           modelSelection,
@@ -605,6 +613,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             launch: true,
             servers: input.mcpServers,
             ...(isLearning ? { assistantLearning: true } : {}),
+            cloudBrowserRelay: input.cloudBrowserRelay,
           },
           launch,
         );

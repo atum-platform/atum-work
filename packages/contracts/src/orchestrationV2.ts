@@ -575,6 +575,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
   hidden: Schema.optional(Schema.Boolean),
   /** Server-stamped capability restriction for a scheduled Claude launch. */
   unattended: Schema.optional(Schema.Literal(true)),
+  cloudBrowserRelay: Schema.optional(Schema.Literal(true)),
   lastVisitedAt: Schema.NullOr(Schema.DateTimeUtc).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -2437,6 +2438,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   title: Schema.String,
   hidden: OrchestrationV2AppThread.fields.hidden,
   unattended: OrchestrationV2AppThread.fields.unattended,
+  cloudBrowserRelay: OrchestrationV2AppThread.fields.cloudBrowserRelay,
   providerInstanceId: ProviderInstanceId,
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
@@ -3353,6 +3355,7 @@ export const OrchestrationV2Command = Schema.Union([
     title: TrimmedNonEmptyString,
     hidden: Schema.optional(Schema.Boolean),
     unattended: OrchestrationV2AppThread.fields.unattended,
+    cloudBrowserRelay: OrchestrationV2AppThread.fields.cloudBrowserRelay,
     titleRenamed: Schema.optional(Schema.Boolean),
     modelSelection: ModelSelection,
     runtimeMode: RuntimeMode,
