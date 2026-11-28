@@ -63,6 +63,7 @@ const finalizationLayer = (
             }),
         }),
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
+          getRun: () => Effect.undefined,
           getCheckpointContext: () =>
             Effect.succeed({
               runs: [],

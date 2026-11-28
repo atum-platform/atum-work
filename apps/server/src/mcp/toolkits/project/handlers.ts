@@ -1,5 +1,6 @@
 import {
   bindNativeThread,
+  learningOwnerKey,
   forwardGrantsFile,
   ForwardAdmissionError,
 } from "../atum/forwardAdmission.ts";
@@ -223,18 +224,72 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
     (input, { runtimeMode, interactionMode, linkOrigin }) =>
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
+        const consent = scope.client?.nativeConsent;
+        const key = input.clientRequestId;
+        const learningSession =
+          /^work-learning-v1:([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}):[0-9a-f]{64}$/.exec(
+            key ?? "",
+          )?.[1];
+        const isLearning = key?.startsWith("work-learning-v1:") === true;
+        const learningConsent =
+          isLearning && consent?.audience === "owner_dm" ? consent : undefined;
+        if (
+          isLearning &&
+          (!learningConsent ||
+            scope.thread ||
+            !learningSession ||
+            !input.scratch ||
+            input.hidden ||
+            !input.mcpServers?.length)
+        )
+          return yield* new OrchestratorMcpFailure({
+            code: "thread_mcp_attachment_denied",
+            message:
+              "Assistant learning requires a visible Scratch launch with native owner consent.",
+          });
         const context = yield* readCaller();
         const { caller } = context;
-        // A retry with the same key replays the first launch: the ids derive
-        // from the caller and the key, and the launch service replays a
-        // command it already accepted.
+        // Native learning launch keys survive OAuth renewal for the same enrolled owner.
+        const namespace = learningConsent
+          ? learningOwnerKey(learningConsent)
+          : scope.requestNamespace;
         const commandId =
-          input.clientRequestId === undefined
-            ? yield* newCommandId()
-            : yield* launchCommandId(scope.requestNamespace, input.clientRequestId);
-        const threadId = ThreadId.make(commandId);
+          key === undefined ? yield* newCommandId() : yield* launchCommandId(namespace, key);
+        const threadId = ThreadId.make(
+          learningConsent
+            ? "work-learning-" + learningConsent.binding.agent + "-" + learningSession
+            : commandId,
+        );
         const messageId = MessageId.make(commandId);
+        if (input.cloudBrowserRelay && (input.scratch !== true || input.hidden !== true))
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "Cloud browser relay requires a hidden scratch thread.",
+          });
         const attachments = input.attachments ?? [];
+        if (
+          input.unattended &&
+          (!forwardGrantsFile || scope.client?.nativeConsent?.audience !== "owner_schedule")
+        )
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "Unattended launch requires a trusted scheduled forward grant.",
+          });
+        if (
+          input.unattended &&
+          (!input.modelSelection ||
+            !input.message?.trim() ||
+            input.message.trimStart().startsWith("/") ||
+            attachments.length > 0 ||
+            input.generateTitle ||
+            input.outputSchema !== undefined ||
+            input.mcpServers !== undefined)
+        )
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message:
+              "Unattended launch requires a Claude model and a plain-text first message, with no attachments, MCP servers, output schema or title generation.",
+          });
         if (input.generateTitle === true && !input.message?.trim() && attachments.length === 0)
           return yield* new OrchestratorMcpFailure({
             code: "invalid_request",
@@ -289,6 +344,34 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
         const launchedModel =
           launched === null || launched.deletedAt !== null ? undefined : launched.modelSelection;
         const replaying = launchedModel !== undefined;
+        if (
+          input.unattended &&
+          launchedModel !== undefined &&
+          (launched?.unattended !== true ||
+            launchedModel.instanceId !== input.modelSelection?.instanceId ||
+            launchedModel.model !== input.modelSelection.model)
+        )
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "The request ID must replay the original unattended Claude launch.",
+          });
+        if (isLearning && replaying) {
+          const existing = yield* context.threads
+            .getThreadRecords(threadId, ["runs"])
+            .pipe(Effect.mapError(unavailable));
+          if (!existing.runs.some((run) => run.userMessageId === messageId))
+            return yield* new OrchestratorMcpFailure({
+              code: "thread_mcp_attachment_denied",
+              message: "The launch key does not match this Work thread.",
+            });
+        } else if (isLearning && input.message === undefined) {
+          return yield* new OrchestratorMcpFailure({
+            code: "thread_not_found",
+            message: "The assistant launch has not been accepted.",
+          });
+        }
+        if (replaying && launched?.cloudBrowserRelay !== input.cloudBrowserRelay)
+          return yield* ThreadMcpServers.cloudBrowserRelayRequired();
         if (launched !== null && replaying && launched.projectId !== projectId)
           return yield* new OrchestratorMcpFailure({
             code: "invalid_request",
@@ -318,6 +401,16 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
         if (!replaying && input.modelSelection !== undefined) {
           const { instanceId, model } = input.modelSelection;
           const registry = yield* ProviderRegistry.ProviderRegistry;
+          const providers = yield* registry.getProviders;
+          if (
+            input.unattended &&
+            providers.find((provider) => provider.instanceId === instanceId)?.driver !==
+              "claudeAgent"
+          )
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "Unattended launch is supported only for Claude providers.",
+            });
           // The thread runs in this folder, whose own provider config can add models.
           const cwd =
             input.workspaceStrategy?.type === "existing_worktree"
@@ -333,7 +426,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
               ? Effect.void
               : OrchestrationMcp.requireAdvertisedModel(provider, model);
           };
-          const checked = requireModel(yield* registry.getProviders);
+          const checked = requireModel(providers);
           yield* cwd === undefined
             ? checked
             : checked.pipe(
@@ -441,7 +534,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
         if (forwardGrantsFile && scope.client?.nativeConsent) {
           const grant = scope.client.nativeConsent;
           yield* Effect.tryPromise({
-            try: () => bindNativeThread(forwardGrantsFile!, threadId, grant),
+            try: () => bindNativeThread(forwardGrantsFile!, threadId, grant, isLearning),
             catch: () =>
               new ForwardAdmissionError({ message: "Native thread binding unavailable" }),
           }).pipe(
@@ -459,7 +552,9 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           threadId,
           projectId,
           title: input.title,
-          ...(input.hidden === true ? { hidden: true } : {}),
+          ...(input.hidden === true || input.unattended ? { hidden: true } : {}),
+          ...(input.unattended ? { unattended: true } : {}),
+          ...(input.cloudBrowserRelay ? { cloudBrowserRelay: true } : {}),
           ...(input.generateTitle === undefined ? {} : { generateTitle: input.generateTitle }),
           ...(input.generateTitle === true ? {} : { titleRenamed: true }),
           modelSelection,
@@ -511,10 +606,23 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           }),
         );
         const result = yield* ThreadMcpServers.aroundDispatch(
-          { scope, commandId, threadId, launch: true, servers: input.mcpServers },
+          {
+            scope,
+            commandId,
+            threadId,
+            launch: true,
+            servers: input.mcpServers,
+            ...(isLearning ? { assistantLearning: true } : {}),
+            cloudBrowserRelay: input.cloudBrowserRelay,
+          },
           launch,
         );
         const thread = result.projection.thread;
+        if (input.unattended && thread.unattended !== true)
+          return yield* new OrchestratorMcpFailure({
+            code: "orchestration_error",
+            message: "The launch receipt did not confirm unattended isolation.",
+          });
         const run = result.projection.runs.find((run) => run.userMessageId === messageId);
         return {
           threadId: thread.id,

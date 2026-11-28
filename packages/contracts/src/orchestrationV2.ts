@@ -497,6 +497,24 @@ const OrchestrationV2LastTitleRegeneration = Schema.Struct({
   completedAt: Schema.DateTimeUtc,
 });
 
+const ProviderFallbackExhaustedUntil = Schema.NullOr(
+  Schema.Union([IsoDateTime, Schema.Literal("unknown")]),
+);
+
+const ProviderFallbackPreference = Schema.Struct({
+  preferredSelection: ModelSelection,
+  exhaustedUntil: ProviderFallbackExhaustedUntil,
+});
+
+export const ProviderFallbackState = Schema.Struct({
+  activeProvider: ProviderInstanceId,
+  preferredProvider: ProviderInstanceId,
+  exhaustedUntil: ProviderFallbackExhaustedUntil,
+  reason: Schema.NullOr(Schema.Literal("usage_limit")),
+  canContinue: Schema.Boolean,
+});
+export type ProviderFallbackState = typeof ProviderFallbackState.Type;
+
 export const OrchestrationV2AppThread = Schema.Struct({
   ...OrchestrationV2CreationFields,
   id: ThreadId,
@@ -544,6 +562,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   snoozedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   lastSnoozeWakeAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecovery)),
+  providerFallbackOrder: Schema.optional(Schema.NullOr(Schema.Array(ProviderInstanceId))),
+  providerFallback: Schema.optional(Schema.NullOr(ProviderFallbackPreference)),
   guestShare: Schema.optional(Schema.NullOr(ThreadGuestShare)),
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -553,6 +573,9 @@ export const OrchestrationV2AppThread = Schema.Struct({
   tags: Schema.optional(StoredThreadTags),
   /** Omit from app lists while retaining normal lifecycle and direct access. */
   hidden: Schema.optional(Schema.Boolean),
+  /** Server-stamped capability restriction for a scheduled Claude launch. */
+  unattended: Schema.optional(Schema.Literal(true)),
+  cloudBrowserRelay: Schema.optional(Schema.Literal(true)),
   lastVisitedAt: Schema.NullOr(Schema.DateTimeUtc).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -818,6 +841,9 @@ export const OrchestrationV2RunOutput = Schema.Struct({
 });
 export type OrchestrationV2RunOutput = typeof OrchestrationV2RunOutput.Type;
 
+export const WorkDeliverableFormat = Schema.Literals(["docx", "html", "svg"]);
+export type WorkDeliverableFormat = typeof WorkDeliverableFormat.Type;
+
 export const OrchestrationV2Run = Schema.Struct({
   id: RunId,
   threadId: ThreadId,
@@ -865,6 +891,8 @@ export const OrchestrationV2Run = Schema.Struct({
   workDeliverableId: Schema.optionalKey(
     Schema.String.check(Schema.isPattern(/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u)),
   ),
+  /** Absent for Word receipts written before design settlements. */
+  workDeliverableFormat: Schema.optionalKey(WorkDeliverableFormat),
 });
 export type OrchestrationV2Run = typeof OrchestrationV2Run.Type;
 
@@ -2409,6 +2437,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   projectId: ProjectId,
   title: Schema.String,
   hidden: OrchestrationV2AppThread.fields.hidden,
+  unattended: OrchestrationV2AppThread.fields.unattended,
+  cloudBrowserRelay: OrchestrationV2AppThread.fields.cloudBrowserRelay,
   providerInstanceId: ProviderInstanceId,
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
@@ -2471,6 +2501,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   snoozedUntil: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   snoozedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecovery)),
+  providerFallbackOrder: Schema.optional(Schema.NullOr(Schema.Array(ProviderInstanceId))),
+  providerFallbackState: Schema.optional(ProviderFallbackState),
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   pinOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
@@ -3322,6 +3354,8 @@ export const OrchestrationV2Command = Schema.Union([
     projectId: ProjectId,
     title: TrimmedNonEmptyString,
     hidden: Schema.optional(Schema.Boolean),
+    unattended: OrchestrationV2AppThread.fields.unattended,
+    cloudBrowserRelay: OrchestrationV2AppThread.fields.cloudBrowserRelay,
     titleRenamed: Schema.optional(Schema.Boolean),
     modelSelection: ModelSelection,
     runtimeMode: RuntimeMode,
@@ -3491,6 +3525,7 @@ export const OrchestrationV2Command = Schema.Union([
     /** Reject unless no message or run has landed on this thread. */
     expectedEmpty: Schema.optional(Schema.Boolean),
     limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecoveryUpdate)),
+    providerFallbackOrder: Schema.optional(Schema.NullOr(Schema.Array(ProviderInstanceId))),
     /** Link (object) or unlink (null) a pull request; absent leaves it unchanged. */
     linkedPullRequest: Schema.optional(Schema.NullOr(ThreadLinkedPullRequest)),
   }),

@@ -125,8 +125,9 @@ const make = Effect.fnUntraced(function* (
   const readManagedServerGroupsForThread = Effect.fn(
     "McpProviderSessions.readManagedServerGroupsForThread",
   )(function* (threadId: ThreadId) {
-    const host = yield* readManagedServers;
     const relay = yield* readThreadServers(threadId);
+    if (relay.some((entry) => entry.cloudBrowserRelay)) return { host: [], relay };
+    const host = yield* readManagedServers;
     return {
       host: relay.length === 0 ? host : host.filter((server) => !server.omitWhenRelayAttached),
       relay: relay.filter((entry) => !host.some(({ name }) => name === entry.name)),

@@ -22,6 +22,174 @@ it("requires a valid origin list and allows IPv4 loopback HTTP for fixtures", ()
   }
 });
 
+it.effect("binds visible learning to the enrolled owner, assistant and Mac", () =>
+  Effect.gen(function* () {
+    const relay = yield* ThreadMcpServers.ThreadMcpServers;
+    const grant = {
+      clientId: "native",
+      actor: "owner",
+      audience: "owner_dm" as const,
+      enabled: true,
+      expiresAt: 999_999_999,
+      binding: {
+        owner: "owner",
+        agent: "selected",
+        generation: "g1",
+        mac: "mac",
+        consent_revision: 1,
+      },
+    };
+    const scope = {
+      environmentId: EnvironmentId.make("fixture"),
+      capabilities: new Set(["orchestration"] as const),
+      issuedAt: 0,
+      requestNamespace: "fixture",
+      client: { sessionId: "relay", label: "Relay", access: "full-access", nativeConsent: grant },
+      thread: undefined,
+      threadMcpAuthorization: ThreadMcpServers.authorizationReferences(
+        '{"relay":"Bearer synthetic"}',
+      )!,
+    } satisfies McpInvocationScope;
+    const threadId = ThreadId.make("visible-work");
+    const launch = {
+      scope,
+      threadId,
+      commandId: CommandId.make("launch"),
+      launch: true,
+      assistantLearning: true,
+      servers: [
+        {
+          name: "atum-agent-tools",
+          url: "https://relay.example/a/selected/mcp",
+          headersRef: "relay",
+        },
+      ],
+    } as const;
+    const denied = yield* relay
+      .around({ ...launch, scope: { ...scope, client: undefined } }, Effect.void)
+      .pipe(Effect.flip);
+    expect(denied.code).toBe("thread_mcp_attachment_denied");
+
+    const first = yield* relay.around(launch, relay.read(threadId));
+    const send = { scope, threadId, commandId: CommandId.make("send"), servers: launch.servers };
+    const withoutAttachment = yield* relay
+      .around({ ...send, servers: undefined }, Effect.void)
+      .pipe(Effect.flip);
+    expect(withoutAttachment.code).toBe("thread_mcp_attachment_denied");
+    for (const client of [
+      {
+        ...scope.client,
+        nativeConsent: { ...grant, binding: { ...grant.binding, agent: "other" } },
+      },
+      {
+        ...scope.client,
+        nativeConsent: { ...grant, binding: { ...grant.binding, owner: "other" } },
+      },
+    ]) {
+      const error = yield* relay
+        .around({ ...send, scope: { ...scope, client } }, Effect.void)
+        .pipe(Effect.flip);
+      expect(error.code).toBe("thread_mcp_attachment_denied");
+    }
+    const wrongEndpoint = yield* relay
+      .around(
+        {
+          ...send,
+          servers: [{ ...launch.servers[0], url: "https://relay.example/a/other/mcp" }],
+        },
+        Effect.void,
+      )
+      .pipe(Effect.flip);
+    expect(wrongEndpoint.code).toBe("invalid_request");
+    expect(yield* relay.around(send, relay.read(threadId))).toEqual(first);
+
+    const localDispatch = vi.fn();
+    const whenLocal = Effect.sync(() => localDispatch()).pipe(Effect.andThen(relay.read(threadId)));
+    expect(
+      yield* relay.aroundStandalone(threadId, whenLocal, Effect.fail("busy")).pipe(Effect.flip),
+    ).toBe("busy");
+    expect(localDispatch).not.toHaveBeenCalled();
+    expect(yield* relay.read(threadId)).toEqual(first);
+    expect(yield* relay.aroundStandalone(threadId, whenLocal, Effect.void)).toEqual([]);
+    expect(localDispatch).toHaveBeenCalledOnce();
+
+    const renewed = {
+      ...scope,
+      client: {
+        ...scope.client,
+        sessionId: "renewed-relay",
+        nativeConsent: {
+          ...grant,
+          binding: { ...grant.binding, consent_revision: 2, generation: "g2" },
+        },
+      },
+    };
+    const attachAgain = { ...send, scope: renewed, commandId: CommandId.make("next-idle-send") };
+    const prepare = vi.fn();
+    const reattached = yield* relay.around(attachAgain, relay.read(threadId), (topologyChanged) =>
+      Effect.sync(() => prepare(topologyChanged)),
+    );
+    expect(prepare).toHaveBeenCalledWith(true);
+    expect(reattached).toHaveLength(1);
+  }).pipe(Effect.provide(ThreadMcpServers.layer(new Set(["https://relay.example"])))),
+);
+
+it.live("requires a single authenticated S2 attachment on a relay launch and new sends", () =>
+  Effect.gen(function* () {
+    const relay = yield* ThreadMcpServers.ThreadMcpServers;
+    const threadId = ThreadId.make("cloud-browser-relay");
+    const scope: McpInvocationScope = {
+      environmentId: EnvironmentId.make("test"),
+      capabilities: new Set(["orchestration"]),
+      issuedAt: 0,
+      requestNamespace: "client:relay",
+      client: { sessionId: "relay", label: "Fixture relay", access: "full-access" },
+      thread: undefined,
+      threadMcpAuthorization: ThreadMcpServers.authorizationReferences(
+        '{"relay":"Bearer synthetic-attachment"}',
+      )!,
+    };
+    const launch = {
+      scope,
+      threadId,
+      launch: true as const,
+      cloudBrowserRelay: true as const,
+      commandId: CommandId.make("launch"),
+    };
+    const s2 = {
+      name: "atum-agent-tools",
+      url: "https://relay.example/s2/mcp",
+      headersRef: "relay",
+    };
+    const dispatch = vi.fn(() => "accepted");
+    const request = Effect.sync(dispatch);
+    const missing = yield* relay.around(launch, request).pipe(Effect.flip);
+    expect(missing.code).toBe("thread_mcp_cloud_browser_required");
+    const wrong = yield* relay
+      .around({ ...launch, servers: [{ ...s2, name: "host-preview" }] }, request)
+      .pipe(Effect.flip);
+    expect(wrong.code).toBe("thread_mcp_cloud_browser_required");
+    const unauthorized = yield* relay
+      .around({ ...launch, servers: [{ ...s2, headersRef: "unbound" }] }, request)
+      .pipe(Effect.flip);
+    expect(unauthorized.code).toBe("invalid_request");
+    expect(dispatch).not.toHaveBeenCalled();
+
+    expect(yield* relay.around({ ...launch, servers: [s2] }, request)).toBe("accepted");
+    expect(yield* relay.read(threadId)).toMatchObject([{ name: s2.name, cloudBrowserRelay: true }]);
+    const send = {
+      scope,
+      threadId,
+      cloudBrowserRelay: true as const,
+      commandId: CommandId.make("send"),
+    };
+    const missingOnResume = yield* relay.around(send, request).pipe(Effect.flip);
+    expect(missingOnResume.code).toBe("thread_mcp_cloud_browser_required");
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(yield* relay.around({ ...send, servers: [s2] }, request)).toBe("accepted");
+  }).pipe(Effect.provide(ThreadMcpServers.layer(new Set(["https://relay.example"])))),
+);
+
 it.live(
   "isolates OAuth owners and rotates credentials without changing provider registrations",
   () =>

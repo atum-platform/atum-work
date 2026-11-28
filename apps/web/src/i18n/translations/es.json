@@ -1,4 +1,7 @@
 {
+  "41e4b0658fd8cc31": "La conexión con el asistente no está disponible. Inténtalo de nuevo.",
+  "025839dfd61f0934": "Sesión de Work independiente",
+  "785026cce98b778d": "Has agotado las solicitudes gratuitas de OpenRouter de hoy. Se restablecen a las {time}.",
   "4bcfa3b976a421cf": "Chat lateral",
   "23be753133ae6950": "Hilo",
   "0001ae5846061bb6": "Hilo en {machine}",
@@ -12815,6 +12818,7 @@
   "227a1cc0c52dd1d7": "Install Claude Code and sign in with your Claude account.",
   "a09545c3e39b9891": "New",
   "fde4774888cd14b4": "New thread in a worktree",
+  "ad20ba8e9aa2c625": "No se pudo guardar este archivo en Atum Drive.",
   "3545680fad6b12da": "Guardado en Atum Drive",
   "fca34a4ea1ee7427": "Sincronizando con Atum Drive",
   "b9ef2f8907940670": "Abrir en Drive",

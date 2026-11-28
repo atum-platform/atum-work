@@ -1,4 +1,7 @@
 {
+  "41e4b0658fd8cc31": "Связь с ассистентом недоступна. Попробуйте ещё раз.",
+  "025839dfd61f0934": "Автономный сеанс Work",
+  "785026cce98b778d": "Вы исчерпали лимит бесплатных запросов OpenRouter на сегодня. Он обновится в {time}.",
   "4bcfa3b976a421cf": "Боковой чат",
   "23be753133ae6950": "Тред",
   "0001ae5846061bb6": "Тред на {machine}",
@@ -12820,6 +12823,7 @@
   "227a1cc0c52dd1d7": "Install Claude Code and sign in with your Claude account.",
   "a09545c3e39b9891": "New",
   "fde4774888cd14b4": "New thread in a worktree",
+  "ad20ba8e9aa2c625": "Не удалось сохранить этот файл в Atum Drive.",
   "3545680fad6b12da": "Сохранено в Atum Drive",
   "fca34a4ea1ee7427": "Синхронизация с Atum Drive",
   "b9ef2f8907940670": "Открыть в Drive",

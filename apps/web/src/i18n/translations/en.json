@@ -1,4 +1,7 @@
 {
+  "41e4b0658fd8cc31": "Assistant connection unavailable. Try again.",
+  "025839dfd61f0934": "Standalone Work session",
+  "785026cce98b778d": "You've used today's free OpenRouter requests. They reset at {time}.",
   "4bcfa3b976a421cf": "Side chat",
   "23be753133ae6950": "Thread",
   "0001ae5846061bb6": "Thread on {machine}",
@@ -12829,6 +12832,7 @@
   "227a1cc0c52dd1d7": "Install Claude Code and sign in with your Claude account.",
   "a09545c3e39b9891": "New",
   "fde4774888cd14b4": "New thread in a worktree",
+  "ad20ba8e9aa2c625": "This file couldn’t be saved to Atum Drive.",
   "3545680fad6b12da": "Saved to Atum Drive",
   "fca34a4ea1ee7427": "Syncing to Atum Drive",
   "b9ef2f8907940670": "Open in Drive",
