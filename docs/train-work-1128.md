@@ -13,3 +13,6 @@ Base: `6b2428b30` (`origin/feat/work-runtime-0.1.16`).
 | 7 | #23 | Agent browser relay policy | `c87215c17` |
 
 ## Integration decisions
+
+- #14, #15, and #16 merged cleanly.
+- #19 shared the launch tool, handler, test harness and budget fixture with #16. Kept the scheduled-owner grant and replay checks for unattended Claude, plus the separate native direct-message grant and thread/message replay checks for learning. Retained the grant type and both sets of handler tests. The launch description keeps the learning key and the fixture uses the base ceiling pending measurement.
