@@ -584,6 +584,7 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
   ),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
   mcpServers: Schema.optional(OrchestratorMcpThreadServers),
+  cloudBrowserRelay: Schema.optional(Schema.Literal(true)),
 });
 export type OrchestratorMcpThreadSendInput = typeof OrchestratorMcpThreadSendInput.Type;
 
@@ -1017,6 +1018,7 @@ export class OrchestratorMcpFailure extends Schema.TaggedError<OrchestratorMcpFa
       "thread_not_sendable",
       "thread_not_interruptible",
       "thread_mcp_attachment_denied",
+      "thread_mcp_cloud_browser_required",
       "thread_mcp_update_busy",
       "thread_mcp_fresh_context_required",
       "invalid_request",

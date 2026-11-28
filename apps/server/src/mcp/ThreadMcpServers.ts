@@ -27,6 +27,12 @@ const attachmentDenied = () =>
       "Thread MCP servers require an enabled relay origin and the OAuth session that launched the thread.",
   });
 
+export const cloudBrowserRelayRequired = () =>
+  new OrchestratorMcpFailure({
+    code: "thread_mcp_cloud_browser_required",
+    message: "Cloud browser relay requires an authenticated S2 tool attachment.",
+  });
+
 const invalid = () =>
   new OrchestratorMcpFailure({
     code: "invalid_request",
@@ -51,6 +57,7 @@ interface Attachment {
   readonly threadId: ThreadId;
   readonly commandId: CommandId;
   readonly launch?: true;
+  readonly cloudBrowserRelay?: true | undefined;
   readonly servers?: OrchestratorMcpThreadServers | undefined;
 }
 
@@ -200,8 +207,17 @@ export const layer = (origins: ReadonlySet<string>) =>
           ) => {
             const { client, thread } = input.scope;
             if (client === undefined || thread !== undefined || client.access === "read-only")
-              return input.servers === undefined ? dispatch : Effect.fail(attachmentDenied());
-            if (input.servers === undefined && !input.launch && !threads.has(input.threadId))
+              return input.cloudBrowserRelay
+                ? Effect.fail(cloudBrowserRelayRequired())
+                : input.servers === undefined
+                  ? dispatch
+                  : Effect.fail(attachmentDenied());
+            if (
+              !input.cloudBrowserRelay &&
+              input.servers === undefined &&
+              !input.launch &&
+              !threads.has(input.threadId)
+            )
               return dispatch;
             return lock.withLock(
               input.threadId,
@@ -212,8 +228,15 @@ export const layer = (origins: ReadonlySet<string>) =>
                     ? !input.launch
                     : previous.ownerSessionId !== client.sessionId
                 )
-                  return input.servers === undefined ? yield* dispatch : yield* attachmentDenied();
+                  return input.servers === undefined && !input.cloudBrowserRelay
+                    ? yield* dispatch
+                    : yield* attachmentDenied();
                 if (previous?.accepted.has(input.commandId)) return yield* dispatch;
+                if (
+                  input.cloudBrowserRelay &&
+                  (input.servers?.length !== 1 || input.servers[0]?.name !== "atum-agent-tools")
+                )
+                  return yield* cloudBrowserRelayRequired();
                 const authorizations = input.scope.threadMcpAuthorization;
                 const entries: Registration[] = [];
                 for (const { name, url, headersRef, toolTimeoutMs = 180_000 } of input.servers ??
@@ -243,7 +266,12 @@ export const layer = (origins: ReadonlySet<string>) =>
                     )?.path ?? `/${NodeCrypto.randomUUID()}`;
                   entries.push({
                     path,
-                    provider: { name, url: localOrigin + path, toolTimeoutMs },
+                    provider: {
+                      name,
+                      url: localOrigin + path,
+                      toolTimeoutMs,
+                      ...(input.cloudBrowserRelay ? { cloudBrowserRelay: true } : {}),
+                    },
                     target,
                     authorization,
                   });
@@ -321,8 +349,10 @@ export const aroundDispatch = <A, E, R>(
     Effect.flatMap((relay) =>
       Option.isSome(relay)
         ? relay.value.around(input, dispatch, beforeUpdate)
-        : input.servers === undefined
-          ? dispatch
-          : Effect.fail(attachmentDenied()),
+        : input.cloudBrowserRelay
+          ? Effect.fail(cloudBrowserRelayRequired())
+          : input.servers === undefined
+            ? dispatch
+            : Effect.fail(attachmentDenied()),
     ),
   );

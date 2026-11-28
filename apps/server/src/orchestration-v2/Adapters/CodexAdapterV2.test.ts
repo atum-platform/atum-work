@@ -2839,6 +2839,54 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
+  it.effect("launches a cloud browser relay with only the required S2 MCP server", () => {
+    const scenario = "cloud-browser-relay";
+    const relay = {
+      name: "atum-agent-tools",
+      url: "http://127.0.0.1:43124/relay",
+      cloudBrowserRelay: true as const,
+    };
+    return Effect.gen(function* () {
+      const requests: Array<unknown> = [];
+      yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario,
+          entries: codexReplayPreamble({
+            nativeThreadId: "cloud-browser-relay",
+            nativeTurnId: "unused",
+            prompt: "unused",
+          }).slice(0, 5),
+        }),
+        () => Effect.void,
+        (method, params) =>
+          Effect.sync(() => {
+            if (method === "thread/start") requests.push(params);
+          }),
+      );
+      assert.lengthOf(requests, 1);
+      const { config } = requests[0] as { config: Record<string, unknown> };
+      assert.deepEqual(
+        Object.fromEntries(
+          Object.entries(config).filter(([key]) => key.startsWith("mcp_servers.")),
+        ),
+        { "mcp_servers.atum-agent-tools": { url: relay.url, required: true } },
+      );
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layerWithManagedServers(
+            Effect.succeed([{ name: "host-preview", url: "http://127.0.0.1:43123/host" }]),
+            () => Effect.succeed([relay]),
+          ),
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    );
+  });
+
   // regression: #36520 MCP servers can tell a delegate_task child from a user thread
   it.effect("starts delegate_task children with the subagent thread source", () =>
     Effect.gen(function* () {

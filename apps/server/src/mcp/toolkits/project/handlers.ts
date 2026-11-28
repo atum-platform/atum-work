@@ -234,6 +234,11 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             : yield* launchCommandId(scope.requestNamespace, input.clientRequestId);
         const threadId = ThreadId.make(commandId);
         const messageId = MessageId.make(commandId);
+        if (input.cloudBrowserRelay && (input.scratch !== true || input.hidden !== true))
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "Cloud browser relay requires a hidden scratch thread.",
+          });
         const attachments = input.attachments ?? [];
         if (input.generateTitle === true && !input.message?.trim() && attachments.length === 0)
           return yield* new OrchestratorMcpFailure({
@@ -289,6 +294,8 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
         const launchedModel =
           launched === null || launched.deletedAt !== null ? undefined : launched.modelSelection;
         const replaying = launchedModel !== undefined;
+        if (replaying && launched?.cloudBrowserRelay !== input.cloudBrowserRelay)
+          return yield* ThreadMcpServers.cloudBrowserRelayRequired();
         if (launched !== null && replaying && launched.projectId !== projectId)
           return yield* new OrchestratorMcpFailure({
             code: "invalid_request",
@@ -460,6 +467,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           projectId,
           title: input.title,
           ...(input.hidden === true ? { hidden: true } : {}),
+          ...(input.cloudBrowserRelay ? { cloudBrowserRelay: true } : {}),
           ...(input.generateTitle === undefined ? {} : { generateTitle: input.generateTitle }),
           ...(input.generateTitle === true ? {} : { titleRenamed: true }),
           modelSelection,
@@ -511,7 +519,14 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           }),
         );
         const result = yield* ThreadMcpServers.aroundDispatch(
-          { scope, commandId, threadId, launch: true, servers: input.mcpServers },
+          {
+            scope,
+            commandId,
+            threadId,
+            launch: true,
+            servers: input.mcpServers,
+            cloudBrowserRelay: input.cloudBrowserRelay,
+          },
           launch,
         );
         const thread = result.projection.thread;

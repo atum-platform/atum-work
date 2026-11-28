@@ -1882,6 +1882,11 @@ export const layerQueryRunner: Layer.Layer<
                     }),
                   );
                   if (failed.length > 0) {
+                    if (input.options.strictMcpConfig)
+                      return yield* queryRunnerError(
+                        new Error("Claude could not register the required S2 browser attachment."),
+                        "setMcpServers",
+                      );
                     yield* Effect.logWarning("orchestration-v2.claude-mcp-servers-unavailable", {
                       threadId: input.threadId,
                       servers: failed,
@@ -2494,6 +2499,7 @@ export function makeClaudeQueryOptions(input: {
   readonly sdkSettings?: string | ClaudeSdkSettings;
   readonly environment?: NodeJS.ProcessEnv;
   readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
+  readonly cloudBrowserRelay?: true;
   readonly agentFeedback?: AgentFeedbackMode;
   /** The thread's T3 MCP session holds the `device` capability. */
   readonly deviceToolsAvailable?: boolean;
@@ -2609,6 +2615,7 @@ export function makeClaudeQueryOptions(input: {
     // T3 names threads; a supplied title skips Claude's redundant naming request.
     ...(input.title === undefined ? {} : { title: input.title }),
     tools: claudeAgentSdkQueryToolsForSdk(selectedTools),
+    ...(input.cloudBrowserRelay ? { strictMcpConfig: true } : {}),
     permissionMode:
       (launchArgPermissionMode as PermissionMode | null | undefined) ??
       (launchArgSkipPermissions === null || launchArgSkipPermissions === "true"
@@ -13534,7 +13541,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             mcpOverrides,
             turnInput.runtimePolicy.workspace,
           );
-          const threadServers = readOnlySandbox ? [] : relay;
+          const threadServers =
+            readOnlySandbox && !turnInput.appThread.cloudBrowserRelay ? [] : relay;
           const threadMcpKey = threadServers.map(({ url }) => url).join(" ");
           const mcpServers = {
             ...claudeMcpQueryOverrides({
@@ -13661,6 +13669,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               if (yield* existing.query.setMcpServers(mcpServers)) {
                 existing.threadMcpKey = threadMcpKey;
               } else {
+                if (turnInput.appThread.cloudBrowserRelay)
+                  return yield* queryRunnerError(
+                    new Error("Claude could not refresh the required S2 browser attachment."),
+                    "setMcpServers",
+                  );
                 yield* Effect.logWarning("orchestration-v2.claude-thread-mcp-update-failed", {
                   threadId: turnInput.threadId,
                 });
@@ -13755,6 +13768,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ? {}
               : { allowedTools: mcpOverrides.allowedTools }),
             ...(Object.keys(mcpServers).length === 0 ? {} : { mcpServers }),
+            ...(turnInput.appThread.cloudBrowserRelay ? { cloudBrowserRelay: true } : {}),
             agentInstructions: mcpSession?.agentInstructions,
             workPresentation: mcpSession?.workPresentation,
             deviceToolsAvailable: mcpSession?.capabilities?.has("device") === true,

@@ -1690,17 +1690,19 @@ function codexThreadRuntimeParams(input: {
     config: {
       ...CODEX_THREAD_CONFIG,
       ...Object.fromEntries(
-        input.managedMcpServers.map(({ name, url, authorizationHeader, toolTimeoutMs }) => [
-          `mcp_servers.${name}`,
-          {
-            url,
-            required: false,
-            ...(authorizationHeader === undefined
-              ? {}
-              : { http_headers: { Authorization: authorizationHeader } }),
-            ...(toolTimeoutMs === undefined ? {} : { tool_timeout_sec: toolTimeoutMs / 1000 }),
-          },
-        ]),
+        input.managedMcpServers.map(
+          ({ name, url, authorizationHeader, toolTimeoutMs, cloudBrowserRelay }) => [
+            `mcp_servers.${name}`,
+            {
+              url,
+              required: cloudBrowserRelay === true,
+              ...(authorizationHeader === undefined
+                ? {}
+                : { http_headers: { Authorization: authorizationHeader } }),
+              ...(toolTimeoutMs === undefined ? {} : { tool_timeout_sec: toolTimeoutMs / 1000 }),
+            },
+          ],
+        ),
       ),
       // One app-server serves many threads, so the id goes in per-thread shell config, not its env.
       ...(input.threadId === null

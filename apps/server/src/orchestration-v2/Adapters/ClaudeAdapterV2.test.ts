@@ -4276,6 +4276,46 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       yield* Queue.take(harness.terminalReceipts);
     });
 
+    it.effect("launches a cloud browser relay query with only the S2 MCP server", () => {
+      const relay = {
+        name: "atum-agent-tools",
+        url: "http://127.0.0.1:43124/relay",
+        cloudBrowserRelay: true as const,
+      };
+      return Effect.gen(function* () {
+        const harness = yield* makeWakeHarness;
+        const input = makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("cloud-relay"),
+          text: "Open the agent browser",
+          attachments: [],
+        });
+        yield* harness.runtime.startTurn({
+          ...input,
+          appThread: { ...input.appThread, cloudBrowserRelay: true },
+        });
+        assert.equal(harness.getOpenedOptions()?.strictMcpConfig, true);
+        assert.deepEqual(harness.getOpenedOptions()?.mcpServers, {
+          [relay.name]: { type: "http", url: relay.url },
+        });
+        yield* finishTurn(harness, 1);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layerWithManagedServers(
+              Effect.succeed([{ name: "host-preview", url: "http://127.0.0.1:43123/host" }]),
+              () => Effect.succeed([relay]),
+            ),
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      );
+    });
+
     it.effect("updates thread MCP registrations on the retained query", () => {
       const first = { name: "relay", url: "http://127.0.0.1:43124/first", toolTimeoutMs: 180_000 };
       const second = { ...first, url: "http://127.0.0.1:43124/second" };
