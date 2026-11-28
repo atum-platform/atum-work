@@ -48,8 +48,12 @@ export interface WorkSubmitAccessBridge {
   readonly getDeliverable?: (identity: WorkDeliverableIdentity) => Promise<{
     readonly state: string;
     readonly name?: string;
+    readonly previewName?: string;
+    readonly previewDataUrl?: string;
   } | null>;
-  readonly openDeliverable?: (identity: WorkDeliverableIdentity) => Promise<boolean>;
+  readonly openDeliverable?: (
+    identity: WorkDeliverableIdentity & { readonly asset?: "preview" },
+  ) => Promise<boolean>;
   readonly submitLearning?: (input: WorkLearningSubmission) => Promise<WorkLearningResult>;
   readonly prepareCodexSignIn?: () => Promise<boolean>;
   readonly openProviderSignIn?: (provider: WorkPlanProvider, url: string) => Promise<boolean>;
