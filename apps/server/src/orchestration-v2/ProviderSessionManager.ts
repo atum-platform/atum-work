@@ -3359,9 +3359,10 @@ export const layerWithOptions = (
               )
                 return yield* relayError("Cloud browser relay supports Claude and Codex.");
               const openedWithLinkedEnvironments = yield* readLinkedEnvironments;
-              const prepared = input.unattended || input.cloudBrowserRelay
-                ? { mcpCredentialId: undefined, issued: false }
-                : yield* prepareMcpSession(input.threadId, input.modelSelection.instanceId);
+              const prepared =
+                input.unattended || input.cloudBrowserRelay
+                  ? { mcpCredentialId: undefined, issued: false }
+                  : yield* prepareMcpSession(input.threadId, input.modelSelection.instanceId);
               const mcpCredentialId = prepared.mcpCredentialId;
               let reservationDropped = mcpCredentialId === undefined;
               const dropReservation = Effect.sync(() => {
