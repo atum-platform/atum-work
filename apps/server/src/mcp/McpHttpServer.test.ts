@@ -1629,9 +1629,15 @@ it.effect("gives outside clients an upload URL on the origin their request reach
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect.each(["t3", "work", "managed-legacy"] as const)(
-  "filters pairing tools for the beta setting and provider session (%s)",
-  (presentation) =>
+it.effect.each([
+  { presentation: "t3", attached: false },
+  { presentation: "work", attached: false },
+  { presentation: "work", attached: true },
+  { presentation: "managed-legacy", attached: false },
+  { presentation: "managed-legacy", attached: true },
+] as const)(
+  "filters pairing and scheduling tools by provider session ($presentation, Atum attachment: $attached)",
+  ({ presentation, attached }) =>
     Effect.scoped(
       Effect.gen(function* () {
         const token = "linksToken";
@@ -1651,7 +1657,25 @@ it.effect.each(["t3", "work", "managed-legacy"] as const)(
           capabilities: new Set(["orchestration"]),
           issuedAt: 1,
         };
-        const LinksToolkit = Toolkit.make(
+        const schedulerProbe = <const Name extends string>(tool: {
+          readonly name: Name;
+          readonly annotations: Context.Context<never>;
+        }) =>
+          Tool.make(tool.name, {
+            description: `Probe ${tool.name}.`,
+            success: Schema.Struct({ ran: Schema.Boolean }),
+            failure: OrchestratorMcpFailure,
+            failureMode: "return",
+          }).annotate(
+            McpSchema.EnabledWhen,
+            Context.getUnsafe(tool.annotations, McpSchema.EnabledWhen),
+          );
+        const schedule = schedulerProbe(OrchestratorToolkit.tools.schedule_task);
+        const list = schedulerProbe(OrchestratorToolkit.tools.list_scheduled_tasks);
+        const run = schedulerProbe(ThreadToolkit.tools.run_scheduled_task_now);
+        const remove = schedulerProbe(OrchestratorToolkit.tools.delete_scheduled_task);
+        const schedulerNames = [schedule.name, list.name, run.name, remove.name];
+        const ProbeToolkit = Toolkit.make(
           Tool.make("t3_environment_links", {
             description: "Lists links.",
             success: Schema.Struct({ links: Schema.Number }),
@@ -1665,17 +1689,26 @@ it.effect.each(["t3", "work", "managed-legacy"] as const)(
             failure: OrchestratorMcpFailure,
             failureMode: "return",
           }),
+          schedule,
+          list,
+          run,
+          remove,
         );
+        const runs = McpToolAccess.reads(() => Effect.succeed({ ran: true }));
         const settingsContext = yield* Layer.build(ServerSettings.layerTest());
         const settings = Context.get(settingsContext, ServerSettings.ServerSettingsService);
         const serverLayer = McpHttpServer.layerMcpTransport(
           Layer.merge(
             McpHttpServer.layerToolSearch,
             McpHttpServer.toolkitRegistration(
-              LinksToolkit,
-              McpToolAccess.toLayer(LinksToolkit, {
+              ProbeToolkit,
+              McpToolAccess.toLayer(ProbeToolkit, {
                 t3_environment_links: McpToolAccess.reads(() => Effect.succeed({ links: 0 })),
                 where: McpToolAccess.reads(() => Effect.succeed({ ranIn: "here" })),
+                schedule_task: runs,
+                list_scheduled_tasks: runs,
+                run_scheduled_task_now: runs,
+                delete_scheduled_task: runs,
               }),
             ),
           ),
@@ -1684,7 +1717,14 @@ it.effect.each(["t3", "work", "managed-legacy"] as const)(
           Layer.provide(Layer.succeedContext(settingsContext)),
           Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
           Layer.provide(
-            presentation === "managed-legacy" ? Layer.mock(ThreadMcpServers)({}) : Layer.empty,
+            presentation !== "t3"
+              ? Layer.mock(ThreadMcpServers)({
+                  read: () =>
+                    Effect.succeed(
+                      attached ? [{ name: "atum-agent-tools", url: "http://127.0.0.1/mcp" }] : [],
+                    ),
+                })
+              : Layer.empty,
           ),
           Layer.provide(
             Layer.mock(McpSessionRegistry.McpSessionRegistry)({
@@ -1733,9 +1773,9 @@ it.effect.each(["t3", "work", "managed-legacy"] as const)(
         const listed = () =>
           rpc("tools/list", {}).pipe(
             Effect.map((body) =>
-              (body as { result: { tools: ReadonlyArray<{ name: string }> } }).result.tools.map(
-                (tool) => tool.name,
-              ),
+              (body as { result: { tools: ReadonlyArray<{ name: string }> } }).result.tools
+                .map((tool) => tool.name)
+                .sort(),
             ),
           );
         const ranIn = (where: EnvironmentId) =>
@@ -1755,7 +1795,8 @@ it.effect.each(["t3", "work", "managed-legacy"] as const)(
           );
         const elsewhere = EnvironmentId.make("environment-elsewhere");
 
-        expect(yield* listed()).toEqual(["where"]);
+        const visible = ["where", ...(attached ? [] : schedulerNames)].sort();
+        expect(yield* listed()).toEqual(visible);
         expect(yield* ranIn(elsewhere)).toMatchObject({
           isError: true,
           content: [
@@ -1772,15 +1813,33 @@ it.effect.each(["t3", "work", "managed-legacy"] as const)(
         });
         const called = yield* rpc("tools/call", { name: links, arguments: {} });
         if (presentation === "t3") {
-          expect(discovered).toEqual([links, "where"]);
+          expect(discovered).toEqual([...visible, links].sort());
           expect(searched).toMatchObject({
             result: { structuredContent: { tools: [expect.objectContaining({ name: links })] } },
           });
           expect(called).toMatchObject({ result: { structuredContent: { links: 0 } } });
         } else {
-          expect(discovered).toEqual(["where"]);
+          expect(discovered).toEqual(visible);
           expect(searched).toMatchObject({ result: { structuredContent: { tools: [] } } });
           expect(called).not.toMatchObject({ result: { structuredContent: { links: 0 } } });
+        }
+        for (const name of schedulerNames) {
+          const found = yield* rpc("tools/call", {
+            name: "tool_search",
+            arguments: { query: name },
+          });
+          const result = yield* rpc("tools/call", { name, arguments: {} });
+          if (attached) {
+            expect(found).toMatchObject({ result: { structuredContent: { tools: [] } } });
+            expect(result).toMatchObject({
+              error: { code: -32602, message: `Tool '${name}' not found` },
+            });
+          } else {
+            expect(found).toMatchObject({
+              result: { structuredContent: { tools: [expect.objectContaining({ name })] } },
+            });
+            expect(result).toMatchObject({ result: { structuredContent: { ran: true } } });
+          }
         }
         // On, the call goes on to the forwarding, which this server lacks.
         expect(yield* ranIn(elsewhere)).toMatchObject({

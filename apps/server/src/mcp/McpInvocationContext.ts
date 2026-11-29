@@ -161,6 +161,8 @@ export interface McpInvocationScope {
   readonly linkedEnvironments?: boolean;
   /** The host provides the Atum Mac route, including for threads using the legacy MCP view. */
   readonly managedWork?: boolean;
+  /** The provider thread has the Atum agent tool server attached by the relay. */
+  readonly atumAgentToolsAttached?: boolean;
   /** The Agent feedback mode here; `/mcp` reads it per request. Unset is off. */
   readonly agentFeedback?: AgentFeedbackMode;
   /** True while Labs → Workflows is on here; `/mcp` reads it per request. Unset is off. */
@@ -261,6 +263,13 @@ export const hiddenWhileLinksOff = (): boolean => {
     scope?.thread?.workPresentation !== true &&
     scope?.managedWork !== true
   );
+};
+
+/** Atum agent routines belong to the agent's Hermes scheduler. */
+export const hiddenFromAtumAgent = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return scope?.atumAgentToolsAttached !== true;
 };
 
 /** `McpSchema.EnabledWhen` for agent feedback tools, for every client including `t3 feedback`. */

@@ -302,10 +302,11 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   const clients = yield* Effect.serviceOption(McpClientAuthenticator);
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const runtimeModeCeiling = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
+  const threadMcpServers = Option.getOrUndefined(
+    yield* Effect.serviceOption(ThreadMcpServers.ThreadMcpServers),
+  );
   const managedWork =
-    atumConnectorConfigured() ||
-    forwardGrantsFile !== undefined ||
-    Option.isSome(yield* Effect.serviceOption(ThreadMcpServers.ThreadMcpServers));
+    atumConnectorConfigured() || forwardGrantsFile !== undefined || threadMcpServers !== undefined;
   const settingsFlags = serverSettings.getSettings.pipe(
     Effect.map((settings) => ({
       linkedEnvironments: settings.linkedEnvironmentsEnabled,
@@ -412,10 +413,17 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
         : ThreadMcpServers.authorizationReferences(
             request.headers[ThreadMcpServers.AUTHORIZATION_HEADER],
           );
+    const atumAgentToolsAttached =
+      limited.thread !== undefined &&
+      threadMcpServers !== undefined &&
+      (yield* threadMcpServers.read(limited.thread.threadId)).some(
+        (server) => server.name === ThreadMcpServers.ATUM_AGENT_TOOLS_NAME,
+      );
     return {
       ...limited,
       linkedEnvironments,
       ...(managedWork && limited.thread !== undefined ? { managedWork: true } : {}),
+      ...(atumAgentToolsAttached ? { atumAgentToolsAttached: true } : {}),
       agentFeedback,
       workflows,
       origin,
