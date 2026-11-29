@@ -1,5 +1,5 @@
-import { McpAttachmentInput } from "../attachment/input.ts";
 import {
+  McpTurnAttachments,
   clampedPositiveInt,
   NonNegativeInt,
   ModelSelection,
@@ -164,7 +164,7 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
         description: "First prompt. Omit it and `attachments` for idle.",
       }),
     ),
-    attachments: Schema.optional(Schema.Array(McpAttachmentInput).check(Schema.isMaxLength(8))),
+    attachments: Schema.optional(McpTurnAttachments),
     outputSchema: Schema.optional(
       Schema.Record(Schema.String, Schema.Json).annotate({
         description: "As in `t3_thread_send`. Needs `message`.",

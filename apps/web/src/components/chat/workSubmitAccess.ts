@@ -1,3 +1,5 @@
+import type { ChatFileAttachment, ChatImageAttachment, ModelSelection } from "@t3tools/contracts";
+
 const WORK_PROVIDER_INSTANCE_ID = "atum-managed";
 
 export type WorkPlanProvider = "codex" | "claudeAgent" | "antigravity";
@@ -14,11 +16,18 @@ export interface WorkLearningSubmission {
   readonly threadId: string;
   readonly requestId: string;
   readonly text: string;
-  readonly modelSelection: import("@t3tools/contracts").ModelSelection;
+  readonly modelSelection: ModelSelection;
+  readonly attachments?: ReadonlyArray<WorkAttachmentReference>;
 }
+
+export type WorkAttachmentReference = Pick<
+  ChatFileAttachment | ChatImageAttachment,
+  "id" | "type" | "name" | "mimeType" | "sizeBytes"
+>;
 
 export type WorkLearningResult =
   | { readonly status: "started"; readonly threadId: string }
+  | { readonly status: "attachment-error"; readonly message?: string }
   | { readonly status: "standalone" | "unavailable" | "running" };
 
 /** The owner view's preload delegates this read to desktop main. */
@@ -55,6 +64,7 @@ export interface WorkSubmitAccessBridge {
     identity: WorkDeliverableIdentity & { readonly asset?: "preview" },
   ) => Promise<boolean>;
   readonly submitLearning?: (input: WorkLearningSubmission) => Promise<WorkLearningResult>;
+  readonly supportsLearningAttachments?: boolean;
   readonly prepareCodexSignIn?: () => Promise<boolean>;
   readonly openProviderSignIn?: (provider: WorkPlanProvider, url: string) => Promise<boolean>;
 }
@@ -65,14 +75,33 @@ export function submitWorkLearning(
     readonly work: boolean;
     readonly draft: boolean;
     readonly running?: boolean;
-    readonly textOnly: boolean;
+    readonly supported: boolean;
+    readonly prepareAttachments?: () => Promise<ReadonlyArray<WorkAttachmentReference>>;
   },
   bridge: WorkSubmitAccessBridge | undefined = globalThis.window?.atumWork,
 ): Promise<WorkLearningResult> | undefined {
   const bound = input.threadId.startsWith("work-learning-");
   if (bound && context.running) return Promise.resolve({ status: "running" });
-  if (!bound && (!context.work || !context.draft || !context.textOnly)) return undefined;
-  if (!bridge?.submitLearning || !context.textOnly)
+  if (!bound && (!context.work || !context.draft || !context.supported)) return undefined;
+  if (context.prepareAttachments) {
+    if (!bridge?.submitLearning || !bridge.supportsLearningAttachments || !context.supported) {
+      return bound ? Promise.resolve({ status: "unavailable" }) : undefined;
+    }
+    const submit = bridge.submitLearning;
+    return context.prepareAttachments().then(
+      (attachments) =>
+        submit({ ...input, attachments })
+          .then((result): WorkLearningResult =>
+            bound && result.status === "standalone" ? { status: "unavailable" } : result,
+          )
+          .catch(() => ({ status: "unavailable" })),
+      (error: unknown): WorkLearningResult => ({
+        status: "attachment-error",
+        ...(error instanceof Error ? { message: error.message } : {}),
+      }),
+    );
+  }
+  if (!bridge?.submitLearning || !context.supported)
     return bound ? Promise.resolve({ status: "standalone" }) : undefined;
   return bridge.submitLearning(input).catch(() => ({ status: "unavailable" }));
 }

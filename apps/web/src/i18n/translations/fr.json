@@ -4874,6 +4874,8 @@
   "837c3082352db701": "Choisissez d’abord un projet",
   "afd7fcc36ec8ad4c": "Ce brouillon ne renvoie plus à un projet disponible.",
   "6089053212c74376": "Sélectionnez une branche de base avant d’envoyer en mode Nouveau worktree.",
+  "f8c3ca122e5103db": "Open this draft on the assistant's Work environment to send attachments.",
+  "c70024bd3d93a939": "You can attach up to {count} files per assistant message.",
   "371daaa4878aa8c9": "Le brouillon a changé pendant la préparation de ce message. Relisez-le et renvoyez-le.",
   "e328eb3ee46ef008": "Relancez ou retirez les envois en échec avant d’envoyer.",
   "0830bd81f19bb753": "Envoyez votre réponse à l’approbation sans pièces jointes ni contexte ajouté.",

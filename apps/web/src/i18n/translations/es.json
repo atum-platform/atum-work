@@ -4873,6 +4873,8 @@
   "837c3082352db701": "Elige primero un proyecto",
   "afd7fcc36ec8ad4c": "Este borrador ya no apunta a un proyecto disponible.",
   "6089053212c74376": "Selecciona una rama base antes de enviar en el modo Nuevo worktree.",
+  "f8c3ca122e5103db": "Open this draft on the assistant's Work environment to send attachments.",
+  "c70024bd3d93a939": "You can attach up to {count} files per assistant message.",
   "371daaa4878aa8c9": "El borrador cambió mientras se preparaba este mensaje. Revísalo y vuelve a enviarlo.",
   "e328eb3ee46ef008": "Reintenta o quita las subidas fallidas antes de enviar.",
   "0830bd81f19bb753": "Envía los comentarios de aprobación sin adjuntos ni contexto añadido.",

@@ -20,6 +20,12 @@ the flavour enables it and the agent advertises HTTP support. Otherwise ACP
 uses its required stdio transport for both the built-in and account servers.
 Sessions without account servers can continue to use ACP-native MCP.
 
+Assistant-bound Work submits pending uploads from the existing composer to the
+owner-bound relay. The relay claims those uploads through normal T3 message
+intake on launch or on a queued send. Later turns use the same thread and read
+the claimed files from that thread's attachment storage. Work keeps a bound
+draft available when its attachment relay cannot start.
+
 ## 2026-11-26 integration
 
 The public Work fork's product integration base is

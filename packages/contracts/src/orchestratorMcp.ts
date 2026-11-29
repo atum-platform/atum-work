@@ -1,8 +1,10 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
+import * as Struct from "effect/Struct";
 
 import { AuthMcpClientAccess } from "./auth.ts";
+import { ChatFileAttachment, ChatImageAttachment } from "./chatAttachment.ts";
 import {
   ContextTransferId,
   EnvironmentId,
@@ -565,6 +567,16 @@ export const OrchestratorMcpThreadServers = Schema.Array(
 ).check(Schema.isMaxLength(4));
 export type OrchestratorMcpThreadServers = typeof OrchestratorMcpThreadServers.Type;
 
+// Screenshot provenance stays in app metadata, outside the model tool schema.
+export const McpAttachmentInput = Schema.Union([
+  ChatImageAttachment.mapFields(Struct.omit(["source"])),
+  ChatFileAttachment,
+]);
+export const MCP_TURN_MAX_ATTACHMENTS = 8;
+export const McpTurnAttachments = Schema.Array(McpAttachmentInput).check(
+  Schema.isMaxLength(MCP_TURN_MAX_ATTACHMENTS),
+);
+
 export const OrchestratorMcpThreadSendInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
   threadId: ThreadId,
@@ -583,6 +595,7 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
     }),
   ),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
+  attachments: Schema.optional(McpTurnAttachments),
   mcpServers: Schema.optional(OrchestratorMcpThreadServers),
   cloudBrowserRelay: Schema.optional(Schema.Literal(true)),
 });
@@ -732,6 +745,7 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
     batchThreadCreation: Schema.Boolean,
     threadManagement: Schema.Boolean,
     incrementalThreadRead: Schema.Boolean,
+    nativeOwnerAttachmentSend: Schema.optional(Schema.Boolean),
     scheduledTasks: Schema.Boolean,
     maxBatchThreads: Schema.Number,
   }),
