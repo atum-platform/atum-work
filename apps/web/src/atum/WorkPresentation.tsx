@@ -20,7 +20,12 @@ import type { TurnDiffFileChange } from "../types";
 import { Button } from "../components/ui/button";
 import { Skeleton } from "../components/ui/skeleton";
 import { workFileKind, workApprovalChoices, type WorkFileKind } from "./WorkPresentation.logic";
-import { workGreeting } from "./workProjects.logic";
+import {
+  pickWorkGreeting,
+  workGreetingOpening,
+  type WorkGreetingLine,
+  type WorkGreetingOpening,
+} from "./workProjects.logic";
 
 /**
  * The assistant at work: a thin orbit, nucleus and one travelling electron in currentColor
@@ -218,33 +223,54 @@ export function WorkThreadSkeleton() {
   );
 }
 
-/** The Atum mark: a navy squircle with the crescent. */
+/**
+ * The Atum mark as the Atum client's BrandMark `inset` draws it: the eclipse inside its dark tile,
+ * with a hairline rim. The tile keeps its brand colours in both themes, as on the desktop.
+ */
 export function AtumMark({ className }: { className?: string }) {
   return (
-    <span
+    <img
+      alt=""
       aria-hidden
+      className={cn("size-12 shrink-0 select-none", className)}
       data-atum-mark=""
-      className={cn(
-        "grid size-12 place-items-center rounded-2xl bg-foreground text-background",
-        className,
-      )}
-    >
-      {/* The theme draws the crescent in the Atum colors; elsewhere a plain disc. */}
-      <span className="size-5 rounded-full border-2 border-current" data-atum-mark-moon="" />
-    </span>
+      draggable={false}
+      src="/atum-provider-mark.svg"
+    />
   );
 }
 
-export function WorkDraftHero() {
+// The last home's opening, so a remount of the same home keeps its greeting.
+let lastWorkGreetingOpening: WorkGreetingOpening | null = null;
+
+export function WorkDraftHero({ draftId }: { draftId: string | null }) {
   const gt = useGT();
-  // The hour the home opened: a greeting does not change under the reader's eyes.
-  const [hour] = useState(() => new Date().getHours());
-  // Cowork-style (owner 2026-11-28): a greeting over the one composer; the project sits under it.
-  const greeting = {
-    morning: gt("Good morning"),
-    afternoon: gt("Good afternoon"),
-    evening: gt("Good evening"),
-  }[workGreeting(hour)];
+  // Picked once when the home opens: the greeting does not change under the reader's eyes.
+  // Work gets no profile name from the desktop yet, so it greets without one.
+  const [opened] = useState(() => {
+    lastWorkGreetingOpening = workGreetingOpening(
+      lastWorkGreetingOpening,
+      draftId ?? "",
+      new Date().getHours(),
+      Math.random(),
+    );
+    return lastWorkGreetingOpening;
+  });
+  const pick = pickWorkGreeting(opened.hour, opened.seed);
+  // Cowork-style (owner 2026-11-28, 2026-11-29): a short, varied greeting over the one composer.
+  const lines: Record<WorkGreetingLine, (name: string | null) => string> = {
+    "morning.greet": (name) => (name ? gt("Good morning, {name}", { name }) : gt("Good morning")),
+    "morning.first": () => gt("What's first today?"),
+    "morning.start": () => gt("Start the day here"),
+    "afternoon.greet": (name) =>
+      name ? gt("Good afternoon, {name}", { name }) : gt("Good afternoon"),
+    "afternoon.next": () => gt("What's next?"),
+    "afternoon.back": () => gt("Back at it"),
+    "evening.greet": (name) => (name ? gt("Good evening, {name}", { name }) : gt("Good evening")),
+    "evening.left": () => gt("Anything left for today?"),
+    "evening.wind": () => gt("Winding down?"),
+  };
+  const greeting = lines[pick.line](pick.name);
   return (
     <div
       className="mx-auto flex w-full max-w-5xl flex-col items-center gap-2 text-center"

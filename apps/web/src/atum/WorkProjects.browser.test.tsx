@@ -93,9 +93,17 @@ it.each(["light", "dark"] as const)(
     };
     await using _app = await openWorkDraft(theme, "work-home");
 
+    // One of the home's short lines for the part of the day, under the real Atum mark.
     await expect
-      .element(page.getByRole("heading", { name: /^Good (morning|afternoon|evening)$/ }))
+      .element(
+        page.getByRole("heading", {
+          name: /^(Good (morning|afternoon|evening)|What's first today\?|Start the day here|What's next\?|Back at it|Anything left for today\?|Winding down\?)$/,
+        }),
+      )
       .toBeVisible();
+    expect(document.querySelector("img[data-atum-mark]")?.getAttribute("src")).toBe(
+      "/atum-provider-mark.svg",
+    );
     const editor = page.getByTestId("composer-editor");
     await expect.element(editor).toBeVisible();
     await expect.element(page.getByText("How can I help today?")).toBeVisible();
@@ -114,6 +122,8 @@ it.each(["light", "dark"] as const)(
     // The shell snapshot has arrived once the list shows the earlier session; the picker keeps its
     // rows while open, so open it after that.
     await expect.element(page.getByText(`Thread ${EARLIER}`)).toBeVisible();
+    const homeEvidence = import.meta.env.VITE_COWORK_EVIDENCE;
+    if (homeEvidence) await page.screenshot({ path: `${homeEvidence}/work-home-${theme}.png` });
     // The hero can remount while the draft settles; press again until the list is open.
     await expect
       .poll(
