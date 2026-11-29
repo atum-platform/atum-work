@@ -500,6 +500,8 @@ export const ProjectFileFailure = Schema.Literals([
   "path_not_file",
   "binary_file",
   "operation_failed",
+  /** The file changed on disk since the writer loaded it; nothing was written. */
+  "stale_file",
 ]);
 export type ProjectFileFailure = typeof ProjectFileFailure.Type;
 
@@ -555,6 +557,13 @@ export const ProjectWriteFileInput = Schema.Struct({
   cwd: TrimmedNonEmptyString,
   relativePath: Schema.NonEmptyString.check(Schema.isMaxLength(PROJECT_WRITE_FILE_PATH_MAX_LENGTH)),
   contents: Schema.String,
+  /** `base64` carries a binary file's bytes, such as a .docx edited in Work. Default `utf8`. */
+  encoding: Schema.optionalKey(Schema.Literals(["utf8", "base64"])),
+  /**
+   * SHA-256 (hex) of the file as the writer loaded it. The write fails with `stale_file` when
+   * the file on disk no longer matches, so a user's save never overwrites a newer agent edit.
+   */
+  expectedSha256: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))),
 });
 export type ProjectWriteFileInput = typeof ProjectWriteFileInput.Type;
 

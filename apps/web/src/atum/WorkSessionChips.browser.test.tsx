@@ -10,7 +10,7 @@ import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import { expect, it, vi } from "vite-plus/test";
-import { page, userEvent } from "vite-plus/test/browser";
+import { page } from "vite-plus/test/browser";
 
 import { officeStarters } from "@t3tools/shared/workOfficeStarters";
 import { AppRoot } from "~/AppRoot";
@@ -45,6 +45,8 @@ vi.mock(import("~/atum/surfaceMode"), async (original) => {
   const actual = await original();
   return {
     ...actual,
+    // A Work build starts every chat in Work; the file panel reads it from here.
+    useActiveAtumSurfaceMode: () => "work" as const,
     useAtumSurfaceModeController: (...args) => ({
       ...actual.useAtumSurfaceModeController(...args),
       mode: "work" as const,
@@ -156,19 +158,18 @@ it.each(["light", "dark"] as const)(
     if (evidence) await page.screenshot({ path: `${evidence}/new-session-${theme}.png` });
     useComposerDraftStore.getState().setPrompt(draftId, "Draft a weekly update");
     await expect.element(editor).toHaveTextContent("Draft a weekly update");
-    await page.getByRole("button", { name: "Create", exact: true }).click();
-    for (const label of ["Document", "Spreadsheet", "Slides", "Design"]) {
-      await expect.element(page.getByRole("menuitem", { name: label, exact: true })).toBeVisible();
-    }
-    if (evidence) await page.screenshot({ path: `${evidence}/create-menu-${theme}.png` });
-    if (theme === "light") {
-      await page.getByRole("menuitem", { name: "Document", exact: true }).click();
-    } else {
-      await userEvent.keyboard("{Escape}");
-      await write.click();
-    }
+    // The chips are the only starter: no Create menu beside them (owner 2026-11-29).
+    await expect
+      .element(page.getByRole("button", { name: "Create", exact: true }))
+      .not.toBeInTheDocument();
+    await write.click();
     await expect.element(page.getByText("Untitled.docx", { exact: true }).first()).toBeVisible();
     await expect.element(page.getByText(/Fit to width/)).toBeVisible();
+    // Doc mode: one header names the file, and the file list stays closed (owner 2026-11-29).
+    expect(document.querySelectorAll("[data-surface-subheader]")).toHaveLength(1);
+    await expect
+      .element(page.getByRole("complementary", { name: "File explorer" }))
+      .not.toBeInTheDocument();
     await expect
       .element(page.getByText("Loading files...", { exact: true }))
       .not.toBeInTheDocument();

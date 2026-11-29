@@ -84,7 +84,7 @@ async function openWorkDraft(theme: "light" | "dark", name: string) {
 }
 
 it.each(["light", "dark"] as const)(
-  "Work's home greets, and its project chip under the composer picks a project or a folder (%s)",
+  "Work's home greets, and its project chip in the composer picks a project or a folder (%s)",
   async (theme) => {
     const viewport = { width: window.innerWidth, height: window.innerHeight };
     await page.viewport(1440, 900);
@@ -107,6 +107,9 @@ it.each(["light", "dark"] as const)(
     expect(chip.element().getBoundingClientRect().top).toBeGreaterThan(
       editor.element().getBoundingClientRect().bottom,
     );
+    // It sits in the composer footer, where the Create menu was, and only there (owner 2026-11-29).
+    expect(chip.element().closest("[data-chat-composer-footer]")).not.toBeNull();
+    expect(document.querySelectorAll("[data-atum-work-project-chip]")).toHaveLength(1);
 
     // The shell snapshot has arrived once the list shows the earlier session; the picker keeps its
     // rows while open, so open it after that.

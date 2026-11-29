@@ -1,0 +1,222 @@
+import type { AssetResource, EnvironmentId } from "@t3tools/contracts";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import "@docx-editor.dev/react/styles.css";
+import {
+  DocxEditor,
+  type Editor,
+  useChromeTranslate,
+  useOpenFailure,
+} from "@docx-editor.dev/react";
+import { T } from "gt-react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+
+import { useAssetUrlRefresh } from "~/assets/assetUrls";
+import { Button } from "~/components/ui/button";
+import { useTheme } from "~/hooks/useTheme";
+import { projectEnvironment } from "~/state/projects";
+import { useAtomCommand } from "~/state/use-atom-command";
+
+import {
+  bytesToBase64,
+  DocxFileSync,
+  type DocxFileSyncState,
+  type DocxWriteOutcome,
+  sha256Hex,
+} from "./docxFileSync";
+import { FileSurfaceLoading } from "./fileSurfaceChrome";
+import { OFFICE_PREVIEW_MAX_BYTES } from "./officePreviewProtocol";
+
+export interface WorkDocxEditorProps {
+  readonly environmentId: EnvironmentId;
+  readonly resource: AssetResource;
+  readonly cwd: string;
+  readonly relativePath: string;
+  /** Moves when the file changes on disk, including after our own saves. */
+  readonly revision: string | null;
+  /** The read-only viewer, shown when the editor cannot open this file. */
+  readonly fallback: ReactNode;
+}
+
+function isStaleWrite(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "failure" in error &&
+    (error as { readonly failure?: unknown }).failure === "stale_file"
+  );
+}
+
+/** Reports a refused open (corrupt or unsupported file) so the panel can fall back. */
+function OpenFailureWatch(props: { readonly onFailure: () => void }) {
+  const { failure } = useOpenFailure();
+  const { onFailure } = props;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Hands the editor's refused open to the panel, which swaps in the read-only viewer.
+  useEffect(() => {
+    if (failure) onFailure();
+  }, [failure, onFailure]);
+  return null;
+}
+
+function EditorToolbar() {
+  return <DocxEditor.Toolbar t={useChromeTranslate()} />;
+}
+
+/**
+ * Work's hand-editable .docx: the EigenPal editor (Apache-2.0, used unmodified) on the file's
+ * real bytes. Edits autosave through projects.writeFile guarded by the loaded bytes' hash, so a
+ * save never overwrites a newer agent edit.
+ */
+export default function WorkDocxEditor(props: WorkDocxEditorProps) {
+  const { resolvedTheme } = useTheme();
+  const refreshUrl = useAssetUrlRefresh(props.environmentId, props.resource);
+  const writeFile = useAtomCommand(projectEnvironment.writeFile, { reportFailure: false });
+  // The autosave controller outlives renders; its ports read the newest URL minting and props.
+  const latest = useRef({ refreshUrl, writeFile, props });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Publishes this render's callbacks to the long-lived autosave ports.
+  useEffect(() => {
+    latest.current = { refreshUrl, writeFile, props };
+  });
+  const [initial, setInitial] = useState<
+    | { readonly status: "loading" }
+    | { readonly status: "ready"; readonly bytes: Uint8Array; readonly sha256: string }
+    | { readonly status: "failed" }
+  >({ status: "loading" });
+  const [state, setState] = useState<DocxFileSyncState>({ conflict: false, saveFailed: false });
+  const editorRef = useRef<Editor | null>(null);
+  const syncRef = useRef<DocxFileSync | null>(null);
+
+  const readDisk = async (): Promise<Uint8Array> => {
+    const url = await latest.current.refreshUrl();
+    if (!url) throw new Error("The file is unavailable.");
+    const response = await fetch(url, { cache: "no-store" });
+    if (!response.ok) throw new Error("The file could not be loaded.");
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (bytes.byteLength > OFFICE_PREVIEW_MAX_BYTES) throw new Error("The file is too large.");
+    return bytes;
+  };
+
+  const write = async (bytes: Uint8Array, expectedSha256: string): Promise<DocxWriteOutcome> => {
+    const { writeFile: run, props: current } = latest.current;
+    const result = await run({
+      environmentId: current.environmentId,
+      input: {
+        cwd: current.cwd,
+        relativePath: current.relativePath,
+        contents: bytesToBase64(bytes),
+        encoding: "base64",
+        expectedSha256,
+      },
+    });
+    if (result._tag === "Success") return "saved";
+    if (isAtomCommandInterrupted(result)) return "failed";
+    return isStaleWrite(squashAtomCommandFailure(result)) ? "stale" : "failed";
+  };
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loads the file's bytes once per mount; later disk changes go through the sync controller.
+  useEffect(() => {
+    let cancelled = false;
+    void readDisk()
+      .then(async (bytes) => {
+        const sha256 = await sha256Hex(bytes);
+        if (!cancelled) setInitial({ status: "ready", bytes, sha256 });
+      })
+      .catch(() => {
+        if (!cancelled) setInitial({ status: "failed" });
+      });
+    return () => {
+      cancelled = true;
+    };
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The panel remounts the editor for another file.
+  }, []);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Owns the autosave controller for the loaded document and saves pending edits when the panel closes.
+  useEffect(() => {
+    if (initial.status !== "ready") return;
+    const sync = new DocxFileSync(
+      {
+        serialize: async () => {
+          const buffer = await editorRef.current?.save();
+          return buffer ? new Uint8Array(buffer) : null;
+        },
+        load: (bytes) => editorRef.current?.load(bytes),
+        write,
+        readDisk,
+        onStateChange: setState,
+      },
+      initial.sha256,
+    );
+    syncRef.current = sync;
+    return () => {
+      syncRef.current = null;
+      void sync
+        .flush()
+        .catch(() => undefined)
+        .finally(() => sync.dispose());
+    };
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The ports read the latest props through refs.
+  }, [initial]);
+
+  const seenRevision = useRef(props.revision);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- A new file revision asks the controller to compare the disk with what the editor holds.
+  useEffect(() => {
+    if (seenRevision.current === props.revision) return;
+    seenRevision.current = props.revision;
+    void syncRef.current?.diskChanged();
+  }, [props.revision]);
+
+  if (initial.status === "failed") return props.fallback;
+  if (initial.status === "loading") return <FileSurfaceLoading />;
+  return (
+    <div className="flex min-h-0 flex-1 flex-col" data-work-docx-editor>
+      <DocxEditor.Root
+        document={initial.bytes}
+        mode="edit"
+        colorMode={resolvedTheme === "dark" ? "dark" : "light"}
+        onReady={(editor) => {
+          editorRef.current = editor;
+        }}
+        onChange={(change) => {
+          // Loads and refreshes replace the document; only the person's edits need saving.
+          if (change.source === undefined) syncRef.current?.edited();
+        }}
+      >
+        <OpenFailureWatch onFailure={() => setInitial({ status: "failed" })} />
+        <EditorToolbar />
+        {state.conflict ? (
+          <div
+            role="alert"
+            className="flex shrink-0 items-center gap-2 border-b border-warning/20 bg-warning-surface px-3 py-1.5 text-xs text-warning-foreground"
+          >
+            <span className="min-w-0 flex-1">
+              <T>This file changed while you were editing it.</T>
+            </span>
+            <Button size="xs" variant="outline" onClick={() => syncRef.current?.reload()}>
+              <T>Reload</T>
+            </Button>
+            <Button size="xs" variant="outline" onClick={() => void syncRef.current?.keepMine()}>
+              <T>Keep mine</T>
+            </Button>
+          </div>
+        ) : state.saveFailed ? (
+          <div
+            role="alert"
+            className="flex shrink-0 items-center gap-2 border-b border-warning/20 bg-warning-surface px-3 py-1.5 text-xs text-warning-foreground"
+          >
+            <span className="min-w-0 flex-1">
+              <T>Your changes are not saved yet.</T>
+            </span>
+            <Button size="xs" variant="outline" onClick={() => void syncRef.current?.flush()}>
+              <T>Try again</T>
+            </Button>
+          </div>
+        ) : null}
+        <DocxEditor.Viewport className="min-h-0 flex-1">
+          <DocxEditor.Content />
+        </DocxEditor.Viewport>
+      </DocxEditor.Root>
+    </div>
+  );
+}

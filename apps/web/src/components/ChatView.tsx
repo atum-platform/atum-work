@@ -75,7 +75,7 @@ import {
 import { offerAtumRightPanel } from "../atum/rightPanel";
 import { atumOpenThreadFrom, offerAtumOpenThread } from "../atum/openThread";
 import { atumDraftOverlayStyle } from "../atum/bannerAnchor";
-import { WorkCreateMenu, WorkSessionChips } from "../atum/WorkSessionChips";
+import { WorkSessionChips } from "../atum/WorkSessionChips";
 import { useWorkStarter } from "../atum/useWorkStarter";
 import { syncWorkDraftDefault } from "../atum/workDraftDefault";
 import { useChatShortcuts } from "./chat/useChatShortcuts";
@@ -3275,7 +3275,8 @@ export default function ChatView(props: ChatViewProps) {
     activeProjectIsScratch &&
     !embedded &&
     serverConfig?.environment.capabilities.workStarters === true;
-  // Work's project chip under the composer: DraftHeroHeadline portals its picker here (owner 2026-11-28).
+  // Work's project chip sits in the composer footer, where the Create menu was: DraftHeroHeadline
+  // portals its picker here (owner 2026-11-28, moved into the composer 2026-11-29).
   const [workProjectSlot, setWorkProjectSlot] = useState<HTMLElement | null>(null);
   const workStarter = useWorkStarter({
     shown: showWorkStarters,
@@ -3949,11 +3950,12 @@ export default function ChatView(props: ChatViewProps) {
                             {!composerMounted ? null : (
                               <ChatComposer
                                 canOperateThread={canOperateThread && !workStarter.pending}
-                                workCreateAction={
-                                  showWorkStarters ? (
-                                    <WorkCreateMenu
-                                      disabled={workStarter.disabled}
-                                      onChoose={workStarter.choose}
+                                workProjectPicker={
+                                  atumWork && isDraftHeroState && !embedded ? (
+                                    <div
+                                      ref={setWorkProjectSlot}
+                                      className="flex min-w-0 items-center"
+                                      data-atum-work-project-row=""
                                     />
                                   ) : null
                                 }
@@ -4187,13 +4189,6 @@ export default function ChatView(props: ChatViewProps) {
                           </div>
                         </div>
                       </ComposerSurface.Shell>
-                      {atumWork && isDraftHeroState && !embedded ? (
-                        <div
-                          ref={setWorkProjectSlot}
-                          className="flex min-w-0 items-center px-1 pt-2"
-                          data-atum-work-project-row=""
-                        />
-                      ) : null}
                       {showWorkStarters ? (
                         <WorkSessionChips
                           disabled={workStarter.disabled}

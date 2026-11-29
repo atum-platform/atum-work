@@ -69,6 +69,7 @@ import { MediaActions, type MediaActionSource } from "~/components/media/MediaAc
 import { useRemoteOpenState } from "~/remoteOpen";
 import { useClientSettings } from "~/hooks/useSettings";
 import { useTheme } from "~/hooks/useTheme";
+import { RenderErrorBoundary } from "~/components/RenderErrorBoundary";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { getLocalStorageItem, setLocalStorageItem, useLocalStorage } from "~/hooks/useLocalStorage";
 import { resolveDiffThemeName } from "~/lib/diffRendering";
@@ -132,12 +133,15 @@ import {
   filePreviewReadErrorMessage,
   isMarkdownPreviewFile,
   resolveFilePreviewPath,
+  fileExplorerPreference,
+  workEditableDocxPath,
   shouldShowFileExplorer,
   workspaceAssetResource,
 } from "./filePreviewMode";
 import { setMarkdownTaskChecked } from "@t3tools/shared/markdownTaskEdits";
 import { changeFileSaveSession, useFileSaveSession } from "./fileSaveSessions";
 import { revisionedQuery } from "~/state/revisionedQuery";
+import { useActiveAtumSurfaceMode } from "~/atum/surfaceMode";
 import {
   getOptimisticProjectFileQueryData,
   getProjectFileContents,
@@ -175,7 +179,9 @@ const MermaidFilePreview = lazy(() =>
   import("./MermaidFilePreview").then((module) => ({ default: module.MermaidFilePreview })),
 );
 
-const FILE_EXPLORER_STORAGE_KEY = "t3code.fileExplorerOpen";
+// The editor and its engine (about 1.7 MB gzipped) load only when Work opens a .docx.
+const WorkDocxEditor = lazy(() => import("./WorkDocxEditor"));
+
 const RENDER_MARKDOWN_STORAGE_KEY = "t3code.renderMarkdown";
 const RENDER_BROWSER_FILE_STORAGE_KEY = "t3code.renderBrowserFile";
 const RENDER_TABLE_STORAGE_KEY = "t3code.renderTable";
@@ -527,6 +533,8 @@ function WorkspaceDocumentPreview(props: {
   readonly name: string;
   readonly workspaceMutationId: string | null;
   readonly refreshRevision: number;
+  /** Work opens a .docx it may write in the editor; the viewer stays as its fallback. */
+  readonly editableRelativePath: string | null;
 }) {
   const resource =
     props.draft && props.document
@@ -541,7 +549,6 @@ function WorkspaceDocumentPreview(props: {
           path: props.absolutePath,
           ...(props.document ? {} : { disposition: "attachment" as const }),
         };
-  const gt = useGT();
   // Drafts keep reloading on every workspace mutation, as before.
   const revisioned = resource._tag === "media-file";
   const assetUrl = useAssetUrlState(
@@ -564,15 +571,34 @@ function WorkspaceDocumentPreview(props: {
   if (revisioned && revision === undefined && assetUrl._tag === "Loading") {
     return <FileSurfaceLoading />;
   }
-  return (
+  const viewer = (
     <AttachmentFilePreview
       key={`${revision}:${props.refreshRevision}`}
       name={props.name}
       mimeType="application/octet-stream"
       sizeBytes={0}
       asset={{ environmentId: props.environmentId, resource }}
-      origin={gt("File", { $context: "label for a file opened from the workspace" })}
+      // The panel's breadcrumb row names the file and carries Save: one header, not two.
+      headerless
     />
+  );
+  if (props.editableRelativePath === null) return viewer;
+  // The editor stays mounted across revisions so unsaved edits survive an agent's write; it
+  // compares the new bytes itself. A failed chunk or a refused file falls back to the viewer.
+  return (
+    <RenderErrorBoundary fallback={viewer}>
+      <Suspense fallback={<FileSurfaceLoading />}>
+        <WorkDocxEditor
+          key={props.refreshRevision}
+          environmentId={props.environmentId}
+          resource={resource}
+          cwd={props.workspaceRoot}
+          relativePath={props.editableRelativePath}
+          revision={revision ?? null}
+          fallback={viewer}
+        />
+      </Suspense>
+    </RenderErrorBoundary>
   );
 }
 
@@ -1221,12 +1247,12 @@ function renderedToggleLabel(
   return rendered ? resolve(msg("Show HTML source")) : resolve(msg("Show rendered page"));
 }
 
-function initialExplorerOpen(): boolean {
+function initialExplorerOpen(preference: ReturnType<typeof fileExplorerPreference>): boolean {
   try {
-    return getLocalStorageItem(FILE_EXPLORER_STORAGE_KEY, Schema.Boolean) ?? true;
+    return getLocalStorageItem(preference.storageKey, Schema.Boolean) ?? preference.openByDefault;
   } catch (error) {
     console.error(error);
-    return true;
+    return preference.openByDefault;
   }
 }
 
@@ -1319,7 +1345,16 @@ export default function FilePreviewPanel({
     serverConfig?.shellRevealInFileManager === true;
   // Everything preview-related keys off previewPath; a folder has no preview.
   const previewPath = isFolder ? null : relativePath;
-  const [explorerOpen, setExplorerOpen] = useState(initialExplorerOpen);
+  const workMode = useActiveAtumSurfaceMode() === "work";
+  const explorerPreference = fileExplorerPreference(workMode);
+  const editableDocxPath = workEditableDocxPath({
+    workMode,
+    previewPath,
+    hostFile: isHostFile,
+    canWriteFiles,
+    binaryFileWrites: serverConfig?.environment.capabilities.binaryFileWrites === true,
+  });
+  const [explorerOpen, setExplorerOpen] = useState(() => initialExplorerOpen(explorerPreference));
   const showExplorer = shouldShowFileExplorer({
     relativePath: previewPath,
     explorerOpen,
@@ -1496,6 +1531,15 @@ export default function FilePreviewPanel({
       : relativePath && attachment === undefined
         ? resolvePathLinkTarget(relativePath, cwd)
         : null;
+  // Mirrors the WorkspaceDocumentPreview branch below, which renders without its own header.
+  const showsDocument =
+    previewPath !== null &&
+    absolutePath !== null &&
+    attachment === undefined &&
+    !isMedia &&
+    !renderBrowserFile &&
+    !showsLargeText &&
+    (isDocument || file.readError?.failure === "binary_file");
   const onFilePostRender = useFileLineReveal(relativePath, revealLine, revealRequestId);
   // Mounting the file read under the workspace mutation id refetches it after each mutation.
   useAtomMount(
@@ -1527,7 +1571,7 @@ export default function FilePreviewPanel({
     setExplorerOpen((current) => {
       const next = !current;
       try {
-        setLocalStorageItem(FILE_EXPLORER_STORAGE_KEY, next, Schema.Boolean);
+        setLocalStorageItem(explorerPreference.storageKey, next, Schema.Boolean);
       } catch (error) {
         console.error(error);
       }
@@ -1664,6 +1708,15 @@ export default function FilePreviewPanel({
               draftCwd={draft ? cwd : null}
               name={relativePath}
               copyContents={copyLargeText}
+            />
+          ) : null}
+          {showsDocument ? (
+            <SaveFileAction
+              environmentId={environmentId}
+              threadRef={threadRef}
+              absolutePath={absolutePath}
+              draftCwd={draft && isDocument ? cwd : null}
+              name={previewPath}
             />
           ) : null}
           {canOpenInBrowser ? (
@@ -1808,6 +1861,7 @@ export default function FilePreviewPanel({
               name={relativePath.split(/[\\/]/).at(-1) || relativePath}
               workspaceMutationId={workspaceMutationId}
               refreshRevision={fileRefreshRevision}
+              editableRelativePath={editableDocxPath}
             />
           ) : relativePath && file.error && file.data === null ? (
             <div
@@ -1973,11 +2027,6 @@ function LargeFileActions(props: {
   const { copyToClipboard, isCopied } = useCopyToClipboard({
     target: namedClipboardTarget(props.name),
   });
-  const [saving, setSaving] = useState(false);
-  const refreshAssetUrl = useAssetUrlRefresh(
-    props.environmentId,
-    largeFileResource(props.threadRef, props.absolutePath, props.draftCwd),
-  );
   const showError = (cause: unknown) => {
     toastManager.add({
       type: "error",
@@ -1999,30 +2048,62 @@ function LargeFileActions(props: {
       >
         {isCopied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
       </FileSurfaceAction>
-      <FileSurfaceAction
-        label={saving ? gt("Preparing file…") : gt("Save file")}
-        disabled={saving}
-        onPress={() => {
-          setSaving(true);
-          void (async () => {
-            const url = await refreshAssetUrl();
-            if (!url) throw new Error(gt("Reconnect to the environment and try again."));
-            const response = await fetch(url);
-            if (!response.ok) throw new Error(gt("The file could not be loaded. Try again."));
-            const downloadUrl = URL.createObjectURL(await response.blob());
-            setTimeout(() => URL.revokeObjectURL(downloadUrl), 30_000);
-            const anchor = document.createElement("a");
-            anchor.href = downloadUrl;
-            anchor.download = props.name.split(/[\\/]/).at(-1) || props.name;
-            anchor.click();
-          })()
-            .catch(showError)
-            .finally(() => setSaving(false));
-        }}
-      >
-        <DownloadIcon className="size-3.5" />
-      </FileSurfaceAction>
+      <SaveFileAction
+        environmentId={props.environmentId}
+        threadRef={props.threadRef}
+        absolutePath={props.absolutePath}
+        draftCwd={props.draftCwd}
+        name={props.name}
+      />
     </>
+  );
+}
+
+/** Saves a workspace file the panel shows through a viewer: large text and documents. */
+function SaveFileAction(props: {
+  environmentId: EnvironmentId;
+  threadRef: ScopedThreadRef;
+  absolutePath: string;
+  draftCwd: string | null;
+  name: string;
+}) {
+  const gt = useGT();
+  const [saving, setSaving] = useState(false);
+  const refreshAssetUrl = useAssetUrlRefresh(
+    props.environmentId,
+    largeFileResource(props.threadRef, props.absolutePath, props.draftCwd),
+  );
+  const showError = (cause: unknown) => {
+    toastManager.add({
+      type: "error",
+      title: gt("Could not read file"),
+      description: thrownErrorMessage(cause, m) ?? gt("Try again."),
+    });
+  };
+  return (
+    <FileSurfaceAction
+      label={saving ? gt("Preparing file…") : gt("Save file")}
+      disabled={saving}
+      onPress={() => {
+        setSaving(true);
+        void (async () => {
+          const url = await refreshAssetUrl();
+          if (!url) throw new Error(gt("Reconnect to the environment and try again."));
+          const response = await fetch(url);
+          if (!response.ok) throw new Error(gt("The file could not be loaded. Try again."));
+          const downloadUrl = URL.createObjectURL(await response.blob());
+          setTimeout(() => URL.revokeObjectURL(downloadUrl), 30_000);
+          const anchor = document.createElement("a");
+          anchor.href = downloadUrl;
+          anchor.download = props.name.split(/[\\/]/).at(-1) || props.name;
+          anchor.click();
+        })()
+          .catch(showError)
+          .finally(() => setSaving(false));
+      }}
+    >
+      <DownloadIcon className="size-3.5" />
+    </FileSurfaceAction>
   );
 }
 
