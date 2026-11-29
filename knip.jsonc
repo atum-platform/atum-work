@@ -114,6 +114,12 @@
       // reports an entire component module when nothing imports it.
       "ignoreIssues": { "src/components/ui/*.tsx": ["exports", "nsExports", "duplicates"] },
     },
+    "packages/picker-kit": {
+      // The library entry is the kit's API for hosts outside this repo; Vite aliases the shims in.
+      "entry": ["src/index.ts!", "src/shims/*.ts!"],
+      // The kit bundles Work's picker sources; the link only makes installs bring Work's deps.
+      "ignoreDependencies": ["@t3tools/web"],
+    },
     "apps/marketing": {
       // `astro check` runs from the typecheck task in vite.config.ts, which knip does not read.
       "ignoreDependencies": ["@astrojs/check"],

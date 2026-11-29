@@ -1,0 +1,12 @@
+{
+  "extends": "../../apps/web/tsconfig.json",
+  "compilerOptions": {
+    "composite": false,
+    "paths": {
+      "~/*": ["../../apps/web/src/*"],
+      // Tests import the build as a host would, typed by the declarations the build ships.
+      "@t3tools/picker-kit": ["./src/api.d.ts"]
+    }
+  },
+  "include": ["src", "test", "vite.config.ts", "../../apps/web/src/vite-env.d.ts"]
+}

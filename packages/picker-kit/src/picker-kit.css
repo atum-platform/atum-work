@@ -1,0 +1,40 @@
+/*
+ * The kit's CSS sits in two cascade layers of its own:
+ *
+ *   picker-kit-theme  variables only: Tailwind's theme values and T3's tokens in Work's Atum palette
+ *   picker-kit        the utilities the kit's components use
+ *
+ * A host places them around its own layers in one statement before any of its CSS, for example
+ *
+ *   @layer picker-kit-theme, theme, base, picker-kit, components, utilities;
+ *
+ * so the host's values for shared token names (--background, --foreground, --primary, ...) win
+ * over the kit's, the kit's utilities win over the host's reset, and the host's own utilities
+ * and unlayered rules win over the kit. No preflight: the host brings its own reset.
+ */
+@layer picker-kit-theme, picker-kit;
+
+@import "tailwindcss/theme.css" layer(picker-kit-theme);
+@import "tailwindcss/utilities.css" layer(picker-kit) source(none);
+
+/* T3's Tailwind theme (colour roles, text sizes, variants, utilities), none of its page CSS. */
+@import "../.generated/theme.css";
+
+/* T3's token blocks, painted with Work's Atum palette (written by vite.config.ts at build time). */
+@import "../.generated/tokens.css" layer(picker-kit-theme);
+
+/* Only the kit's components are scanned for classes. */
+@source "../../../apps/web/src/components/chat/ModelPickerSidebar.tsx";
+@source "../../../apps/web/src/components/chat/ModelListRow.tsx";
+@source "../../../apps/web/src/components/chat/ProviderInstanceIcon.tsx";
+@source "../../../apps/web/src/components/chat/ProviderPackageIcon.tsx";
+@source "../../../apps/web/src/components/chat/ComposerEffortColumnView.tsx";
+@source "../../../apps/web/src/components/settings/AcpRegistryIcon.tsx";
+@source "../../../apps/web/src/components/Icons.tsx";
+@source "../../../apps/web/src/components/ui/combobox.tsx";
+@source "../../../apps/web/src/components/ui/tooltip.tsx";
+@source "../../../apps/web/src/components/ui/button.tsx";
+@source "../../../apps/web/src/components/ui/badge.tsx";
+@source "../../../apps/web/src/components/ui/kbd.tsx";
+@source "../../../apps/web/src/components/ui/input.tsx";
+@source "../../../apps/web/src/components/ui/scroll-area.tsx";

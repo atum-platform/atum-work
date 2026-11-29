@@ -1,0 +1,9 @@
+/* A host page as the kit's README describes: its own layer order, then its own reset. */
+@layer picker-kit-theme, theme, base, picker-kit, components, utilities;
+@import "tailwindcss/preflight.css" layer(base);
+@import "../dist/picker-kit.css";
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  background: #eceef1;
+}

@@ -1,0 +1,46 @@
+{
+  "name": "@t3tools/picker-kit",
+  "version": "0.1.0",
+  "private": true,
+  "description": "T3's model picker pieces (rail, row, provider icon, effort column) as one self-contained build for other React hosts.",
+  "license": "MIT",
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "main": "./dist/picker-kit.js",
+  "types": "./dist/picker-kit.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/picker-kit.d.ts",
+      "import": "./dist/picker-kit.js"
+    },
+    "./picker-kit.css": "./dist/picker-kit.css"
+  },
+  "scripts": {
+    "build": "vp build",
+    "typecheck": "effect-tsgo tsrs --noEmit",
+    "test": "vp build && vp test run"
+  },
+  "devDependencies": {
+    "@t3tools/web": "workspace:*",
+    "@tailwindcss/vite": "catalog:",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "@vitejs/plugin-react": "^6.1.2",
+    "@vitest/browser-playwright": "5.0.5",
+    "gt-react": "11.4.18",
+    "oxc-transform-react": "~0.152.0",
+    "playwright": "1.64.1",
+    "postcss": "8.5.30",
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "tailwindcss": "catalog:",
+    "vite": "catalog:",
+    "vite-plus": "catalog:"
+  },
+  "peerDependencies": {
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  }
+}
