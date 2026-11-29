@@ -302,6 +302,10 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   const clients = yield* Effect.serviceOption(McpClientAuthenticator);
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const runtimeModeCeiling = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
+  const managedWork =
+    atumConnectorConfigured() ||
+    forwardGrantsFile !== undefined ||
+    Option.isSome(yield* Effect.serviceOption(ThreadMcpServers.ThreadMcpServers));
   const settingsFlags = serverSettings.getSettings.pipe(
     Effect.map((settings) => ({
       linkedEnvironments: settings.linkedEnvironmentsEnabled,
@@ -411,6 +415,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     return {
       ...limited,
       linkedEnvironments,
+      ...(managedWork && limited.thread !== undefined ? { managedWork: true } : {}),
       agentFeedback,
       workflows,
       origin,

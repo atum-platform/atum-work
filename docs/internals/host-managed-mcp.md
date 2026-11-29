@@ -75,6 +75,12 @@ untrusted-text markers frame that content for the model, which would still
 receive it outside the relay's screening. Threads without attachments retain
 the host account tools.
 
+Work provider sessions discover owner Macs through the relay's attached
+terminal. The first-party MCP catalog withholds environment pairing tools
+from Work providers, including threads that resume using the legacy MCP
+view on a managed host. This applies to both direct listings and tool search.
+Work keeps the existing prompt snapshot on resume.
+
 A send with an attachment update requires an idle thread and `mode` set to
 `auto` (the default) or `queue`. Send with `freshContext: true` for structural
 changes (including clearing, reordering, or changing timeouts) on Codex, ACP,
