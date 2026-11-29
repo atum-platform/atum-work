@@ -1079,6 +1079,14 @@ export const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "provider-fallback",
+    title: msg("When a plan runs out"),
+    to: "/settings/providers",
+    searchTerms: [
+      msg("switch provider fallback order usage limit plan runs out automatic chatgpt claude"),
+    ],
+  },
+  {
     id: "usage-providers",
     title: msg("Usage providers"),
     to: "/settings/providers",
@@ -1689,6 +1697,8 @@ export function settingsForThisPlatform(
   const platform = typeof navigator === "undefined" ? "" : navigator.platform;
   return items.filter(
     (item) =>
+      (import.meta.env.VITE_ATUM_WORK_BUILD !== "1" ||
+        (item.id !== "mobile-app" && item.id !== "cli-command")) &&
       (isElectron || item.desktopOnly !== true) &&
       (!item.releaseChannelOnly || isElectron || HOSTED_APP_CHANNEL !== null) &&
       (!item.macOnly || isMacPlatform(platform)) &&

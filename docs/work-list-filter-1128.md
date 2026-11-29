@@ -33,3 +33,20 @@ The desktop pins a Work runtime, so the owner sees this after the next runtime p
 
 The pre-commit `knip:check` hook is red on the base (11 unused files, none touched here), so this
 commit skipped it, as `docs/work-layout-consistency-1127.md` recorded for the same base.
+
+## Integration refresh (2026-11-29)
+
+GitHub Actions run `46129363296` stopped in stable-tag replay when the integration history supplied
+upstream commit `d6cdb4f16` to the replay on `v0.1.10`. It conflicted in
+`PullRequestThreadDialog.tsx` before typecheck or product tests ran. Merging the runtime branch
+through `07793d50a5` brings in `c2ec9261a3` (#18), which scopes the replay to the linear fork
+maintenance queue. The feature workflow still checks branding and runs the scoped product checks.
+
+The Work list browser scenario now exercises the real funnel trigger with two projects. Selecting
+one hides the other project's sessions, and choosing All projects restores them. The screenshot
+uses the existing `VITE_COWORK_EVIDENCE` option with a path inside the test workspace.
+
+Local verification used Node 24 and the frozen CI dependency filters. The workspace's pinned
+Vite+ executable resolved the Effect test adapter to the same Vitest instance as the runner.
+The standalone archive smoke requires the release Node pin and a Rust toolchain. The local
+merge uses the focused workflow checks in place of the repository-wide `knip` hook.

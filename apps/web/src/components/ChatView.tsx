@@ -65,6 +65,7 @@ import { armFreshSession, disarmFreshSession, useFreshSessionArmed } from "./cha
 import { cancelHeldComposerSend, useComposerSendHeld } from "./chat/preparingComposerImages";
 import { useUsageLimitsPanel } from "./chat/useUsageLimitsPanel";
 import { useWorktreeSetup } from "./chat/useWorktreeSetup";
+import { useWorkLanguage } from "../atum/workProjects";
 import {
   isAtumWorkBuild,
   isWorkModeHiddenSurface,
@@ -74,8 +75,9 @@ import {
 import { offerAtumRightPanel } from "../atum/rightPanel";
 import { atumOpenThreadFrom, offerAtumOpenThread } from "../atum/openThread";
 import { atumDraftOverlayStyle } from "../atum/bannerAnchor";
-import { WorkCreateMenu, WorkSessionChips } from "../atum/WorkSessionChips";
+import { WorkSessionChips } from "../atum/WorkSessionChips";
 import { useWorkStarter } from "../atum/useWorkStarter";
+import { syncWorkDraftDefault } from "../atum/workDraftDefault";
 import { useChatShortcuts } from "./chat/useChatShortcuts";
 import { ChatBannerLane } from "./chat/ChatBannerLane";
 import * as Schema from "effect/Schema";
@@ -366,6 +368,7 @@ import { useIncrementalTimelineEntries } from "../hooks/useIncrementalTimelineEn
 import { useRightPanelSurfaceClose } from "../hooks/useRightPanelSurfaceClose";
 import { ComposerBannerStack, type ComposerBannerStackItem } from "./chat/ComposerBannerStack";
 import { modelFallbackBannerItem } from "./chat/ComposerUsageLimits";
+import { useAutoswitchCoversLimit } from "./chat/ComposerAutoswitch";
 import { ComposerSurface } from "./chat/ComposerSurface";
 import { resolveThreadSyncPhase } from "../threadSync";
 import { hasAvailableCompactionProvider } from "./chat/compaction.logic";
@@ -861,6 +864,7 @@ export default function ChatView(props: ChatViewProps) {
       })
     : null;
   const draftFallback = draftModelResolution?.fallback ? draftModelResolution : null;
+  const workLanguage = useWorkLanguage();
   const localDraftThread = draftThread
     ? buildLocalDraftThread(
         threadId,
@@ -868,6 +872,7 @@ export default function ChatView(props: ChatViewProps) {
         (draftFallback ? draftFallback.selection : draftDefaultModelSelection) ??
           NO_PROVIDER_MODEL_SELECTION,
         messages,
+        ...(workLanguage ? [gt("New session")] : []),
       )
     : undefined;
   const isServerThread = serverThread !== null;
@@ -1059,6 +1064,14 @@ export default function ChatView(props: ChatViewProps) {
     (isServerThread ? activeThread?.runtimeMode : undefined) ??
     defaultRuntimeMode;
   const isLocalDraftThread = !isServerThread && localDraftThread !== undefined;
+  const workDraftDefault = draftFallback ? draftFallback.selection : draftDefaultModelSelection;
+  const useHostDefault = isAtumWorkBuild && Boolean(globalThis.window?.atumWork);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- updates an inherited draft seed when the desktop's provider probe changes the default
+  useLayoutEffect(() => {
+    if (useHostDefault && isLocalDraftThread && draftId !== null && workDraftDefault) {
+      syncWorkDraftDefault(draftId, workDraftDefault);
+    }
+  }, [useHostDefault, isLocalDraftThread, draftId, workDraftDefault]);
   const canCheckoutPullRequestIntoThread = canWriteSourceControl && isLocalDraftThread;
   const activeThreadId = activeThread?.id ?? null;
   // Turn items can lag projection hydration; keep the environment locked through that gap.
@@ -2745,8 +2758,15 @@ export default function ChatView(props: ChatViewProps) {
     );
     return item ? [item] : [];
   });
+  // A plan switch on the next message replaces "wait for the reset".
+  const autoswitchCoversLimit = useAutoswitchCoversLimit({
+    environmentId,
+    threadRef: isServerThread ? routeThreadRef : null,
+    instanceEntries: providerInstanceEntries,
+    canResume,
+  });
   const limitRecoveryBanner = useUsageLimitRecoveryBannerItem(
-    limitRecoveryRun !== null && activeThreadShell !== null
+    limitRecoveryRun !== null && activeThreadShell !== null && !autoswitchCoversLimit
       ? {
           runId: limitRecoveryRun.runId,
           errorCode: serverRuntime?.lastErrorCode ?? null,
@@ -3151,6 +3171,14 @@ export default function ChatView(props: ChatViewProps) {
     scrollToEnd,
     setThreadError,
   });
+  const driveRun = atumWork
+    ? serverProjection?.runs.findLast(
+        (run) => run.status === "completed" && run.workDeliverableId !== undefined,
+      )
+    : undefined;
+  const assistantWorkRunning =
+    activeThreadId?.startsWith("work-learning-") === true &&
+    (phase === "running" || phase === "connecting");
   const { onSend, captureDetachedSend } = useComposerSend({
     environmentId,
     routeThreadKey,
@@ -3162,6 +3190,8 @@ export default function ChatView(props: ChatViewProps) {
     activeThreadBranch,
     activeProject,
     activeProjectIsScratch,
+    work: atumWork && environmentId === primaryEnvironment?.environmentId,
+    assistantWorkRunning,
     activeProjectDefaultModelSelection,
     activeMessageCount,
     isServerThread,
@@ -3245,6 +3275,9 @@ export default function ChatView(props: ChatViewProps) {
     activeProjectIsScratch &&
     !embedded &&
     serverConfig?.environment.capabilities.workStarters === true;
+  // Work's project chip sits in the composer footer, where the Create menu was: DraftHeroHeadline
+  // portals its picker here (owner 2026-11-28, moved into the composer 2026-11-29).
+  const [workProjectSlot, setWorkProjectSlot] = useState<HTMLElement | null>(null);
   const workStarter = useWorkStarter({
     shown: showWorkStarters,
     canOperate: canOperateThread && !activeEnvironmentUnavailable && !isSendBusy,
@@ -3395,11 +3428,6 @@ export default function ChatView(props: ChatViewProps) {
       .join(" · ") || null;
   // The end of the timeline holds the thread's present and next turns: what it is doing now,
   // its lifecycle status, guest messages awaiting you, then your queued messages.
-  const driveRun = atumWork
-    ? serverProjection?.runs.findLast(
-        (run) => run.status === "completed" && run.workDeliverableId !== undefined,
-      )
-    : undefined;
   const timelineFooter =
     pendingHandoff === null &&
     driveRun === undefined &&
@@ -3873,6 +3901,7 @@ export default function ChatView(props: ChatViewProps) {
                           draftId={draftId}
                           activeProjectRef={activeProjectRef}
                           activeProjectTitle={activeProject?.title ?? null}
+                          workProjectSlot={workProjectSlot}
                         />
                       </div>
                     </div>
@@ -3921,11 +3950,12 @@ export default function ChatView(props: ChatViewProps) {
                             {!composerMounted ? null : (
                               <ChatComposer
                                 canOperateThread={canOperateThread && !workStarter.pending}
-                                workCreateAction={
-                                  showWorkStarters ? (
-                                    <WorkCreateMenu
-                                      disabled={workStarter.disabled}
-                                      onChoose={workStarter.choose}
+                                workProjectPicker={
+                                  atumWork && isDraftHeroState && !embedded ? (
+                                    <div
+                                      ref={setWorkProjectSlot}
+                                      className="flex min-w-0 items-center"
+                                      data-atum-work-project-row=""
                                     />
                                   ) : null
                                 }
@@ -3960,6 +3990,7 @@ export default function ChatView(props: ChatViewProps) {
                                 canSteer={canSteer}
                                 canInterrupt={canInterruptRunningThread}
                                 isSendBusy={
+                                  assistantWorkRunning ||
                                   (isSendBusy && !sendQueuesBehindSetup) ||
                                   (setupQueueSendThreadKey !== null &&
                                     setupQueueSendThreadKey === activeThreadKey) ||

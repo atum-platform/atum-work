@@ -611,6 +611,15 @@ describe("rendered Markdown task saves", () => {
 });
 
 describe("workspace document previews", () => {
+  it("names the document once, in the panel header that carries Save", async () => {
+    using _settings = setup();
+    await using screen = await render(documentPreview("mutation-1", "revision-1"));
+    await expect.element(screen.getByTestId("office-preview")).toBeVisible();
+
+    expect(screen.container.querySelectorAll("[data-surface-subheader]")).toHaveLength(1);
+    await expect.element(screen.getByRole("button", { name: "Save file" })).toBeVisible();
+  });
+
   it("keeps an unchanged document loaded when another workspace change lands", async () => {
     using _settings = setup();
     await using screen = await render(documentPreview("mutation-1", "revision-1"));

@@ -89,6 +89,7 @@ import {
   replaceTextRange,
 } from "../../composer-logic";
 import { DEFAULT_COMPOSER_PLACEHOLDER } from "../../composerPlaceholder";
+import { useWorkLanguage } from "../../atum/workProjects";
 import { deriveComposerSendState, getAntigravitySendBlockReason } from "../ChatView.logic";
 import { threadHasStarted } from "../../lib/chatThreadActions";
 import {
@@ -369,7 +370,7 @@ export interface ChatComposerHandle {
 }
 
 export interface ChatComposerProps {
-  workCreateAction?: React.ReactNode;
+  workProjectPicker?: React.ReactNode;
   composerDraftTarget: ScopedThreadRef | DraftId;
   environmentId: EnvironmentId;
   canOperateThread: boolean;
@@ -523,6 +524,7 @@ const NO_PROVIDER_SLASH_COMMANDS: ServerProvider["slashCommands"] = [];
 export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps) {
   const gt = useGT();
   const m = useMessages();
+  const workLanguage = useWorkLanguage();
   const {
     composerDraftTarget,
     environmentId,
@@ -2728,6 +2730,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       onModelPickerOpenChange={setIsComposerModelPickerOpen}
       modelPickerIconClassName={composerProviderState.modelPickerIconClassName}
       getModelDisabledReason={getModelDisabledReason}
+      canResume={showResumeAction}
+      onResume={onResume}
     />
   );
   // An open question owns the space above the composer. Only a machine problem,
@@ -3960,10 +3964,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                                   "Type your own answer, or leave this blank to use the selected option",
                                 )
                           : projectSelectionRequired
-                            ? gt("Choose a project above to start a thread")
+                            ? workLanguage
+                              ? gt("Choose a project or folder to start")
+                              : gt("Choose a project above to start a thread")
                             : showProviderUnavailable
                               ? gt("Enable a provider in Settings to send a message")
-                              : (offeredPromptSuggestion ?? m(DEFAULT_COMPOSER_PLACEHOLDER))
+                              : (offeredPromptSuggestion ??
+                                (workLanguage
+                                  ? gt("How can I help today?")
+                                  : m(DEFAULT_COMPOSER_PLACEHOLDER)))
                     }
                     placeholderSuffix={
                       offeredPromptSuggestion !== null ? (
@@ -4050,7 +4059,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 {composerAttachButton && !dictationTakesFooter ? (
                   <div className="me-2">{composerAttachButton}</div>
                 ) : null}
-                {dictationTakesFooter ? null : props.workCreateAction}
+                {dictationTakesFooter ? null : props.workProjectPicker}
                 <div
                   data-chat-composer-actions="right"
                   data-chat-composer-transition-actions="true"

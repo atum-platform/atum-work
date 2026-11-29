@@ -10,12 +10,13 @@ import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import { expect, it, vi } from "vite-plus/test";
-import { page, userEvent } from "vite-plus/test/browser";
+import { page } from "vite-plus/test/browser";
 
 import { officeStarters } from "@t3tools/shared/workOfficeStarters";
 import { AppRoot } from "~/AppRoot";
 import "~/components/ChatView";
 import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
+import type { WorkLearningSubmission } from "~/components/chat/workSubmitAccess";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { setAppearanceMode } from "~/hooks/useTheme";
 import stylesheet from "~/index.css?inline";
@@ -29,6 +30,7 @@ import {
   type FakeDriver,
 } from "../../test/fakeEnvironment";
 import { render } from "../../test/render";
+import { WorkSessionChips } from "./WorkSessionChips";
 
 vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
   const [actual, { fakeDriver }, Layer] = await Promise.all([
@@ -43,11 +45,24 @@ vi.mock(import("~/atum/surfaceMode"), async (original) => {
   const actual = await original();
   return {
     ...actual,
+    // A Work build starts every chat in Work; the file panel reads it from here.
+    useActiveAtumSurfaceMode: () => "work" as const,
     useAtumSurfaceModeController: (...args) => ({
       ...actual.useAtumSurfaceModeController(...args),
       mode: "work" as const,
     }),
   };
+});
+
+it("opens separate starters from the Slides and Design chips", async () => {
+  const onChoose = vi.fn(async () => {});
+  await using _chips = await render(<WorkSessionChips disabled={false} onChoose={onChoose} />, {
+    router: false,
+  });
+  await page.getByRole("button", { name: "Slides", exact: true }).click();
+  expect(onChoose).toHaveBeenLastCalledWith("pptx");
+  await page.getByRole("button", { name: "Design", exact: true }).click();
+  expect(onChoose).toHaveBeenLastCalledWith("svg");
 });
 
 it.each(["light", "dark"] as const)(
@@ -132,7 +147,7 @@ it.each(["light", "dark"] as const)(
 
     const editor = page.getByTestId("composer-editor");
     await expect.element(editor).toBeVisible();
-    for (const label of ["Write", "Design", "Analyze numbers"]) {
+    for (const label of ["Write", "Design", "Analyze numbers", "Slides"]) {
       await expect.element(page.getByRole("button", { name: label, exact: true })).toBeEnabled();
     }
     const write = page.getByRole("button", { name: "Write", exact: true });
@@ -143,19 +158,18 @@ it.each(["light", "dark"] as const)(
     if (evidence) await page.screenshot({ path: `${evidence}/new-session-${theme}.png` });
     useComposerDraftStore.getState().setPrompt(draftId, "Draft a weekly update");
     await expect.element(editor).toHaveTextContent("Draft a weekly update");
-    await page.getByRole("button", { name: "Create", exact: true }).click();
-    for (const label of ["Document", "Spreadsheet", "Slides", "Design"]) {
-      await expect.element(page.getByRole("menuitem", { name: label, exact: true })).toBeVisible();
-    }
-    if (evidence) await page.screenshot({ path: `${evidence}/create-menu-${theme}.png` });
-    if (theme === "light") {
-      await page.getByRole("menuitem", { name: "Document", exact: true }).click();
-    } else {
-      await userEvent.keyboard("{Escape}");
-      await write.click();
-    }
+    // The chips are the only starter: no Create menu beside them (owner 2026-11-29).
+    await expect
+      .element(page.getByRole("button", { name: "Create", exact: true }))
+      .not.toBeInTheDocument();
+    await write.click();
     await expect.element(page.getByText("Untitled.docx", { exact: true }).first()).toBeVisible();
     await expect.element(page.getByText(/Fit to width/)).toBeVisible();
+    // Doc mode: one header names the file, and the file list stays closed (owner 2026-11-29).
+    expect(document.querySelectorAll("[data-surface-subheader]")).toHaveLength(1);
+    await expect
+      .element(page.getByRole("complementary", { name: "File explorer" }))
+      .not.toBeInTheDocument();
     await expect
       .element(page.getByText("Loading files...", { exact: true }))
       .not.toBeInTheDocument();
@@ -168,5 +182,78 @@ it.each(["light", "dark"] as const)(
     });
     expect(launches[0]?.initialMessage).toBeUndefined();
     if (evidence) await page.screenshot({ path: `${evidence}/document-${theme}.png` });
+  },
+);
+
+it.each(["started", "standalone"] as const)(
+  "sends a Work composer draft through the owner handoff (%s)",
+  async (status) => {
+    using _environment = installFakeEnvironment([], { workStarters: true });
+    const draftId = DraftId.make(`work-composer-${status}`);
+    const threadId = ThreadId.make(`draft-${status}`);
+    const attachedId = ThreadId.make("work-learning-receipt");
+    const launches: OrchestrationV2ThreadLaunchInput[] = [];
+    using _launch = answerRpc(
+      ORCHESTRATION_V2_WS_METHODS.launchThread,
+      (input: OrchestrationV2ThreadLaunchInput) => {
+        launches.push(input);
+        return publishFakeThread({
+          id: threadId,
+          title: input.title,
+          modelSelection: input.modelSelection,
+          runs: [],
+          items: [],
+        }).pipe(Effect.map((projection) => ({ threadId, projection, resumed: false })));
+      },
+    );
+    const submitLearning = vi.fn(async (input: WorkLearningSubmission) => {
+      if (status === "standalone") return { status };
+      // oxlint-disable-next-line t3code/no-manual-effect-runtime-in-tests -- This fake preload publishes the relay's shell from outside the browser's RPC runtime.
+      await Effect.runPromise(
+        publishFakeThread({
+          id: attachedId,
+          title: "Assistant work",
+          modelSelection: input.modelSelection,
+          runs: [],
+          items: [],
+        }),
+      );
+      return { status, threadId: attachedId };
+    });
+    vi.stubGlobal("atumWork", { readModelAccess: async () => "allowed", submitLearning });
+    using _bridge = { [Symbol.dispose]: () => vi.unstubAllGlobals() };
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const draft = useComposerDraftStore.getState();
+    draft.setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, {
+      threadId,
+    });
+    draft.setPrompt(draftId, "Remember the weekly update format.");
+    const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draftId}`] }));
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, { router: false });
+    const editor = page.getByTestId("composer-editor");
+    await expect.element(editor).toHaveTextContent("Remember the weekly update format.");
+    const send = page.getByRole("button", { name: "Submit message", exact: true });
+    await expect.element(send).toBeEnabled();
+    await send.click();
+
+    await vi.waitFor(() =>
+      expect(submitLearning).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ threadId, text: "Remember the weekly update format." }),
+      ),
+    );
+    if (status === "started") {
+      await vi.waitFor(() => expect(router.state.location.pathname).toContain(attachedId));
+      expect(launches).toHaveLength(0);
+    } else {
+      await vi.waitFor(() => expect(launches).toHaveLength(1));
+      expect(launches[0]).toMatchObject({
+        threadId,
+        initialMessage: { text: "Remember the weekly update format." },
+      });
+    }
   },
 );

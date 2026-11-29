@@ -4,6 +4,7 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   linkOriginIsFenced,
   CommandId,
+  DEFAULT_SERVER_SETTINGS,
   isOrchestrationV2WorkActive,
   ModelSelection,
   type OrchestrationV2AppThread,
@@ -251,6 +252,8 @@ export interface ProviderSessionManagerV2Shape {
     readonly providerSessionId: ProviderSessionId;
     readonly modelSelection: ModelSelection;
     readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
+    readonly unattended?: true;
+    readonly cloudBrowserRelay?: true;
     readonly resumeFromSession?: OrchestrationV2ProviderSession;
     readonly initialNativeThreadId?: string;
     readonly initialProviderItemIdentityVersion?: 2;
@@ -667,10 +670,11 @@ export const layerWithOptions = (
                 if (Option.getOrElse(backgroundWait, () => false)) {
                   capabilities.add("background-wait");
                 }
-                const subagent = yield* projectionStore.getThread(threadId).pipe(
-                  Effect.map((thread) => thread.lineage.relationshipToParent === "subagent"),
-                  Effect.orElseSucceed(() => false),
+                const lineage = yield* projectionStore.getThread(threadId).pipe(
+                  Effect.map((thread) => thread.lineage),
+                  Effect.orElseSucceed(() => undefined),
                 );
+                const subagent = lineage?.relationshipToParent === "subagent";
                 const toolAllowList = yield* linkedThreadToolAllowList(threadId);
                 const existing = yield* mcpSessions.read(threadId);
                 if (existing !== undefined) {
@@ -706,26 +710,42 @@ export const layerWithOptions = (
                   dropMcpCredentialReservation(threadId, existing.providerSessionId);
                 }
                 yield* mcpSessionRegistry.revokeThread(threadId);
+                const configuredInstructions =
+                  existing?.agentInstructions ??
+                  (Option.isNone(serverSettings)
+                    ? ""
+                    : yield* Effect.gen(function* () {
+                        const settings = yield* serverSettings.value.getSettings;
+                        const thread = yield* projectionStore.getThread(threadId);
+                        return resolveProjectSettings(settings, thread.projectId).settings
+                          .agentInstructions;
+                      }).pipe(Effect.orDie));
+                const presentation = yield* projectionStore
+                  .snapshotWorkPresentation(
+                    threadId,
+                    configuredInstructions,
+                    configuredInstructions === DEFAULT_SERVER_SETTINGS.agentInstructions
+                      ? configuredInstructions.replace(
+                          "Use thread_launch only",
+                          "Use t3_thread_launch only",
+                        )
+                      : configuredInstructions,
+                    DEFAULT_SERVER_SETTINGS.agentInstructions.length > 0 ? 1 : 0,
+                    lineage?.relationshipToParent === "fork" ? lineage.parentThreadId : null,
+                  )
+                  .pipe(Effect.orDie);
                 const credential = yield* mcpSessionRegistry.issue({
                   threadId,
                   providerInstanceId,
                   browserToolsAvailable,
                   capabilities,
                   subagent,
+                  workPresentation: presentation.epoch === 1,
                   ...(toolAllowList === undefined ? {} : { toolAllowList }),
                 });
                 yield* mcpSessions.set({
                   ...credential.config,
-                  agentInstructions:
-                    existing?.agentInstructions ??
-                    (Option.isNone(serverSettings)
-                      ? ""
-                      : yield* Effect.gen(function* () {
-                          const settings = yield* serverSettings.value.getSettings;
-                          const thread = yield* projectionStore.getThread(threadId);
-                          return resolveProjectSettings(settings, thread.projectId).settings
-                            .agentInstructions;
-                        }).pipe(Effect.orDie)),
+                  agentInstructions: presentation.agentInstructions,
                   hasPendingWake: projectionStore
                     .getThreadRecords(threadId, ["runs", "subagents"])
                     .pipe(
@@ -3255,6 +3275,19 @@ export const layerWithOptions = (
           sessionOpen.withLock(
             input.providerSessionId,
             Effect.gen(function* () {
+              const relayError = (cause: string) =>
+                new ProviderSessionOpenError({
+                  instanceId: input.modelSelection.instanceId,
+                  providerSessionId: input.providerSessionId,
+                  cause,
+                });
+              if (input.cloudBrowserRelay) {
+                const { relay } = yield* mcpSessions.readManagedServerGroupsForThread(
+                  input.threadId,
+                );
+                if (relay.length !== 1 || !relay[0]?.cloudBrowserRelay)
+                  return yield* relayError("The S2 browser tool attachment is required.");
+              }
               const cwd = input.runtimePolicy.cwd;
               if (cwd !== null) {
                 const workspaceIsDirectory = yield* fileSystem.stat(cwd).pipe(
@@ -3273,7 +3306,18 @@ export const layerWithOptions = (
               if (live !== undefined) yield* releaseForLinkedEnvironments(live);
               const existing = (yield* Ref.get(sessions)).get(key);
               if (existing !== undefined) {
+                if (input.unattended && existing.runtime.driver !== "claudeAgent") {
+                  return yield* new ProviderSessionOpenError({
+                    instanceId: input.modelSelection.instanceId,
+                    providerSessionId: input.providerSessionId,
+                    cause: "Unattended launch is supported only for Claude providers.",
+                  });
+                }
                 const attached = existing.attachedThreadIds.has(input.threadId);
+                if (input.cloudBrowserRelay && !attached)
+                  return yield* relayError(
+                    "Cloud browser relay requires a dedicated provider session.",
+                  );
                 if (!attached && !existing.supportsMultipleProviderThreads) {
                   return yield* new ProviderSessionOpenError({
                     instanceId: input.modelSelection.instanceId,
@@ -3301,11 +3345,24 @@ export const layerWithOptions = (
                     }),
                 ),
               );
+              if (input.unattended && adapter.driver !== "claudeAgent") {
+                return yield* new ProviderSessionOpenError({
+                  instanceId: input.modelSelection.instanceId,
+                  providerSessionId: input.providerSessionId,
+                  cause: "Unattended launch is supported only for Claude providers.",
+                });
+              }
+              if (
+                input.cloudBrowserRelay &&
+                adapter.driver !== "claudeAgent" &&
+                adapter.driver !== "codex"
+              )
+                return yield* relayError("Cloud browser relay supports Claude and Codex.");
               const openedWithLinkedEnvironments = yield* readLinkedEnvironments;
-              const prepared = yield* prepareMcpSession(
-                input.threadId,
-                input.modelSelection.instanceId,
-              );
+              const prepared =
+                input.unattended || input.cloudBrowserRelay
+                  ? { mcpCredentialId: undefined, issued: false }
+                  : yield* prepareMcpSession(input.threadId, input.modelSelection.instanceId);
               const mcpCredentialId = prepared.mcpCredentialId;
               let reservationDropped = mcpCredentialId === undefined;
               const dropReservation = Effect.sync(() => {

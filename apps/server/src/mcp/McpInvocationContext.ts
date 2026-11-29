@@ -36,6 +36,7 @@ export interface McpThreadCaller {
   readonly providerInstanceId: ProviderInstanceId;
   /** A delegated child task; its parent owns the work it hands back. */
   readonly subagent?: boolean;
+  readonly workPresentation?: boolean;
 }
 
 export interface McpClientCaller {
@@ -158,6 +159,8 @@ export interface McpInvocationScope {
   readonly threadMcpAuthorization?: ReadonlyMap<string, Redacted.Redacted<string>>;
   /** False while the Linked environments beta is off here; `/mcp` reads it per request. */
   readonly linkedEnvironments?: boolean;
+  /** The host provides the Atum Mac route, including for threads using the legacy MCP view. */
+  readonly managedWork?: boolean;
   /** The Agent feedback mode here; `/mcp` reads it per request. Unset is off. */
   readonly agentFeedback?: AgentFeedbackMode;
   /** True while Labs → Workflows is on here; `/mcp` reads it per request. Unset is off. */
@@ -249,11 +252,15 @@ export const hiddenFromThreads = (): boolean => {
   return scope?.thread === undefined;
 };
 
-/** `McpSchema.EnabledWhen` for tools that only serve links, hidden while the beta is off. */
+/** Work providers use the Atum Mac route, including when resuming a legacy session. */
 export const hiddenWhileLinksOff = (): boolean => {
   const fiber = Fiber.getCurrent();
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
-  return scope?.linkedEnvironments !== false;
+  return (
+    scope?.linkedEnvironments !== false &&
+    scope?.thread?.workPresentation !== true &&
+    scope?.managedWork !== true
+  );
 };
 
 /** `McpSchema.EnabledWhen` for agent feedback tools, for every client including `t3 feedback`. */
@@ -326,7 +333,7 @@ export const requireThreadMcpCapability = <const C extends "preview" | "device">
 const threadCallerRequired = (operation: string) =>
   new OrchestratorMcpFailure({
     code: "thread_credential_required",
-    message: `${operation} acts as the calling T3 thread, so it needs an agent running inside T3 Code. This MCP client signed in from outside a thread.`,
+    message: `${operation} acts as the calling thread, so it needs an agent running inside Atum Work. This MCP client signed in from outside a thread.`,
   });
 
 export type McpThreadInvocationScope = McpInvocationScope & { readonly thread: McpThreadCaller };

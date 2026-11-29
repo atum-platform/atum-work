@@ -200,6 +200,7 @@ import { signalProcessGroup } from "@t3tools/provider-core/server/processGroup";
 import {
   claudeLocalSettingsDirectory,
   claudeSignedOutMessage,
+  hasClaudeManagedMcpConfig,
   makeClaudeEnvironment,
   mergeClaudeProcessEnvironment,
   resolveClaudeHomePath,
@@ -232,6 +233,7 @@ import {
   mcpToolPresentation,
   normalizeMcpText,
 } from "@t3tools/provider-core/server/mcpToolPresentation";
+import { workInstructionText } from "@t3tools/shared/workToolNames";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -1873,12 +1875,19 @@ export const layerQueryRunner: Layer.Layer<
                     Effect.timeoutOrElse({
                       duration: CLAUDE_MCP_REGISTRATION_TIMEOUT,
                       orElse: () =>
-                        Object.keys(mcpServers).some((name) => name !== "t3-code")
+                        Object.keys(mcpServers).some(
+                          (name) => name !== "t3-code" && name !== "atum-work",
+                        )
                           ? Effect.succeed(Object.keys(mcpServers))
                           : timedOut("setMcpServers")(),
                     }),
                   );
                   if (failed.length > 0) {
+                    if (input.options.strictMcpConfig)
+                      return yield* queryRunnerError(
+                        new Error("Claude could not register the required S2 browser attachment."),
+                        "setMcpServers",
+                      );
                     yield* Effect.logWarning("orchestration-v2.claude-mcp-servers-unavailable", {
                       threadId: input.threadId,
                       servers: failed,
@@ -2465,13 +2474,15 @@ Text you write before a tool call may reach the user only as a one-line summary.
 `;
 
 // Native subagents start from their task, not this session's system prompt.
-const subagentDeviceInstructions: HookCallback = () =>
-  Promise.resolve({
-    hookSpecificOutput: {
-      hookEventName: "SubagentStart",
-      additionalContext: T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
-    },
-  });
+const subagentDeviceInstructions =
+  (context: string): HookCallback =>
+  () =>
+    Promise.resolve({
+      hookSpecificOutput: {
+        hookEventName: "SubagentStart",
+        additionalContext: context,
+      },
+    });
 
 export function makeClaudeQueryOptions(input: {
   readonly modelSelection: ModelSelection;
@@ -2479,6 +2490,7 @@ export function makeClaudeQueryOptions(input: {
   readonly nativeThreadId: string;
   readonly title?: string;
   readonly resume: boolean;
+  readonly unattended?: true;
   readonly resumeSessionAt?: string;
   readonly cwd: string | null;
   /** The thread's other folders: listed in the system prompt and granted as directories. */
@@ -2489,6 +2501,7 @@ export function makeClaudeQueryOptions(input: {
   readonly sdkSettings?: string | ClaudeSdkSettings;
   readonly environment?: NodeJS.ProcessEnv;
   readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
+  readonly cloudBrowserRelay?: true;
   readonly agentFeedback?: AgentFeedbackMode;
   /** The thread's T3 MCP session holds the `device` capability. */
   readonly deviceToolsAvailable?: boolean;
@@ -2503,11 +2516,40 @@ export function makeClaudeQueryOptions(input: {
   readonly supportedDialogKinds?: ClaudeQueryOptions["supportedDialogKinds"];
   readonly allowDangerouslySkipPermissions?: boolean;
   readonly agentInstructions?: string | undefined;
+  readonly workPresentation?: boolean | undefined;
   readonly appendSystemPromptFileText?: string;
   // Flag settings, because a user's settings.json env beats the process env in Claude Code.
   readonly toolSearchOverride?: "true";
 }): ClaudeAgentSdkQueryOptions {
+  const present = (text: string) => (input.workPresentation ? workInstructionText(text) : text);
   const compiledSelection = compileClaudeModelSelection(input.modelSelection, input.modelCatalog);
+  const threadIdentity: ClaudeAgentSdkThreadIdentity = input.resume
+    ? { resume: input.nativeThreadId }
+    : { sessionId: input.nativeThreadId };
+  if (input.unattended) {
+    return {
+      ...threadIdentity,
+      ...(input.resumeSessionAt === undefined ? {} : { resumeSessionAt: input.resumeSessionAt }),
+      ...(input.cwd === null ? {} : { cwd: input.cwd }),
+      ...(input.title === undefined ? {} : { title: input.title }),
+      ...(input.settings?.binaryPath
+        ? { pathToClaudeCodeExecutable: input.settings.binaryPath }
+        : {}),
+      ...(input.environment === undefined ? {} : { env: input.environment }),
+      model: compiledSelection.apiModelId,
+      tools: [],
+      disallowedTools: ["*"],
+      permissionMode: "dontAsk",
+      permissionPrompts: "none",
+      settingSources: [],
+      settings: { disableAllHooks: true },
+      strictMcpConfig: true,
+      extraArgs: { "disable-slash-commands": null, "safe-mode": null },
+      systemPrompt: "Draft only from the evidence supplied in the user's message.",
+      includePartialMessages: true,
+      onElicitation: async () => ({ action: "cancel" }),
+    };
+  }
   const {
     // claudeLaunchArgDirectories reads every --add-dir into additionalDirectories.
     "add-dir": _launchArgAddDir,
@@ -2540,9 +2582,6 @@ export function makeClaudeQueryOptions(input: {
     input.settings === undefined ? [] : claudeLaunchArgPluginDirectories(input.settings.launchArgs);
   // A bare --plugin-dir still reaches Claude, which reports the missing path.
   if (launchArgPluginDir === null) extraArgs["plugin-dir"] = null;
-  const threadIdentity: ClaudeAgentSdkThreadIdentity = input.resume
-    ? { resume: input.nativeThreadId }
-    : { sessionId: input.nativeThreadId };
   const selectedTools = input.tools ?? CLAUDE_CODE_PRESET_TOOLS;
   const selectionSettings =
     Object.keys(compiledSelection.settings).length === 0
@@ -2602,6 +2641,7 @@ export function makeClaudeQueryOptions(input: {
     // T3 names threads; a supplied title skips Claude's redundant naming request.
     ...(input.title === undefined ? {} : { title: input.title }),
     tools: claudeAgentSdkQueryToolsForSdk(selectedTools),
+    ...(input.cloudBrowserRelay ? { strictMcpConfig: true } : {}),
     permissionMode:
       (launchArgPermissionMode as PermissionMode | null | undefined) ??
       (launchArgSkipPermissions === null || launchArgSkipPermissions === "true"
@@ -2653,17 +2693,20 @@ export function makeClaudeQueryOptions(input: {
         ...(input.agentInstructions ? [input.agentInstructions] : []),
         buildRuntimeInstructions({
           harness: "Claude Code",
+          workPresentation: input.workPresentation,
           agentFeedback,
           runtimePolicy: { cwd: input.cwd, workspace: input.workspace },
         }) +
           (input.mcpServers === undefined
             ? ""
-            : T3_CODE_ORCHESTRATION_INSTRUCTIONS +
-              CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS +
-              CLAUDE_SEND_TO_USER_INSTRUCTIONS +
-              (deviceInstructions
-                ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH}\n`
-                : "")),
+            : present(
+                T3_CODE_ORCHESTRATION_INSTRUCTIONS +
+                  CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS +
+                  CLAUDE_SEND_TO_USER_INSTRUCTIONS +
+                  (deviceInstructions
+                    ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH}\n`
+                    : ""),
+              )),
         ...launchAppendSystemPrompt,
       ].join("\n\n"),
     },
@@ -2671,7 +2714,17 @@ export function makeClaudeQueryOptions(input: {
       ? {
           hooks: {
             ...(deviceInstructions
-              ? { SubagentStart: [{ hooks: [subagentDeviceInstructions] }] }
+              ? {
+                  SubagentStart: [
+                    {
+                      hooks: [
+                        subagentDeviceInstructions(
+                          present(T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH),
+                        ),
+                      ],
+                    },
+                  ],
+                }
               : {}),
             ...(input.onStop === undefined ? {} : { Stop: [{ hooks: [input.onStop] }] }),
           },
@@ -2837,10 +2890,17 @@ export function claudeMcpQueryOverrides(input: {
     ? CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS
     : [CLAUDE_T3_MCP_TOOL_WILDCARD];
   return {
-    allowedTools: Array.from(new Set([...(input.allowedTools ?? []), ...mcpAllowedTools])),
+    allowedTools: Array.from(
+      new Set([
+        ...(input.allowedTools ?? []),
+        ...mcpAllowedTools.map((name) =>
+          session.workPresentation ? workInstructionText(name) : name,
+        ),
+      ]),
+    ),
     mcpServers: {
       ...managed,
-      "t3-code": {
+      [McpProviderSession.workMcpServerName(session)]: {
         type: "http",
         url: session.endpoint,
         headers: {
@@ -6295,6 +6355,13 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         const queryPolicyForTurn = Effect.fnUntraced(function* (
           turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
         ) {
+          if (turnInput.appThread.unattended) {
+            return {
+              permissionMode: "dontAsk",
+              tools: [],
+              installPermissionCallback: false,
+            } satisfies ClaudeRuntimeQueryPolicy;
+          }
           if (
             permissionModeForClaudeRuntimePolicy(turnInput.runtimePolicy) !== "bypassPermissions"
           ) {
@@ -9170,7 +9237,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             const { liveQuery, toolCall } = input;
             if (
               !toolCall.toolName.startsWith("mcp__") ||
-              toolCall.toolName.startsWith("mcp__t3-code__") ||
+              /^(?:mcp__t3-code__|mcp__atum-work__)/u.test(toolCall.toolName) ||
               !claudeSupportsMcpApps(liveQuery.capabilities)
             ) {
               return undefined;
@@ -13475,9 +13542,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         const openQuery = Effect.fnUntraced(function* (
           turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
           nativeThreadId: string,
-          queryPolicy: Effect.Success<ReturnType<typeof queryPolicyForTurn>>,
+          queryPolicy: ClaudeRuntimeQueryPolicy,
         ) {
-          const mcpSession = yield* mcpSessions.read(turnInput.threadId);
+          const unattended = turnInput.appThread.unattended;
+          const mcpSession = unattended ? undefined : yield* mcpSessions.read(turnInput.threadId);
           // Claude Code defers its goal Stop hook only for its own background tasks, so a goal
           // re-prompts in a loop while T3 work that will wake this thread is still running.
           const onStop: HookCallback = () =>
@@ -13488,9 +13556,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 return pendingWake !== undefined && (yield* pendingWake) ? { continue: false } : {};
               }),
             );
-          const { host, relay } = yield* mcpSessions.readManagedServerGroupsForThread(
-            turnInput.threadId,
-          );
+          const { host, relay } = unattended
+            ? { host: [], relay: [] }
+            : yield* mcpSessions.readManagedServerGroupsForThread(turnInput.threadId);
           const readOnlySandbox =
             sandboxPolicyKindForClaudeRuntimePolicy(turnInput.runtimePolicy) === "readOnly";
           const mcpOverrides = claudeMcpQueryOverrides({
@@ -13507,7 +13575,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             mcpOverrides,
             turnInput.runtimePolicy.workspace,
           );
-          const threadServers = readOnlySandbox ? [] : relay;
+          const threadServers =
+            readOnlySandbox && !turnInput.appThread.cloudBrowserRelay ? [] : relay;
           const threadMcpKey = threadServers.map(({ url }) => url).join(" ");
           const mcpServers = {
             ...claudeMcpQueryOverrides({
@@ -13562,12 +13631,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             existing.nativeThreadId === nativeThreadId &&
             existing.queryPolicyKey === queryPolicyKey &&
             !existing.stopping;
-          const readLaunchSettings = readClaudeLaunchArgSettings({
-            settings: adapterOptions.settings,
-            cwd: turnInput.runtimePolicy.cwd,
-            fileSystem,
-            path,
-          });
+          const readLaunchSettings = unattended
+            ? Effect.undefined
+            : readClaudeLaunchArgSettings({
+                settings: adapterOptions.settings,
+                cwd: turnInput.runtimePolicy.cwd,
+                fileSystem,
+                path,
+              });
           let launchArgSettings = reuseLaunchSettings
             ? existing.launchArgSettings
             : yield* readLaunchSettings;
@@ -13634,6 +13705,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               if (yield* existing.query.setMcpServers(mcpServers)) {
                 existing.threadMcpKey = threadMcpKey;
               } else {
+                if (turnInput.appThread.cloudBrowserRelay)
+                  return yield* queryRunnerError(
+                    new Error("Claude could not refresh the required S2 browser attachment."),
+                    "setMcpServers",
+                  );
                 yield* Effect.logWarning("orchestration-v2.claude-thread-mcp-update-failed", {
                   threadId: turnInput.threadId,
                 });
@@ -13664,18 +13740,44 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           }
 
           // Read before closing the live process so a bad path leaves it running.
-          const [appendSystemPromptFileText, toolSearchOverride] = yield* Effect.all(
-            [
-              readClaudeAppendSystemPromptFile({
-                settings: adapterOptions.settings,
-                cwd: turnInput.runtimePolicy.cwd,
-                fileSystem,
-                path,
-              }),
-              resolveToolSearchOverride(turnInput.runtimePolicy.cwd, launchArgSettings),
-            ],
-            { concurrency: "unbounded" },
-          );
+          const [appendSystemPromptFileText, toolSearchOverride] = unattended
+            ? ([undefined, undefined] as const)
+            : yield* Effect.all(
+                [
+                  readClaudeAppendSystemPromptFile({
+                    settings: adapterOptions.settings,
+                    cwd: turnInput.runtimePolicy.cwd,
+                    fileSystem,
+                    path,
+                  }),
+                  resolveToolSearchOverride(turnInput.runtimePolicy.cwd, launchArgSettings),
+                ],
+                { concurrency: "unbounded" },
+              );
+          if (unattended) {
+            // Managed hooks can outrank flag settings. Refuse managed policy for the canary.
+            const managedMcp = yield* hasClaudeManagedMcpConfig().pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+            );
+            const remotePolicy = yield* fileSystem
+              .exists(path.join(homePath, "remote-settings.json"))
+              .pipe(Effect.orElseSucceed(() => true));
+            const managedSettings = yield* Effect.tryPromise({
+              try: () => resolveClaudeSettings({ settingSources: [] }),
+              catch: (cause) => queryRunnerError(cause, "resolveSettings"),
+            });
+            if (
+              managedMcp ||
+              remotePolicy ||
+              managedSettings.sources.some(({ source }) => source === "managed")
+            ) {
+              return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                driver: CLAUDE_PROVIDER,
+                detail:
+                  "Unattended launch cannot start under managed Claude settings or MCP policy.",
+              });
+            }
+          }
           const closedExistingNativeThreadId = existing !== null ? existing.nativeThreadId : null;
           clearedNativeSessions.delete(nativeThreadId);
           if (existing !== null) {
@@ -13702,6 +13804,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             nativeThreadId,
             title: turnInput.appThread.title,
             resume: shouldResume,
+            ...(unattended ? { unattended: true } : {}),
             ...(resumeSessionAt === undefined ? {} : { resumeSessionAt }),
             cwd: turnInput.runtimePolicy.cwd,
             ...(turnInput.runtimePolicy.workspace === undefined
@@ -13711,7 +13814,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             settings: adapterOptions.settings,
             // Delegated threads have no one typing, so they never ask for suggestions.
             promptSuggestions:
-              !isDelegatedAppThread(turnInput.appThread) && (yield* promptSuggestionsEnabled),
+              !unattended &&
+              !isDelegatedAppThread(turnInput.appThread) &&
+              (yield* promptSuggestionsEnabled),
             ...(launchArgSettings === undefined
               ? {}
               : { sdkSettings: claudeSdkLaunchArgSettings(launchArgSettings) }),
@@ -13728,7 +13833,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ? {}
               : { allowedTools: mcpOverrides.allowedTools }),
             ...(Object.keys(mcpServers).length === 0 ? {} : { mcpServers }),
+            ...(turnInput.appThread.cloudBrowserRelay ? { cloudBrowserRelay: true } : {}),
             agentInstructions: mcpSession?.agentInstructions,
+            workPresentation: mcpSession?.workPresentation,
             deviceToolsAvailable: mcpSession?.capabilities?.has("device") === true,
             permissionMode: queryPolicy.permissionMode,
             ...(queryPolicy.allowDangerouslySkipPermissions === undefined
@@ -14034,7 +14141,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             }
             const [skills, queryPolicy] = yield* Effect.all(
               [
-                promptUuid === null
+                promptUuid === null || turnInput.appThread.unattended
                   ? Effect.undefined
                   : userInvocableSkills(turnInput.runtimePolicy.cwd),
                 queryPolicyForTurn(turnInput),
@@ -14049,7 +14156,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               turnInput.message.text,
               compileClaudeModelSelection(turnInput.modelSelection, modelCatalog).promptEffort,
             );
-            const appContext = turnInput.appContext ?? [];
+            const appContext = turnInput.appThread.unattended ? [] : (turnInput.appContext ?? []);
             const delivered = deliveredAppContext.get(nativeThreadId);
             let appContextSent = false;
             const userMessage =

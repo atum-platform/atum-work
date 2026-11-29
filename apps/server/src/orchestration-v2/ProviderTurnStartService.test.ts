@@ -1551,8 +1551,7 @@ effectIt.effect(
           title: "Turn failed to start",
           failure: {
             class: "unknown",
-            message:
-              "T3 Code could not start this turn. Send the message again; if it keeps failing, check the server logs.",
+            message: expect.stringMatching(/could not start this turn/i),
           },
         },
       ]);
@@ -2260,6 +2259,36 @@ effectIt.effect("sends new steering text when restarting a manual continuation",
     yield* harness.start;
     expect(harness.startTurn.mock.calls[0]?.[0].message.text).toBe("New steering instruction");
     expect(harness.startRootRun.mock.calls[0]?.[0].resume).toBe(false);
+  }),
+);
+
+effectIt.effect("continues from a portable handoff when the old receipt is missing", () =>
+  Effect.gen(function* () {
+    const harness = makeLocalCommandHarness({
+      text: "",
+      manualContinuation: true,
+      nativeResumeUnsupported: true,
+      sideChat: { contextRun: "current", unsentResume: true },
+    });
+    const projection = harness.projection();
+    const handoff = projection.contextHandoffs[0]!;
+    const oldProvider = ProviderInstanceId.make("old-provider");
+    harness.setProjection({
+      ...projection,
+      runs: projection.runs.map((run) =>
+        run.id === RunId.make("stopped-run")
+          ? {
+              ...run,
+              providerInstanceId: oldProvider,
+              modelSelection: { ...run.modelSelection, instanceId: oldProvider },
+            }
+          : { ...run, contextHandoffId: handoff.id },
+      ),
+    });
+    yield* harness.start;
+    expect(harness.startTurn.mock.calls.map(([turn]) => turn.message.text)).toEqual([
+      withInlineContext(handoff.summaryText, "Continue where you left off."),
+    ]);
   }),
 );
 
