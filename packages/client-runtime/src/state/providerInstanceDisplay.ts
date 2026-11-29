@@ -67,13 +67,24 @@ export function providerAccentForegroundColor(accentColor: string) {
   return blackContrast >= whiteContrast ? "#000000" : "#ffffff";
 }
 
+function isAtumProviderInstance(entry: {
+  readonly instanceId?: string | undefined;
+  readonly driverKind: ProviderDriverKind;
+}): boolean {
+  return (
+    entry.instanceId !== undefined &&
+    atumProviderName(entry.instanceId, entry.driverKind) !== undefined
+  );
+}
+
 /**
- * The initials badge tells two instances of one driver apart. Instances hidden from the picker
- * (`showInPicker: false`, such as a host's internal relay or delegated account) never stand
- * beside a visible one there, so visible and hidden instances are only compared among themselves.
+ * The initials badge tells apart instances that share a driver's icon. Hidden instances
+ * (`showInPicker: false`) are compared only among themselves. Atum's provider draws its own
+ * mark, so it takes no badge and gives none.
  */
 export function shouldShowInstanceBadge(
   entry: {
+    readonly instanceId?: string | undefined;
     readonly driverKind: ProviderDriverKind;
     readonly accentColor?: string | undefined;
     readonly acpRegistryAgentId?: string | undefined;
@@ -81,6 +92,7 @@ export function shouldShowInstanceBadge(
     readonly showInPicker?: boolean | undefined;
   },
   entries: Iterable<{
+    readonly instanceId?: string | undefined;
     readonly driverKind: ProviderDriverKind;
     readonly acpRegistryAgentId?: string | undefined;
     readonly enabled: boolean;
@@ -88,10 +100,12 @@ export function shouldShowInstanceBadge(
   }>,
 ): boolean {
   if (normalizeProviderAccentColor(entry.accentColor)) return true;
+  if (isAtumProviderInstance(entry)) return false;
   const entryHidden = entry.showInPicker === false;
   let sharedProviderCount = 0;
   for (const candidate of entries) {
     if (candidate.driverKind !== entry.driverKind) continue;
+    if (isAtumProviderInstance(candidate)) continue;
     if ((candidate.showInPicker === false) !== entryHidden) continue;
     // Historical threads still need to distinguish accounts that are all disabled.
     if (entry.enabled && !candidate.enabled) continue;
