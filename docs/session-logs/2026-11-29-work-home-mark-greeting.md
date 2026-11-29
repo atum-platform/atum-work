@@ -47,4 +47,4 @@ dynamic greetings - Hermes probably has it native?"
   WorkflowRunsView), so `scripts/i18n-check.ts` exits 1 before and after this change. A
   `--ignore-errors` scan shows source-catalog drift falling from 44 missing / 5 stale to 32 / 5:
   exactly these 12 strings, nothing new.
-- Screenshots (light and dark) are in `/Users/NM/Projects/_research/work-home-1129/`, outside the repo.
+- Screenshots (light and dark) were taken locally, outside the repo.
