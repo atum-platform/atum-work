@@ -454,6 +454,7 @@ type ChatViewProps =
       /** A side chat in its parent's right panel; the parent keeps the keyboard and workspace UI. */
       embedded?: SideChatParentPanel;
       routeKind: "server";
+      relayRunId?: RunId | undefined;
       draftId?: never;
     }
   | {
@@ -464,6 +465,7 @@ type ChatViewProps =
       forceExpandedMobileComposer?: boolean;
       embedded?: never;
       routeKind: "draft";
+      relayRunId?: never;
       draftId: DraftId;
     };
 
@@ -482,6 +484,7 @@ export default function ChatView(props: ChatViewProps) {
     reserveTitleBarControlInset = true,
     forceExpandedMobileComposer = false,
     embedded: parentPanel,
+    relayRunId,
   } = props;
   const embedded = parentPanel !== undefined;
   const panelHostShell = useQuietThreadShell(parentPanel?.hostRef ?? null);
@@ -903,6 +906,7 @@ export default function ChatView(props: ChatViewProps) {
       ? null
       : deriveResumableRunId(serverProjection, serverRuntime);
   const canResume =
+    relayRunId === undefined &&
     serverProjection !== null &&
     canResumeThread(serverProjection, resumableRunId, hasHeldQueuedRuns);
   const parentSubagentThreadId =
@@ -1060,7 +1064,7 @@ export default function ChatView(props: ChatViewProps) {
   const defaultRuntimeMode = resolveProjectSettings(settings, activeThread?.projectId ?? null)
     .settings.defaultRuntimeMode;
   const runtimeMode =
-    composerRuntimeMode ??
+    (relayRunId === undefined ? composerRuntimeMode : undefined) ??
     (isServerThread ? activeThread?.runtimeMode : undefined) ??
     defaultRuntimeMode;
   const isLocalDraftThread = !isServerThread && localDraftThread !== undefined;
@@ -1500,6 +1504,7 @@ export default function ChatView(props: ChatViewProps) {
     environmentId,
     activeThreadId,
     serverProjection,
+    relayRunId,
     supportsQuestionAttachments,
     composerDraftTarget,
     setComposerDraftPrompt,
@@ -1985,15 +1990,23 @@ export default function ChatView(props: ChatViewProps) {
     useComposerFocus(composerRef);
   const canInterruptRunningThread =
     canOperateThread && deriveCanInterruptRunningThread(activeThread !== undefined, activeRuntime);
+  const liveWorkRunId = atumWork
+    ? (activeRuntime?.activeRunId ??
+      (activeActivityRun?.status === "waiting" ? activeActivityRun.runId : undefined))
+    : undefined;
   const onInterrupt = async () => {
     if (
       !activeThread ||
       !readEnvironmentScope(activeThread.environmentId, AuthOrchestrationOperateScope)
     )
       return;
+    const runId = relayRunId ?? liveWorkRunId;
     const result = await interruptThreadTurn({
-      environmentId,
-      input: { threadId: activeThread.id },
+      environmentId: activeThread.environmentId,
+      input: {
+        threadId: activeThread.id,
+        ...(runId === undefined ? {} : { runId }),
+      },
     });
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);
@@ -3191,6 +3204,7 @@ export default function ChatView(props: ChatViewProps) {
     activeProject,
     activeProjectIsScratch,
     work: atumWork && environmentId === primaryEnvironment?.environmentId,
+    relayReview: relayRunId !== undefined,
     assistantWorkRunning,
     activeProjectDefaultModelSelection,
     activeMessageCount,
@@ -4002,17 +4016,19 @@ export default function ChatView(props: ChatViewProps) {
                                 sendDisabledReason={
                                   !canOperateThread
                                     ? gt("This connection cannot change threads.")
-                                    : isEnvironmentChanging
-                                      ? gt("Preparing machine")
-                                      : isRevertingCheckpoint
-                                        ? gt("Rewinding conversation")
-                                        : feedbackUploading
-                                          ? gt("Sending feedback")
-                                          : threadDetailLoading
-                                            ? gt("Messages loading")
-                                            : worktreeSetupBlocksSend
-                                              ? gt("Preparing worktree")
-                                              : projectCloneSendBlockReason
+                                    : relayRunId !== undefined
+                                      ? gt("Continue this conversation in the assistant chat.")
+                                      : isEnvironmentChanging
+                                        ? gt("Preparing machine")
+                                        : isRevertingCheckpoint
+                                          ? gt("Rewinding conversation")
+                                          : feedbackUploading
+                                            ? gt("Sending feedback")
+                                            : threadDetailLoading
+                                              ? gt("Messages loading")
+                                              : worktreeSetupBlocksSend
+                                                ? gt("Preparing worktree")
+                                                : projectCloneSendBlockReason
                                 }
                                 isPreparingWorktree={isPreparingWorktree && !sendQueuesBehindSetup}
                                 bannerItems={
@@ -4042,7 +4058,17 @@ export default function ChatView(props: ChatViewProps) {
                                 pendingUserInputs={pendingUserInputs}
                                 activePendingIsResponding={activePendingIsResponding}
                                 respondingRequestIds={respondingRequestIds}
-                                runtimeMode={runtimeMode}
+                                runtimeMode={
+                                  liveWorkRunId === undefined
+                                    ? runtimeMode
+                                    : (activeThread?.runtimeMode ?? runtimeMode)
+                                }
+                                runtimeModeLocked={
+                                  relayRunId !== undefined ||
+                                  liveWorkRunId !== undefined ||
+                                  !canOperateThread
+                                }
+                                relayReview={relayRunId !== undefined}
                                 defaultRuntimeMode={defaultRuntimeMode}
                                 lockedProvider={modelPickerLockedProvider}
                                 providerStatuses={providerStatuses as ServerProvider[]}

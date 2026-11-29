@@ -138,7 +138,6 @@ export function ComposerControlsBar(props: {
     getModelDisabledReason,
   } = props;
   const accessMatchesDefault = compatibleRuntimeMode === defaultRuntimeMode;
-  // Work mode keeps the project's runtime mode and never shows permissions in the composer.
   const workMode = useActiveAtumSurfaceMode() === "work";
   const {
     accessDisplay,
@@ -148,7 +147,7 @@ export function ComposerControlsBar(props: {
     overflowShowsPermissions,
     pickerOwnsModeShortcut,
   } = resolveComposerControlsOwnership({
-    matchesDefault: accessMatchesDefault || props.permissionsShownInStrip || workMode,
+    matchesDefault: (accessMatchesDefault && !workMode) || props.permissionsShownInStrip,
     collapsed: composerControlsCollapsed,
     measuredHiddenBlockCount,
   });

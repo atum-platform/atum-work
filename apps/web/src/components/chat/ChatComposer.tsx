@@ -424,6 +424,8 @@ export interface ChatComposerProps {
   respondingRequestIds: RuntimeRequestId[];
 
   runtimeMode: RuntimeMode;
+  runtimeModeLocked?: boolean;
+  relayReview?: boolean;
   defaultRuntimeMode?: RuntimeMode;
 
   lockedProvider: ProviderDriverKind | null;
@@ -1006,11 +1008,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       selectedProviderEntry?.snapshot.supportedRuntimeModes,
     );
   // Modes above an administrator's ceiling stay listed, disabled with the reason.
-  const compatibleRuntimeModeOptions = resolveRuntimeModeOptions(
-    compatibleRuntimeModes,
-    managedPolicy,
-    m,
-  );
+  const runtimeModeOptions = resolveRuntimeModeOptions(compatibleRuntimeModes, managedPolicy, m);
+  const compatibleRuntimeModeOptions = props.runtimeModeLocked
+    ? runtimeModeOptions.map((option) => ({
+        ...option,
+        disabledReason: option.disabledReason ?? gt("Permissions are fixed for this session."),
+      }))
+    : runtimeModeOptions;
   // A thread or draft already above the ceiling would be refused; offer the broadest mode left.
   const runtimeModeCeilingDenial = runtimeModeDenial(managedPolicy, compatibleRuntimeMode, m);
   const runtimeModeCeilingFallback =
@@ -1325,7 +1329,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         isComplete: Boolean(activePendingResolvedAnswers),
       }
     : null;
-  const hasMessageToSend = composerSendState.hasSendableContent || messageHasPreparingImages;
+  const hasMessageToSend =
+    !props.relayReview && (composerSendState.hasSendableContent || messageHasPreparingImages);
   const showResumeAction =
     canResume &&
     !composerDraftHasUserContent(composerDraft) &&
@@ -2794,7 +2799,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             variant: "warning",
             icon: <BuildingIcon />,
             title: runtimeModeCeilingDenial,
-            ...(runtimeModeCeilingFallback === undefined
+            ...(runtimeModeCeilingFallback === undefined || props.runtimeModeLocked
               ? {}
               : {
                   actions: (
@@ -3935,7 +3940,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     richTextEnabled={settings.composerRichTextEnabled}
                     literalText={isLiteralPendingAnswer}
                     isPathQueryActive={isPathQueryActiveStable}
-                    value={activePendingProgress ? activePendingProgress.customAnswer : prompt}
+                    value={
+                      props.relayReview
+                        ? ""
+                        : activePendingProgress
+                          ? activePendingProgress.customAnswer
+                          : prompt
+                    }
                     cursor={composerCursor}
                     contextRecords={composerContextRecords}
                     buildContextClipboardFragment={buildContextClipboardFragmentStable}
@@ -3951,31 +3962,33 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     onCitationDraftSave={saveCitationDraftToPromptStable}
                     onPaste={onComposerPasteStable}
                     placeholder={
-                      isComposerApprovalState
-                        ? activePendingApproval?.supportsFeedback
-                          ? gt("Send feedback to decline this request")
-                          : gt("Send a message to decline and redirect the agent")
-                        : activePendingProgress
-                          ? isChoiceOnlyPendingQuestion
-                            ? gt("Choose an option above")
-                            : activePendingProgress.activeQuestion?.options.length === 0
-                              ? gt("Type your answer")
-                              : gt(
-                                  "Type your own answer, or leave this blank to use the selected option",
-                                )
-                          : projectSelectionRequired
-                            ? workLanguage
-                              ? gt("Choose a project or folder to start")
-                              : gt("Choose a project above to start a thread")
-                            : showProviderUnavailable
-                              ? gt("Enable a provider in Settings to send a message")
-                              : (offeredPromptSuggestion ??
-                                (workLanguage
-                                  ? gt("How can I help today?")
-                                  : m(DEFAULT_COMPOSER_PLACEHOLDER)))
+                      props.relayReview
+                        ? gt("Continue this conversation in the assistant chat.")
+                        : isComposerApprovalState
+                          ? activePendingApproval?.supportsFeedback
+                            ? gt("Send feedback to decline this request")
+                            : gt("Send a message to decline and redirect the agent")
+                          : activePendingProgress
+                            ? isChoiceOnlyPendingQuestion
+                              ? gt("Choose an option above")
+                              : activePendingProgress.activeQuestion?.options.length === 0
+                                ? gt("Type your answer")
+                                : gt(
+                                    "Type your own answer, or leave this blank to use the selected option",
+                                  )
+                            : projectSelectionRequired
+                              ? workLanguage
+                                ? gt("Choose a project or folder to start")
+                                : gt("Choose a project above to start a thread")
+                              : showProviderUnavailable
+                                ? gt("Enable a provider in Settings to send a message")
+                                : (offeredPromptSuggestion ??
+                                  (workLanguage
+                                    ? gt("How can I help today?")
+                                    : m(DEFAULT_COMPOSER_PLACEHOLDER)))
                     }
                     placeholderSuffix={
-                      offeredPromptSuggestion !== null ? (
+                      !props.relayReview && offeredPromptSuggestion !== null ? (
                         // The placeholder ignores pointer events so clicks reach the editor; only this hint opts back in.
                         <button
                           type="button"
@@ -3996,6 +4009,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       ) : undefined
                     }
                     disabled={
+                      props.relayReview ||
                       projectSelectionRequired ||
                       isChoiceOnlyPendingQuestion ||
                       activePendingIsResponding ||

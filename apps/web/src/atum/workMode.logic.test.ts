@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import { isWorkModeHiddenSurface, workModeDisabledShortcuts } from "./surfaceMode.logic";
-import { workApprovalChoices, workFileKind } from "./WorkPresentation.logic";
+import { workFileKind } from "./WorkPresentation.logic";
 
 describe("Work mode", () => {
   it("hides only source-control and terminal surfaces, and only in Work", () => {
@@ -21,17 +21,6 @@ describe("Work mode", () => {
     });
     expect(Object.keys(disabled)).toEqual(["terminal.toggle", "terminal.new"]);
     expect(Object.values(disabled).map((run) => run())).toEqual([false, false]);
-  });
-
-  it("offers Allow / Not now only when the provider has a plain pair", () => {
-    expect(workApprovalChoices(undefined)).toEqual({ allow: "accept", decline: "decline" });
-    expect(
-      workApprovalChoices([
-        { decision: "accept", label: "Yes" },
-        { decision: "cancel", label: "Stop" },
-      ]),
-    ).toEqual({ allow: "accept", decline: "cancel" });
-    expect(workApprovalChoices([{ decision: "acceptForSession", label: "Always" }])).toBeNull();
   });
 
   it("names a changed file by what it is, not by its code", () => {

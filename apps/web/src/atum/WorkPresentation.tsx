@@ -1,9 +1,4 @@
-import type {
-  ProviderApprovalDecision,
-  ProviderApprovalOption,
-  RunId,
-  RuntimeRequestId,
-} from "@t3tools/contracts";
+import type { RunId } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import {
   FileTextIcon,
@@ -19,7 +14,7 @@ import type { PendingApproval } from "../session-logic";
 import type { TurnDiffFileChange } from "../types";
 import { Button } from "../components/ui/button";
 import { Skeleton } from "../components/ui/skeleton";
-import { workFileKind, workApprovalChoices, type WorkFileKind } from "./WorkPresentation.logic";
+import { workFileKind, type WorkFileKind } from "./WorkPresentation.logic";
 import {
   pickWorkGreeting,
   workGreetingOpening,
@@ -120,15 +115,10 @@ export const WorkFileCards = memo(function WorkFileCards(props: {
   );
 });
 
-/** Work mode's approval: one plain question, Allow / Not now, the raw detail behind Details. */
+/** Work keeps the question and details together with the provider's native approval actions. */
 export const WorkApprovalRow = memo(function WorkApprovalRow(props: {
   approval: PendingApproval;
-  disabled: boolean;
-  isResponding: boolean;
-  onRespond:
-    | ((requestId: RuntimeRequestId, decision: ProviderApprovalDecision) => Promise<unknown>)
-    | undefined;
-  fallbackActions: React.ReactNode;
+  actions: React.ReactNode;
 }) {
   const gt = useGT();
   const [open, setOpen] = useState(false);
@@ -144,10 +134,7 @@ export const WorkApprovalRow = memo(function WorkApprovalRow(props: {
       ? gt("Let {app} use your account?", { app: approval.appName })
       : gt("Allow app access?"),
   }[approval.requestKind];
-  const choices = workApprovalChoices(
-    approval.options as ReadonlyArray<ProviderApprovalOption> | undefined,
-  );
-  const live = approval.responseCapability === "live" && props.onRespond !== undefined;
+  const live = approval.responseCapability === "live";
   return (
     <div
       role="group"
@@ -157,31 +144,7 @@ export const WorkApprovalRow = memo(function WorkApprovalRow(props: {
       className="my-1 grid max-w-130 grid-cols-[1fr_auto] items-center gap-x-3 gap-y-1.5 rounded-3xl bg-secondary px-4 py-3.5 ring-1 ring-border ring-inset"
     >
       <span className="font-medium">{question}</span>
-      <span className="col-start-2 row-span-2 flex gap-1">
-        {live && choices ? (
-          <>
-            <Button
-              type="button"
-              size="sm-pill"
-              variant="ghost"
-              disabled={props.disabled || props.isResponding}
-              onClick={() => void props.onRespond?.(approval.requestId, choices.decline)}
-            >
-              {gt("Not now")}
-            </Button>
-            <Button
-              type="button"
-              size="sm-pill"
-              disabled={props.disabled || props.isResponding}
-              onClick={() => void props.onRespond?.(approval.requestId, choices.allow)}
-            >
-              {gt("Allow")}
-            </Button>
-          </>
-        ) : live ? (
-          props.fallbackActions
-        ) : null}
-      </span>
+      <span className="col-start-2 row-span-2 flex gap-1">{live ? props.actions : null}</span>
       {approval.detail ? (
         <span className="row-start-2 flex min-w-0 flex-col gap-1">
           <button
