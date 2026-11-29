@@ -1,8 +1,10 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
+import * as Struct from "effect/Struct";
 
 import { AuthMcpClientAccess } from "./auth.ts";
+import { ChatFileAttachment, ChatImageAttachment } from "./chatAttachment.ts";
 import {
   ContextTransferId,
   EnvironmentId,
@@ -565,6 +567,16 @@ export const OrchestratorMcpThreadServers = Schema.Array(
 ).check(Schema.isMaxLength(4));
 export type OrchestratorMcpThreadServers = typeof OrchestratorMcpThreadServers.Type;
 
+// Screenshot provenance stays in app metadata, outside the model tool schema.
+export const McpAttachmentInput = Schema.Union([
+  ChatImageAttachment.mapFields(Struct.omit(["source"])),
+  ChatFileAttachment,
+]);
+export const MCP_TURN_MAX_ATTACHMENTS = 8;
+export const McpTurnAttachments = Schema.Array(McpAttachmentInput).check(
+  Schema.isMaxLength(MCP_TURN_MAX_ATTACHMENTS),
+);
+
 export const OrchestratorMcpThreadSendInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
   threadId: ThreadId,
@@ -572,17 +584,23 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
   mode: Schema.optional(Schema.Literals(["auto", "queue", "steer", "restart"])),
   freshContext: Schema.optional(
     Schema.Boolean.annotate({
-      description:
-        "Start a new provider session without the thread's earlier context, like /clear. Never steers.",
+      description: "Start a provider session without earlier context, like /clear. Never steers.",
     }),
   ),
   outputSchema: Schema.optional(
     Schema.Record(Schema.String, Schema.Json).annotate({
-      description:
-        "JSON Schema for a result the turn must return as data, read back as `output` from `t3_thread_wait`. Never steers.",
+      description: "JSON Schema for `output` returned by `t3_thread_wait`. Never steers.",
     }),
   ),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
+  // Only the owner relay can send these. Keep the advertised shape compact and decode
+  // with the same upload reference schema used for thread launch.
+  attachments: Schema.optional(
+    Schema.Array(Schema.Record(Schema.String, Schema.Unknown))
+      .check(Schema.isMaxLength(MCP_TURN_MAX_ATTACHMENTS))
+      .annotate({ description: "Owner relay only." })
+      .pipe(Schema.decodeTo(McpTurnAttachments)),
+  ),
   mcpServers: Schema.optional(OrchestratorMcpThreadServers),
   cloudBrowserRelay: Schema.optional(Schema.Literal(true)),
 });
@@ -732,6 +750,7 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
     batchThreadCreation: Schema.Boolean,
     threadManagement: Schema.Boolean,
     incrementalThreadRead: Schema.Boolean,
+    nativeOwnerAttachmentSend: Schema.optional(Schema.Boolean),
     scheduledTasks: Schema.Boolean,
     maxBatchThreads: Schema.Number,
   }),

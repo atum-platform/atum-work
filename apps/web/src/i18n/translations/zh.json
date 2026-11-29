@@ -4880,6 +4880,8 @@
   "837c3082352db701": "请先选择项目",
   "afd7fcc36ec8ad4c": "这个草稿关联的项目已不可用。",
   "6089053212c74376": "在“新工作树”模式下发送前，请先选择基准分支。",
+  "f8c3ca122e5103db": "Open this draft on the assistant's Work environment to send attachments.",
+  "c70024bd3d93a939": "You can attach up to {count} files per assistant message.",
   "371daaa4878aa8c9": "准备消息期间草稿已更改，请检查后重新发送。",
   "e328eb3ee46ef008": "发送前请重试或移除上传失败的附件。",
   "0830bd81f19bb753": "发送审批反馈时请不要带附件或额外上下文。",

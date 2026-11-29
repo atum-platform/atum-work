@@ -6,6 +6,7 @@ import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../../../peer/PeerLinks.ts";
 import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
+import { sendToThread } from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import { readCaller } from "../../threadAccess.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -181,7 +182,10 @@ const handlers = {
         Effect.gen(function* () {
           const scope = yield* McpInvocationContext.McpInvocationContext;
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-          return yield* service.sendToThread(scope, input);
+          const context = yield* Effect.context<Effect.Services<ReturnType<typeof sendToThread>>>();
+          return yield* service.sendToThread(scope, input, (message) =>
+            sendToThread(message).pipe(Effect.provideContext(context)),
+          );
         }),
     ),
     // There the thread's parent is here, so only this side can make a follow-up a task.

@@ -1,5 +1,5 @@
-import { McpAttachmentInput } from "./input.ts";
 import {
+  McpAttachmentInput,
   AttachmentCreateUploadUrlInput,
   AttachmentCreateUploadUrlResult,
   AttachmentDeleteInput,

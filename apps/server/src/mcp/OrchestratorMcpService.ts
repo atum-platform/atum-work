@@ -113,6 +113,8 @@ import {
   runOutcome,
 } from "../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import type * as ThreadMessageIntake from "../orchestration-v2/ThreadMessageIntake.ts";
+import * as AttachmentClaims from "../orchestration-v2/AttachmentClaims.ts";
 import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -229,6 +231,12 @@ export interface OrchestratorMcpServiceShape {
   readonly sendToThread: (
     scope: McpInvocationScope,
     input: OrchestratorMcpThreadSendInput,
+    stage?: (
+      input: ThreadManagementService.ThreadManagementSendInput,
+    ) => Effect.Effect<
+      ThreadManagementService.ThreadManagementSendResult,
+      Effect.Error<ReturnType<typeof ThreadMessageIntake.sendToThread>>
+    >,
   ) => Effect.Effect<OrchestratorMcpThreadSendResult, OrchestratorMcpFailure>;
   readonly waitForThread: (
     scope: McpInvocationScope,
@@ -2857,6 +2865,7 @@ const make = Effect.gen(function* () {
           batchThreadCreation: true,
           threadManagement: true,
           incrementalThreadRead: true,
+          nativeOwnerAttachmentSend: true,
           scheduledTasks: true,
           maxBatchThreads: 20,
         },
@@ -3675,7 +3684,7 @@ const make = Effect.gen(function* () {
         earlierPosition: timeline.hasEarlier || start > 0 ? (items[0]?.position ?? null) : null,
       } satisfies OrchestratorMcpThreadReadResult;
     }),
-    sendToThread: Effect.fn("OrchestratorMcpService.sendToThread")(function* (scope, input) {
+    sendToThread: Effect.fn("OrchestratorMcpService.sendToThread")(function* (scope, input, stage) {
       const { parent, limits, target } = yield* loadScopedThread(scope, input.threadId, ["runs"]);
       yield* assertLiveCallerForOtherThread(scope, parent, target);
       yield* assertTargetWithinLimits(limits, target.thread);
@@ -3689,6 +3698,21 @@ const make = Effect.gen(function* () {
       const learningId =
         /^work-learning-send-v1:([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/.exec(key)?.[1];
       const consent = scope.client?.nativeConsent;
+      const attachments = input.attachments ?? [];
+      if (
+        attachments.length > 0 &&
+        (stage === undefined ||
+          scope.thread !== undefined ||
+          consent?.audience !== "owner_dm" ||
+          input.mcpServers?.length !== 1 ||
+          mode !== "queue" ||
+          attachments.some((attachment) => !AttachmentClaims.attachmentIsPendingUpload(attachment)))
+      ) {
+        return yield* failure(
+          "invalid_request",
+          "Queued assistant sends with native owner consent accept pending attachment uploads.",
+        );
+      }
       const learningSend =
         learningId !== undefined &&
         scope.thread === undefined &&
@@ -3705,6 +3729,7 @@ const make = Effect.gen(function* () {
       const commandId = learningSend
         ? CommandId.make(input.threadId + ":" + key)
         : stableCommandId({ scope, requestKey: key, operation: "thread-send" });
+      const send = attachments.length > 0 && stage ? stage : threadManagement.sendToThread;
       const result = yield* ThreadMcpServers.aroundDispatch(
         {
           scope,
@@ -3713,35 +3738,33 @@ const make = Effect.gen(function* () {
           servers: input.mcpServers,
           cloudBrowserRelay: input.cloudBrowserRelay,
         },
-        threadManagement
-          .sendToThread({
-            projectId: target.thread.projectId,
-            commandId,
-            threadId: input.threadId,
-            ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
-            // A linked environment's agent has no thread here; the link names it.
-            ...(parent === undefined && scope.client?.senderThread !== undefined
-              ? { linkedSender: scope.client.senderThread }
-              : {}),
-            messageId,
-            text: input.message,
-            attachments: [],
-            mode,
-            ...(input.freshContext ? { freshContext: true } : {}),
-            ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
-            createdBy: "agent",
-            creationSource: "mcp",
-          })
-          .pipe(
-            Effect.mapError((error) =>
-              isThreadManagementError(error)
-                ? threadManagementFailure(error)
-                : failure(
-                    "orchestration_error",
-                    `Unable to send to thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
-                  ),
-            ),
+        send({
+          projectId: target.thread.projectId,
+          commandId,
+          threadId: input.threadId,
+          ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
+          // A linked environment's agent has no thread here; the link names it.
+          ...(parent === undefined && scope.client?.senderThread !== undefined
+            ? { linkedSender: scope.client.senderThread }
+            : {}),
+          messageId,
+          text: input.message,
+          attachments,
+          mode,
+          ...(input.freshContext ? { freshContext: true } : {}),
+          ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
+          createdBy: "agent",
+          creationSource: "mcp",
+        }).pipe(
+          Effect.mapError((error) =>
+            isThreadManagementError(error)
+              ? threadManagementFailure(error)
+              : failure(
+                  "orchestration_error",
+                  `Unable to send to thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
+                ),
           ),
+        ),
         (topologyChanged) =>
           Effect.gen(function* () {
             const shell = yield* threadManagement

@@ -15,7 +15,7 @@ describe("Work composer handoff", () => {
     text: "Remember this format.",
     modelSelection: createModelSelection(ProviderInstanceId.make("codex"), "fixture"),
   };
-  const context = { work: true, draft: true, textOnly: true };
+  const context = { work: true, draft: true, supported: true };
   const readModelAccess = async () => "allowed" as const;
 
   it("relays a new draft with the selected provider", async () => {
@@ -55,6 +55,60 @@ describe("Work composer handoff", () => {
         { readModelAccess, submitLearning },
       ),
     ).resolves.toEqual({ status: "running" });
+    expect(submitLearning).not.toHaveBeenCalled();
+  });
+
+  it("relays a document and image using upload references on a bound thread", async () => {
+    const attachments = [
+      {
+        type: "file",
+        id: "pending-report",
+        name: "Report.pdf",
+        mimeType: "application/pdf",
+        sizeBytes: 80,
+      },
+      {
+        type: "image",
+        id: "pending-image",
+        name: "Chart.png",
+        mimeType: "image/png",
+        sizeBytes: 80,
+      },
+    ] as const;
+    const bound = { ...input, threadId: "work-learning-session" };
+    const prepareAttachments = vi.fn(async () => attachments);
+    const submitLearning = vi.fn(async () => ({
+      status: "started" as const,
+      threadId: bound.threadId,
+    }));
+    const bridge = { readModelAccess, submitLearning, supportsLearningAttachments: true };
+    await expect(
+      submitWorkLearning(bound, { ...context, draft: false, prepareAttachments }, bridge),
+    ).resolves.toEqual({ status: "started", threadId: bound.threadId });
+    expect(submitLearning).toHaveBeenCalledExactlyOnceWith({ ...bound, attachments });
+  });
+
+  it("preserves a bound draft if preparation fails or the desktop cannot relay files", async () => {
+    const prepareAttachments = vi.fn(async () => {
+      throw new Error("Attachment Report.pdf exceeds the 50 MiB limit.");
+    });
+    const bound = { ...input, threadId: "work-learning-session" };
+    const submitLearning = vi.fn();
+    const options = { ...context, draft: false, prepareAttachments };
+    await expect(
+      submitWorkLearning(bound, options, { readModelAccess, submitLearning }),
+    ).resolves.toEqual({ status: "unavailable" });
+    expect(prepareAttachments).not.toHaveBeenCalled();
+    await expect(
+      submitWorkLearning(bound, options, {
+        readModelAccess,
+        submitLearning,
+        supportsLearningAttachments: true,
+      }),
+    ).resolves.toEqual({
+      status: "attachment-error",
+      message: "Attachment Report.pdf exceeds the 50 MiB limit.",
+    });
     expect(submitLearning).not.toHaveBeenCalled();
   });
 });

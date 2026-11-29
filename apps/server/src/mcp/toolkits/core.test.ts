@@ -1,4 +1,5 @@
 import * as AssetSigner from "../../assets/AssetSigner.ts";
+import * as AttachmentUpload from "../../assets/AttachmentUpload.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -8,6 +9,7 @@ import {
   ChatImageAttachment,
   CommandId,
   EnvironmentId,
+  McpAttachmentInput,
   NodeId,
   OrchestratorMcpThreadReadResult,
   ProjectId,
@@ -28,10 +30,10 @@ import * as DateTime from "effect/DateTime";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as TestClock from "effect/testing/TestClock";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import { McpAttachmentInput } from "./attachment/input.ts";
 import { McpSchema, McpServer } from "effect/ai";
 import { FetchHttpClient } from "effect/http";
 
@@ -60,6 +62,8 @@ import * as ServerSettings from "../../serverSettings.ts";
 import * as McpHttpServer from "../McpHttpServer.ts";
 import * as McpInvocationContext from "../McpInvocationContext.ts";
 import * as McpToolAccessTestkit from "../McpToolAccess.testkit.ts";
+import * as ThreadMcpServers from "../ThreadMcpServers.ts";
+import { createPendingAttachmentId, resolveAttachmentPath } from "../../attachmentStore.ts";
 import * as AnalyticsService from "../../telemetry/AnalyticsService.ts";
 import { dispatchFailure } from "../threadAccess.ts";
 import * as EnvironmentHandlers from "./environment/handlers.ts";
@@ -72,6 +76,9 @@ import * as PeerLinks from "../../peer/PeerLinks.ts";
 const layerOrchestratorToolkit = McpHttpServer.layerOrchestratorToolkit.pipe(
   Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
   Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
+  Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-orchestrator-toolkit-" })),
+  Layer.provide(DocumentText.layer),
+  Layer.provide(NodeServices.layer),
 );
 
 const declaredFailure = (result: McpSchema.CallToolResult) => {
@@ -1494,6 +1501,168 @@ it.effect("only the caller that prepared a pending upload can discard it", () =>
 );
 
 const sendTargetId = ThreadId.make("send-target-thread");
+
+it.live("an owner-bound send keeps native file and image bytes on the same thread", () => {
+  const agent = "assistant";
+  const threadId = ThreadId.make("work-learning-" + agent + "-attachment-test");
+  const shell = { ...McpToolAccessTestkit.liveThreadShell(threadId), activeRunId: null };
+  const sent: ThreadManagement.ThreadManagementSendInput[] = [];
+  return Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const fs = yield* FileSystem.FileSystem;
+    const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+    const relay = yield* ThreadMcpServers.ThreadMcpServers;
+    const authorized = clientScope("full-access");
+    const owner = {
+      ...authorized,
+      client: {
+        ...authorized.client!,
+        nativeConsent: {
+          clientId: "native",
+          actor: "owner",
+          audience: "owner_dm" as const,
+          enabled: true,
+          expiresAt: 999_999_999,
+          binding: { owner: "owner", agent, generation: "g1", mac: "mac", consent_revision: 1 },
+        },
+      },
+      threadMcpAuthorization: ThreadMcpServers.authorizationReferences(
+        '{"relay":"Bearer synthetic"}',
+      )!,
+    };
+    const mcpServers = [
+      {
+        name: "atum-agent-tools",
+        url: "https://example.test/a/assistant/mcp",
+        headersRef: "relay",
+      },
+    ];
+    yield* relay.around(
+      {
+        scope: owner,
+        threadId,
+        commandId: CommandId.make("launch"),
+        launch: true,
+        assistantLearning: true,
+        servers: mcpServers,
+      },
+      Effect.void,
+    );
+    const files = [
+      {
+        type: "file",
+        id: createPendingAttachmentId("txt"),
+        name: "report.txt",
+        mimeType: "text/plain",
+        bytes: new TextEncoder().encode("Decision: adopt the new template."),
+      },
+      {
+        type: "image",
+        id: createPendingAttachmentId(),
+        name: "chart.png",
+        mimeType: "image/png",
+        bytes: new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]),
+      },
+    ] as const;
+    const attachments = yield* Effect.forEach(files, ({ bytes, ...file }) =>
+      Effect.gen(function* () {
+        const attachment = { ...file, sizeBytes: bytes.length };
+        const stored = yield* AttachmentUpload.storeAttachmentUpload(
+          {
+            ...attachment,
+            version: 1,
+            kind: "attachment-upload",
+            attachmentId: file.id,
+            expiresAt: 0,
+          },
+          bytes,
+        );
+        expect(stored).toEqual({ ok: true });
+        return attachment;
+      }),
+    );
+    const call = (
+      index: number,
+      invocation: McpInvocationContext.McpInvocationScope,
+      uploads?: ReadonlyArray<unknown>,
+    ) =>
+      server
+        .callTool({
+          name: "t3_thread_send",
+          arguments: {
+            threadId,
+            message: "Message " + index,
+            mode: "queue",
+            mcpServers,
+            clientRequestId: `work-learning-send-v1:00000000-0000-0000-0000-00000000000${index}`,
+            ...(uploads === undefined ? {} : { attachments: uploads }),
+          },
+        })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+          Effect.provideService(McpSchema.McpServerClient, client),
+          Effect.provideService(ThreadMcpServers.ThreadMcpServers, relay),
+        );
+    const invalid = yield* Effect.flip(call(0, owner, [{ ...attachments[0], sizeBytes: -1 }]));
+    expect(invalid).toBeInstanceOf(McpSchema.InvalidParams);
+    const denied = yield* call(0, authorized, attachments);
+    expect(declaredFailure(denied)).toMatchObject({ code: "invalid_request" });
+    for (const index of [1, 2, 3]) {
+      const result = yield* call(index, owner, index === 1 ? attachments : undefined);
+      expect(result.structuredContent, JSON.stringify(result.content)).toMatchObject({ threadId });
+      if (index === 1) {
+        for (const { id } of attachments) yield* AttachmentUpload.deletePendingAttachment(id);
+      }
+    }
+    expect(sent.map(({ threadId, freshContext }) => [threadId, freshContext])).toEqual(
+      Array.from({ length: 3 }, () => [threadId, undefined]),
+    );
+    for (const [index, attachment] of sent[0]!.attachments.entries()) {
+      const retained = resolveAttachmentPath({ attachmentsDir, attachment });
+      expect(retained).not.toBeNull();
+      expect(attachment.id).not.toBe(attachments[index]!.id);
+      expect(Array.from(yield* fs.readFile(retained!))).toEqual(Array.from(files[index]!.bytes));
+    }
+    expect(sent[0]!.attachments.map(({ name }) => name)).toEqual(["report.txt", "chart.png"]);
+    expect(sent.slice(1).every(({ attachments }) => attachments.length === 0)).toBe(true);
+  }).pipe(
+    Effect.provide(
+      layerOrchestratorToolkit.pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provideMerge(ThreadMcpServers.layer(new Set(["https://example.test"]))),
+        Layer.provideMerge(DocumentText.layer),
+        Layer.provideMerge(NodeServices.layer),
+        Layer.provideMerge(NodeCrypto.layer),
+        Layer.provide(
+          Layer.mock(ThreadManagement.ThreadManagementService)({
+            getThreadShell: () => Effect.succeed(shell),
+            getProjectThreadRecords: () =>
+              Effect.succeed(McpToolAccessTestkit.idleThreadProjection(shell)),
+            sendToThread: (input) =>
+              Effect.sync(() => {
+                sent.push(input);
+                return {
+                  message: { attachments: input.attachments },
+                  run: { id: RunId.make("run-" + sent.length), status: "queued" },
+                  delivery: "queued",
+                } as ThreadManagement.ThreadManagementSendResult;
+              }),
+          }),
+        ),
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(Layer.mock(ProviderRegistry.ProviderRegistry)({})),
+        Layer.provide(Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({})),
+        Layer.provide(Layer.mock(ScheduledTaskService.ScheduledTaskService)({})),
+        Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
+        Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
+        Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
+        Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
+        Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
+        Layer.provide(Layer.mock(RemoteDelegation.RemoteDelegation)({})),
+      ),
+    ),
+  );
+});
 const sendCommand = {
   commandId: CommandId.make("mcp-core-send"),
   commandType: "message.dispatch",

@@ -4875,6 +4875,8 @@
   "837c3082352db701": "Choose a project first",
   "afd7fcc36ec8ad4c": "This draft no longer points to an available project.",
   "6089053212c74376": "Select a base branch before sending in New worktree mode.",
+  "f8c3ca122e5103db": "Open this draft on the assistant's Work environment to send attachments.",
+  "c70024bd3d93a939": "You can attach up to {count} files per assistant message.",
   "371daaa4878aa8c9": "Draft changed while preparing this message. Review it and send again.",
   "e328eb3ee46ef008": "Retry or remove failed uploads before sending.",
   "0830bd81f19bb753": "Send approval feedback without attachments or added context.",
