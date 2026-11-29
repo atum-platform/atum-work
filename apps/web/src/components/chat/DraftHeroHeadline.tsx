@@ -408,7 +408,7 @@ export function DraftHeroHeadline({
   if (workMode) {
     return (
       <>
-        <WorkDraftHero />
+        <WorkDraftHero draftId={draftId} />
         {workProjectSlot ? createPortal(projectSelector, workProjectSlot) : null}
       </>
     );
