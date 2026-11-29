@@ -62,6 +62,7 @@ interface Attachment {
   readonly commandId: CommandId;
   readonly launch?: true;
   readonly assistantLearning?: true;
+  readonly unattendedAgentTools?: true | undefined;
   readonly cloudBrowserRelay?: true | undefined;
   readonly servers?: OrchestratorMcpThreadServers | undefined;
 }
@@ -240,6 +241,11 @@ export const layer = (origins: ReadonlySet<string>) =>
           ) => {
             const { client, thread } = input.scope;
             const consent = client?.nativeConsent;
+            if (
+              input.unattendedAgentTools &&
+              (!input.launch || consent?.audience !== "owner_schedule")
+            )
+              return Effect.fail(attachmentDenied());
             const previousLearning = threads.get(input.threadId)?.assistantConsent;
             if (
               (input.assistantLearning ||
@@ -304,7 +310,7 @@ export const layer = (origins: ReadonlySet<string>) =>
                     target.hash ||
                     target.search ||
                     !authorization ||
-                    (assistantConsent !== undefined &&
+                    ((assistantConsent !== undefined || input.unattendedAgentTools === true) &&
                       (name !== ATUM_AGENT_TOOLS_NAME ||
                         target.pathname !== `/a/${consent?.binding.agent}/mcp`)) ||
                     name === "t3-code" ||
@@ -327,6 +333,7 @@ export const layer = (origins: ReadonlySet<string>) =>
                       url: localOrigin + path,
                       toolTimeoutMs,
                       ...(input.cloudBrowserRelay ? { cloudBrowserRelay: true } : {}),
+                      ...(input.unattendedAgentTools ? { unattendedAgentTools: true } : {}),
                     },
                     target,
                     authorization,

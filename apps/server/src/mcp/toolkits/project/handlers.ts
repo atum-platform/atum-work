@@ -276,6 +276,20 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             message: "Unattended launch requires a trusted scheduled forward grant.",
           });
         if (
+          input.unattendedAgentTools &&
+          (!input.unattended ||
+            input.scratch !== true ||
+            input.hidden !== true ||
+            input.cloudBrowserRelay ||
+            input.mcpServers?.length !== 1 ||
+            input.mcpServers[0]?.name !== ThreadMcpServers.ATUM_AGENT_TOOLS_NAME)
+        )
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message:
+              "Scheduled agent tools require a hidden unattended scratch launch with the Atum agent attachment.",
+          });
+        if (
           input.unattended &&
           (!input.modelSelection ||
             !input.message?.trim() ||
@@ -283,12 +297,12 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             attachments.length > 0 ||
             input.generateTitle ||
             input.outputSchema !== undefined ||
-            input.mcpServers !== undefined)
+            (input.mcpServers !== undefined && !input.unattendedAgentTools))
         )
           return yield* new OrchestratorMcpFailure({
             code: "invalid_request",
             message:
-              "Unattended launch requires a Claude model and a plain-text first message, with no attachments, MCP servers, output schema or title generation.",
+              "Unattended launch requires a Claude model and a plain-text first message. Only the scheduled Atum agent attachment may be supplied.",
           });
         if (input.generateTitle === true && !input.message?.trim() && attachments.length === 0)
           return yield* new OrchestratorMcpFailure({
@@ -612,6 +626,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             threadId,
             launch: true,
             servers: input.mcpServers,
+            unattendedAgentTools: input.unattendedAgentTools,
             ...(isLearning ? { assistantLearning: true } : {}),
             cloudBrowserRelay: input.cloudBrowserRelay,
           },

@@ -15,6 +15,7 @@ export interface ManagedMcpServer {
   readonly toolTimeoutMs?: number;
   readonly omitWhenRelayAttached?: true;
   readonly cloudBrowserRelay?: true;
+  readonly unattendedAgentTools?: true;
 }
 
 export interface McpProviderSessionConfig {

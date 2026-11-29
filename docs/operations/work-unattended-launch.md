@@ -26,9 +26,20 @@ non-Claude selection returns `invalid_request` before thread creation.
 A retry must reuse the original request ID, provider and model. After dispatch
 may have been accepted, S2 retains ownership of settlement and the deadline.
 
-Work stamps the restriction on the thread. Claude starts with `dontAsk`,
+For a scheduled Hermes turn with live tools, check that the launch schema also
+advertises `unattendedAgentTools` and `mcpServers`. Send
+`unattendedAgentTools: true` on an unattended hidden scratch launch with exactly
+one `atum-agent-tools` attachment. Use the existing secret transport and an
+allowlisted relay origin with the path `/a/<enrolled-agent>/mcp`. Work verifies
+the scheduled grant and the attached agent before it starts the thread.
+
+Work stamps the restriction on the thread. Tool-free Claude starts with `dontAsk`,
 native permission prompts disabled, an empty tool catalog, strict MCP, and no
-inherited settings, hooks, or workspace instructions. Work refuses startup
+inherited settings, hooks, or workspace instructions. The tool-attached variant
+keeps native tools empty and preapproves only the attached agent server. It
+disables hooks, settings sources, and automatic memory, and uses strict MCP to
+exclude other servers. Claude Code safe mode disables the explicit MCP
+attachment, so only the tool-free launch uses that flag. Work refuses startup
 when it detects managed Claude policy because managed hooks can override
 session settings. Use a test Mac on an unmanaged Claude plan for the canary.
 
@@ -38,5 +49,7 @@ with zero tools and MCP servers, none of the hook or MCP sentinels ran, and the
 request excluded the workspace instructions. When the fixture returned
 unexpected Bash, Read, AskUserQuestion and MCP tool calls, Claude rejected
 all four with zero prompts or sentinel effects. The fixture used a dummy API
-key and made zero paid model calls. OAuth on the installed test Mac and the
-end-to-end S2 dispatch still need verification before activation.
+key and made zero paid model calls. A subsequent loopback probe against the
+same SDK saw precisely the attached tool, executed it once, and returned its
+result to Claude. Safe mode exposed zero tools in the same probe. OAuth on
+the installed test Mac and S2 dispatch still need verification before activation.

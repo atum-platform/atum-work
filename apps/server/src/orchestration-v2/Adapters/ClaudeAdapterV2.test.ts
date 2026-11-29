@@ -423,6 +423,34 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
     );
   });
 
+  it("limits the unattended Claude query to the bound Atum tool server", () => {
+    const agentTools = { type: "http", url: "http://127.0.0.1/launch-tools" } as const;
+    const options = ClaudeAdapterV2.makeClaudeQueryOptions({
+      modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+      nativeThreadId: "native-unattended",
+      resume: false,
+      unattended: true,
+      cwd: "/workspace",
+      permissionMode: "bypassPermissions",
+      allowedTools: ["Bash"],
+      mcpServers: {
+        "atum-agent-tools": agentTools,
+        "t3-code": { type: "http", url: "http://127.0.0.1/host-tools" },
+      },
+    });
+    assert.deepEqual(options.mcpServers, { "atum-agent-tools": agentTools });
+    assert.deepEqual(options.allowedTools, ["mcp__atum-agent-tools__*"]);
+    assert.deepEqual(options.tools, []);
+    assert.deepEqual(options.settingSources, []);
+    assert.deepEqual(options.settings, { disableAllHooks: true, autoMemoryEnabled: false });
+    assert.isTrue(options.strictMcpConfig);
+    assert.equal(options.permissionMode, "dontAsk");
+    assert.equal(options.permissionPrompts, "none");
+    assert.isUndefined(options.canUseTool);
+    assert.isUndefined(options.onUserDialog);
+    assert.isUndefined(options.hooks);
+  });
+
   it.each([
     "-- --thinking-display omitted",
     "--thinking-display summarized -- --thinking-display omitted",
