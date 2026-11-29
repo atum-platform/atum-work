@@ -2,12 +2,13 @@ import { useAtomValue } from "@effect/atom-react";
 import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import { visibilityParentKey } from "@t3tools/client-runtime/state/threads";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope, type ScopedThreadRef } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { Navigate, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 
 import ChatView from "./ChatView";
+import { relayApprovalRun, relayApprovalTargetAtom } from "../atum/relayApproval";
 import { BackgroundThreadContext, HiddenThreadContext } from "./chat/backgroundThread";
 import { SidebarInset } from "./ui/sidebar";
 import { useComposerDraftStore } from "../composerDraftStore";
@@ -18,6 +19,7 @@ import {
   useQuietThreadShell,
 } from "../state/entities";
 import { appAtomRegistry } from "../rpc/atomRegistry";
+import { useEnvironmentScope } from "../state/session";
 import { useEnvironmentShellStatus } from "../state/shell";
 import { environmentThreadShells, threadFamilies, useEnvironmentThread } from "../state/threads";
 import {
@@ -68,6 +70,12 @@ export function ThreadRouteView({
   );
   const serverThreadRef = target.kind === "server" ? target.threadRef : null;
   const serverThreadShell = useQuietThreadShell(serverThreadRef);
+  const relayTarget = useAtomValue(relayApprovalTargetAtom);
+  const canReviewRelay = useEnvironmentScope(
+    relayTarget ? (serverThreadRef?.environmentId ?? null) : null,
+    AuthOrchestrationOperateScope,
+  );
+  const relayRunId = canReviewRelay ? relayApprovalRun(serverThreadShell, relayTarget) : undefined;
   const shellStatus = useEnvironmentShellStatus(serverThreadRef?.environmentId ?? null);
   const environmentThreadRefs = useEnvironmentThreadRefs(serverThreadRef?.environmentId ?? null);
   const bootstrapComplete = isThreadRouteSnapshotAuthoritative(shellStatus);
@@ -208,7 +216,7 @@ export function ThreadRouteView({
     } else {
       redirect = <Navigate to="/" replace />;
     }
-  } else if (hiddenByTagFilter) {
+  } else if (hiddenByTagFilter && relayRunId === undefined) {
     redirect = <Navigate to="/" replace />;
   } else if (offShellBlocked) {
     // Before the shell bootstraps, a listed visible thread can still look off-shell.
@@ -220,6 +228,7 @@ export function ThreadRouteView({
         environmentId={target.threadRef.environmentId}
         threadId={target.threadRef.threadId}
         routeKind="server"
+        relayRunId={relayRunId}
       />
     );
   }

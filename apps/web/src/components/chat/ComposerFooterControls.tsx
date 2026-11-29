@@ -13,7 +13,6 @@ import { resolveModelPickerSelectedModel } from "./ModelPickerContent";
 import { ProviderModelPicker } from "./ProviderModelPicker";
 import { resolveRuntimeModeOption, runtimeModeConfig } from "./runtimeModeConfig";
 import { useComposerMenuState } from "./useComposerMenuState";
-import { useActiveAtumSurfaceMode } from "../../atum/surfaceMode";
 
 export type RuntimeModeOption = {
   mode: RuntimeMode;
@@ -119,8 +118,6 @@ export function ComposerPermissionsSection(props: {
     props.runtimeModeOptions.find((option) => option.mode === shownMode) ??
     resolveRuntimeModeOption("approval-required", messages);
   const descriptionId = useId();
-  const workMode = useActiveAtumSurfaceMode() === "work";
-  if (workMode) return null;
   return (
     <div data-composer-permissions className="grid w-72 gap-1.5 px-2 py-1.5">
       <div className="font-medium text-muted-foreground text-xs">

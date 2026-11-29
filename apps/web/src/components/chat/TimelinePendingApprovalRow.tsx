@@ -56,13 +56,9 @@ export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalR
     return (
       <WorkApprovalRow
         approval={approval}
-        disabled={!canOperateThread}
-        isResponding={respondingRequestIds.includes(approval.requestId)}
-        onRespond={onRespondToApproval}
-        fallbackActions={
+        actions={
           onRespondToApproval ? (
             <ComposerPendingApprovalActions
-              presentation="inline"
               requestId={approval.requestId}
               disabled={!canOperateThread}
               isResponding={respondingRequestIds.includes(approval.requestId)}

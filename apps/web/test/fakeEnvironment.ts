@@ -14,6 +14,7 @@ import {
   ORCHESTRATION_V2_WS_METHODS,
   ProjectId,
   ProviderInstanceId,
+  ProviderSessionId,
   RunId,
   RuntimeRequestId,
   ServerConfig,
@@ -230,6 +231,8 @@ function run(
 }
 
 export interface FakeThread {
+  readonly hidden?: true;
+  readonly runtimeMode?: OrchestrationV2ThreadShell["runtimeMode"];
   readonly worktreePath?: string;
   /** Makes this a side chat of that thread. */
   readonly sideChatOf?: ThreadId;
@@ -247,6 +250,46 @@ export interface FakeThread {
   readonly runs: ReadonlyArray<OrchestrationV2Run>;
   readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
   readonly runtimeRequests?: OrchestrationV2ThreadProjection["runtimeRequests"];
+}
+
+export function threadWithApproval(name: string, hidden?: true): FakeThread {
+  const thread = threadWithHistory(name, 1);
+  const run = thread.runs[0]!;
+  const requestId = RuntimeRequestId.make(`${name}-request`);
+  const nodeId = NodeId.make(`${name}-node`);
+  const startedAt = DateTime.nowUnsafe();
+  return {
+    ...thread,
+    ...(hidden ? { hidden } : {}),
+    runtimeMode: "approval-required",
+    runs: [{ ...run, status: "waiting", requestedAt: startedAt, startedAt, completedAt: null }],
+    items: [
+      ...thread.items.slice(0, 1),
+      {
+        ...base(thread.id, run.id, `${name}-approval`, 1),
+        type: "approval_request",
+        status: "waiting",
+        nodeId,
+        completedAt: null,
+        requestId,
+        requestKind: "command",
+        prompt: `echo ${name}`,
+      },
+    ],
+    runtimeRequests: [
+      {
+        id: requestId,
+        nodeId,
+        providerTurnId: null,
+        nativeRequestRef: null,
+        kind: "command",
+        status: "pending",
+        responseCapability: { type: "live", providerSessionId: ProviderSessionId.make(name) },
+        createdAt: AT,
+        resolvedAt: null,
+      },
+    ],
+  };
 }
 
 /** A thread of `turns` user prompts, each answered in markdown with a list and inline code. */
@@ -322,13 +365,15 @@ const parentOf = (thread: FakeThread) => thread.sideChatOf ?? thread.providerSub
 function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
   const latest = thread.runs.at(-1);
   const modelSelection = thread.modelSelection ?? MODEL;
+  const approval = thread.runtimeRequests?.find((request) => request.kind === "command");
   return {
     id: thread.id,
     projectId: PROJECT_ID,
     title: thread.title,
     providerInstanceId: modelSelection.instanceId,
     modelSelection,
-    runtimeMode: "full-access",
+    runtimeMode: thread.runtimeMode ?? "full-access",
+    ...(thread.hidden ? { hidden: thread.hidden } : {}),
     interactionMode: "default",
     branch: "main",
     worktreePath: thread.worktreePath ?? null,
@@ -345,9 +390,12 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     creationSource: thread.providerSubagentOf ? "provider" : "web",
     latestRunId: latest?.id ?? null,
     activeRunId: null,
+    activityRunStatus: latest?.status === "waiting" ? "waiting" : null,
     // Idle reads as waiting on the user, which shows a per-second duration in the sidebar.
-    status: latest ? "completed" : "idle",
-    pendingRuntimeRequest: null,
+    status: latest?.status === "waiting" ? "waiting" : latest ? "completed" : "idle",
+    pendingRuntimeRequest: approval
+      ? { id: approval.id, kind: approval.kind, createdAt: approval.createdAt }
+      : null,
     latestVisibleMessage: null,
     latestUserMessageAt: AT,
     hasActionableProposedPlan: false,
@@ -382,6 +430,7 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
       providerInstanceId: shell.providerInstanceId,
       modelSelection: shell.modelSelection,
       runtimeMode: shell.runtimeMode,
+      ...(shell.hidden ? { hidden: shell.hidden } : {}),
       interactionMode: shell.interactionMode,
       branch: shell.branch,
       worktreePath: shell.worktreePath,
