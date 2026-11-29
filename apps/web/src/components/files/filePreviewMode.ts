@@ -37,6 +37,14 @@ export function filePreviewReadErrorMessage(
   }
 }
 
+/** Code keeps the file list beside a file; Work opens a document on its own (owner 2026-11-29).
+ * Each mode remembers its own choice, so hiding it in one never hides it in the other. */
+export function fileExplorerPreference(workMode: boolean) {
+  return workMode
+    ? { storageKey: "atum.work.fileExplorerOpen", openByDefault: false }
+    : { storageKey: "t3code.fileExplorerOpen", openByDefault: true };
+}
+
 export function shouldShowFileExplorer(input: {
   readonly relativePath: string | null;
   readonly explorerOpen: boolean;

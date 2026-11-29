@@ -370,7 +370,7 @@ export interface ChatComposerHandle {
 }
 
 export interface ChatComposerProps {
-  workCreateAction?: React.ReactNode;
+  workProjectPicker?: React.ReactNode;
   composerDraftTarget: ScopedThreadRef | DraftId;
   environmentId: EnvironmentId;
   canOperateThread: boolean;
@@ -4059,7 +4059,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 {composerAttachButton && !dictationTakesFooter ? (
                   <div className="me-2">{composerAttachButton}</div>
                 ) : null}
-                {dictationTakesFooter ? null : props.workCreateAction}
+                {dictationTakesFooter ? null : props.workProjectPicker}
                 <div
                   data-chat-composer-actions="right"
                   data-chat-composer-transition-actions="true"

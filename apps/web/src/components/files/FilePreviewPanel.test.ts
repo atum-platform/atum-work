@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { promptFileCommentEntries, remapFileCommentAnnotations } from "./fileCommentAnnotations";
 import {
+  fileExplorerPreference,
   filePreviewReadErrorMessage,
   isMarkdownPreviewFile,
   resolveFilePreviewPath,
@@ -24,6 +25,16 @@ describe("file preview read errors", () => {
       message: "Legacy file read failure.",
     });
     expect(filePreviewReadErrorMessage(error)).toBe("Legacy file read failure.");
+  });
+});
+
+describe("file explorer preference", () => {
+  it("opens Work documents without the file list and remembers each mode apart", () => {
+    const work = fileExplorerPreference(true);
+    const code = fileExplorerPreference(false);
+    expect(work.openByDefault).toBe(false);
+    expect(code.openByDefault).toBe(true);
+    expect(work.storageKey).not.toBe(code.storageKey);
   });
 });
 
