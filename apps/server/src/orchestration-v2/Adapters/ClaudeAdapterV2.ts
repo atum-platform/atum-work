@@ -2554,11 +2554,9 @@ export function makeClaudeQueryOptions(input: {
         ...(agentTools === undefined ? {} : { autoMemoryEnabled: false }),
       },
       strictMcpConfig: true,
-      // Claude safe mode disables the explicitly attached MCP server too.
-      extraArgs:
-        agentTools === undefined
-          ? { "disable-slash-commands": null, "safe-mode": null }
-          : { "disable-slash-commands": null },
+      // Safe mode skips startup MCP config. The query runner registers the bound server
+      // over stdin with setMcpServers before it releases the first prompt.
+      extraArgs: { "disable-slash-commands": null, "safe-mode": null },
       systemPrompt:
         agentTools === undefined
           ? "Draft only from the evidence supplied in the user's message."
