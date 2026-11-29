@@ -144,7 +144,7 @@ it.each(["light", "dark"] as const)(
   },
 );
 
-it("Work's list groups sessions under their project and offers New session without worktrees", async () => {
+it("Work's list groups and filters sessions by project and offers New session", async () => {
   const viewport = { width: window.innerWidth, height: window.innerHeight };
   await page.viewport(1440, 900);
   await using _viewport = {
@@ -166,4 +166,25 @@ it("Work's list groups sessions under their project and offers New session witho
   const evidence = import.meta.env.VITE_COWORK_EVIDENCE;
   if (evidence) await page.screenshot({ path: `${evidence}/work-list-by-project-light.png` });
   await userEvent.keyboard("{Escape}");
+
+  const allProjects = page.getByRole("combobox", { name: "Projects", exact: true });
+  expect(allProjects.element().querySelector("svg")).toHaveAttribute(
+    "data-atum-project-filter",
+    "off",
+  );
+  await allProjects.click();
+  await page.getByRole("option", { name: "Q4 planning", exact: true }).click();
+  await expect.element(folder).not.toBeInTheDocument();
+
+  const scopedProjects = page.getByRole("combobox", { name: "Projects: Q4 planning" });
+  await expect.element(scopedProjects).toBeVisible();
+  expect(scopedProjects.element().querySelector("svg")).toHaveAttribute(
+    "data-atum-project-filter",
+    "on",
+  );
+  await scopedProjects.click();
+  await page.getByRole("option", { name: "All projects", exact: true }).click();
+  await expect.element(folder).toBeVisible();
+
+  if (evidence) await page.screenshot({ path: `${evidence}/work-list-filter.png` });
 });
