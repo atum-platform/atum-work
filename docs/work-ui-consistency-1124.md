@@ -38,7 +38,7 @@ Verification: lint 0 and fmt clean on touched files; web typecheck only the pre-
 Owner, 2026-11-24: one set of thinking words, and the two pickers match per the Atum Kit. Atum
 builds only (`VITE_ATUM_WORK_BUILD`); upstream T3 is unchanged.
 
-- **Thinking words.** `apps/web/src/atum/pickerLabels.logic.ts` relabels a model's reasoning control
+- **Thinking words** (removed 2026-11-29, see `work-picker-parity-1129.md`). `apps/web/src/atum/pickerLabels.logic.ts` relabels a model's reasoning control
   (`role: "reasoning"`, or T3's `effort`/`reasoningEffort`/`reasoning`/`variant`) from
   `atum-work/model-picker-labels.json`: Quick, Balanced, Thorough, Extra thorough, Maximum (and Off,
   Instant). Option ids, the values sent to providers, are unchanged; an id the file does not name

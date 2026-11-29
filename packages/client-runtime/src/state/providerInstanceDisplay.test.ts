@@ -62,6 +62,17 @@ describe("shouldShowInstanceBadge", () => {
     expect(shouldShowInstanceBadge(entry, [entry, { ...entry }])).toBe(true);
   });
 
+  it("leaves Atum's own provider unbadged beside another local ACP agent", () => {
+    // Atum draws its own mark, so it and GitHub Copilot never share the registry's icon.
+    const atum = { instanceId: "atum-managed", driverKind: acpRegistry, enabled: true };
+    const copilot = { instanceId: "copilot", driverKind: acpRegistry, enabled: true };
+    const another = { instanceId: "local-agent", driverKind: acpRegistry, enabled: true };
+    expect(shouldShowInstanceBadge(atum, [atum, copilot])).toBe(false);
+    expect(shouldShowInstanceBadge(copilot, [atum, copilot])).toBe(false);
+    // Two local agents that do share the registry's icon still get their initials.
+    expect(shouldShowInstanceBadge(copilot, [atum, copilot, another])).toBe(true);
+  });
+
   it("shows the badge when the entry has an accent color", () => {
     const entry = { driverKind: codex, accentColor: "#ff8800", enabled: true };
     expect(shouldShowInstanceBadge(entry, [entry])).toBe(true);

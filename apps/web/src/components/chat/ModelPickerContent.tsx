@@ -67,6 +67,7 @@ import { getVirtualizedScrollFadeClassName } from "../ui/scroll-area";
 import { TooltipProvider } from "../ui/tooltip";
 import { Button, InlineButton } from "../ui/button";
 import { isAtumWorkBuild } from "../../atum/surfaceMode";
+import { atumPickerRail } from "../../atum/pickerRail.logic";
 import { Badge } from "../ui/badge";
 import {
   isProviderInstancePickerReady,
@@ -734,7 +735,10 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     return disabled;
   })();
   const sidebarInstanceEntries = (() => {
-    const enabledEntries = instanceEntries.filter(isProviderInstancePickerVisible);
+    const visibleEntries = instanceEntries.filter(isProviderInstancePickerVisible);
+    const enabledEntries = isAtumWorkBuild
+      ? atumPickerRail(visibleEntries, props.activeInstanceId)
+      : visibleEntries;
     if (!isLocked) {
       return enabledEntries;
     }
