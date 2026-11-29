@@ -69,6 +69,7 @@ import { MediaActions, type MediaActionSource } from "~/components/media/MediaAc
 import { useRemoteOpenState } from "~/remoteOpen";
 import { useClientSettings } from "~/hooks/useSettings";
 import { useTheme } from "~/hooks/useTheme";
+import { RenderErrorBoundary } from "~/components/RenderErrorBoundary";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { getLocalStorageItem, setLocalStorageItem, useLocalStorage } from "~/hooks/useLocalStorage";
 import { resolveDiffThemeName } from "~/lib/diffRendering";
@@ -133,6 +134,7 @@ import {
   isMarkdownPreviewFile,
   resolveFilePreviewPath,
   fileExplorerPreference,
+  workEditableDocxPath,
   shouldShowFileExplorer,
   workspaceAssetResource,
 } from "./filePreviewMode";
@@ -176,6 +178,9 @@ interface FilePreviewPanelProps {
 const MermaidFilePreview = lazy(() =>
   import("./MermaidFilePreview").then((module) => ({ default: module.MermaidFilePreview })),
 );
+
+// The editor and its engine (about 1.7 MB gzipped) load only when Work opens a .docx.
+const WorkDocxEditor = lazy(() => import("./WorkDocxEditor"));
 
 const RENDER_MARKDOWN_STORAGE_KEY = "t3code.renderMarkdown";
 const RENDER_BROWSER_FILE_STORAGE_KEY = "t3code.renderBrowserFile";
@@ -528,6 +533,8 @@ function WorkspaceDocumentPreview(props: {
   readonly name: string;
   readonly workspaceMutationId: string | null;
   readonly refreshRevision: number;
+  /** Work opens a .docx it may write in the editor; the viewer stays as its fallback. */
+  readonly editableRelativePath: string | null;
 }) {
   const resource =
     props.draft && props.document
@@ -564,7 +571,7 @@ function WorkspaceDocumentPreview(props: {
   if (revisioned && revision === undefined && assetUrl._tag === "Loading") {
     return <FileSurfaceLoading />;
   }
-  return (
+  const viewer = (
     <AttachmentFilePreview
       key={`${revision}:${props.refreshRevision}`}
       name={props.name}
@@ -574,6 +581,24 @@ function WorkspaceDocumentPreview(props: {
       // The panel's breadcrumb row names the file and carries Save: one header, not two.
       headerless
     />
+  );
+  if (props.editableRelativePath === null) return viewer;
+  // The editor stays mounted across revisions so unsaved edits survive an agent's write; it
+  // compares the new bytes itself. A failed chunk or a refused file falls back to the viewer.
+  return (
+    <RenderErrorBoundary fallback={viewer}>
+      <Suspense fallback={<FileSurfaceLoading />}>
+        <WorkDocxEditor
+          key={props.refreshRevision}
+          environmentId={props.environmentId}
+          resource={resource}
+          cwd={props.workspaceRoot}
+          relativePath={props.editableRelativePath}
+          revision={revision ?? null}
+          fallback={viewer}
+        />
+      </Suspense>
+    </RenderErrorBoundary>
   );
 }
 
@@ -1320,7 +1345,15 @@ export default function FilePreviewPanel({
     serverConfig?.shellRevealInFileManager === true;
   // Everything preview-related keys off previewPath; a folder has no preview.
   const previewPath = isFolder ? null : relativePath;
-  const explorerPreference = fileExplorerPreference(useActiveAtumSurfaceMode() === "work");
+  const workMode = useActiveAtumSurfaceMode() === "work";
+  const explorerPreference = fileExplorerPreference(workMode);
+  const editableDocxPath = workEditableDocxPath({
+    workMode,
+    previewPath,
+    hostFile: isHostFile,
+    canWriteFiles,
+    binaryFileWrites: serverConfig?.environment.capabilities.binaryFileWrites === true,
+  });
   const [explorerOpen, setExplorerOpen] = useState(() => initialExplorerOpen(explorerPreference));
   const showExplorer = shouldShowFileExplorer({
     relativePath: previewPath,
@@ -1828,6 +1861,7 @@ export default function FilePreviewPanel({
               name={relativePath.split(/[\\/]/).at(-1) || relativePath}
               workspaceMutationId={workspaceMutationId}
               refreshRevision={fileRefreshRevision}
+              editableRelativePath={editableDocxPath}
             />
           ) : relativePath && file.error && file.data === null ? (
             <div

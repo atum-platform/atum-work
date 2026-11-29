@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 
@@ -102,11 +103,25 @@ export class WorkspaceBinaryFileError extends Schema.TaggedError<WorkspaceBinary
   }
 }
 
+export class WorkspaceStaleFileError extends Schema.TaggedError<WorkspaceStaleFileError>()(
+  "WorkspaceStaleFileError",
+  {
+    workspaceRoot: Schema.String,
+    relativePath: Schema.String,
+    resolvedPath: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `Workspace file '${this.relativePath}' in '${this.workspaceRoot}' changed on disk since it was loaded.`;
+  }
+}
+
 export const WorkspaceFileSystemError = Schema.Union([
   WorkspaceFileSystemOperationError,
   WorkspaceFilePathEscapeError,
   WorkspacePathNotFileError,
   WorkspaceBinaryFileError,
+  WorkspaceStaleFileError,
 ]);
 export type WorkspaceFileSystemError = typeof WorkspaceFileSystemError.Type;
 
@@ -136,6 +151,16 @@ export class WorkspaceFileSystem extends Context.Service<
 >()("t3/workspace/WorkspaceFileSystem") {}
 
 const UTF8_BOM = "\uFEFF";
+
+/** Null when nothing can be read there, which never matches an expected hash. */
+async function fileSha256(filePath: string): Promise<string | null> {
+  try {
+    const bytes = await NodeFSP.readFile(filePath);
+    return NodeCrypto.createHash("sha256").update(bytes).digest("hex");
+  } catch {
+    return null;
+  }
+}
 
 async function startsWithUtf8Bom(filePath: string): Promise<boolean> {
   const handle = await NodeFSP.open(
@@ -593,12 +618,29 @@ export const make = Effect.gen(function* () {
     const replacesFile = yield* fileSystem
       .exists(realTargetPath)
       .pipe(Effect.orElseSucceed(() => false));
+    // A save made against older bytes would silently undo whatever changed the file since.
+    if (
+      input.expectedSha256 !== undefined &&
+      (yield* Effect.promise(() => fileSha256(realTargetPath))) !== input.expectedSha256
+    ) {
+      return yield* new WorkspaceStaleFileError({
+        workspaceRoot: input.cwd,
+        relativePath: input.relativePath,
+        resolvedPath: realTargetPath,
+      });
+    }
+    const binary = input.encoding === "base64";
     // readFile decodes the BOM away, so an editor save would otherwise drop it from the file.
     const keepsBom =
+      !binary &&
       replacesFile &&
       !input.contents.startsWith(UTF8_BOM) &&
       (yield* Effect.promise(() => startsWithUtf8Bom(realTargetPath)));
-    const contents = keepsBom ? UTF8_BOM + input.contents : input.contents;
+    const contents = binary
+      ? Buffer.from(input.contents, "base64")
+      : keepsBom
+        ? UTF8_BOM + input.contents
+        : input.contents;
 
     yield* fileSystem.makeDirectory(path.dirname(realTargetPath), { recursive: true }).pipe(
       Effect.mapError(

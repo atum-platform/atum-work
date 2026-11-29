@@ -1,5 +1,6 @@
 import type { AssetResource, ProjectReadFileError, ScopedThreadRef } from "@t3tools/contracts";
 import { mediaFileReference } from "@t3tools/client-runtime/media-reference";
+import { officePreviewKind } from "@t3tools/shared/filePreview";
 import { isHostPath, workspaceRelativeFilePath } from "@t3tools/shared/path";
 import { msg } from "gt-react";
 
@@ -43,6 +44,26 @@ export function fileExplorerPreference(workMode: boolean) {
   return workMode
     ? { storageKey: "atum.work.fileExplorerOpen", openByDefault: false }
     : { storageKey: "t3code.fileExplorerOpen", openByDefault: true };
+}
+
+/** Work edits a .docx in place (owner 2026-11-29) when it may write the file and the server
+ * takes binary writes; everything else keeps the read-only viewer. Returns the path to write. */
+export function workEditableDocxPath(input: {
+  readonly workMode: boolean;
+  readonly previewPath: string | null;
+  readonly hostFile: boolean;
+  readonly canWriteFiles: boolean;
+  readonly binaryFileWrites: boolean;
+}): string | null {
+  const { previewPath } = input;
+  return input.workMode &&
+    previewPath !== null &&
+    !input.hostFile &&
+    input.canWriteFiles &&
+    input.binaryFileWrites &&
+    officePreviewKind({ name: previewPath }) === "docx"
+    ? previewPath
+    : null;
 }
 
 export function shouldShowFileExplorer(input: {
