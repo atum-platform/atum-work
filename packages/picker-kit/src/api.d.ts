@@ -192,6 +192,18 @@ export declare const PickerKitI18nProvider: ComponentType<PickerKitI18nProviderP
 /** The locale code the kit will use for a requested locale: a known one, else "en". */
 export declare function resolvePickerKitLocale(locale: string | undefined): string;
 
+/** Words the host passes into the kit, in the kit's locales. */
+export interface PickerKitWords {
+  readonly searchModels: string;
+  readonly effort: string;
+  readonly options: string;
+  readonly on: string;
+  readonly off: string;
+}
+
+/** The host-side words for a locale (as `resolvePickerKitLocale` resolves it). */
+export declare function pickerKitWords(locale: string | undefined): PickerKitWords;
+
 /** Turns the host's providers into rail entries, with T3's readiness and badge rules. */
 export declare function pickerProviderEntries(
   providers: ReadonlyArray<PickerKitProvider>,

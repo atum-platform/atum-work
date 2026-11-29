@@ -30,7 +30,33 @@ normal and an Atum build, are identical; the browser tests below pass unchanged 
   the model key helpers and `PickerKitI18nProvider`. The sources stay in `apps/web`; the kit only
   re-exports them, so upstream syncs stay clean. See `packages/picker-kit/README.md` for the API,
   the CSS layer contract and the build notes.
-- **W4, `vi` and `zh-Hant` picker words.** Hand-written, in the kit's own catalogs.
+- **W4, `vi` and `zh-Hant` picker words.** Hand-written, in the kit's own catalogs
+  (`packages/picker-kit/src/translations.ts`), so Work's language list is unchanged. They cover
+  the 17 strings the kit's components render, keyed by GT's hash of each source string and
+  context (computed with `generaltranslation`'s `hashSource` and checked against Work's
+  `en.json`). `pickerKitWords(locale)` gives the host the words it passes in: the search
+  placeholder, the Effort and Options headings, On and Off. A test fails if a key stops being one
+  of T3's (a reworded source string) or a translation drops an ICU variable.
+
+| Key                | English source                                              |
+| ------------------ | ----------------------------------------------------------- |
+| `2f77cc3105ddd7f8` | Providers (rail label)                                      |
+| `4314e052a3524c51` | Favorites (rail button)                                     |
+| `3b205a1c17c06fbd` | Favorites (rail tooltip, JSX)                               |
+| `b16ecc66f9dc0600` | {label}: Disabled in settings.                              |
+| `a2a2f2c9350c53c9` | {label}: Unavailable. {message}                             |
+| `089043f7a037d2df` | {label}: Limited. {message}                                 |
+| `265b9bcb1e4d29de` | {label}: Not ready. {message}                               |
+| `bd84801775a23a37` | {label}: Unavailable.                                       |
+| `ae0ce3cad2ae99ef` | {label}: Limited.                                           |
+| `afe27891aab8cf37` | {label}: Not ready.                                         |
+| `60a0764e22592973` | New model                                                   |
+| `67daabe2b2e6e200` | New (badge on a newly added model)                          |
+| `5c07d8f2e865bc06` | Unavailable (badge on a model that cannot be selected, JSX) |
+| `c87cfa43e7dd640d` | Remove from favorites                                       |
+| `45fd74f7e1c728ba` | Add to favorites                                            |
+| `f59314a884aae1ff` | Default (marks the default option)                          |
+| `1ed68d1bf9db2d7a` | No effort levels (JSX)                                      |
 
 ## Decisions
 
@@ -77,7 +103,9 @@ this once; trimming effect out of `ProviderInstanceIcon`'s import closure is the
 - Kit: `vp build`, `vp run typecheck` 0, knip clean for the workspace, and
   `test/picker-kit.browser.test.tsx` renders every export from `dist/` in a bare React root under
   a host reset: rail readiness and badges, measures (rail 44, item 36, row 32), the slots, a pick,
-  search, effort keys, the inlined mark, and that all its CSS sits in its two layers.
+  search, effort keys, the inlined mark, and that all its CSS sits in its two layers.; the rail
+  and effort column in `vi` and `zh-Hant`; and `test/catalogs.browser.test.ts`, the catalog
+  invariants.
 - CI: `.github/workflows/atum-work.yml` installs the kit, typechecks and lints it, runs the two new
   web browser tests, and builds and tests the kit.
 

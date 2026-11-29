@@ -4,7 +4,7 @@ import { GTProvider, initializeGTSPA } from "gt-react";
 import type { ReactNode } from "react";
 
 import type * as Api from "./api";
-import { PICKER_KIT_CATALOGS } from "./translations";
+import { PICKER_KIT_CATALOGS, PICKER_KIT_WORDS } from "./translations";
 
 const DEFAULT_LOCALE = "en";
 
@@ -48,4 +48,11 @@ export const PickerKitI18nProvider: typeof Api.PickerKitI18nProvider = (props: {
       {props.children}
     </GTProvider>
   );
+};
+
+export const pickerKitWords: typeof Api.pickerKitWords = (locale) => {
+  const resolved = resolvePickerKitLocale(locale);
+  return resolved in PICKER_KIT_WORDS
+    ? PICKER_KIT_WORDS[resolved as keyof typeof PICKER_KIT_WORDS]
+    : PICKER_KIT_WORDS.en;
 };

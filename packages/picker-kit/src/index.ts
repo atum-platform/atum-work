@@ -34,7 +34,7 @@ type ProviderDriverKind = ServerProvider["driver"];
 
 export type * from "./api";
 
-export { PickerKitI18nProvider, resolvePickerKitLocale } from "./i18n";
+export { PickerKitI18nProvider, pickerKitWords, resolvePickerKitLocale } from "./i18n";
 
 export const ModelPickerSidebar = T3ModelPickerSidebar as unknown as typeof Api.ModelPickerSidebar;
 export const ModelListRow = T3ModelListRow as unknown as typeof Api.ModelListRow;

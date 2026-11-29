@@ -52,9 +52,11 @@ const entries = pickerProviderEntries([
   `claudeAgent`, `antigravity`, `opencode`, `acpRegistry` and the others in T3's driver list.
 - **Rows have two slots** for host-only content: `subtitle` (a second line, such as a price) and
   `trailing` (before the star, such as Mac marks or a status).
-- **Words.** Wrap the kit in `PickerKitI18nProvider`. It sets GT up once with the kit's catalogs
-  and fetches nothing. Strings the host passes in (placeholder, headings, level labels) are the
-  host's to translate.
+- **Words.** Wrap the kit in `PickerKitI18nProvider locale="…"`. It sets GT up once with the
+  kit's catalogs (English, plus hand-written `vi` and `zh-Hant` in `src/translations.ts`) and
+  fetches nothing; other locales render English. `pickerKitWords(locale)` has the words a host
+  passes in (search placeholder, Effort and Options headings, On and Off). Level labels and model
+  names come from the host's data.
 
 ## CSS
 

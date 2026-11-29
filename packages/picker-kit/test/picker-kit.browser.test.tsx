@@ -20,6 +20,8 @@ import {
   NoEffortRow,
   parseModelPickerModelKey,
   PickerKitI18nProvider,
+  pickerKitWords,
+  resolvePickerKitLocale,
   pickerProviderEntries,
   ProviderInstanceIcon,
   showInstanceBadge,
@@ -180,11 +182,13 @@ afterEach(() => {
   unmount = null;
 });
 
-async function mount(node: React.ReactNode) {
+async function mount(node: React.ReactNode, locale?: string) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  await act(async () => root.render(<PickerKitI18nProvider>{node}</PickerKitI18nProvider>));
+  await act(async () =>
+    root.render(<PickerKitI18nProvider locale={locale}>{node}</PickerKitI18nProvider>),
+  );
   unmount = () => {
     root.unmount();
     container.remove();
@@ -290,4 +294,31 @@ it("keeps all of its CSS inside its two layers", () => {
   expect(new Set(kitBlocks.map((rule) => rule.name))).toEqual(
     new Set(["picker-kit-theme", "picker-kit"]),
   );
+});
+
+it.each([
+  ["vi", "Yêu thích", "Kiro: Không khả dụng. Kiro is not installed.", "Không có mức suy luận"],
+  ["zh-Hant", "收藏", "Kiro：無法使用。Kiro is not installed.", "沒有可選的推理強度"],
+])("speaks %s", async (locale, favorites, kiro, noLevels) => {
+  await mount(
+    <>
+      <Picker onPick={() => {}} onEffort={() => {}} />
+      <NoEffortRow />
+    </>,
+    locale,
+  );
+  const rail = page.getByRole("toolbar");
+  await expect.element(rail.getByRole("button", { name: favorites })).toBeVisible();
+  await expect.element(rail.getByRole("button", { name: kiro })).toBeDisabled();
+  await expect.element(page.getByText(noLevels)).toBeVisible();
+});
+
+it("resolves locales and the host's words", () => {
+  expect(resolvePickerKitLocale("vi-VN")).toBe("vi");
+  expect(resolvePickerKitLocale("zh-TW")).toBe("zh-Hant");
+  expect(resolvePickerKitLocale("zh-hant")).toBe("zh-Hant");
+  expect(resolvePickerKitLocale("de")).toBe("en");
+  expect(resolvePickerKitLocale(undefined)).toBe("en");
+  expect(pickerKitWords("vi").searchModels).toBe("Tìm mô hình...");
+  expect(pickerKitWords("fr")).toEqual(pickerKitWords("en"));
 });
