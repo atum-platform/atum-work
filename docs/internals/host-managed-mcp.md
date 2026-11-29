@@ -81,6 +81,25 @@ from Work providers, including threads that resume using the legacy MCP
 view on a managed host. This applies to both direct listings and tool search.
 Work keeps the existing prompt snapshot on resume.
 
+### Move existing agent schedules to Hermes
+
+An Atum agent with the `atum-agent-tools` attachment manages its routines
+through its Hermes `cronjob` tool. Work hides its own scheduler for that
+provider thread, including the legacy MCP view. Regular Work and Code
+sessions can still manage Work schedules.
+
+1. In Work on the Mac that owns the old schedule, open **Settings → Scheduled
+   tasks**. A regular Work or Code session can also call
+   `list_scheduled_tasks` for the original project. Record the prompt, timing,
+   time zone, and intended delivery chat.
+2. In the assistant's Atum chat, ask it to list its Hermes jobs and recreate
+   any missing routines with the same instructions and cadence. Use the
+   intended chat for delivery and verify the new jobs and their next run times
+   in the Routines card. Prompts that use Mac-only files need paths the
+   assistant can reach from its cloud runtime.
+3. After verification, pause the old Work schedules in **Scheduled tasks**
+   to prevent duplicate runs. The product does not migrate them automatically.
+
 A send with an attachment update requires an idle thread and `mode` set to
 `auto` (the default) or `queue`. Send with `freshContext: true` for structural
 changes (including clearing, reordering, or changing timeouts) on Codex, ACP,

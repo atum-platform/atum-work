@@ -83,6 +83,8 @@ export class ThreadMcpServers extends Context.Service<
   }
 >()("t3/mcp/ThreadMcpServers") {}
 
+export const ATUM_AGENT_TOOLS_NAME = "atum-agent-tools";
+
 function pickHeaders(headers: NodeHttp.IncomingHttpHeaders, names: ReadonlyArray<string>) {
   return Object.fromEntries(
     names.flatMap((name) => {
@@ -285,7 +287,7 @@ export const layer = (origins: ReadonlySet<string>) =>
                 if (previous?.accepted.has(input.commandId)) return yield* dispatch;
                 if (
                   input.cloudBrowserRelay &&
-                  (input.servers?.length !== 1 || input.servers[0]?.name !== "atum-agent-tools")
+                  (input.servers?.length !== 1 || input.servers[0]?.name !== ATUM_AGENT_TOOLS_NAME)
                 )
                   return yield* cloudBrowserRelayRequired();
                 const authorizations = input.scope.threadMcpAuthorization;
@@ -303,7 +305,7 @@ export const layer = (origins: ReadonlySet<string>) =>
                     target.search ||
                     !authorization ||
                     (assistantConsent !== undefined &&
-                      (name !== "atum-agent-tools" ||
+                      (name !== ATUM_AGENT_TOOLS_NAME ||
                         target.pathname !== `/a/${consent?.binding.agent}/mcp`)) ||
                     name === "t3-code" ||
                     name.startsWith("t3-code-") ||
