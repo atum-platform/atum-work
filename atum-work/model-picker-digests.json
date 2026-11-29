@@ -1,5 +1,5 @@
 {
   "about": "sha256 of the two files both model pickers share. atum-desktop src/matrix/ and atum-work atum-work/ each keep byte-identical copies of model-picker-spec.json, model-picker-labels.json and this file; each repo's tests fail when its copies differ from these digests. Change one copy: copy all three files to the other repo and update the digests (shasum -a 256).",
   "model-picker-spec.json": "668f381075cc0dfb8b0ca7b9a8117145f10eb0daec7a2c022968d07d55c324fd",
-  "model-picker-labels.json": "463ee15298d18daefe9a084c162f51e790e8f70f4579a959f40b03f9d0324a64"
+  "model-picker-labels.json": "9b485bdbbb136d335de3ed0754bb8349c1d22f37c3a69726ebaf30849d85c97c"
 }

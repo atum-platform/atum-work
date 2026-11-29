@@ -41,9 +41,17 @@ Unit: `src/atum/pickerRail.logic.test.ts`, `src/atum/modelPickerCopies.test.ts`,
 `ComposerModelEffort.browser.test.tsx` now passes too. Web and client-runtime typecheck 0, lint and
 fmt clean on touched files, brand map unchanged, `brand.mjs --check` 0.
 
-## Follow-ups (atum-desktop, not built here)
+## Follow-ups
 
-- Seed Copilot with its registry agent id (`config.agentId`) so T3 shows Copilot's own icon,
-  not the generic ACP tile.
-- Use T3's thinking labels in the agent picker, then drop `model-picker-labels.json` from both
-  repos.
+- **Done in atum-desktop (`fix/agent-picker-parity-1129`):** the agent picker uses the provider's
+  own level words, and its rail drops plans the account never linked. The `thinking` block left
+  `model-picker-labels.json`; this branch carries the same bytes and digest
+  (`feat/picker-package-1129`). Only `lineup`, `taglines` and `suggested` remain.
+- **Copilot's icon needs a Work change, not a desktop seed.** T3 drops `agentId` for a
+  `source: "local"` ACP instance (`applyProviderInstanceBranding` in `providerInstances.ts`, and the
+  server sets no icon URL for local sources). Switching the seed to `source: "registry"` would turn
+  off T3's native Copilot browser login (`usesCopilotBrowserLogin` requires the local
+  `copilot --acp` command). The fix: map the local `copilot` command to the `github-copilot-cli`
+  registry icon, the way the ACP adapter already detects Copilot by its command name.
+- **One component for both pickers:** atum-desktop `docs/agent-picker-parity-1129.md` (step 2)
+  has the measured import closure and the plan.
