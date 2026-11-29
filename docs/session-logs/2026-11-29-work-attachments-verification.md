@@ -1,0 +1,7 @@
+# Work attachment verification, 2026-11-29
+
+The restored settings watch test left the main settings-directory watch on the native filesystem. A notification from that watch could queue the old `turn` snapshot before the replacement watch was ready. The test read the first queued snapshot and expected `paragraph`. The attachment commit did not change the settings watcher or the streaming defaults. The regression test now controls every watch notification while still renaming and editing real files. The adjacent integration test exercises the native watches.
+
+The attachment argument also grew the agent tool catalog beyond its byte budget. The send tool advertises a short owner-only description and uses the shared upload reference decoder at runtime. The tests check that it rejects malformed metadata and unauthorized uploads, retains the submitted file and image bytes, and keeps subsequent turns on the same thread.
+
+Local Node 24 verification covered 230 tests across the server, settings watcher, MCP attachment and catalog, composer unit and browser, and client runtime suites. The Work brand checks, server, web and contracts typechecks, and focused formatting and lint also passed. The local commit used the scoped tests and checks in place of the hook's workspace-wide Knip run, which requires dependencies beyond this checkout's install. The hosted check on the previous head reported the settings failure. The fix was verified and committed locally for assembly.

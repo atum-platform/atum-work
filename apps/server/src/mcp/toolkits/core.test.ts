@@ -1584,7 +1584,7 @@ it.live("an owner-bound send keeps native file and image bytes on the same threa
     const call = (
       index: number,
       invocation: McpInvocationContext.McpInvocationScope,
-      includeFiles = false,
+      uploads?: ReadonlyArray<unknown>,
     ) =>
       server
         .callTool({
@@ -1595,7 +1595,7 @@ it.live("an owner-bound send keeps native file and image bytes on the same threa
             mode: "queue",
             mcpServers,
             clientRequestId: `work-learning-send-v1:00000000-0000-0000-0000-00000000000${index}`,
-            ...(includeFiles ? { attachments } : {}),
+            ...(uploads === undefined ? {} : { attachments: uploads }),
           },
         })
         .pipe(
@@ -1603,10 +1603,12 @@ it.live("an owner-bound send keeps native file and image bytes on the same threa
           Effect.provideService(McpSchema.McpServerClient, client),
           Effect.provideService(ThreadMcpServers.ThreadMcpServers, relay),
         );
-    const denied = yield* call(0, authorized, true);
+    const invalid = yield* Effect.flip(call(0, owner, [{ ...attachments[0], sizeBytes: -1 }]));
+    expect(invalid).toBeInstanceOf(McpSchema.InvalidParams);
+    const denied = yield* call(0, authorized, attachments);
     expect(declaredFailure(denied)).toMatchObject({ code: "invalid_request" });
     for (const index of [1, 2, 3]) {
-      const result = yield* call(index, owner, index === 1);
+      const result = yield* call(index, owner, index === 1 ? attachments : undefined);
       expect(result.structuredContent, JSON.stringify(result.content)).toMatchObject({ threadId });
       if (index === 1) {
         for (const { id } of attachments) yield* AttachmentUpload.deletePendingAttachment(id);

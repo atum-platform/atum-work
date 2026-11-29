@@ -584,18 +584,23 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
   mode: Schema.optional(Schema.Literals(["auto", "queue", "steer", "restart"])),
   freshContext: Schema.optional(
     Schema.Boolean.annotate({
-      description:
-        "Start a new provider session without the thread's earlier context, like /clear. Never steers.",
+      description: "Start a provider session without earlier context, like /clear. Never steers.",
     }),
   ),
   outputSchema: Schema.optional(
     Schema.Record(Schema.String, Schema.Json).annotate({
-      description:
-        "JSON Schema for a result the turn must return as data, read back as `output` from `t3_thread_wait`. Never steers.",
+      description: "JSON Schema for `output` returned by `t3_thread_wait`. Never steers.",
     }),
   ),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
-  attachments: Schema.optional(McpTurnAttachments),
+  // Only the owner relay can send these. Keep the advertised shape compact and decode
+  // with the same upload reference schema used for thread launch.
+  attachments: Schema.optional(
+    Schema.Array(Schema.Record(Schema.String, Schema.Unknown))
+      .check(Schema.isMaxLength(MCP_TURN_MAX_ATTACHMENTS))
+      .annotate({ description: "Owner relay only." })
+      .pipe(Schema.decodeTo(McpTurnAttachments)),
+  ),
   mcpServers: Schema.optional(OrchestratorMcpThreadServers),
   cloudBrowserRelay: Schema.optional(Schema.Literal(true)),
 });
