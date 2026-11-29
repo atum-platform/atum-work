@@ -65,7 +65,7 @@ it.effect("registers only the scheduled owner's agent relay for an unattended la
       servers: [server],
     } as const;
 
-    const dispatch = vi.fn();
+    const dispatch = vi.fn<() => void>();
     const request = Effect.sync(dispatch);
     const wrongOwner = yield* relay
       .around(
