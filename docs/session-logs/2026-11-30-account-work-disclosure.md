@@ -6,6 +6,8 @@ thread-capable grant, including one whose access comes from a sign-in code.
 Pairing link creation shows it when the selected permission allows thread
 operations. Linking a machine discloses the same consequence for threads
 started on an Atum Work host. The disclosures do not change grant scopes.
+The shared link access picker applies the same condition in single-machine,
+batch, and in-chat link flows. Read-only grants omit the disclosure.
 
 This branch starts at Work runtime branch revision `8ceb08eaff`. Desktop
 0.20.56 bundled Work `bba30e57d0`, which predates this copy. Include the

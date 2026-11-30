@@ -63,6 +63,14 @@ export function LinkAccessPicker({
           settings.
         </T>
       </p>
+      {value !== "read-only" ? (
+        <p className="text-xs text-muted-foreground">
+          <T>
+            If the linked machine runs Atum Work, its threads may read the owner's connected Google
+            account and Atum chats.
+          </T>
+        </p>
+      ) : null}
     </div>
   );
 }

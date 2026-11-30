@@ -491,8 +491,6 @@ export function LinkEnvironmentDialog({
             <T>
               Agents here can then launch, message and wait on threads there. It appears under
               Authorized clients in that environment's Sharing & access, where it can be revoked.
-              If the linked machine runs Atum Work, those threads may read its owner's connected
-              Google account and Atum chats.
             </T>
           </DialogDescription>
         </DialogHeader>
