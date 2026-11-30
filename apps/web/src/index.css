@@ -609,6 +609,45 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   will-change: var(--visible-animation-will-change, auto);
 }
 
+/* The Atum Kit spinner, value for value (packages/atum-kit/components.css `.ak-spinner`, tokens from
+   approved-0.1.css), so a wait in Work looks like a wait in the desktop. A Work build draws every
+   LoaderCircle as this box (src/atum/lucide-phosphor.tsx). Unlayered on purpose: it wins over the size
+   and spin utilities a call site adds, and keeps their visible-only play state. */
+.ak-spinner {
+  --ak-ink-2: #3b3f47;
+  --ak-line-2: rgba(23, 25, 31, 0.14);
+  display: inline-block;
+  box-sizing: border-box;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  border-radius: 50%;
+  border: 2px solid var(--ak-line-2);
+  border-top-color: var(--ak-ink-2);
+  animation-name: ak-spin;
+  animation-duration: 800ms;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+.dark .ak-spinner {
+  --ak-ink-2: #c9ccd2;
+  --ak-line-2: rgba(255, 255, 255, 0.14);
+}
+.ak-spinner.ak-spinner--lg {
+  width: 22px;
+  height: 22px;
+}
+@keyframes ak-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ak-spinner {
+    animation-duration: 2400ms;
+  }
+}
+
 @keyframes live-activity-focus {
   from {
     transform: translateX(0);
