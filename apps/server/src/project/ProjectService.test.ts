@@ -13,6 +13,7 @@ import {
   ProviderInstanceId,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -1147,7 +1148,7 @@ it.effect("rejects an update that waited on the lock while its project was delet
   }).pipe(Effect.provide(layerProjectServiceDependencies)),
 );
 
-it.effect("seeds repository projects as Code once and keeps the owner's later mode", () =>
+it.effect("defaults projects to Work and keeps the owner's later Code choice", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const runner = yield* ProcessRunner.ProcessRunner.pipe(Effect.provide(ProcessRunner.layer));
@@ -1164,20 +1165,19 @@ it.effect("seeds repository projects as Code once and keeps the owner's later mo
     };
     yield* service.create(input);
     assert.equal(
-      (yield* settings.getSettings).projectSettingsOverrides[projectId]?.atumSurfaceMode,
-      "code",
+      resolveProjectSettings(yield* settings.getSettings, projectId).settings.atumSurfaceMode,
+      "work",
     );
     yield* settings.updateSettings({
-      projectSettingsOverrides: { [projectId]: { atumSurfaceMode: "work" } },
+      projectSettingsOverrides: { [projectId]: { atumSurfaceMode: "code" } },
     });
     yield* service.create(input);
     assert.equal(
-      (yield* settings.getSettings).projectSettingsOverrides[projectId]?.atumSurfaceMode,
-      "work",
+      resolveProjectSettings(yield* settings.getSettings, projectId).settings.atumSurfaceMode,
+      "code",
     );
     const docs = `${root}/documents`;
     yield* fs.makeDirectory(docs);
-    // Nested folders inherit repository membership too.
     const nested = ProjectId.make("atum-mode-nested");
     yield* service.create({
       projectId: nested,
@@ -1186,20 +1186,18 @@ it.effect("seeds repository projects as Code once and keeps the owner's later mo
       title: "Nested",
     });
     assert.equal(
-      (yield* settings.getSettings).projectSettingsOverrides[nested]?.atumSurfaceMode,
-      "code",
+      resolveProjectSettings(yield* settings.getSettings, nested).settings.atumSurfaceMode,
+      "work",
     );
-    const plain = yield* fs.makeTempDirectoryScoped({ prefix: "atum-mode-docs-" });
-    yield* runner.run({ command: "git", args: ["init", "--bare", plain] });
-    const relay = ProjectId.make("atum-mode-relay");
-    yield* service.create({
-      projectId: relay,
-      commandId: CommandId.make("atum-mode-relay-create"),
-      workspaceRoot: plain,
-      title: "Relay",
+    const scratchRoot = yield* fs.makeTempDirectoryScoped({ prefix: "atum-mode-scratch-" });
+    const { project: scratch } = yield* service.bootstrap({
+      projectId: ProjectId.make("atum-mode-scratch"),
+      commandId: CommandId.make("atum-mode-scratch-create"),
+      workspaceRoot: scratchRoot,
+      title: "No project",
     });
     assert.equal(
-      (yield* settings.getSettings).projectSettingsOverrides[relay]?.atumSurfaceMode,
+      resolveProjectSettings(yield* settings.getSettings, scratch.id).settings.atumSurfaceMode,
       "work",
     );
   }).pipe(Effect.scoped, Effect.provide(layerProjectServiceDependencies)),
