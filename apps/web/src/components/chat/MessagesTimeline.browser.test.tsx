@@ -37,6 +37,7 @@ import { environmentThreadDetails } from "../../state/threads";
 import { act, fakeTimers, render, stubGlobal } from "../../../test/render";
 import { ChangedFilesCard } from "./ChangedFilesTree";
 import { MessagesTimeline } from "./MessagesTimeline";
+import { isAtumWorkBuild } from "../../atum/surfaceMode";
 import { createWorkspaceFocusController, workspaceAreaProps } from "../../lib/workspaceFocus";
 import { resolveTimelineIsAtEnd } from "./MessagesTimeline.logic";
 import { makeStreamingTimelineFixture } from "../../test-fixtures";
@@ -2496,4 +2497,27 @@ it("keeps concurrent approvals actionable outside collapsed work and restores se
   await expect
     .element(screen.getByRole("button", { name: "Open the current tab", exact: true }))
     .toBeVisible();
+});
+
+describe("MessagesTimeline assistant at work", () => {
+  it("draws Atum's atom on the live Thinking row in an Atum build, once per turn", async () => {
+    await using screen = await renderTimeline([message("Draft the brief")], {
+      isWorking: true,
+      activeTurnStartedAt: CREATED_AT,
+    });
+    await vi.waitFor(() => expect(screen.text()).toContain("Thinking"));
+    // The row's shine overlay repeats its content (aria-hidden, in place); count what is drawn once.
+    const atoms = [...screen.container.querySelectorAll("[data-atum-atom]")].filter(
+      (atom) => !atom.closest(".live-activity-focus"),
+    );
+    if (isAtumWorkBuild) {
+      expect(atoms).toHaveLength(1);
+      expect(screen.container.querySelector(".atum-atom-track > .atum-atom-electron")).not.toBe(
+        null,
+      );
+    } else {
+      // A stock T3 build keeps its own thinking glyph.
+      expect(atoms).toHaveLength(0);
+    }
+  });
 });

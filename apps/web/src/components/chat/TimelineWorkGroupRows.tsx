@@ -13,7 +13,15 @@ import { observeResize } from "~/lib/observeResize";
 import { tickTextContent } from "~/lib/tickTextContent";
 import { observeVisibleAnimation } from "../../lib/visibleAnimation";
 import { T, useGT, useMessages } from "gt-react";
-import { memo, use, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  isValidElement,
+  memo,
+  use,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import { workEntryDisplayIndicatesToolFailure } from "../../session-logic";
 import ChatMarkdown from "../ChatMarkdown";
@@ -30,8 +38,8 @@ import {
 } from "./MessagesTimeline.logic";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Spinner } from "../ui/spinner";
-import { useActiveAtumSurfaceMode } from "../../atum/surfaceMode";
-import { AtumAtom } from "../../atum/WorkPresentation";
+import { isAtumWorkBuild, useActiveAtumSurfaceMode } from "../../atum/surfaceMode";
+import { AtumAtom } from "../../atum/AtumAtom";
 import { WorktreeSetupCard } from "./WorktreeSetupCard";
 import { cn } from "~/lib/utils";
 import { type TimestampFormat } from "@t3tools/contracts/settings";
@@ -356,7 +364,10 @@ export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
     use(TimelineRowActivityCtx);
   const compacting = row.compacting === true || isCompacting;
   const shimmer = isPreparingWorktree || compacting;
-  const workMode = useActiveAtumSurfaceMode() === "work";
+  // An Atum build draws the assistant at work as Atum's atom (STYLE.md §10). The live Thinking
+  // row below carries it while the model works; this header carries it only while compacting,
+  // when that row steps aside, so a turn never shows two atoms. Worktree setup is an app wait.
+  const showAtom = isAtumWorkBuild && compacting && !isPreparingWorktree;
   const label = isPreparingWorktree ? (
     <T>Setting up worktree…</T>
   ) : compacting ? (
@@ -371,7 +382,7 @@ export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
   return (
     <div className="border-b border-border/60 pb-2 pt-1">
       <div className="flex h-6 min-w-0 items-baseline gap-2 px-1 text-sm leading-relaxed text-muted-foreground tabular-nums">
-        {workMode && !isPreparingWorktree ? <AtumAtom className="self-center" /> : null}
+        {showAtom ? <AtumAtom className="self-center" /> : null}
         <span
           ref={shimmer ? observeVisibleAnimation : undefined}
           className="relative shrink-0 overflow-hidden whitespace-nowrap"
@@ -468,7 +479,11 @@ export function ThinkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind:
       }
       iconName="brain"
       iconNode={
-        providerStarting === null ? undefined : (
+        providerStarting === null ? (
+          isAtumWorkBuild ? (
+            <AtumAtom />
+          ) : undefined
+        ) : (
           <ProviderStartingIcon
             environmentId={ctx.activeThreadEnvironmentId ?? null}
             instanceId={providerStarting.instanceId}
@@ -583,7 +598,17 @@ function LiveActivityContent({
             aria-label={announceFailure ? gt("Tool call failed") : undefined}
           >
             {iconNode ? (
-              <span className={cn("flex", !highlighted && "opacity-70")}>{iconNode}</span>
+              <span
+                className={cn(
+                  "flex",
+                  // The atom keeps the agent chats' ink; only borrowed marks are dimmed.
+                  !highlighted &&
+                    !(isValidElement(iconNode) && iconNode.type === AtumAtom) &&
+                    "opacity-70",
+                )}
+              >
+                {iconNode}
+              </span>
             ) : (
               <ToolActivityIconView
                 icon={toolIcon}
