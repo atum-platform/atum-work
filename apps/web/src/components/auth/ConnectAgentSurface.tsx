@@ -393,6 +393,15 @@ export function McpConsent({
           </div>
         )}
 
+        {approveLevel !== null && approveLevel !== "read-only" ? (
+          <p className="text-xs text-muted-foreground">
+            <T>
+              In Atum Work, threads this app starts or messages may read your connected Google
+              account and Atum chats.
+            </T>
+          </p>
+        ) : null}
+
         {errorMessage ? (
           <Alert variant="error">
             <AlertDescription>{errorMessage}</AlertDescription>
