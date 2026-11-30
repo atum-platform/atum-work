@@ -50,6 +50,9 @@ clients read declared capabilities, never provider names.
   bypass a provider's sandbox or approval rules.
 - **T3 MCP tools.** Inject the thread's authenticated MCP server so agents can reach T3 tools, and
   keep turns working if that server is unreachable.
+- **Unattended Claude attachments.** Safe mode suppresses startup MCP configuration. Keep it
+  enabled and register the one authorized Hermes server over the SDK control stream before
+  submitting the first prompt. The required attachment must register before the run can proceed.
 
 ## Model manifest
 

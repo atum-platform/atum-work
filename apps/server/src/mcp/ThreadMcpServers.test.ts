@@ -22,6 +22,81 @@ it("requires a valid origin list and allows IPv4 loopback HTTP for fixtures", ()
   }
 });
 
+it.effect("registers only the scheduled owner's agent relay for an unattended launch", () =>
+  Effect.gen(function* () {
+    const relay = yield* ThreadMcpServers.ThreadMcpServers;
+    const grant = {
+      clientId: "scheduled",
+      actor: "owner",
+      audience: "owner_schedule" as const,
+      enabled: true,
+      expiresAt: Number.MAX_SAFE_INTEGER,
+      binding: {
+        owner: "owner",
+        agent: "selected",
+        generation: "g1",
+        mac: "mac",
+        consent_revision: 1,
+      },
+    };
+    const scope = {
+      environmentId: EnvironmentId.make("fixture"),
+      capabilities: new Set(["orchestration"] as const),
+      issuedAt: 0,
+      requestNamespace: "fixture",
+      client: { sessionId: "relay", label: "Relay", access: "full-access", nativeConsent: grant },
+      thread: undefined,
+      threadMcpAuthorization: ThreadMcpServers.authorizationReferences(
+        '{"relay":"Bearer synthetic"}',
+      )!,
+    } satisfies McpInvocationScope;
+    const threadId = ThreadId.make("scheduled-work");
+    const server = {
+      name: "atum-agent-tools",
+      url: "https://relay.example/a/selected/mcp",
+      headersRef: "relay",
+    };
+    const launch = {
+      scope,
+      threadId,
+      commandId: CommandId.make("launch"),
+      launch: true,
+      unattendedAgentTools: true,
+      servers: [server],
+    } as const;
+
+    const dispatch = vi.fn<() => void>();
+    const request = Effect.sync(dispatch);
+    const wrongOwner = yield* relay
+      .around(
+        {
+          ...launch,
+          scope: {
+            ...scope,
+            client: { ...scope.client, nativeConsent: { ...grant, audience: "owner_dm" } },
+          },
+        },
+        request,
+      )
+      .pipe(Effect.flip);
+    expect(wrongOwner.code).toBe("thread_mcp_attachment_denied");
+    const wrongAddress = yield* relay
+      .around(
+        {
+          ...launch,
+          servers: [{ ...server, url: "https://relay.example/a/other/mcp" }],
+        },
+        request,
+      )
+      .pipe(Effect.flip);
+    expect(wrongAddress.code).toBe("invalid_request");
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(yield* relay.around(launch, relay.read(threadId))).toMatchObject([
+      { name: server.name, unattendedAgentTools: true },
+    ]);
+  }).pipe(Effect.provide(ThreadMcpServers.layer(new Set(["https://relay.example"])))),
+);
+
 it.effect("binds visible learning to the enrolled owner, assistant and Mac", () =>
   Effect.gen(function* () {
     const relay = yield* ThreadMcpServers.ThreadMcpServers;
