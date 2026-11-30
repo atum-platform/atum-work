@@ -22,36 +22,6 @@ import {
   type WorkGreetingOpening,
 } from "./workProjects.logic";
 
-/**
- * The assistant at work: a thin orbit, nucleus and one travelling electron in currentColor
- * (the Atum Kit atom). Only while a model works; an app wait stays a spinner.
- */
-export function AtumAtom({ className }: { className?: string }) {
-  return (
-    <span
-      aria-hidden
-      data-atum-atom=""
-      className={cn("relative inline-block size-4 shrink-0 text-foreground", className)}
-    >
-      <svg className="absolute inset-0 size-full" fill="none" viewBox="0 0 24 24">
-        <circle
-          cx="12"
-          cy="12"
-          r="10.5"
-          stroke="currentColor"
-          strokeOpacity={0.45}
-          strokeWidth={1.25}
-        />
-      </svg>
-      <i className="absolute top-1/2 left-1/2 size-[30%] -translate-1/2 rounded-full bg-current" />
-      {/* The environment theme turns this track (Kit motion, still under Reduce Motion). */}
-      <span className="absolute inset-0" data-atum-atom-track="">
-        <i className="absolute top-[2%] left-1/2 size-[22%] -translate-x-1/2 rounded-full bg-current" />
-      </span>
-    </span>
-  );
-}
-
 const FILE_ICON: Record<WorkFileKind, typeof FileIcon> = {
   document: FileTextIcon,
   image: ImageIcon,
