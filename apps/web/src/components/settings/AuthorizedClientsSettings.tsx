@@ -8,6 +8,7 @@ import { T, useGT, useMessages } from "gt-react";
 import {
   AuthAccessWriteScope,
   AuthDiagnosticsReadScope,
+  AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthFilesystemReadScope,
   AuthRelayConfigureScope,
@@ -824,6 +825,14 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
               ) : selectedScopes.includes(AuthAccessWriteScope) ? (
                 <p className="text-xs text-warning">
                   <T>This client can create or revoke access for other devices.</T>
+                </p>
+              ) : null}
+              {selectedScopes.includes(AuthOrchestrationOperateScope) ? (
+                <p className="text-xs text-muted-foreground">
+                  <T>
+                    In Atum Work, threads this client starts or messages may read your connected
+                    Google account and Atum chats.
+                  </T>
                 </p>
               ) : null}
             </section>
