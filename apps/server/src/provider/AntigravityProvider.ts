@@ -122,6 +122,36 @@ export function buildAntigravityModelsFromSession(
   });
 }
 
+/**
+ * A running thread reports the catalog as that one session sees it (a resumed or just-switched
+ * session can list only its own model). That is a view of the account's models, not the account's
+ * catalog, so it can add or refresh models but never removes one, and it never moves the default.
+ * Only the catalog probe, which has no workspace, replaces the list.
+ */
+export function mergeAntigravityModels(
+  previous: ReadonlyArray<ServerProviderModel>,
+  reported: ReadonlyArray<ServerProviderModel>,
+): ReadonlyArray<ServerProviderModel> {
+  if (previous.length === 0) return reported;
+  const keepDefault = previous.some((model) => model.isDefault);
+  const adopt = (model: ServerProviderModel, prior?: ServerProviderModel): ServerProviderModel => {
+    if (!keepDefault) return model;
+    const { isDefault: _isDefault, aliases: _aliases, ...rest } = model;
+    return prior?.isDefault
+      ? { ...rest, isDefault: true, ...(prior.aliases ? { aliases: prior.aliases } : {}) }
+      : rest;
+  };
+  const latest = new Map(reported.map((model) => [model.slug, model]));
+  const known = new Set(previous.map((model) => model.slug));
+  return [
+    ...previous.map((prior) => {
+      const model = latest.get(prior.slug);
+      return model ? adopt(model, prior) : prior;
+    }),
+    ...reported.filter((model) => !known.has(model.slug)).map((model) => adopt(model)),
+  ];
+}
+
 function nativeCommands(
   commands: ReadonlyArray<EffectAcpSchema.AvailableCommand>,
 ): ReadonlyArray<ServerProviderSlashCommand> {
@@ -435,7 +465,13 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
             label: options.auth?.label ?? "Google account",
           },
           checkedAt: updatedAt,
-          models: buildAntigravityModelsFromSession(started.sessionSetupResult, thinkingLevels),
+          models: (() => {
+            const reported = buildAntigravityModelsFromSession(
+              started.sessionSetupResult,
+              thinkingLevels,
+            );
+            return cwd ? mergeAntigravityModels(draft.models, reported) : reported;
+          })(),
           supportedRuntimeModes,
           supportsTextGeneration,
           ...(cwd
@@ -461,11 +497,13 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
 
   const onConfigOptionsUpdated = Effect.fn("AntigravityProvider.onConfigOptionsUpdated")(function* (
     configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption>,
+    cwd?: string,
   ) {
     observeThinkingLevels(configOptions);
-    const models = buildAntigravityModelsFromSession({ configOptions }, thinkingLevels);
+    const reported = buildAntigravityModelsFromSession({ configOptions }, thinkingLevels);
     yield* SubscriptionRef.update(metadata, (state) => {
       if (state.draft.auth.status !== "authenticated") return state;
+      const models = cwd ? mergeAntigravityModels(state.draft.models, reported) : reported;
       return { ...state, draft: { ...state.draft, models } };
     });
   });
