@@ -18,9 +18,29 @@ whatever the latest ACP session reported, for every session:
   produces one.
 
 A thread session sees the catalog from its own point of view, so it can list
-only the model it holds. One such report replaced the account's list with one
-entry, and the desktop projection trusted any non-empty list, so the one-model
-list reached the picker until the next catalog probe.
+only the models it holds. One such report replaced the account's list, and the
+desktop projection trusted any non-empty list, so the short list reached the
+picker until the next catalog probe.
+
+Evidence from the owner's Mac (Work server trace, UTC): the cloud agent's
+turn on `gemini-3.8-flash` started five thread sessions between 16:27:07 and
+16:27:36, and each failed in `applyAntigravityAcpModelSelection` with
+"Antigravity model 'gemini-3.8-flash' is unavailable for this Google account".
+That error is only raised when the session's own model list lacks the model.
+`AntigravityAdapterV2` calls `onSessionStarted(started, cwd)` right after
+`session/new` and before the model selection, so each of those five sessions
+had already replaced the picker's list with its own. The desktop log shows a
+Work plan read at each of the same seconds. The provider event logs redact
+payload contents, so the exact list in each session is not recorded.
+
+## Still open
+
+Why the thread session's own list lacked `gemini-3.8-flash`, which the catalog
+probe lists, is not known. Candidates: availability that depends on the
+account's current quota, or on the client identity the session presents. The
+fix keeps the picker whole; a turn on a model the session cannot use still
+fails with that message. One unredacted `session/new` result from a thread
+session would settle it.
 
 ## Fix
 

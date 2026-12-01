@@ -470,7 +470,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
               started.sessionSetupResult,
               thinkingLevels,
             );
-            return cwd ? mergeAntigravityModels(draft.models, reported) : reported;
+            return cwd === undefined ? reported : mergeAntigravityModels(draft.models, reported);
           })(),
           supportedRuntimeModes,
           supportsTextGeneration,
@@ -503,7 +503,8 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     const reported = buildAntigravityModelsFromSession({ configOptions }, thinkingLevels);
     yield* SubscriptionRef.update(metadata, (state) => {
       if (state.draft.auth.status !== "authenticated") return state;
-      const models = cwd ? mergeAntigravityModels(state.draft.models, reported) : reported;
+      const models =
+        cwd === undefined ? reported : mergeAntigravityModels(state.draft.models, reported);
       return { ...state, draft: { ...state.draft, models } };
     });
   });
