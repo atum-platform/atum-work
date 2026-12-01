@@ -2,6 +2,7 @@ import { workToolName } from "@t3tools/shared/workToolNames";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
 import { expect, it } from "@effect/vitest";
 import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -309,7 +310,9 @@ const layerRecordingTools = (calls: Array<unknown>) => {
     OrchestratorToolkit.tools.t3_thread_read,
     OrchestratorToolkit.tools.t3_thread_wait,
     ProjectToolkit.tools.t3_project_list,
+    ProjectToolkit.tools.t3_project_read,
     ProjectToolkit.tools.t3_project_update,
+    ThreadToolkit.tools.t3_thread_search,
     ThreadToolkit.tools.t3_queue,
     PreviewControlsToolkit.tools.t3_preview_list,
     ProjectToolkit.tools.t3_thread_launch,
@@ -329,7 +332,9 @@ const layerRecordingTools = (calls: Array<unknown>) => {
       t3_thread_read: record,
       t3_thread_wait: record,
       t3_project_list: record,
+      t3_project_read: record,
       t3_project_update: record,
+      t3_thread_search: record,
       t3_queue: record,
       t3_preview_list: record,
       t3_thread_launch: record,
@@ -344,6 +349,7 @@ const layerRecordingTools = (calls: Array<unknown>) => {
         Layer.mock(PreviewManager.PreviewManager)({}),
         Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
         Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+        Layer.mock(ThreadSearch.ThreadSearch)({}),
         Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
           namedProjectsRoot: process.cwd(),
         }),
@@ -620,6 +626,47 @@ it.effect("advertises the compact input schema for every registered tool", () =>
     }
   }).pipe(Effect.provide(layerTest)),
 );
+
+it.effect("advertises project discovery and coding handoff guidance to outside agents", () => {
+  const calls: Array<unknown> = [];
+  return Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const outside = {
+      ...invocation,
+      thread: undefined,
+      client: { sessionId: "outside", label: "Hosted agent", access: "full-access" as const },
+    };
+    const descriptors = yield* Effect.sync(() =>
+      server.tools.filter(
+        ({ annotations }) =>
+          Context.getOrUndefined(
+            annotations,
+            McpSchema.EnabledWhen,
+          )?.({
+            protocolVersion: client.protocolVersion,
+            capabilities: client.clientCapabilities,
+          }) ?? true,
+      ),
+    ).pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, outside));
+    const byName = new Map(descriptors.map(({ tool }) => [tool.name, tool]));
+    for (const [name, cue, followUp] of [
+      ["t3_project_list", "project status", "t3_thread_search"],
+      ["t3_project_read", "repo and workspace", "t3_thread_read"],
+      ["t3_thread_search", "what changed", "t3_thread_read"],
+      ["t3_thread_read", "what changed", "t3_thread_launch"],
+      ["t3_thread_launch", "Fix or build something in a repo", "t3_thread_wait"],
+      ["t3_thread_wait", "coding handoff", "t3_thread_read"],
+    ] as const) {
+      const description = byName.get(name)?.description;
+      expect(description?.slice(0, 60), name).toContain(cue);
+      expect(description, name).toContain(followUp);
+    }
+    expect(byName.get("t3_thread_launch")?.inputSchema.properties).toHaveProperty("projectId");
+    expect(byName.get("t3_thread_launch")?.inputSchema.properties).toHaveProperty("message");
+    expect(byName.has("delegate_task")).toBe(false);
+    expect(calls).toEqual([]);
+  }).pipe(Effect.provide(layerRecordingTools(calls)));
+});
 
 it.effect("checks each preview_act action against that action's own input", () =>
   Effect.scoped(
@@ -1213,9 +1260,13 @@ it.effect("answers 2026-07-28 discovery and keeps 2025-06-18 as the initialize f
       });
       expect(initializeResponse.status).toBe(200);
       const initialized = (yield* initializeResponse.json) as {
-        result: { protocolVersion: string };
+        result: { protocolVersion: string; instructions?: string };
       };
       expect(initialized.result.protocolVersion).toBe("2025-06-18");
+      expect(initialized.result.instructions).toContain("project status or what changed");
+      expect(initialized.result.instructions).toContain("`t3_thread_launch`");
+      expect(initialized.result.instructions).toContain("`t3_thread_wait`");
+      expect(initialized.result.instructions).toContain("`t3_thread_read`");
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

@@ -82,15 +82,16 @@ policy. Approving without a code starts at **Read only**:
 
 ## What outside agents can call
 
-Some tools only work for an agent running inside a T3 thread, because they act
-as that thread: subagents, secret requests, rendered HTML, the browser preview,
-devices, and worktree handoff. They still appear in an outside agent's tool
-list, but calling one returns an error saying it needs an agent running inside
-T3 Code.
+Use the connected environment to answer “How’s the project going?” or “What
+changed?” Find the repo in `t3_project_list`, search its recent threads with
+`t3_thread_search`, then read the matching threads with `t3_thread_read`.
 
-- To hand off work, start a thread with `t3_thread_launch`, then follow it with
-  `t3_thread_wait` or `t3_thread_read`, instead of `create_threads` or
-  `delegate_task`.
+- To fix or build something in that repo, use `t3_thread_launch` with the
+  matching `projectId` and a `message` describing the work. Starting a thread
+  requires operating access. Follow the returned thread with `t3_thread_wait`
+  and check its result with `t3_thread_read`.
+- Caller-bound tools such as T3's `delegate_task` are for agents running inside
+  a T3 thread. Outside agents use the launch and follow-up tools above.
 - Tools that default to the caller's own project or thread need an explicit
   `projectId` or `threadId`.
 - To list threads across projects, call `t3_thread_list` with

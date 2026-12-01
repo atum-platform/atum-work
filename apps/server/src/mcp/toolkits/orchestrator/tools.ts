@@ -263,7 +263,7 @@ const ThreadListTool = Tool.make("t3_thread_list", {
 
 const ThreadReadTool = Tool.make("t3_thread_read", {
   description:
-    "Read a thread by ID. `messages` (default) or `activity` (all items). Newest first. Page back with `beforePosition=earlierPosition`, or forward with `afterPosition=-1`, then `nextPosition`. Truncated text: `itemId`, `textOffset=nextTextOffset`. Marks a child's final result delivered. Cite its exact `link`.",
+    "Read what changed or verify a Work coding handoff. Use the ID from `t3_thread_search` or `t3_thread_launch`. `messages` (default) or `activity` (all items), newest first. Page back with `beforePosition=earlierPosition` or forward with `afterPosition=-1`, then `nextPosition`. Truncated text: `itemId`, `textOffset=nextTextOffset`. Marks child results delivered. Cite the exact `link`.",
   parameters: OrchestratorMcpThreadReadInput,
   success: OrchestratorMcpThreadReadResult,
   failure: OrchestratorMcpFailure,
@@ -308,7 +308,7 @@ const ThreadSendTool = Tool.make("t3_thread_send", {
 
 const ThreadWaitTool = Tool.make("t3_thread_wait", {
   description:
-    "Wait for a thread's run to finish. No `runId`: latest. Idle: at once. On timeout, with `next` end your turn; without, call again.",
+    "Wait for a Work coding handoff to finish. Then check `t3_thread_read`. No `runId`: latest. Idle: at once. On timeout, with `next` end your turn; without, call again.",
   parameters: OrchestratorMcpThreadWaitInput,
   success: OrchestratorMcpThreadWaitResult,
   failure: OrchestratorMcpFailure,
