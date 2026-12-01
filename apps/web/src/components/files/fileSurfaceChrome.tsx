@@ -1,4 +1,5 @@
-import type { ReactNode } from "react";
+import { createContext, use, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 
 import { T, useGT } from "gt-react";
 import { Spinner } from "~/components/ui/spinner";
@@ -10,6 +11,32 @@ import { cn } from "~/lib/utils";
 
 export const FILE_SURFACE_SUBHEADER_CLASS =
   "flex h-10 min-h-10 shrink-0 items-center gap-2 border-b border-border/60 bg-background px-3 in-data-[preview-panel-mode=inline]:mb-3 in-data-[preview-panel-mode=inline]:h-7 in-data-[preview-panel-mode=inline]:min-h-7 in-data-[preview-panel-mode=inline]:border-b-transparent";
+
+/**
+ * The right panel's tab row, when it carries the open file's actions (Work mode): a file then shows no
+ * path row of its own, and its tab names the path. Null keeps the row.
+ */
+export const SurfaceHeaderSlotContext = createContext<HTMLElement | null>(null);
+
+/**
+ * A file surface's path row. Where the tab row takes the actions, they move there and the path row goes,
+ * so a document opens under its tab instead of under a tab, a path and a toolbar.
+ */
+export function FileSurfaceSubheader(props: {
+  readonly path: ReactNode;
+  readonly actions: ReactNode;
+  /** False keeps the row: folder crumbs navigate, so a folder keeps them. */
+  readonly foldable?: boolean;
+}) {
+  const slot = use(SurfaceHeaderSlotContext);
+  if (slot && props.foldable !== false) return createPortal(props.actions, slot);
+  return (
+    <div className={FILE_SURFACE_SUBHEADER_CLASS} data-surface-subheader>
+      {props.path}
+      {props.actions}
+    </div>
+  );
+}
 
 export const FILE_LINK_REVEAL_ATTRIBUTE = "data-file-link-reveal";
 
