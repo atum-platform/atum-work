@@ -31,7 +31,14 @@ The desktop half (show "project / thread" in the band instead of "Work", expose 
 Work view's preload, update its title band tests) is atum-desktop work. It reuses the parser from atum-desktop's
 unmerged `feat/work-thread-title`, renders the breadcrumb in the view's header style, and keeps "Work" as an
 `sr-only` heading when no thread is named. Until it ships, this runtime behaves as before for the title bar and
-header row; the right panel fold and the widths work on their own.
+header row; the right panel fold and the widths work on their own. That half is atum-desktop
+`feat/work-title-breadcrumb`.
+
+Owner round 2 (2026-12-01): the Atum mark and name stay as on every screen, and the breadcrumb aligns to the
+thread's card the way Chats names the agent over its main card. The host places it from the `edge` this view
+already reports (the thread list's right edge): the thread card starts one 8 px panel gap past it (the `panels`
+sidebar's `pe-2`), which matches the host's `--atum-panel-gap`, so nothing in this runtime changes for the
+placement. If the `panels` gap ever changes, the host's alignment moves with it only if the report does too.
 
 ## Width rule
 
