@@ -1,0 +1,44 @@
+name: Atum picker kit artifact
+
+on:
+  push:
+    branches: ["ci/picker-kit-artifact-1203"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: c0a249fe5c7a81c7585fe944f2fbd7b705280d32
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+      - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb
+        with:
+          node-version-file: package.json
+          cache: false
+          run-install: false
+      - run: vp install --frozen-lockfile --filter=@t3tools/picker-kit...
+      - name: Build and exercise the picker in its bare React host
+        working-directory: packages/picker-kit
+        run: |
+          vp build
+          node node_modules/playwright/cli.js install --with-deps --only-shell chromium
+          vp test run
+      - name: Record source and artifact digests
+        working-directory: packages/picker-kit/dist
+        run: |
+          git rev-parse HEAD > SOURCE_COMMIT
+          sha256sum picker-kit.js picker-kit.css picker-kit.d.ts LICENSE PHOSPHOR-LICENSE third-party-licenses.json > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: atum-picker-kit-c0a249fe
+          path: packages/picker-kit/dist/
+          if-no-files-found: error
