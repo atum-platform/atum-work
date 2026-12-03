@@ -31,6 +31,7 @@ import type { ServerProvider } from "@t3tools/contracts";
 import {
   buildAntigravityModelsFromSession,
   makeAntigravityProvider,
+  mergeAntigravityModels,
 } from "./AntigravityProvider.ts";
 
 const decodeSettings = Schema.decodeSync(AntigravitySettings);
@@ -525,6 +526,82 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
       expect((yield* harness.provider.snapshot.getSnapshot).models).toEqual([]);
     }),
   );
+
+  // A thread session can list only its own model (a resume, or a model just switched to). That is
+  // the session's view, not the account's catalog: the picker must keep every model across turns.
+  const ownModelOnly = (value: string, name: string) =>
+    [{ ...modelConfig, currentValue: value, options: [{ value, name }] }] as const;
+
+  it.effect("keeps the full model list when a thread session reports only its own model", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness();
+      yield* harness.initialize;
+      yield* harness.provider.onSessionStarted(started);
+      const full = (yield* harness.provider.snapshot.getSnapshot).models;
+      expect(full).toHaveLength(modelOptions.length);
+
+      // The model switch at the start of a turn answers with a one-model option list.
+      yield* harness.provider.onConfigOptionsUpdated(
+        ownModelOnly("gemini-3.8-flash-high", "Gemini 3.8 Flash (High)"),
+        "/workspace",
+      );
+      const afterSwitch = (yield* harness.provider.snapshot.getSnapshot).models;
+      expect(afterSwitch.map((model) => model.slug)).toEqual(full.map((model) => model.slug));
+      // Choosing a model for one thread does not move the account's default.
+      expect(afterSwitch.filter((model) => model.isDefault).map((model) => model.slug)).toEqual(
+        full.filter((model) => model.isDefault).map((model) => model.slug),
+      );
+
+      // So does a resumed thread session whose setup lists only the model it holds.
+      yield* harness.provider.onSessionStarted(
+        {
+          ...started,
+          sessionSetupResult: {
+            sessionId: "session-2",
+            configOptions: ownModelOnly("gemini-3.8-flash-high", "Gemini 3.8 Flash (High)"),
+          },
+        },
+        "/workspace",
+      );
+      expect((yield* harness.provider.snapshot.getSnapshot).models).toHaveLength(
+        modelOptions.length,
+      );
+    }),
+  );
+
+  it.effect("still lets the catalog probe replace the list, so a removed model goes away", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness();
+      yield* harness.initialize;
+      yield* harness.provider.onSessionStarted(started);
+      yield* harness.provider.onConfigOptionsUpdated(
+        ownModelOnly("gemini-3.8-flash-high", "Gemini 3.8 Flash (High)"),
+      );
+      expect((yield* harness.provider.snapshot.getSnapshot).models.map((m) => m.slug)).toEqual([
+        "gemini-3.8-flash-high",
+      ]);
+    }),
+  );
+
+  it("merges a thread's view without dropping models or moving the default", () => {
+    const known = buildAntigravityModelsFromSession({ configOptions: [modelConfig] });
+    const view = buildAntigravityModelsFromSession({
+      configOptions: [
+        {
+          ...modelConfig,
+          currentValue: "brand-new",
+          options: [{ value: "brand-new", name: "Brand New" }],
+        },
+      ],
+    });
+    const merged = mergeAntigravityModels(known, view);
+    expect(merged.map((model) => model.slug)).toEqual([...known.map((m) => m.slug), "brand-new"]);
+    expect(merged.filter((model) => model.isDefault).map((model) => model.slug)).toEqual([
+      "gemini-3.7-flash-high",
+    ]);
+    // With nothing known yet, the first report stands as it is.
+    expect(mergeAntigravityModels([], view)).toEqual(view);
+  });
 
   it.effect("does not guess a version before a custom launcher's first handshake", () =>
     Effect.gen(function* () {
