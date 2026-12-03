@@ -197,6 +197,63 @@ it.runIf(import.meta.env.VITE_ATUM_WORK_BUILD === "1").each([
 });
 
 it.runIf(import.meta.env.VITE_ATUM_WORK_BUILD === "1")(
+  "names Work threads in one breadcrumb and keeps sidebar navigation",
+  async () => {
+    const style = document.createElement("style");
+    style.textContent = stylesheet;
+    document.head.append(style);
+    using _style = { [Symbol.dispose]: () => style.remove() };
+    const first = { ...threadWithHistory("work-header-untitled", 1), title: "Untitled" };
+    const second = { ...threadWithHistory("work-header-named", 1), title: "Release notes" };
+    using _environment = installFakeEnvironment([first, second], { workStarters: true });
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    await page.viewport(1400, 900);
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${first.id}`] }),
+    );
+    await router.load();
+    const renderWork = () => render(<AppRoot router={router} />, { router: false });
+    const breadcrumb = page.getByRole("navigation", { name: "Thread breadcrumb" });
+
+    {
+      await using _standalone = await renderWork();
+      await expect.element(breadcrumb).toHaveTextContent("No project");
+      await expect.element(breadcrumb).toHaveTextContent(first.title);
+    }
+
+    const reportSidebar = vi.fn(async (_snapshot: unknown) => {});
+    vi.stubGlobal("atumWork", { hostsThreadTitle: true, reportSidebar });
+    try {
+      await using _hosted = await renderWork();
+      await vi.waitFor(() =>
+        expect(reportSidebar).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            thread: { title: first.title, repo: "No project" },
+          }),
+        ),
+      );
+      await expect.element(breadcrumb).not.toBeInTheDocument();
+      const sidebar = page.getByRole("button", { name: /^Release notes(?:,|$)/ });
+      await sidebar.click();
+      await vi.waitFor(() =>
+        expect(reportSidebar).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            back: true,
+            thread: { title: second.title, repo: "No project" },
+          }),
+        ),
+      );
+      await expect.element(breadcrumb).not.toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);
+
+it.runIf(import.meta.env.VITE_ATUM_WORK_BUILD === "1")(
   "shows Work's default permission mode and opens the native mode menu",
   async () => {
     const style = document.createElement("style");

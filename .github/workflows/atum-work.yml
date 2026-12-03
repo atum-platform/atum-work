@@ -63,6 +63,7 @@ jobs:
           (cd apps/web && vp test run --project unit src/components/chat/workSubmitAccess.test.ts src/components/chat/composerSubmission.test.ts src/atum/modelPickerCopies.test.ts src/atum/pickerRail.logic.test.ts)
           (cd packages/client-runtime && vp test run src/state/providerInstanceDisplay.test.ts)
           (cd apps/web && vp test run --project browser src/components/chat/workSubmitAccess.browser.test.tsx)
-          (cd apps/web && VITE_ATUM_WORK_BUILD=1 vp test run --project browser src/components/ChatView.browser.test.tsx -t 'to the live session in Work|opens the native mode menu')
+          (cd apps/web && VITE_ATUM_WORK_BUILD=1 vp test run --project browser src/components/ChatView.browser.test.tsx -t 'to the live session in Work|opens the native mode menu|one breadcrumb')
+          (cd apps/web && VITE_ATUM_WORK_BUILD=1 vp test run --project browser src/components/chat/ProviderModelPicker.atumSpec.browser.test.tsx -t 'selected model while browsing')
           (cd apps/server && vp test run src/cloud/publicConfig.test.ts src/telemetry/AnalyticsService.test.ts src/serverSettings.test.ts src/mcp/McpHttpServer.test.ts src/provider/AgentInstructions.test.ts src/provider/AntigravityProvider.test.ts)
           (cd apps/server && vp test run src/provider/AgentContextBudget.test.ts -t "advertises an Atum tool catalog")

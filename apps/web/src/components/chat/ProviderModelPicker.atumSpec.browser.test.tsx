@@ -7,7 +7,7 @@ import {
 import { createModelCapabilities } from "@t3tools/shared/model";
 import { useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 
@@ -120,4 +120,19 @@ it("keeps the measures Atum's agent-chat picker shares with it", async () => {
     expect(box("[data-model-picker-effort]").width).toBe(spec.card.effortWidth);
     expect(box("[data-model-picker-effort]").height).toBe(spec.card.bodyHeight);
   });
+});
+
+it("labels the effort column with the selected model while browsing another model", async () => {
+  await page.viewport(1100, 720);
+  await using screen = await render(<Picker />, { router: false });
+  await screen.getByRole("button", { name: "Choose model" }).click();
+  const search = page.getByPlaceholder("Search models...");
+  await expect.element(search).toHaveFocus();
+  await userEvent.type(search, "Second");
+  const second = page.getByRole("option", { name: /Second model/ });
+  await expect.element(second).toBeVisible();
+  const effortLabel = () => document.querySelector("[data-model-picker-effort]")?.textContent;
+  expect(effortLabel()).toContain("First model");
+  await second.click();
+  await vi.waitFor(() => expect(effortLabel()).toContain("Second model"));
 });

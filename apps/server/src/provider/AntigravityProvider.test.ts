@@ -199,6 +199,16 @@ const makeHarness = Effect.fn("makeAntigravityProviderHarness")(function* (
   };
 });
 
+const thinkingConfig = (currentValue: string, values: ReadonlyArray<string>) =>
+  ({
+    id: "thinking_level",
+    name: "Thinking Level",
+    category: "thought_level",
+    type: "select",
+    currentValue,
+    options: values.map((value) => ({ value, name: value })),
+  }) satisfies EffectAcpSchema.SessionConfigOption;
+
 describe("Antigravity model catalog", () => {
   it("uses legacy session models only when model config is absent", () => {
     const fromLegacy = buildAntigravityModelsFromSession({
@@ -256,48 +266,25 @@ describe("Antigravity model catalog", () => {
     ]);
   });
 
-  it("offers each model the thinking levels it reported when selected", () => {
-    const thinking = (currentValue: string) =>
-      ({
-        id: "thinking_level",
-        name: "Thinking Level",
-        category: "thought_level",
-        type: "select",
-        currentValue,
-        options: [
-          { value: "low", name: "Low" },
-          { value: "high", name: "High" },
-        ],
-      }) satisfies EffectAcpSchema.SessionConfigOption;
-    const models = buildAntigravityModelsFromSession(
-      {
-        configOptions: [
-          {
-            ...modelConfig,
-            currentValue: "gemini",
-            options: [
-              { value: "gemini", name: "Gemini" },
-              { value: "claude", name: "Claude" },
-              { value: "plain", name: "Plain" },
-              { value: "unseen", name: "Unseen" },
-            ],
-          },
-          thinking("high"),
-        ],
-      },
-      new Map([
-        ["claude", thinking("low")],
-        ["plain", null],
-      ]),
-    );
+  it("uses the current model's thinking report only for that model", () => {
+    const models = buildAntigravityModelsFromSession({
+      configOptions: [
+        {
+          ...modelConfig,
+          currentValue: "gemini",
+          options: [
+            { value: "gemini", name: "Gemini" },
+            { value: "unseen", name: "Unseen" },
+          ],
+        },
+        thinkingConfig("high", ["low", "high"]),
+      ],
+    });
     const thinkingOf = (slug: string) =>
       models.find((model) => model.slug === slug)?.capabilities?.optionDescriptors?.[0];
 
     expect(thinkingOf("gemini")).toMatchObject({ id: "thinking_level", currentValue: "high" });
-    expect(thinkingOf("claude")).toMatchObject({ id: "thinking_level", currentValue: "low" });
-    expect(thinkingOf("plain")).toBeUndefined();
-    expect(thinkingOf("unseen")).toMatchObject({ id: "thinking_level" });
-    expect(thinkingOf("unseen")).not.toHaveProperty("currentValue");
+    expect(thinkingOf("unseen")).toBeUndefined();
   });
 });
 
@@ -496,41 +483,105 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
     }),
   );
 
-  it.effect("replaces live model choices and accepts an empty catalog", () =>
-    Effect.gen(function* () {
-      const harness = yield* makeHarness();
-      yield* harness.initialize;
-      yield* harness.provider.onSessionStarted(started, "/workspace");
-      yield* harness.provider.onAvailableCommands(commands, "/workspace");
-      const before = yield* harness.provider.snapshot.getSnapshot;
-      const configOptions = [
-        {
-          ...modelConfig,
-          currentValue: "gemini-3.8-flash-high",
-          options: modelOptions.slice(0, 3),
-        },
-      ];
-      const nextSnapshot = yield* Stream.toPull(
-        harness.provider.snapshot.streamChanges.pipe(
-          Stream.filter((snapshot) => snapshot.models.length === 3),
-        ),
-      );
-      yield* harness.provider.onConfigOptionsUpdated(configOptions);
-      expect((yield* nextSnapshot)[0]).toMatchObject({
-        models: buildAntigravityModelsFromSession({ configOptions }),
-        auth: before.auth,
-        workspaceSnapshots: before.workspaceSnapshots,
-        slashCommands: expectedCommands,
-      });
-      yield* harness.provider.onConfigOptionsUpdated([]);
-      expect((yield* harness.provider.snapshot.getSnapshot).models).toEqual([]);
-    }),
+  it.effect(
+    "replaces models on a fresh catalog setup and keeps them on transient empty updates",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness();
+        yield* harness.initialize;
+        yield* harness.provider.onSessionStarted(started, "/workspace");
+        yield* harness.provider.onAvailableCommands(commands, "/workspace");
+        const before = yield* harness.provider.snapshot.getSnapshot;
+        const configOptions = [
+          {
+            ...modelConfig,
+            currentValue: "gemini-3.8-flash-high",
+            options: modelOptions.slice(0, 3),
+          },
+        ];
+        const nextSnapshot = yield* Stream.toPull(
+          harness.provider.snapshot.streamChanges.pipe(
+            Stream.filter((snapshot) => snapshot.models.length === 3),
+          ),
+        );
+        yield* harness.provider.onSessionStarted({
+          ...started,
+          sessionSetupResult: { sessionId: "fresh-probe", configOptions },
+        });
+        expect((yield* nextSnapshot)[0]).toMatchObject({
+          models: buildAntigravityModelsFromSession({ configOptions }),
+          auth: before.auth,
+          workspaceSnapshots: before.workspaceSnapshots,
+          slashCommands: expectedCommands,
+        });
+        yield* harness.provider.onConfigOptionsUpdated([]);
+        expect((yield* harness.provider.snapshot.getSnapshot).models).toEqual(
+          buildAntigravityModelsFromSession({ configOptions }),
+        );
+      }),
   );
 
   // A thread session can list only its own model (a resume, or a model just switched to). That is
   // the session's view, not the account's catalog: the picker must keep every model across turns.
   const ownModelOnly = (value: string, name: string) =>
     [{ ...modelConfig, currentValue: value, options: [{ value, name }] }] as const;
+
+  it.effect("keeps model-specific defaults across partial probe and workspace updates", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness();
+      yield* harness.initialize;
+      const sonnet = { value: "sonnet", name: "Sonnet 5.5" };
+      const hydrogen = { value: "hydrogen", name: "Hydrogen" };
+      const unseen = { value: "unseen", name: "Unseen" };
+      yield* harness.provider.onSessionStarted({
+        ...started,
+        sessionSetupResult: {
+          sessionId: "probe",
+          configOptions: [
+            { ...modelConfig, currentValue: sonnet.value, options: [sonnet, hydrogen, unseen] },
+            thinkingConfig("high", ["low", "high"]),
+          ],
+        },
+      });
+      yield* harness.provider.onConfigOptionsUpdated(ownModelOnly(hydrogen.value, hydrogen.name));
+      yield* harness.provider.onConfigOptionsUpdated([
+        ...ownModelOnly(hydrogen.value, hydrogen.name),
+        thinkingConfig("medium", ["medium", "max"]),
+      ]);
+      // A partial update with a selected model and thinking but no model list is still usable.
+      yield* harness.provider.onConfigOptionsUpdated([
+        { ...modelConfig, currentValue: hydrogen.value, options: [] },
+        thinkingConfig("max", ["medium", "max"]),
+      ]);
+      yield* harness.provider.onConfigOptionsUpdated([thinkingConfig("low", ["low"])]);
+      yield* harness.provider.onConfigOptionsUpdated(ownModelOnly(hydrogen.value, hydrogen.name));
+      yield* harness.provider.onConfigOptionsUpdated(
+        [
+          ...ownModelOnly(sonnet.value, "Thread-local name"),
+          thinkingConfig("low", ["low", "high"]),
+        ],
+        "/workspace",
+      );
+      const snapshot = yield* harness.provider.snapshot.getSnapshot;
+      expect(snapshot.models.map((model) => model.name)).toEqual([
+        sonnet.name,
+        hydrogen.name,
+        unseen.name,
+      ]);
+      expect(snapshot.models.find((model) => model.isDefault)?.slug).toBe(sonnet.value);
+      const thinkingOf = (slug: string) =>
+        snapshot.models.find((model) => model.slug === slug)?.capabilities?.optionDescriptors?.[0];
+      expect(thinkingOf(sonnet.value)).toMatchObject({
+        currentValue: "high",
+        options: [{ id: "low" }, { id: "high" }],
+      });
+      expect(thinkingOf(hydrogen.value)).toMatchObject({
+        currentValue: "max",
+        options: [{ id: "medium" }, { id: "max" }],
+      });
+      expect(thinkingOf(unseen.value)).toBeUndefined();
+    }),
+  );
 
   it.effect("keeps the full model list when a thread session reports only its own model", () =>
     Effect.gen(function* () {
@@ -574,9 +625,16 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
       const harness = yield* makeHarness();
       yield* harness.initialize;
       yield* harness.provider.onSessionStarted(started);
-      yield* harness.provider.onConfigOptionsUpdated(
-        ownModelOnly("gemini-3.8-flash-high", "Gemini 3.8 Flash (High)"),
+      const configOptions = ownModelOnly("gemini-3.8-flash-high", "Gemini 3.8 Flash (High)");
+      yield* harness.provider.onConfigOptionsUpdated(configOptions);
+      expect((yield* harness.provider.snapshot.getSnapshot).models).toHaveLength(
+        modelOptions.length,
       );
+
+      yield* harness.provider.onSessionStarted({
+        ...started,
+        sessionSetupResult: { sessionId: "new-probe", configOptions },
+      });
       expect((yield* harness.provider.snapshot.getSnapshot).models.map((m) => m.slug)).toEqual([
         "gemini-3.8-flash-high",
       ]);

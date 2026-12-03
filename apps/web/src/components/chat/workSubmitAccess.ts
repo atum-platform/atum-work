@@ -49,6 +49,11 @@ export interface WorkSubmitAccessBridge {
     rightPanel?: "open" | "closed";
     thread: import("../../atum/openThread").AtumOpenThread | null;
   }): Promise<void>;
+  /**
+   * The host's title bar names the open thread (from `reportSidebar`'s `thread`), so the chat column drops
+   * its own breadcrumb row. Older hosts leave it unset and keep the row.
+   */
+  readonly hostsThreadTitle?: boolean;
   /** Threads asking for the person and threads finished unseen, for the host's rail badge. */
   reportAttention?(snapshot: { waiting: number; finished: number }): Promise<void>;
   readonly readModelAccess: () => Promise<WorkAccessState>;
