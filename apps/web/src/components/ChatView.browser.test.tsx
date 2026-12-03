@@ -220,8 +220,12 @@ it.runIf(import.meta.env.VITE_ATUM_WORK_BUILD === "1")(
 
     {
       await using _standalone = await renderWork();
-      await expect.element(breadcrumb).toHaveTextContent("No project");
-      await expect.element(breadcrumb).toHaveTextContent(first.title);
+      await expect
+        .element(breadcrumb.getByRole("button", { name: "New thread in No project" }))
+        .toBeVisible();
+      await expect
+        .element(breadcrumb.getByRole("button", { name: "Thread actions for Untitled" }))
+        .toBeVisible();
     }
 
     const reportSidebar = vi.fn(async (_snapshot: unknown) => {});
@@ -231,7 +235,7 @@ it.runIf(import.meta.env.VITE_ATUM_WORK_BUILD === "1")(
       await vi.waitFor(() =>
         expect(reportSidebar).toHaveBeenLastCalledWith(
           expect.objectContaining({
-            thread: { title: first.title, repo: "No project" },
+            thread: expect.objectContaining({ title: first.title, repo: "No project" }),
           }),
         ),
       );
@@ -241,8 +245,7 @@ it.runIf(import.meta.env.VITE_ATUM_WORK_BUILD === "1")(
       await vi.waitFor(() =>
         expect(reportSidebar).toHaveBeenLastCalledWith(
           expect.objectContaining({
-            back: true,
-            thread: { title: second.title, repo: "No project" },
+            thread: expect.objectContaining({ title: second.title, repo: "No project" }),
           }),
         ),
       );

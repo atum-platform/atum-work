@@ -129,7 +129,7 @@ it("labels the effort column with the selected model while browsing another mode
   const search = page.getByPlaceholder("Search models...");
   await expect.element(search).toHaveFocus();
   await userEvent.type(search, "Second");
-  const second = page.getByRole("option", { name: /Second model/ });
+  const second = page.getByRole("option", { name: /Second model.*Codex/ });
   await expect.element(second).toBeVisible();
   const effortLabel = () => document.querySelector("[data-model-picker-effort]")?.textContent;
   expect(effortLabel()).toContain("First model");
