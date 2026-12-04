@@ -194,7 +194,7 @@ const ThreadTransferTool = Tool.make("t3_thread_transfer", {
 const ThreadSearchTool = Tool.make("t3_thread_search", {
   ...commandTool,
   description:
-    "Search active threads by title, branch, PR, project, then message text. Skips subagent threads. `projectId`: one project, else yours, else all outside a thread. Not exhaustive.",
+    "Find what changed or what I was working on in Work. For “how’s the project going?”, search active threads by title, branch, PR, project or message. Skips subagents. `projectId`: one project, else yours, else all. Partial results. Read matches with `t3_thread_read`.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     ...OrchestrationSearchThreadsInput.fields,

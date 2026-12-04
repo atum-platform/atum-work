@@ -55,7 +55,8 @@ const shared = {
 };
 const ProjectListTool = Tool.make("t3_project_list", {
   ...shared,
-  description: "List projects. Pages can shift.",
+  description:
+    "Find a Work project by repo or name for project status. Match the project ID, then use `t3_thread_search`. Pages can shift.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     cursor: Schema.optional(NonNegativeInt),
@@ -70,7 +71,8 @@ const ProjectListTool = Tool.make("t3_project_list", {
   .annotate(Tool.Destructive, false);
 const ProjectReadTool = Tool.make("t3_project_read", {
   ...shared,
-  description: "Read one project: workspace and saved scripts.",
+  description:
+    "Check a Work project's repo and workspace. Shows saved scripts. For status, use `t3_thread_read`.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: ProjectId,
@@ -132,7 +134,7 @@ const ProjectCloneTool = Tool.make("t3_project_clone", {
 const ThreadLaunchTool = Tool.make("t3_thread_launch", {
   ...shared,
   description:
-    "Launch a top-level thread. Set `message`. Inherit project, model and modes within caller limits. Outside threads set `projectId` or `scratch`. Reuse `clientRequestId` on retry. Read or wait and cite `link`. Native owner relay: work-learning-v1 keys.",
+    "Fix or build something in a repo via a new Work thread. Set `message`. Outside callers need operating access and `projectId` or `scratch`. Inherit project, model and modes within caller limits. Reuse `clientRequestId` on retry. Use `t3_thread_wait` then `t3_thread_read`; cite `link`. Native owner relay: work-learning-v1 keys.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: Schema.optional(ProjectId),

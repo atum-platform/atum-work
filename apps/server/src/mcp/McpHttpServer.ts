@@ -119,7 +119,11 @@ import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolki
 import { MCP_HTTP_PATH, WORK_AGENT_MCP_PATH } from "../httpCors.ts";
 import { assertWorkBrandText } from "@t3tools/shared/workBrandCheck";
 import { buildCodexAdditionalContext } from "../provider/CodexDeveloperInstructions.ts";
-import { canonicalWorkToolName, workToolName } from "@t3tools/shared/workToolNames";
+import {
+  canonicalWorkToolName,
+  workInstructionText,
+  workToolName,
+} from "@t3tools/shared/workToolNames";
 import { projectWorkTool, WorkToolView } from "./WorkToolView.ts";
 import { requestUrl } from "../requestUrl.ts";
 
@@ -1599,6 +1603,9 @@ const layerVerifyPackagedBrand = Layer.effectDiscard(
   }).pipe(Effect.orDie),
 );
 
+const outsideAgentInstructions =
+  "For project status or what changed, find the repo with `t3_project_list`, search its threads with `t3_thread_search`, and read the matches with `t3_thread_read`. To fix or build something in the repo, clients with operating access can hand it off via `t3_thread_launch` with the matching `projectId` and a `message`. Follow the returned run with `t3_thread_wait` and verify the result with `t3_thread_read`. T3's `delegate_task` requires an existing T3 thread.";
+
 export const layerMcpTransport = <RA, RE, RR>(
   registrations: Layer.Layer<RA, RE, RR>,
   workPresentation = false,
@@ -1606,6 +1613,9 @@ export const layerMcpTransport = <RA, RE, RR>(
   McpServer.layerHttp({
     name: workPresentation ? "Atum Work" : "T3 Code",
     version: packageJson.version,
+    instructions: workPresentation
+      ? workInstructionText(outsideAgentInstructions)
+      : outsideAgentInstructions,
     path: workPresentation ? WORK_AGENT_MCP_PATH : MCP_HTTP_PATH,
     protocols: mcpProtocols,
     allowSessionTermination: true,
