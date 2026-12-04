@@ -1,7 +1,11 @@
 import { afterEach, expect, it, vi } from "vite-plus/test";
-import { openProviderSignIn, prepareWorkCodexSignIn } from "./workProviderSignIn";
+import { copyProviderSignIn, openProviderSignIn, prepareWorkCodexSignIn } from "./workProviderSignIn";
 
-const { openExternal } = vi.hoisted(() => ({ openExternal: vi.fn() }));
+const { openExternal, writeTextToClipboard } = vi.hoisted(() => ({
+  openExternal: vi.fn(),
+  writeTextToClipboard: vi.fn(),
+}));
+vi.mock("../../hooks/useCopyToClipboard", () => ({ writeTextToClipboard }));
 vi.mock("../../localApi", () => ({ ensureLocalApi: () => ({ shell: { openExternal } }) }));
 
 afterEach(() => {
@@ -42,3 +46,36 @@ it("keeps native T3 sign-in routing outside Work", async () => {
   await openProviderSignIn("codex", url);
   expect(openExternal).toHaveBeenCalledWith(url);
 });
+
+it("copies the Antigravity link through the embedded host without calling the web clipboard", async () => {
+  const copyAntigravitySignIn = vi.fn().mockResolvedValue(true);
+  vi.stubGlobal("window", { atumWork: { copyAntigravitySignIn } });
+  const url = "https://example.test/sign-in";
+  await copyProviderSignIn("antigravity", url);
+  expect(copyAntigravitySignIn).toHaveBeenCalledExactlyOnceWith(url);
+  expect(writeTextToClipboard).not.toHaveBeenCalled();
+
+  copyAntigravitySignIn.mockResolvedValue(false);
+  await expect(copyProviderSignIn("antigravity", url)).rejects.toThrow(
+    "Work could not copy provider sign-in.",
+  );
+  expect(writeTextToClipboard).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["antigravity", {}],
+  ["codex", { copyAntigravitySignIn: vi.fn() }],
+  ["antigravity", undefined],
+] as const)(
+  "keeps the browser copy path for %s when the bridge is inapplicable",
+  async (provider, bridge) => {
+    vi.stubGlobal("window", { atumWork: bridge });
+    const url = "https://example.test/sign-in";
+    writeTextToClipboard.mockResolvedValue(true);
+    await copyProviderSignIn(provider, url);
+    expect(writeTextToClipboard).toHaveBeenCalledExactlyOnceWith(
+      url,
+      expect.objectContaining({ target: "Provider sign-in link" }),
+    );
+  },
+);

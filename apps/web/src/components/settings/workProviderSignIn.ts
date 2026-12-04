@@ -1,3 +1,5 @@
+import { msg } from "gt-react";
+import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
 import { ensureLocalApi } from "../../localApi";
 
 export async function prepareWorkCodexSignIn(): Promise<boolean> {
@@ -18,4 +20,21 @@ export async function openProviderSignIn(provider: string, url: string): Promise
     return;
   }
   await ensureLocalApi().shell.openExternal(url);
+}
+
+export async function copyProviderSignIn(provider: string, url: string): Promise<void> {
+  const bridge = window.atumWork;
+  // The embedded Work session denies browser clipboard permission. The host can copy
+  // an Antigravity authorization link after validating it, without enabling general writes.
+  const copied =
+    provider === "antigravity" && bridge?.copyAntigravitySignIn
+      ? await bridge.copyAntigravitySignIn(url)
+      : await writeTextToClipboard(url, {
+          target: "Provider sign-in link",
+          unavailableMessage: msg(
+            "Clipboard API is unavailable while copying Provider sign-in link.",
+          ),
+          failureMessage: msg("Failed to copy Provider sign-in link to the clipboard."),
+        });
+  if (!copied) throw new Error("Work could not copy provider sign-in.");
 }
