@@ -2,6 +2,7 @@ import * as Schema from "effect/Schema";
 import { type PointerEvent as ReactPointerEvent, useLayoutEffect, useState } from "react";
 
 import { getLocalStorageItem, setLocalStorageItem } from "./useLocalStorage";
+import { pixelsToStoredWidth, storedWidthToPixels } from "./panelWidth.logic";
 import { useResizeDrag } from "./useResizeDrag";
 import { useStableCallback } from "./useStableCallback";
 
@@ -16,6 +17,8 @@ export interface UseResizableWidthOptions {
   readonly minWidth: number;
   readonly maxWidth: number;
   readonly edge: "left" | "right";
+  /** When set, the width is remembered as a share of this many pixels and follows it. */
+  readonly basis?: number | undefined;
 }
 
 export interface ResizableWidthHandlers {
@@ -33,42 +36,50 @@ export function useResizableWidth(options: UseResizableWidthOptions): {
   readonly setWidth: (width: number) => void;
   readonly handlers: ResizableWidthHandlers;
 } {
-  const { storageKey, defaultWidth, minWidth, maxWidth, edge } = options;
+  const { storageKey, defaultWidth, minWidth, maxWidth, edge, basis } = options;
 
   const clamp = (value: number): number => {
     if (!Number.isFinite(value)) return defaultWidth;
     return Math.max(minWidth, Math.min(maxWidth, value));
   };
 
-  const readWidth = (): number | null => {
+  // Kept as stored (a share when `basis` is set), so a later basis resolves it afresh.
+  const readStored = (): number | null => {
     if (typeof window === "undefined") return null;
     try {
-      const stored = getLocalStorageItem(storageKey, WidthSchema);
-      return stored === null ? null : clamp(stored);
+      return getLocalStorageItem(storageKey, WidthSchema);
     } catch (error) {
       console.error("Could not read persisted panel width.", error);
       return null;
     }
   };
-  const [widthState, setWidthState] = useState(() => ({ storageKey, width: readWidth() }));
+  const [widthState, setWidthState] = useState(() => ({ storageKey, stored: readStored() }));
   if (widthState.storageKey !== storageKey) {
-    setWidthState({ storageKey, width: readWidth() });
+    setWidthState({ storageKey, stored: readStored() });
   }
 
-  const clampedWidth = clamp(widthState.width ?? defaultWidth);
+  const storedWidth =
+    widthState.stored === null
+      ? null
+      : basis === undefined
+        ? widthState.stored
+        : storedWidthToPixels(widthState.stored, basis);
+  const clampedWidth = clamp(storedWidth ?? defaultWidth);
   const restoreWidth = useStableCallback((host: HTMLElement | null) => {
     host?.style.setProperty(RESIZABLE_WIDTH_PROPERTY, `${clampedWidth}px`);
   });
 
-  const commitWidth = (nextStorageKey: string, nextWidth: number) => {
+  // Stable, so a drag that outlives a resize stores its share of the row at release.
+  const commitWidth = useStableCallback((nextStorageKey: string, nextWidth: number) => {
+    const stored = basis === undefined ? nextWidth : pixelsToStoredWidth(nextWidth, basis);
     // Resizing remains usable for this session when browser storage is unavailable.
-    setWidthState({ storageKey: nextStorageKey, width: nextWidth });
+    setWidthState({ storageKey: nextStorageKey, stored });
     try {
-      setLocalStorageItem(nextStorageKey, nextWidth, WidthSchema);
+      setLocalStorageItem(nextStorageKey, stored, WidthSchema);
     } catch (error) {
       console.error("Could not persist panel width.", error);
     }
-  };
+  });
 
   const drag = useResizeDrag<HTMLElement>((event) => {
     const host = event.currentTarget.parentElement;

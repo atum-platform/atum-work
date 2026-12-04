@@ -1070,6 +1070,9 @@ export default function ChatView(props: ChatViewProps) {
   const isLocalDraftThread = !isServerThread && localDraftThread !== undefined;
   const workDraftDefault = draftFallback ? draftFallback.selection : draftDefaultModelSelection;
   const useHostDefault = isAtumWorkBuild && Boolean(globalThis.window?.atumWork);
+  // The Atum host names the open thread in its title bar, so this view drops its breadcrumb.
+  const hostNamesThread =
+    isAtumWorkBuild && !embedded && globalThis.window?.atumWork?.hostsThreadTitle === true;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- updates an inherited draft seed when the desktop's provider probe changes the default
   useLayoutEffect(() => {
     if (useHostDefault && isLocalDraftThread && draftId !== null && workDraftDefault) {
@@ -3049,7 +3052,8 @@ export default function ChatView(props: ChatViewProps) {
   }, [embedded, backgroundThread, activeProject, rightPanelOpen, toggleRightPanelStable]);
 
   const atumOpenThreadTitle = activeThread?.title;
-  const atumOpenThreadRepo = activeProject?.title;
+  // The host's title bar reads what this header would: a scratch project is "No project".
+  const atumOpenThreadRepo = activeProject?.isScratch ? gt("No project") : activeProject?.title;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- names the open thread in the Atum host's title bar
   useEffect(() => {
     if (!isAtumWorkBuild || embedded || backgroundThread) return;
@@ -3664,7 +3668,7 @@ export default function ChatView(props: ChatViewProps) {
         inert={rightPanelMaximized}
         onMouseUp={preventMiddleClickPasteOutsideEditable}
       >
-        {embedded ? null : (
+        {embedded || (hostNamesThread && atumWork) ? null : (
           <header
             ref={threadPanelPopoverAnchorRef}
             data-chat-header
@@ -3689,22 +3693,24 @@ export default function ChatView(props: ChatViewProps) {
             ) : null}
             {!rightPanelControlsAtRoot && !rightPanelControlsInPanel ? panelLayoutControls : null}
             {inlineRightPanelOwnsTitleBar && !atumWork ? threadPanelHeaderControl : null}
-            <ChatHeader
-              activeThreadEnvironmentId={activeThread.environmentId}
-              activeThreadId={activeThread.id}
-              isServerThread={isServerThread}
-              activeThreadTitle={activeThread.title}
-              activeThreadLinkOrigin={activeThreadShell?.linkOrigin?.label ?? null}
-              activeProject={activeProject ?? null}
-              parentThreadLink={headerParentThreadLink}
-              onOpenThread={onOpenRelatedThreadStable}
-              rightPanelOpen={inlineRightPanelOwnsTitleBar}
-              onNewThreadInProject={handleNewThreadInActiveProjectStable}
-              {...(activeDraftLogicalProjectKey
-                ? { onOpenProjectSettings: handleOpenDraftProjectSettingsStable }
-                : {})}
-              {...(threadFindEnabled ? { onFindInThread: openThreadFindStable } : {})}
-            />
+            {hostNamesThread ? null : (
+              <ChatHeader
+                activeThreadEnvironmentId={activeThread.environmentId}
+                activeThreadId={activeThread.id}
+                isServerThread={isServerThread}
+                activeThreadTitle={activeThread.title}
+                activeThreadLinkOrigin={activeThreadShell?.linkOrigin?.label ?? null}
+                activeProject={activeProject ?? null}
+                parentThreadLink={headerParentThreadLink}
+                onOpenThread={onOpenRelatedThreadStable}
+                rightPanelOpen={inlineRightPanelOwnsTitleBar}
+                onNewThreadInProject={handleNewThreadInActiveProjectStable}
+                {...(activeDraftLogicalProjectKey
+                  ? { onOpenProjectSettings: handleOpenDraftProjectSettingsStable }
+                  : {})}
+                {...(threadFindEnabled ? { onFindInThread: openThreadFindStable } : {})}
+              />
+            )}
           </header>
         )}
 
@@ -4373,6 +4379,7 @@ export default function ChatView(props: ChatViewProps) {
           sheetAnimationDurationMs={panelAnimationsActive ? panelAnimationDurationMs : 0}
           onCloseSheet={closePreviewPanelStable}
           open={rightPanelOpen}
+          foldSurfaceHeaders={atumWork}
           keybindings={keybindings}
           getShortcutContext={getShortcutContextStable}
           maximized={rightPanelMaximized}

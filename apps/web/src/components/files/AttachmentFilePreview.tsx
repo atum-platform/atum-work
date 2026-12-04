@@ -34,7 +34,6 @@ import { ScrollArea } from "~/components/ui/scroll-area";
 import { toastManager } from "~/components/ui/toast";
 import { namedClipboardTarget, useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { useClientSettings } from "~/hooks/useSettings";
-import { cn } from "~/lib/utils";
 
 import { BinaryFilePreview } from "./BinaryFilePreview";
 import { PreviewImage } from "./PreviewImage";
@@ -42,11 +41,11 @@ import { AudioPreview } from "./AudioPreview";
 import { BrowserDocumentFrame } from "./BrowserDocumentFrame";
 import { DelimitedTablePreview } from "./DelimitedTablePreview";
 import {
-  FILE_SURFACE_SUBHEADER_CLASS,
   FileSurfaceAction,
   FileSurfaceFailure,
   FileSurfaceLoading,
   FileSurfaceNotice,
+  FileSurfaceSubheader,
 } from "./fileSurfaceChrome";
 
 const LargeTextViewer = lazy(() => import("./LargeTextViewer"));
@@ -412,108 +411,114 @@ export function AttachmentFilePreview(props: {
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
       {props.headerless ? null : (
-        <div className={cn(FILE_SURFACE_SUBHEADER_CLASS)} data-surface-subheader>
-          <div className="flex min-w-0 flex-1 items-center text-xs">
-            <span className="shrink-0 px-0.5 text-muted-foreground">
-              {props.origin ?? gt("Attachment")}
-            </span>
-            <ChevronRightIcon className="mx-1 size-3.5 shrink-0 text-muted-foreground/60" />
-            <span
-              aria-current="page"
-              className="min-w-0 truncate px-0.5 font-medium text-foreground"
-            >
-              {props.name}
-            </span>
-            {props.sizeBytes > 0 ? (
-              <span className="ml-2 shrink-0 text-muted-foreground">
-                {formatAttachmentSize(props.sizeBytes, messages)}
+        <FileSurfaceSubheader
+          path={
+            <div className="flex min-w-0 flex-1 items-center text-xs">
+              <span className="shrink-0 px-0.5 text-muted-foreground">
+                {props.origin ?? gt("Attachment")}
               </span>
+              <ChevronRightIcon className="mx-1 size-3.5 shrink-0 text-muted-foreground/60" />
+              <span
+                aria-current="page"
+                className="min-w-0 truncate px-0.5 font-medium text-foreground"
+              >
+                {props.name}
+              </span>
+              {props.sizeBytes > 0 ? (
+                <span className="ml-2 shrink-0 text-muted-foreground">
+                  {formatAttachmentSize(props.sizeBytes, messages)}
+                </span>
+              ) : null}
+            </div>
+          }
+          actions={
+            <>
+            {renderedMode ? (
+              <FileSurfaceAction
+                label={renderedToggleLabel(renderedMode, rendered, messages)}
+                pressed={rendered}
+                onPress={() => setRendered((value) => !value)}
+              >
+                {rendered ? (
+                  <Code2Icon className="size-3.5" />
+                ) : renderedMode === "table" ? (
+                  <Table2Icon className="size-3.5" />
+                ) : (
+                  <EyeIcon className="size-3.5" />
+                )}
+              </FileSurfaceAction>
             ) : null}
-          </div>
-          {renderedMode ? (
-            <FileSurfaceAction
-              label={renderedToggleLabel(renderedMode, rendered, messages)}
-              pressed={rendered}
-              onPress={() => setRendered((value) => !value)}
-            >
-              {rendered ? (
-                <Code2Icon className="size-3.5" />
-              ) : renderedMode === "table" ? (
-                <Table2Icon className="size-3.5" />
-              ) : (
-                <EyeIcon className="size-3.5" />
-              )}
-            </FileSurfaceAction>
-          ) : null}
-          {showsRawText ? (
-            <FileSurfaceAction
-              label={wordWrap ? gt("Disable word wrap") : gt("Enable word wrap")}
-              pressed={wordWrap}
-              onPress={() => setWordWrapOverride(!wordWrap)}
-            >
-              <WrapTextIcon className="size-3.5" />
-            </FileSurfaceAction>
-          ) : null}
-          {content || streamsText ? (
-            <FileSurfaceAction
-              label={
-                isCopied
-                  ? gt("Copied")
-                  : content?.truncated
-                    ? gt("Copy preview")
-                    : gt("Copy contents")
-              }
-              onPress={() => {
-                if (content) {
-                  void copyToClipboard(content.text, undefined);
-                  return;
+            {showsRawText ? (
+              <FileSurfaceAction
+                label={wordWrap ? gt("Disable word wrap") : gt("Enable word wrap")}
+                pressed={wordWrap}
+                onPress={() => setWordWrapOverride(!wordWrap)}
+              >
+                <WrapTextIcon className="size-3.5" />
+              </FileSurfaceAction>
+            ) : null}
+            {content || streamsText ? (
+              <FileSurfaceAction
+                label={
+                  isCopied
+                    ? gt("Copied")
+                    : content?.truncated
+                      ? gt("Copy preview")
+                      : gt("Copy contents")
                 }
-                const copy = copyContents.current;
-                if (!copy) {
-                  toastManager.add({
-                    type: "error",
-                    title: gt("Could not copy file"),
-                    description: gt("Wait for the file to finish loading before copying."),
-                  });
-                  return;
-                }
-                void copy()
-                  .then((text) => copyToClipboard(text, undefined))
-                  .catch((cause: unknown) =>
+                onPress={() => {
+                  if (content) {
+                    void copyToClipboard(content.text, undefined);
+                    return;
+                  }
+                  const copy = copyContents.current;
+                  if (!copy) {
                     toastManager.add({
                       type: "error",
                       title: gt("Could not copy file"),
-                      description: thrownErrorMessage(cause, m) ?? gt("Try again."),
-                    }),
-                  );
-              }}
-            >
-              {isCopied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
-            </FileSurfaceAction>
-          ) : null}
-          {url ? (
-            <FileSurfaceAction
-              label={saving ? gt("Preparing file…") : gt("Save file")}
-              disabled={saving}
-              onPress={save}
-            >
-              <DownloadIcon className="size-3.5" />
-            </FileSurfaceAction>
-          ) : null}
-          {props.onRemove ? (
-            <FileSurfaceAction label={gt("Remove from draft")} onPress={props.onRemove}>
-              <Trash2Icon className="size-3.5" />
-            </FileSurfaceAction>
-          ) : null}
-          {props.onClose ? (
-            <FileSurfaceAction
-              label={gt("Close", { $context: "button, closes the file preview" })}
-              onPress={props.onClose}
-            >
-              <XIcon className="size-3.5" />
-            </FileSurfaceAction>
-          ) : null}
-        </div>
+                      description: gt("Wait for the file to finish loading before copying."),
+                    });
+                    return;
+                  }
+                  void copy()
+                    .then((text) => copyToClipboard(text, undefined))
+                    .catch((cause: unknown) =>
+                      toastManager.add({
+                        type: "error",
+                        title: gt("Could not copy file"),
+                        description: thrownErrorMessage(cause, m) ?? gt("Try again."),
+                      }),
+                    );
+                }}
+              >
+                {isCopied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
+              </FileSurfaceAction>
+            ) : null}
+            {url ? (
+              <FileSurfaceAction
+                label={saving ? gt("Preparing file…") : gt("Save file")}
+                disabled={saving}
+                onPress={save}
+              >
+                <DownloadIcon className="size-3.5" />
+              </FileSurfaceAction>
+            ) : null}
+            {props.onRemove ? (
+              <FileSurfaceAction label={gt("Remove from draft")} onPress={props.onRemove}>
+                <Trash2Icon className="size-3.5" />
+              </FileSurfaceAction>
+            ) : null}
+            {props.onClose ? (
+              <FileSurfaceAction
+                label={gt("Close", { $context: "button, closes the file preview" })}
+                onPress={props.onClose}
+              >
+                <XIcon className="size-3.5" />
+              </FileSurfaceAction>
+            ) : null}
+            </>
+          }
+        />
       )}
       {content?.truncated ? (
         <FileSurfaceNotice>
