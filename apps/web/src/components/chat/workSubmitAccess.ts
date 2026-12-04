@@ -67,6 +67,7 @@ export interface WorkSubmitAccessBridge {
   readonly supportsLearningAttachments?: boolean;
   readonly prepareCodexSignIn?: () => Promise<boolean>;
   readonly openProviderSignIn?: (provider: WorkPlanProvider, url: string) => Promise<boolean>;
+  readonly copyAntigravitySignIn?: (url: string) => Promise<boolean>;
 }
 
 export function submitWorkLearning(
