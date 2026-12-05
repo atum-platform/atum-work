@@ -54,7 +54,7 @@ export const readConnectorMcpServers = Effect.fn("readConnectorMcpServers")(func
   // Stable for one connector lifetime and unavailable to repository configuration at rest.
   const tag = mac("atum-work-mcp-names-v1").toString("hex", 0, 8);
   const authorizationHeader = `Bearer ${mac("atum-work-mcp-bearer-v1").toString("base64url")}`;
-  const servers = ["google", "owner-chats"].map((route) => ({
+  const servers = ["google", "owner-chats", "agent-learning"].map((route) => ({
     name: `atum-account-${route}-${tag}`,
     url: new URL(`/mcp/${route}`, connector).href,
     authorizationHeader,
