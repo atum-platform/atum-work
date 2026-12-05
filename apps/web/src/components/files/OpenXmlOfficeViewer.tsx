@@ -10,6 +10,7 @@ import {
 } from "./fileSurfaceChrome";
 import { OFFICE_PREVIEW_MAX_BYTES, type OfficeWorkerResult } from "./officePreviewProtocol";
 import { previewErrorText, previewFailureText } from "./previewFailureMessages";
+import type { WorkFileRevealTarget } from "~/rightPanelStore";
 const WordDocument = lazy(() => import("./office/WordDocument"));
 const Spreadsheet = lazy(() => import("./office/Spreadsheet"));
 const Presentation = lazy(() => import("./office/Presentation"));
@@ -43,6 +44,8 @@ export default function OfficeViewer(props: {
   readonly name: string;
   readonly kind: Extract<OfficePreviewKind, "docx" | "xlsx" | "pptx">;
   readonly sizeBytes?: number;
+  readonly revealTarget?: WorkFileRevealTarget | undefined;
+  readonly revealRequestId?: number | undefined;
   readonly onSlideChange?: (slide: {
     readonly slideIndex: number;
     readonly slideCount: number;
@@ -152,14 +155,24 @@ export default function OfficeViewer(props: {
             view={prepared.view}
             onDetails={setDetails}
             onError={fail}
+            targetSheet={props.revealTarget?.sheet}
+            navigationRequestId={props.revealRequestId}
           />
         ) : props.kind === "docx" ? (
-          <WordDocument bytes={prepared.bytes} onDetails={setDetails} onError={fail} />
+          <WordDocument
+            bytes={prepared.bytes}
+            onDetails={setDetails}
+            onError={fail}
+            targetPage={props.revealTarget?.page}
+            navigationRequestId={props.revealRequestId}
+          />
         ) : (
           <Presentation
             bytes={prepared.bytes}
             onDetails={setDetails}
             onError={fail}
+            targetSlide={props.revealTarget?.slide}
+            navigationRequestId={props.revealRequestId}
             {...(props.onSlideChange === undefined ? {} : { onSlideChange: props.onSlideChange })}
           />
         )}

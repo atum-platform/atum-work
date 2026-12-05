@@ -253,6 +253,7 @@ export const WorkDeliverableSaveTool = Tool.make("work_deliverable_save", {
     sizeBytes: Schema.Int,
     settled: Schema.Boolean,
     hostSynced: Schema.Boolean,
+    hostSyncReason: Schema.optional(Schema.String),
     findings: Schema.Array(ValidationFinding),
   }),
   failure: OrchestratorMcpFailure,

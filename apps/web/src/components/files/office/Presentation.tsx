@@ -20,13 +20,23 @@ export default function Presentation(props: {
   onDetails: (text: string) => void;
   onError: (cause: unknown) => void;
   onSlideChange?: (slide: { readonly slideIndex: number; readonly slideCount: number }) => void;
+  targetSlide?: number | undefined;
+  navigationRequestId?: number | undefined;
 }) {
-  const { onError, bytes: source, onDetails, onSlideChange } = props;
+  const {
+    onError,
+    bytes: source,
+    onDetails,
+    onSlideChange,
+    targetSlide,
+    navigationRequestId,
+  } = props;
   const gt = useGT();
   const [opened, setOpened] = useState<Opened>();
   const [page, setPage] = useState(0);
   const [failed, setFailed] = useState<Record<number, boolean>>({});
   const scroll = useRef<((index: number, y?: number) => void) | null>(null);
+  const lastAppliedNavigationRef = useRef<string | null>(null);
   const reportSlideChange = useStableCallback(
     (slide: { readonly slideIndex: number; readonly slideCount: number }) => {
       onSlideChange?.(slide);
@@ -105,6 +115,18 @@ export default function Presentation(props: {
       engine.close();
     };
   }, [source, onDetails, onError, reportSlideChange]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Jump to requested slide whenever a navigation request arrives (including while already open).
+  useEffect(() => {
+    if (!opened || targetSlide === undefined || !Number.isFinite(targetSlide)) return;
+    const navKey = `${navigationRequestId ?? 0}:${targetSlide}`;
+    if (lastAppliedNavigationRef.current === navKey) return;
+    lastAppliedNavigationRef.current = navKey;
+    const clampedIndex = Math.min(Math.max(1, Math.trunc(targetSlide)), opened.slides.length) - 1;
+    // oxlint-disable-next-line react/set-state-in-effect -- Imperatively jump the active slide in response to a navigation request.
+    setPage(clampedIndex);
+    reportSlideChange({ slideIndex: clampedIndex + 1, slideCount: opened.slides.length });
+    scroll.current?.(clampedIndex);
+  }, [opened, targetSlide, navigationRequestId, reportSlideChange]);
   if (!opened) return <FileSurfaceLoading />;
   const handlePageChange = (index: number) => {
     setPage(index);

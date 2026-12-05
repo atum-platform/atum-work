@@ -23,6 +23,8 @@ import * as Stream from "effect/Stream";
 import { McpSchema, McpServer } from "effect/ai";
 import { describe, expect, vi } from "vite-plus/test";
 
+import * as HtmlRender from "../../../htmlRender/HtmlRender.ts";
+import * as ProcessRunner from "../../../processRunner.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as WorkPanelService from "../../../project/WorkPanelService.ts";
@@ -32,6 +34,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
 import { WorkToolView } from "../../WorkToolView.ts";
 import * as WorkHandlers from "./handlers.ts";
+import { copyBoundedPngsToWorkspace, safePreviewDirName } from "./officeRenderPreview.ts";
 import { WorkToolkit } from "./tools.ts";
 
 const environmentId = EnvironmentId.make("env-work-test");
@@ -149,6 +152,8 @@ const makeHarness = (input: {
   readonly workspaceRoot: string;
   readonly fallbackPanelContext?: ActivePanelContext;
   readonly previewRenderer?: Parameters<typeof WorkHandlers.layerWithPreviewRenderer>[0];
+  readonly htmlRender?: HtmlRender.HtmlRender["Service"];
+  readonly processRunner?: ProcessRunner.ProcessRunner["Service"];
 }) => {
   const shell = {
     ...McpToolAccessTestkit.liveThreadShell(threadId),
@@ -164,10 +169,19 @@ const makeHarness = (input: {
     input.previewRenderer === undefined
       ? WorkHandlers.layer
       : WorkHandlers.layerWithPreviewRenderer(input.previewRenderer);
+  const optionalServices = Layer.mergeAll(
+    input.htmlRender === undefined
+      ? Layer.empty
+      : Layer.succeed(HtmlRender.HtmlRender, input.htmlRender),
+    input.processRunner === undefined
+      ? Layer.empty
+      : Layer.succeed(ProcessRunner.ProcessRunner, input.processRunner),
+  );
   const toolkitLayer = McpHttpServer.toolkitRegistration(WorkToolkit, handlers).pipe(
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provideMerge(WorkPanelService.layer),
     Layer.provideMerge(Layer.succeed(McpSchema.McpServerClient, testClient)),
+    Layer.provide(optionalServices),
     Layer.provide(Layer.succeed(WorkToolView, true)),
     Layer.provide(
       Layer.mock(ThreadManagementService.ThreadManagementService)({
@@ -531,22 +545,330 @@ describe("WorkToolkit", () => {
               readonly relativePath: string;
               readonly settled: boolean;
               readonly hostSynced: boolean;
+              readonly hostSyncReason?: string;
             };
             expect(payload.format).toBe("pptx");
             expect(payload.relativePath).toBe("deck.pptx");
-            expect(payload.settled).toBe(true);
+            expect(payload.settled).toBe(false);
             expect(payload.hostSynced).toBe(false);
+            expect(payload.hostSyncReason).toContain("pptx");
 
-            const recorded = consumeRunWorkDeliverable(threadId, runId);
-            expect(recorded).toEqual({
-              artifactId: payload.artifactId,
-              format: "pptx",
-              relativePath: "deck.pptx",
-            });
+            // Non-host-synced saves must not claim the run deliverable slot.
+            expect(consumeRunWorkDeliverable(threadId, runId)).toBeUndefined();
           }).pipe(Effect.provide(makeHarness({ workspaceRoot: workspace })));
         } finally {
           if (originalConnected) Object.defineProperty(process, "connected", originalConnected);
           else Reflect.deleteProperty(process, "connected");
+          yield* Effect.promise(() => NodeFSP.rm(workspace, { recursive: true, force: true }));
+        }
+      }),
+  );
+
+  it.effect(
+    "refuses dangling-symlink preview write escapes in both office and markup preview writers",
+    () =>
+      Effect.gen(function* () {
+        const root = yield* Effect.promise(() =>
+          NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "work-preview-symlink-")),
+        );
+        const workspace = NodePath.join(root, "workspace");
+        const outsideTarget = NodePath.join(root, "outside-escape.png");
+        const srcPng = NodePath.join(root, "src.png");
+        try {
+          const markupRel = "design.html";
+          const markupSubdir = NodePath.posix.join(".work-previews", safePreviewDirName(markupRel));
+          const officeSubdir = NodePath.posix.join(".work-previews", "office-test");
+          yield* Effect.promise(async () => {
+            await NodeFSP.mkdir(NodePath.join(workspace, markupSubdir), { recursive: true });
+            await NodeFSP.mkdir(NodePath.join(workspace, officeSubdir), { recursive: true });
+            await NodeFSP.writeFile(
+              NodePath.join(workspace, markupRel),
+              "<!doctype html><html><body><h1>Hi</h1></body></html>",
+            );
+            await NodeFSP.writeFile(srcPng, Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+            // Dangling symlinks pointing outside the workspace (outsideTarget does NOT exist yet).
+            await NodeFSP.symlink(
+              outsideTarget,
+              NodePath.join(workspace, markupSubdir, "page-01.png"),
+            );
+            await NodeFSP.symlink(
+              outsideTarget,
+              NodePath.join(workspace, officeSubdir, "page-01.png"),
+            );
+          });
+
+          // 1. Office PNG writer must throw and create zero files outside workspace.
+          yield* Effect.promise(() =>
+            expect(
+              copyBoundedPngsToWorkspace(workspace, officeSubdir, [srcPng], 1),
+            ).rejects.toThrow(/symlink/iu),
+          );
+          expect(
+            yield* Effect.promise(() =>
+              NodeFSP.lstat(outsideTarget)
+                .then(() => true)
+                .catch(() => false),
+            ),
+          ).toBe(false);
+
+          // 2. Markup PNG writer (through work_office_render_preview) must refuse and create zero files outside workspace.
+          yield* Effect.gen(function* () {
+            const server = yield* McpServer.McpServer;
+            const res = yield* server
+              .callTool({
+                name: "work_office_render_preview",
+                arguments: { relativePath: markupRel },
+              })
+              .pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, makeScope()));
+            expect(res.isError).toBe(true);
+          }).pipe(
+            Effect.provide(
+              makeHarness({
+                workspaceRoot: workspace,
+                htmlRender: {
+                  preview: () =>
+                    Effect.succeed({
+                      png: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).toString("base64"),
+                      contentHeight: 200,
+                      console: [],
+                    }),
+                } as unknown as HtmlRender.HtmlRender["Service"],
+              }),
+            ),
+          );
+          expect(
+            yield* Effect.promise(() =>
+              NodeFSP.lstat(outsideTarget)
+                .then(() => true)
+                .catch(() => false),
+            ),
+          ).toBe(false);
+        } finally {
+          yield* Effect.promise(() => NodeFSP.rm(root, { recursive: true, force: true }));
+        }
+      }),
+  );
+
+  it.effect(
+    "work_office_render_preview stops immediately on invalid files and oversized non-XML ZIP entries without invoking validators or renderers, and renders vetted bytes",
+    () =>
+      Effect.gen(function* () {
+        const workspace = yield* Effect.promise(() =>
+          NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "work-preview-gate-")),
+        );
+        const renderOfficeSpy = vi.fn(
+          async (input: {
+            readonly absolutePath: string;
+            readonly workspaceRoot: string;
+            readonly relativePath: string;
+            readonly previewSubdirRel: string;
+            readonly maxPages: number;
+          }) => {
+            // Confirm renderer receives a vetted temp snapshot outside the workspace, not the mutable workspace file.
+            expect(input.absolutePath).not.toBe(NodePath.join(workspace, input.relativePath));
+            const stagedBytes = await NodeFSP.readFile(input.absolutePath);
+            expect(stagedBytes.length).toBeGreaterThan(0);
+            return { rendered: false as const, reason: "spy" };
+          },
+        );
+        const runnerSpy = vi.fn(() =>
+          Effect.succeed({
+            stdout: "ok",
+            stderr: "",
+            code: 0 as never,
+            timedOut: false,
+            stdoutTruncated: false,
+            stderrTruncated: false,
+            stdoutInvalidUtf8: false,
+            stderrInvalidUtf8: false,
+          }),
+        );
+        try {
+          vi.stubEnv("ATUM_WORK_PYTHON", "/usr/bin/python3");
+          vi.stubEnv("ATUM_WORK_VALIDATE_PPTX", "/opt/fake/validate_pptx.py");
+          vi.stubEnv("ATUM_WORK_VALIDATE_XLSX", "/opt/fake/validate_xlsx.py");
+
+          // Build a PPTX with a compressed 33 MiB non-XML media bomb entry.
+          const makeDeflatedBombPptx = () => {
+            const entries: Array<{ path: string; data: Buffer; deflate?: boolean }> = [
+              { path: "[Content_Types].xml", data: Buffer.from("<Types/>") },
+              { path: "ppt/presentation.xml", data: Buffer.from("<presentation/>") },
+              { path: "ppt/slides/slide1.xml", data: Buffer.from("<sld/>") },
+              {
+                path: "ppt/media/bomb.bin",
+                data: Buffer.alloc(33 * 1024 * 1024, 0),
+                deflate: true,
+              },
+            ];
+            const files: Buffer[] = [];
+            const directory: Buffer[] = [];
+            let offset = 0;
+            for (const entry of entries) {
+              const name = Buffer.from(entry.path);
+              const compressed = entry.deflate ? NodeZlib.deflateRawSync(entry.data) : entry.data;
+              const local = Buffer.alloc(30);
+              local.writeUInt32LE(0x04034b50, 0);
+              local.writeUInt16LE(20, 4);
+              local.writeUInt16LE(entry.deflate ? 8 : 0, 8);
+              local.writeUInt32LE(NodeZlib.crc32(entry.data), 14);
+              local.writeUInt32LE(compressed.length, 18);
+              local.writeUInt32LE(entry.data.length, 22);
+              local.writeUInt16LE(name.length, 26);
+              const central = Buffer.alloc(46);
+              central.writeUInt32LE(0x02014b50, 0);
+              local.copy(central, 6, 4, 28);
+              central.writeUInt32LE(offset, 42);
+              files.push(local, name, compressed);
+              directory.push(central, name);
+              offset += local.length + name.length + compressed.length;
+            }
+            const central = Buffer.concat(directory);
+            const end = Buffer.alloc(22);
+            end.writeUInt32LE(0x06054b50, 0);
+            end.writeUInt16LE(entries.length, 8);
+            end.writeUInt16LE(entries.length, 10);
+            end.writeUInt32LE(central.length, 12);
+            end.writeUInt32LE(offset, 16);
+            return Buffer.concat([...files, central, end]);
+          };
+
+          yield* Effect.promise(async () => {
+            await NodeFSP.writeFile(NodePath.join(workspace, "bad.pptx"), "not a zip");
+            await NodeFSP.writeFile(NodePath.join(workspace, "bad.docx"), "not a zip");
+            await NodeFSP.writeFile(NodePath.join(workspace, "bad.xlsx"), "not a zip");
+            await NodeFSP.writeFile(NodePath.join(workspace, "bomb.pptx"), makeDeflatedBombPptx());
+            await NodeFSP.writeFile(NodePath.join(workspace, "good.pptx"), samplePptx());
+          });
+
+          yield* Effect.gen(function* () {
+            const server = yield* McpServer.McpServer;
+            for (const badFile of ["bad.pptx", "bad.docx", "bad.xlsx", "bomb.pptx"]) {
+              const res = yield* server
+                .callTool({
+                  name: "work_office_render_preview",
+                  arguments: { relativePath: badFile },
+                })
+                .pipe(
+                  Effect.provideService(McpInvocationContext.McpInvocationContext, makeScope()),
+                );
+              expect(res.isError, badFile).toBe(false);
+              expect(res.structuredContent, badFile).toMatchObject({
+                valid: false,
+                rendered: false,
+                previewPaths: [],
+                validation: {
+                  valid: false,
+                  externalValidatorRan: false,
+                },
+              });
+            }
+            // Zero external validator or renderer invocations for all rejected files!
+            expect(runnerSpy).not.toHaveBeenCalled();
+            expect(renderOfficeSpy).not.toHaveBeenCalled();
+
+            // Valid PPTX runs external validator via ProcessRunner and renderer on a vetted temp file, then removes temp file.
+            const goodRes = yield* server
+              .callTool({
+                name: "work_office_render_preview",
+                arguments: { relativePath: "good.pptx" },
+              })
+              .pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, makeScope()));
+            expect(goodRes.isError).toBe(false);
+            expect(runnerSpy).toHaveBeenCalledTimes(1);
+            expect(renderOfficeSpy).toHaveBeenCalledTimes(1);
+            const vettedPathUsed = renderOfficeSpy.mock.calls[0]?.[0]?.absolutePath;
+            expect(vettedPathUsed).toBeDefined();
+            const stillExists = yield* Effect.promise(() =>
+              NodeFSP.lstat(vettedPathUsed!)
+                .then(() => true)
+                .catch(() => false),
+            );
+            expect(stillExists).toBe(false);
+          }).pipe(
+            Effect.provide(
+              makeHarness({
+                workspaceRoot: workspace,
+                previewRenderer: { renderOffice: renderOfficeSpy },
+                processRunner: { run: runnerSpy },
+              }),
+            ),
+          );
+        } finally {
+          vi.unstubAllEnvs();
+          yield* Effect.promise(() => NodeFSP.rm(workspace, { recursive: true, force: true }));
+        }
+      }),
+  );
+
+  it.effect(
+    "work_office_inspect respects PPTX r:id slide ordering over misleading numeric ids and DOCX _rels/.rels document2.xml",
+    () =>
+      Effect.gen(function* () {
+        const workspace = yield* Effect.promise(() =>
+          NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "work-ooxml-rels-")),
+        );
+        try {
+          // Reordered PPTX: slide2.xml comes first via r:id="rId2" with misleading numeric id="256"
+          // (and even a deceptive relationship Id="256" pointing to slide1.xml plus p14:sldIdLst noise).
+          const reorderedPptx = buildZip({
+            "[Content_Types].xml":
+              '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/></Types>',
+            "ppt/presentation.xml":
+              '<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main"><p:sldIdLst><p:sldId id="256" r:id="rId2"/><p:sldId id="257" r:id="rId1"/></p:sldIdLst><p:extLst><p:ext uri="{521415D9}"><p14:sectionLst><p14:section name="S"><p14:sldIdLst><p14:sldId id="256"/><p14:sldId id="257"/></p14:sldIdLst></p14:section></p14:sectionLst></p:ext></p:extLst></p:presentation>',
+            "ppt/_rels/presentation.xml.rels":
+              '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="256" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide2.xml"/></Relationships>',
+            "ppt/slides/slide1.xml":
+              '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Second Slide Content</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>',
+            "ppt/slides/slide2.xml":
+              '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>First Slide Content</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>',
+          });
+
+          // DOCX whose _rels/.rels points /officeDocument to word/document2.xml (no word/document.xml).
+          const webDocx = buildZip({
+            "[Content_Types].xml":
+              '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document2.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+            "_rels/.rels":
+              '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document2.xml"/></Relationships>',
+            "word/document2.xml":
+              '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Word Web Title</w:t></w:r></w:p><w:p><w:r><w:t>Stored in document2.xml</w:t></w:r></w:p></w:body></w:document>',
+          });
+
+          yield* Effect.promise(async () => {
+            await NodeFSP.writeFile(NodePath.join(workspace, "reordered.pptx"), reorderedPptx);
+            await NodeFSP.writeFile(NodePath.join(workspace, "web.docx"), webDocx);
+          });
+
+          yield* Effect.gen(function* () {
+            const server = yield* McpServer.McpServer;
+            const pptx = yield* server
+              .callTool({
+                name: "work_office_inspect",
+                arguments: { relativePath: "reordered.pptx" },
+              })
+              .pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, makeScope()));
+            expect(pptx.isError).toBe(false);
+            expect(pptx.structuredContent).toMatchObject({
+              format: "pptx",
+              slideCount: 2,
+              slides: [
+                { index: 1, title: "First Slide Content" },
+                { index: 2, title: "Second Slide Content" },
+              ],
+            });
+
+            const docx = yield* server
+              .callTool({ name: "work_office_inspect", arguments: { relativePath: "web.docx" } })
+              .pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, makeScope()));
+            expect(docx.isError).toBe(false);
+            expect(docx.structuredContent).toMatchObject({
+              format: "docx",
+              headingCount: 1,
+              paragraphCount: 1,
+              headings: [{ level: 1, text: "Word Web Title" }],
+              paragraphs: ["Stored in document2.xml"],
+            });
+          }).pipe(Effect.provide(makeHarness({ workspaceRoot: workspace })));
+        } finally {
           yield* Effect.promise(() => NodeFSP.rm(workspace, { recursive: true, force: true }));
         }
       }),

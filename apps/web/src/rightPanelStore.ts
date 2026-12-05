@@ -83,6 +83,7 @@ export type RightPanelSurface =
       revealLine: number | null;
       revealRequestId: number;
       revealTarget?: WorkFileRevealTarget;
+      refreshRevision?: number;
       attachment?: ChatFileAttachment;
       /** Deepest workspace path retained for navigating back down after moving up. */
       folderTrail?: string;
@@ -356,6 +357,7 @@ const fileSurface = (
   revealLine: number | null,
   revealRequestId: number,
   revealTarget?: WorkFileRevealTarget,
+  refreshRevision?: number,
 ): RightPanelSurface => ({
   id: `file:${relativePath}`,
   kind: "file",
@@ -368,6 +370,7 @@ const fileSurface = (
     revealTarget.sheet !== undefined)
     ? { revealTarget }
     : {}),
+  ...(refreshRevision !== undefined && refreshRevision > 0 ? { refreshRevision } : {}),
 });
 
 const attachmentSurface = (attachment: ChatFileAttachment): RightPanelSurface => ({
@@ -1176,11 +1179,15 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
                 : target.refresh
                   ? null
                   : (existing?.revealLine ?? null);
+            const nextRefreshRevision = target.refresh
+              ? (existing?.refreshRevision ?? 0) + 1
+              : (existing?.refreshRevision ?? 0);
             const surface = fileSurface(
               relativePath,
               nextRevealLine,
               (existing?.revealRequestId ?? 0) + 1,
               revealTarget ?? (target.refresh ? undefined : existing?.revealTarget),
+              nextRefreshRevision,
             );
             return {
               ...current,

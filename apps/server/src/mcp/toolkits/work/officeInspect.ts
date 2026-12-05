@@ -1,16 +1,25 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Verify ZIP entry CRC32 and normalize OOXML part paths.
-import * as NodePath from "node:path";
-import * as NodeZlib from "node:zlib";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { SaxesParser, type SaxesTagNS } from "saxes";
 
-import { openZipArchive } from "../../../zipArchive.ts";
+import {
+  type OoxmlXmlNode,
+  parseOoxmlXml,
+  readOoxmlZipXmlEntries,
+  resolveDocxMainPartPath,
+  resolvePptxSlideRelations,
+  resolvePptxSlides,
+  resolveXlsxWorkbook,
+  withoutNotesPagePlaceholders,
+  xlsxCellColumnIndex,
+  xmlAll,
+  xmlChildren,
+  xstringText,
+} from "../../../ooxml.ts";
 
 export const OFFICE_INSPECT_MAX_OUTPUT_BYTES = 24_000;
 const MAX_ZIP_ENTRIES = 512;
 const MAX_XML_PART_BYTES = 8 * 1024 * 1024;
-const MAX_TOTAL_XML_BYTES = 32 * 1024 * 1024;
+const MAX_TOTAL_EXPANDED_BYTES = 64 * 1024 * 1024;
 const MAX_SLIDES_DEFAULT = 50;
 const MAX_TEXT_BLOCKS_PER_SLIDE = 40;
 const MAX_DOCX_HEADINGS = 100;
@@ -112,248 +121,98 @@ const truncateChars = (
   return { text: `${value.slice(0, Math.max(0, safeMax))}…`, cut: true };
 };
 
-const normalizeZipPath = (baseDir: string, target: string): string => {
-  const cleaned = target.replace(/^\/+/u, "");
-  if (target.startsWith("/")) return cleaned;
-  return NodePath.posix.normalize(NodePath.posix.join(baseDir, target)).replace(/^\/+/u, "");
+const collectText = (node: OoxmlXmlNode, textTag: string): string => {
+  const parts: string[] = [];
+  const walk = (current: OoxmlXmlNode) => {
+    for (const child of current.children) {
+      if (typeof child === "string") continue;
+      if (child.name === textTag) {
+        for (const inner of child.children) {
+          if (typeof inner === "string") parts.push(inner);
+        }
+      } else if (child.name === "tab") {
+        parts.push("\t");
+      } else if (child.name === "br") {
+        parts.push("\n");
+      } else {
+        walk(child);
+      }
+    }
+  };
+  walk(node);
+  return parts.join("");
 };
 
-function parseXml(bytes: Buffer, configure: (parser: SaxesParser<{ xmlns: true }>) => void): void {
-  const parser = new SaxesParser({ xmlns: true });
-  parser.on("doctype", () => {
-    throw new Error("XML DTD declarations are not permitted.");
-  });
-  configure(parser);
-  parser.write(new TextDecoder("utf-8", { fatal: true }).decode(bytes)).close();
-}
-
-const attr = (tag: SaxesTagNS, name: string): string | undefined => {
-  const direct = tag.attributes[name]?.value;
-  if (direct !== undefined) return direct;
-  for (const entry of Object.values(tag.attributes)) {
-    if (entry.local === name) return entry.value;
+const collectParagraphTexts = (node: OoxmlXmlNode): string[] => {
+  const out: string[] = [];
+  for (const p of xmlAll(node, "p")) {
+    const trimmed = collectText(p, "t").trim();
+    if (trimmed.length > 0) out.push(trimmed);
   }
-  return undefined;
+  return out;
 };
-
-const readXmlParts = Effect.fn("Work.officeInspect.readXmlParts")(function* (
-  bytes: Buffer,
-  filterEntry: (name: string) => boolean,
-) {
-  const makeError = (detail: string) => new OfficeInspectError({ message: detail });
-  return yield* Effect.scoped(
-    Effect.gen(function* () {
-      const archive = yield* openZipArchive(bytes, (detail) => makeError(detail));
-      if (archive.entryCount > MAX_ZIP_ENTRIES) {
-        return yield* makeError(
-          `Archive contains ${archive.entryCount} entries, exceeding the ${MAX_ZIP_ENTRIES} entry limit.`,
-        );
-      }
-      const parts = new Map<string, Buffer>();
-      let totalRead = 0;
-      for (let entry = yield* archive.next; entry !== null; entry = yield* archive.next) {
-        const name = entry.fileName;
-        if (!filterEntry(name)) continue;
-        if (entry.uncompressedSize > MAX_XML_PART_BYTES) {
-          return yield* makeError(`Archive part ${name} exceeds ${MAX_XML_PART_BYTES} bytes.`);
-        }
-        totalRead += entry.uncompressedSize;
-        if (totalRead > MAX_TOTAL_XML_BYTES) {
-          return yield* makeError("Expanded XML archive content exceeds safety limit.");
-        }
-        const data = yield* Effect.scoped(
-          Effect.gen(function* () {
-            const stream = yield* archive.streamEntry(entry);
-            return yield* Effect.tryPromise({
-              try: async () => {
-                const chunks: Buffer[] = [];
-                for await (const chunk of stream) chunks.push(Buffer.from(chunk));
-                return Buffer.concat(chunks, entry.uncompressedSize);
-              },
-              catch: () => makeError(`Failed to read archive entry ${name}.`),
-            });
-          }),
-        );
-        if (NodeZlib.crc32(data) !== entry.crc32) {
-          return yield* makeError(`Archive entry ${name} failed CRC32 verification.`);
-        }
-        parts.set(name, data);
-      }
-      return parts;
-    }),
-  );
-});
-
-function parseRels(
-  bytes: Buffer | undefined,
-): Map<string, { readonly type: string; readonly target: string }> {
-  const rels = new Map<string, { readonly type: string; readonly target: string }>();
-  if (bytes === undefined) return rels;
-  parseXml(bytes, (parser) => {
-    parser.on("opentag", (tag) => {
-      if (tag.local !== "Relationship") return;
-      const id = attr(tag, "Id");
-      const type = attr(tag, "Type");
-      const target = attr(tag, "Target");
-      const targetMode = attr(tag, "TargetMode") ?? "Internal";
-      if (id && type && target && targetMode === "Internal") {
-        rels.set(id, { type, target });
-      }
-    });
-  });
-  return rels;
-}
-
-function extractPptxSlidePaths(parts: Map<string, Buffer>): ReadonlyArray<string> {
-  const presentationBytes = parts.get("ppt/presentation.xml");
-  const rels = parseRels(parts.get("ppt/_rels/presentation.xml.rels"));
-  const ordered: string[] = [];
-  if (presentationBytes !== undefined) {
-    parseXml(presentationBytes, (parser) => {
-      parser.on("opentag", (tag) => {
-        if (tag.local !== "sldId") return;
-        const rId = attr(tag, "id");
-        if (!rId) return;
-        const rel = rels.get(rId);
-        if (!rel) return;
-        const resolved = normalizeZipPath("ppt", rel.target);
-        if (parts.has(resolved) && !ordered.includes(resolved)) {
-          ordered.push(resolved);
-        }
-      });
-    });
-  }
-  if (ordered.length > 0) return ordered;
-  return [...parts.keys()]
-    .filter((name) => /^ppt\/slides\/slide\d+\.xml$/u.test(name))
-    .sort((a, b) => {
-      const aNum = Number.parseInt(a.match(/slide(\d+)\.xml$/u)?.[1] ?? "0", 10);
-      const bNum = Number.parseInt(b.match(/slide(\d+)\.xml$/u)?.[1] ?? "0", 10);
-      return aNum - bNum;
-    });
-}
-
-function parsePptxLayoutName(bytes: Buffer | undefined): string | undefined {
-  if (bytes === undefined) return undefined;
-  let name: string | undefined;
-  parseXml(bytes, (parser) => {
-    parser.on("opentag", (tag) => {
-      if (tag.local === "cSld" && name === undefined) {
-        const candidate = attr(tag, "name")?.trim();
-        if (candidate) name = candidate;
-      }
-    });
-  });
-  return name;
-}
-
-function extractPlainXmlText(
-  bytes: Buffer,
-  textTagLocal: string,
-  paragraphTagLocal: string,
-): string[] {
-  const paragraphs: string[] = [];
-  let inParagraph = false;
-  let inText = false;
-  let current = "";
-  parseXml(bytes, (parser) => {
-    parser.on("opentag", (tag) => {
-      if (tag.local === paragraphTagLocal) {
-        inParagraph = true;
-        current = "";
-      } else if (inParagraph && tag.local === textTagLocal) {
-        inText = true;
-      }
-    });
-    parser.on("text", (value) => {
-      if (inText) current += value;
-    });
-    parser.on("closetag", (tag) => {
-      if (tag.local === textTagLocal) {
-        inText = false;
-      } else if (tag.local === paragraphTagLocal) {
-        const trimmed = current.trim();
-        if (trimmed.length > 0) paragraphs.push(trimmed);
-        inParagraph = false;
-        current = "";
-      }
-    });
-  });
-  return paragraphs;
-}
 
 function inspectPptxSlide(
-  slideBytes: Buffer,
+  slideRoot: OoxmlXmlNode,
   index: number,
-  layoutName: string | undefined,
-  notesBytes: Buffer | undefined,
+  layoutRoot: OoxmlXmlNode | undefined,
+  notesRoots: ReadonlyArray<OoxmlXmlNode>,
 ): { readonly slide: PptxSlideSummary; readonly truncated: boolean } {
   let truncated = false;
-  let inShape = false;
-  let shapeIsTitle = false;
-  let inParagraph = false;
-  let inText = false;
-  let currentParagraph = "";
   const titleParts: string[] = [];
   const textBlocks: string[] = [];
 
-  parseXml(slideBytes, (parser) => {
-    parser.on("opentag", (tag) => {
-      if (tag.local === "sp") {
-        inShape = true;
-        shapeIsTitle = false;
-      } else if (inShape && tag.local === "ph") {
-        const phType = (attr(tag, "type") ?? "").toLowerCase();
-        if (phType === "title" || phType === "ctrtitle") {
-          shapeIsTitle = true;
-        }
-      } else if (tag.local === "p") {
-        inParagraph = true;
-        currentParagraph = "";
-      } else if (inParagraph && tag.local === "t") {
-        inText = true;
+  const pushParagraph = (paragraph: OoxmlXmlNode, isTitle: boolean) => {
+    const trimmed = collectText(paragraph, "t").trim();
+    if (trimmed.length === 0) return;
+    if (isTitle) {
+      titleParts.push(trimmed);
+    }
+    if (textBlocks.length < MAX_TEXT_BLOCKS_PER_SLIDE) {
+      const cut = truncateChars(trimmed, 400);
+      if (cut.cut) truncated = true;
+      textBlocks.push(cut.text);
+    } else {
+      truncated = true;
+    }
+  };
+
+  const walkSlide = (node: OoxmlXmlNode, inTitleShape: boolean) => {
+    for (const child of xmlChildren(node)) {
+      if (child.name === "sp") {
+        const phType = (xmlAll(child, "ph").next().value?.attrs.type ?? "").toLowerCase();
+        const isTitle = phType === "title" || phType === "ctrtitle";
+        walkSlide(child, isTitle);
+      } else if (child.name === "p") {
+        pushParagraph(child, inTitleShape);
+      } else {
+        walkSlide(child, inTitleShape);
       }
-    });
-    parser.on("text", (value) => {
-      if (inText) currentParagraph += value;
-    });
-    parser.on("closetag", (tag) => {
-      if (tag.local === "t") {
-        inText = false;
-      } else if (tag.local === "p") {
-        const trimmed = currentParagraph.trim();
-        if (trimmed.length > 0) {
-          if (shapeIsTitle) {
-            titleParts.push(trimmed);
-          }
-          if (textBlocks.length < MAX_TEXT_BLOCKS_PER_SLIDE) {
-            const cut = truncateChars(trimmed, 400);
-            if (cut.cut) truncated = true;
-            textBlocks.push(cut.text);
-          } else {
-            truncated = true;
-          }
-        }
-        inParagraph = false;
-        currentParagraph = "";
-      } else if (tag.local === "sp") {
-        inShape = false;
-        shapeIsTitle = false;
-      }
-    });
-  });
+    }
+  };
+  walkSlide(slideRoot, false);
+
+  const layoutName =
+    layoutRoot !== undefined
+      ? xmlAll(layoutRoot, "cSld").next().value?.attrs.name?.trim() || undefined
+      : undefined;
 
   const rawTitle = titleParts.join(" ").trim();
   const title = rawTitle.length > 0 ? truncateChars(rawTitle, 240).text : undefined;
-  let notes: string | undefined;
-  if (notesBytes !== undefined) {
-    const rawNotes = extractPlainXmlText(notesBytes, "t", "p").join("\n").trim();
-    if (rawNotes.length > 0) {
-      const cutNotes = truncateChars(rawNotes, 600);
-      if (cutNotes.cut) truncated = true;
-      notes = cutNotes.text;
-    }
+
+  const noteLines: string[] = [];
+  for (const notesRoot of notesRoots) {
+    const cleaned = withoutNotesPagePlaceholders(notesRoot);
+    noteLines.push(...collectParagraphTexts(cleaned));
   }
+  const rawNotes = noteLines.join("\n").trim();
+  let notes: string | undefined;
+  if (rawNotes.length > 0) {
+    const cutNotes = truncateChars(rawNotes, 600);
+    if (cutNotes.cut) truncated = true;
+    notes = cutNotes.text;
+  }
+
   return {
     truncated,
     slide: {
@@ -366,7 +225,7 @@ function inspectPptxSlide(
   };
 }
 
-function inspectDocxDocument(relativePath: string, documentBytes: Buffer): DocxInspectResult {
+function inspectDocxDocument(relativePath: string, docRoot: OoxmlXmlNode): DocxInspectResult {
   let truncated = false;
   const headings: DocxHeadingSummary[] = [];
   const paragraphs: string[] = [];
@@ -375,110 +234,72 @@ function inspectDocxDocument(relativePath: string, documentBytes: Buffer): DocxI
   let paragraphCount = 0;
   let tableCount = 0;
 
-  let inTable = false;
-  let tableRows: string[][] = [];
-  let currentRow: string[] = [];
-  let inCell = false;
-  let cellParagraphs: string[] = [];
-  let inParagraph = false;
-  let paragraphStyle: string | undefined;
-  let paragraphText = "";
-  let inText = false;
-
-  parseXml(documentBytes, (parser) => {
-    parser.on("opentag", (tag) => {
-      if (tag.local === "tbl" && !inTable) {
-        inTable = true;
-        tableRows = [];
-      } else if (inTable && tag.local === "tr") {
-        currentRow = [];
-      } else if (inTable && tag.local === "tc") {
-        inCell = true;
-        cellParagraphs = [];
-      } else if (tag.local === "p") {
-        inParagraph = true;
-        paragraphStyle = undefined;
-        paragraphText = "";
-      } else if (inParagraph && tag.local === "pStyle") {
-        paragraphStyle = attr(tag, "val");
-      } else if (inParagraph && tag.local === "t") {
-        inText = true;
-      } else if (inParagraph && tag.local === "tab") {
-        paragraphText += "\t";
-      } else if (inParagraph && tag.local === "br") {
-        paragraphText += "\n";
-      }
-    });
-    parser.on("text", (value) => {
-      if (inText) paragraphText += value;
-    });
-    parser.on("closetag", (tag) => {
-      if (tag.local === "t") {
-        inText = false;
-      } else if (tag.local === "p") {
-        const text = paragraphText.trim();
-        if (inCell) {
-          if (text.length > 0) cellParagraphs.push(text);
-        } else if (text.length > 0) {
-          const style = paragraphStyle ?? "";
-          const headingMatch = /^(?:heading|title|subtitle)\s*(\d*)$/iu.exec(style);
-          if (headingMatch !== null) {
-            headingCount += 1;
-            if (headings.length < MAX_DOCX_HEADINGS) {
-              const levelNum = headingMatch[1] ? Number.parseInt(headingMatch[1], 10) : undefined;
-              const cut = truncateChars(text, 240);
-              if (cut.cut) truncated = true;
-              headings.push({
-                ...(levelNum !== undefined && Number.isFinite(levelNum) ? { level: levelNum } : {}),
-                text: cut.text,
-              });
-            } else {
-              truncated = true;
-            }
-          } else {
-            paragraphCount += 1;
-            if (paragraphs.length < MAX_DOCX_PARAGRAPHS) {
-              const cut = truncateChars(text, 500);
-              if (cut.cut) truncated = true;
-              paragraphs.push(cut.text);
-            } else {
-              truncated = true;
-            }
-          }
-        }
-        inParagraph = false;
-        paragraphStyle = undefined;
-        paragraphText = "";
-      } else if (inTable && tag.local === "tc") {
-        const cellText = truncateChars(cellParagraphs.join(" ").trim(), MAX_CELL_CHARS);
-        if (cellText.cut) truncated = true;
-        if (currentRow.length < MAX_XLSX_COLS) {
-          currentRow.push(cellText.text);
-        } else {
-          truncated = true;
-        }
-        inCell = false;
-        cellParagraphs = [];
-      } else if (inTable && tag.local === "tr") {
-        tableRows.push(currentRow);
-        currentRow = [];
-      } else if (inTable && tag.local === "tbl") {
+  const walkBody = (node: OoxmlXmlNode) => {
+    for (const child of xmlChildren(node)) {
+      if (child.name === "tbl") {
         tableCount += 1;
         if (tables.length < MAX_DOCX_TABLES) {
-          const rowCount = tableRows.length;
-          const columnCount = tableRows.reduce((max, row) => Math.max(max, row.length), 0);
-          const headers = tableRows[0] ?? [];
-          const sampleRows = tableRows.slice(1, 1 + MAX_DOCX_TABLE_ROWS);
-          if (tableRows.length > 1 + MAX_DOCX_TABLE_ROWS) truncated = true;
+          const rows: string[][] = [];
+          for (const tr of xmlAll(child, "tr")) {
+            const row: string[] = [];
+            for (const tc of xmlAll(tr, "tc")) {
+              const cellText = truncateChars(
+                collectParagraphTexts(tc).join(" ").trim(),
+                MAX_CELL_CHARS,
+              );
+              if (cellText.cut) truncated = true;
+              if (row.length < MAX_XLSX_COLS) {
+                row.push(cellText.text);
+              } else {
+                truncated = true;
+              }
+            }
+            rows.push(row);
+          }
+          const rowCount = rows.length;
+          const columnCount = rows.reduce((max, row) => Math.max(max, row.length), 0);
+          const headers = rows[0] ?? [];
+          const sampleRows = rows.slice(1, 1 + MAX_DOCX_TABLE_ROWS);
+          if (rows.length > 1 + MAX_DOCX_TABLE_ROWS) truncated = true;
           tables.push({ rowCount, columnCount, headers, sampleRows });
         } else {
           truncated = true;
         }
-        inTable = false;
-        tableRows = [];
+      } else if (child.name === "p") {
+        const text = collectText(child, "t").trim();
+        if (text.length === 0) continue;
+        const style = xmlAll(child, "pStyle").next().value?.attrs.val ?? "";
+        const headingMatch = /^(?:heading|title|subtitle)\s*(\d*)$/iu.exec(style);
+        if (headingMatch !== null) {
+          headingCount += 1;
+          if (headings.length < MAX_DOCX_HEADINGS) {
+            const levelNum = headingMatch[1] ? Number.parseInt(headingMatch[1], 10) : undefined;
+            const cut = truncateChars(text, 240);
+            if (cut.cut) truncated = true;
+            headings.push({
+              ...(levelNum !== undefined && Number.isFinite(levelNum) ? { level: levelNum } : {}),
+              text: cut.text,
+            });
+          } else {
+            truncated = true;
+          }
+        } else {
+          paragraphCount += 1;
+          if (paragraphs.length < MAX_DOCX_PARAGRAPHS) {
+            const cut = truncateChars(text, 500);
+            if (cut.cut) truncated = true;
+            paragraphs.push(cut.text);
+          } else {
+            truncated = true;
+          }
+        }
+      } else {
+        walkBody(child);
       }
-    });
-  });
+    }
+  };
+
+  walkBody(docRoot);
 
   return {
     format: "docx",
@@ -493,141 +314,67 @@ function inspectDocxDocument(relativePath: string, documentBytes: Buffer): DocxI
   };
 }
 
-function parseSharedStrings(bytes: Buffer | undefined): ReadonlyArray<string> {
-  if (bytes === undefined) return [];
-  const strings: string[] = [];
-  let inSi = false;
-  let inT = false;
-  let current = "";
-  parseXml(bytes, (parser) => {
-    parser.on("opentag", (tag) => {
-      if (tag.local === "si") {
-        inSi = true;
-        current = "";
-      } else if (inSi && tag.local === "t") {
-        inT = true;
-      }
-    });
-    parser.on("text", (value) => {
-      if (inT) current += value;
-    });
-    parser.on("closetag", (tag) => {
-      if (tag.local === "t") {
-        inT = false;
-      } else if (tag.local === "si") {
-        strings.push(current);
-        inSi = false;
-        current = "";
-      }
-    });
-  });
-  return strings;
-}
-
-function cellColumnIndex(cellRef: string | undefined): number {
-  if (!cellRef) return -1;
-  const letters = /^([A-Z]+)/iu.exec(cellRef)?.[1]?.toUpperCase();
-  if (!letters) return -1;
-  let col = 0;
-  for (let i = 0; i < letters.length; i += 1) {
-    col = col * 26 + (letters.charCodeAt(i) - 64);
-  }
-  return col - 1;
-}
-
 function inspectXlsxSheet(
-  sheetBytes: Buffer,
+  sheetRoot: OoxmlXmlNode,
   index: number,
   name: string,
   sharedStrings: ReadonlyArray<string>,
 ): { readonly sheet: XlsxSheetSummary; readonly truncated: boolean } {
   let truncated = false;
-  let dimension: string | undefined;
+  const dimension = xmlAll(sheetRoot, "dimension").next().value?.attrs.ref?.trim() || undefined;
   let rowCount = 0;
   let columnCount = 0;
   const capturedRows: string[][] = [];
   const formulaErrors: string[] = [];
 
-  let inRow = false;
-  let rowCells: string[] = [];
-  let inCell = false;
-  let cellRef: string | undefined;
-  let cellType: string | undefined;
-  let inValue = false;
-  let inInlineText = false;
-  let valueText = "";
-
-  parseXml(sheetBytes, (parser) => {
-    parser.on("opentag", (tag) => {
-      if (tag.local === "dimension" && dimension === undefined) {
-        dimension = attr(tag, "ref")?.trim() || undefined;
-      } else if (tag.local === "row") {
-        inRow = true;
-        rowCount += 1;
-        rowCells = [];
-      } else if (inRow && tag.local === "c") {
-        inCell = true;
-        cellRef = attr(tag, "r");
-        cellType = attr(tag, "t");
-        valueText = "";
-      } else if (inCell && tag.local === "v") {
-        inValue = true;
-      } else if (inCell && tag.local === "t") {
-        inInlineText = true;
+  for (const row of xmlAll(sheetRoot, "row")) {
+    rowCount += 1;
+    const rowCells: string[] = [];
+    for (const cell of xmlChildren(row).filter((node) => node.name === "c")) {
+      const cellRef = cell.attrs.r;
+      const cellType = cell.attrs.t;
+      const valueNode = xmlAll(cell, "v").next().value;
+      let resolved = "";
+      if (cellType === "s") {
+        const raw = valueNode ? [...xstringText(valueNode)].join("").trim() : "";
+        const idx = Number.parseInt(raw, 10);
+        resolved = Number.isInteger(idx) && idx >= 0 ? (sharedStrings[idx] ?? "") : "";
+      } else if (cellType === "inlineStr") {
+        resolved = [...xstringText(cell)].join("");
+      } else if (cellType === "b") {
+        const raw = valueNode ? [...xstringText(valueNode)].join("").trim() : "";
+        resolved = raw === "1" ? "TRUE" : "FALSE";
+      } else if (valueNode) {
+        resolved = [...xstringText(valueNode)].join("");
       }
-    });
-    parser.on("text", (value) => {
-      if (inValue || inInlineText) valueText += value;
-    });
-    parser.on("closetag", (tag) => {
-      if (tag.local === "v") {
-        inValue = false;
-      } else if (tag.local === "t") {
-        inInlineText = false;
-      } else if (inCell && tag.local === "c") {
-        let resolved = valueText;
-        if (cellType === "s") {
-          const idx = Number.parseInt(valueText.trim(), 10);
-          resolved = Number.isInteger(idx) && idx >= 0 ? (sharedStrings[idx] ?? "") : "";
-        } else if (cellType === "b") {
-          resolved = valueText.trim() === "1" ? "TRUE" : "FALSE";
-        }
-        const trimmed = resolved.trim();
-        if (
-          (cellType === "e" || FORMULA_ERROR_TOKENS.has(trimmed)) &&
-          trimmed.length > 0 &&
-          formulaErrors.length < 25
-        ) {
-          formulaErrors.push(cellRef ? `${cellRef}: ${trimmed}` : trimmed);
-        }
-        const colIdx = cellColumnIndex(cellRef);
-        const effectiveCol = colIdx >= 0 ? colIdx : rowCells.length;
-        if (effectiveCol + 1 > columnCount) columnCount = effectiveCol + 1;
-        if (capturedRows.length < MAX_XLSX_SAMPLE_ROWS + 1) {
-          if (effectiveCol < MAX_XLSX_COLS) {
-            while (rowCells.length < effectiveCol) rowCells.push("");
-            const cut = truncateChars(trimmed, MAX_CELL_CHARS);
-            if (cut.cut) truncated = true;
-            rowCells[effectiveCol] = cut.text;
-          } else {
-            truncated = true;
-          }
-        }
-        inCell = false;
-        cellRef = undefined;
-        cellType = undefined;
-        valueText = "";
-      } else if (inRow && tag.local === "row") {
-        if (capturedRows.length < MAX_XLSX_SAMPLE_ROWS + 1) {
-          capturedRows.push(rowCells);
+      const trimmed = resolved.trim();
+      if (
+        (cellType === "e" || FORMULA_ERROR_TOKENS.has(trimmed)) &&
+        trimmed.length > 0 &&
+        formulaErrors.length < 25
+      ) {
+        formulaErrors.push(cellRef ? `${cellRef}: ${trimmed}` : trimmed);
+      }
+      const colIdx = xlsxCellColumnIndex(cellRef);
+      const effectiveCol = colIdx >= 0 ? colIdx : rowCells.length;
+      if (effectiveCol + 1 > columnCount) columnCount = effectiveCol + 1;
+      if (capturedRows.length < MAX_XLSX_SAMPLE_ROWS + 1) {
+        if (effectiveCol < MAX_XLSX_COLS) {
+          while (rowCells.length < effectiveCol) rowCells.push("");
+          const cut = truncateChars(trimmed, MAX_CELL_CHARS);
+          if (cut.cut) truncated = true;
+          rowCells[effectiveCol] = cut.text;
         } else {
           truncated = true;
         }
-        inRow = false;
-        rowCells = [];
       }
-    });
-  });
+    }
+    if (capturedRows.length < MAX_XLSX_SAMPLE_ROWS + 1) {
+      capturedRows.push(rowCells);
+    } else {
+      truncated = true;
+    }
+  }
 
   const headers = capturedRows[0] ?? [];
   const sampleRows = capturedRows.slice(1, 1 + MAX_XLSX_SAMPLE_ROWS);
@@ -707,44 +454,65 @@ export const inspectOfficeFileBytes = Effect.fn("Work.inspectOfficeFileBytes")(f
   readonly maxOutputBytes?: number | undefined;
 }): Effect.fn.Return<OfficeInspectResult, OfficeInspectError> {
   const maxBytes = input.maxOutputBytes ?? OFFICE_INSPECT_MAX_OUTPUT_BYTES;
-  const parts = yield* readXmlParts(
-    input.bytes,
-    (name) => name.endsWith(".xml") || name.endsWith(".rels"),
-  );
+  const files = yield* Effect.tryPromise({
+    try: () =>
+      readOoxmlZipXmlEntries(input.bytes, {
+        maxEntries: MAX_ZIP_ENTRIES,
+        maxExpandedBytes: MAX_TOTAL_EXPANDED_BYTES,
+        maxEntryBytes: MAX_XML_PART_BYTES,
+        entryFilter: (name) => name.endsWith(".xml") || name.endsWith(".rels"),
+        verifyCrc32: true,
+        boundAllEntries: true,
+      }),
+    catch: (cause) =>
+      new OfficeInspectError({
+        message: cause instanceof Error ? cause.message : "Failed to read office archive.",
+      }),
+  });
+
+  const parsedCache = new Map<string, OoxmlXmlNode>();
+  const readXml = (name: string): OoxmlXmlNode => {
+    const cached = parsedCache.get(name);
+    if (cached !== undefined) return cached;
+    const raw = files.get(name);
+    if (raw === undefined) {
+      throw new Error(`Archive is missing ${name}.`);
+    }
+    const parsed = parseOoxmlXml(raw, { rejectDoctype: true });
+    parsedCache.set(name, parsed);
+    return parsed;
+  };
 
   return yield* Effect.try({
     try: () => {
       if (input.format === "pptx") {
-        const slidePaths = extractPptxSlidePaths(parts);
+        if (!files.has("ppt/presentation.xml")) {
+          throw new Error("PPTX archive is missing ppt/presentation.xml.");
+        }
+        const resolvedSlides = resolvePptxSlides(files, readXml).filter(
+          (entry): entry is typeof entry & { readonly targetPath: string } =>
+            entry.targetPath !== undefined && files.has(entry.targetPath),
+        );
         let truncated = false;
         const selectedEntries =
           input.slide !== undefined
-            ? slidePaths
-                .map((path, idx) => ({ path, index: idx + 1 }))
-                .filter((entry) => entry.index === input.slide)
-            : slidePaths
-                .slice(0, MAX_SLIDES_DEFAULT)
-                .map((path, idx) => ({ path, index: idx + 1 }));
-        if (input.slide === undefined && slidePaths.length > MAX_SLIDES_DEFAULT) {
+            ? resolvedSlides.filter((entry) => entry.index === input.slide)
+            : resolvedSlides.slice(0, MAX_SLIDES_DEFAULT);
+        if (input.slide === undefined && resolvedSlides.length > MAX_SLIDES_DEFAULT) {
           truncated = true;
         }
         const slides: PptxSlideSummary[] = [];
         for (const entry of selectedEntries) {
-          const slideBytes = parts.get(entry.path);
-          if (!slideBytes) continue;
-          const slideDir = NodePath.posix.dirname(entry.path);
-          const slideBase = NodePath.posix.basename(entry.path);
-          const slideRels = parseRels(parts.get(`${slideDir}/_rels/${slideBase}.rels`));
-          let layoutName: string | undefined;
-          let notesBytes: Buffer | undefined;
-          for (const rel of slideRels.values()) {
-            if (rel.type.endsWith("/slideLayout")) {
-              layoutName = parsePptxLayoutName(parts.get(normalizeZipPath(slideDir, rel.target)));
-            } else if (rel.type.endsWith("/notesSlide")) {
-              notesBytes = parts.get(normalizeZipPath(slideDir, rel.target));
-            }
-          }
-          const inspected = inspectPptxSlide(slideBytes, entry.index, layoutName, notesBytes);
+          const slideRoot = readXml(entry.targetPath);
+          const slideRels = resolvePptxSlideRelations(entry.targetPath, files, readXml);
+          const layoutRoot =
+            slideRels.layoutPath !== undefined && files.has(slideRels.layoutPath)
+              ? readXml(slideRels.layoutPath)
+              : undefined;
+          const notesRoots = slideRels.notesPaths
+            .filter((notesPath) => files.has(notesPath))
+            .map((notesPath) => readXml(notesPath));
+          const inspected = inspectPptxSlide(slideRoot, entry.index, layoutRoot, notesRoots);
           if (inspected.truncated) truncated = true;
           slides.push(inspected.slide);
         }
@@ -752,7 +520,7 @@ export const inspectOfficeFileBytes = Effect.fn("Work.inspectOfficeFileBytes")(f
           {
             format: "pptx",
             relativePath: input.relativePath,
-            slideCount: slidePaths.length,
+            slideCount: resolvedSlides.length,
             slides,
             truncated,
           },
@@ -761,34 +529,29 @@ export const inspectOfficeFileBytes = Effect.fn("Work.inspectOfficeFileBytes")(f
       }
 
       if (input.format === "docx") {
-        const documentBytes = parts.get("word/document.xml");
-        if (documentBytes === undefined) {
-          throw new Error("DOCX archive is missing word/document.xml.");
+        const mainPart = resolveDocxMainPartPath(files, readXml);
+        if (!files.has(mainPart)) {
+          throw new Error(`DOCX archive is missing ${mainPart}.`);
         }
-        return capInspectResult(inspectDocxDocument(input.relativePath, documentBytes), maxBytes);
+        return capInspectResult(
+          inspectDocxDocument(input.relativePath, readXml(mainPart)),
+          maxBytes,
+        );
       }
 
-      const workbookBytes = parts.get("xl/workbook.xml");
-      if (workbookBytes === undefined) {
+      if (!files.has("xl/workbook.xml")) {
         throw new Error("XLSX archive is missing xl/workbook.xml.");
       }
-      const workbookRels = parseRels(parts.get("xl/_rels/workbook.xml.rels"));
-      const sharedStrings = parseSharedStrings(parts.get("xl/sharedStrings.xml"));
-      const sheetDefs: Array<{ readonly name: string; readonly path: string }> = [];
-      parseXml(workbookBytes, (parser) => {
-        parser.on("opentag", (tag) => {
-          if (tag.local !== "sheet") return;
-          const name = attr(tag, "name") ?? `Sheet${sheetDefs.length + 1}`;
-          const rId = attr(tag, "id");
-          const rel = rId ? workbookRels.get(rId) : undefined;
-          const resolved = rel
-            ? normalizeZipPath("xl", rel.target)
-            : `xl/worksheets/sheet${sheetDefs.length + 1}.xml`;
-          if (parts.has(resolved)) {
-            sheetDefs.push({ name, path: resolved });
-          }
-        });
-      });
+      const workbookInfo = resolveXlsxWorkbook(files, readXml);
+      const sharedStrings = files.has(workbookInfo.sharedStringsPath)
+        ? [...xmlAll(readXml(workbookInfo.sharedStringsPath), "si")].map((si) =>
+            [...xstringText(si)].join(""),
+          )
+        : [];
+      const sheetDefs = workbookInfo.sheets.filter(
+        (def): def is typeof def & { readonly targetPath: string } =>
+          def.targetPath !== undefined && files.has(def.targetPath),
+      );
 
       let truncated = false;
       const filtered =
@@ -802,9 +565,12 @@ export const inspectOfficeFileBytes = Effect.fn("Work.inspectOfficeFileBytes")(f
       }
       const sheets: XlsxSheetSummary[] = [];
       for (const def of filtered) {
-        const sheetBytes = parts.get(def.path);
-        if (!sheetBytes) continue;
-        const inspected = inspectXlsxSheet(sheetBytes, def.index, def.name, sharedStrings);
+        const inspected = inspectXlsxSheet(
+          readXml(def.targetPath),
+          def.index,
+          def.name,
+          sharedStrings,
+        );
         if (inspected.truncated) truncated = true;
         sheets.push(inspected.sheet);
       }

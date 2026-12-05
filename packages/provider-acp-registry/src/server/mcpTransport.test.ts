@@ -46,6 +46,10 @@ describe("prefersHttpMcpTransport", () => {
   });
 
   it("uses HTTP for local Hermes ACP invocations", () => {
+    expect(prefersHttpMcpTransport(local("/usr/bin/python3", ["-m", "acp_adapter.entry"]))).toBe(
+      true,
+    );
+    expect(prefersHttpMcpTransport(local("python3", ["-macp_adapter.entry"]))).toBe(true);
     expect(prefersHttpMcpTransport(local("/usr/bin/python3", ["-m", "acp_adapter.managed"]))).toBe(
       true,
     );

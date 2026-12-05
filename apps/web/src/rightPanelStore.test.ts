@@ -1485,6 +1485,7 @@ describe("rightPanelStore", () => {
       relativePath: "decks/q4-review.pptx",
       revealRequestId: 1,
       revealTarget: { slide: 3 },
+      refreshRevision: 1,
     });
     expect(readActivePanelContext(refA)).toEqual({
       isOpen: true,
@@ -1495,6 +1496,25 @@ describe("rightPanelStore", () => {
         slideCount: 3,
       },
       openFilePaths: ["decks/q4-review.pptx"],
+    });
+
+    // Navigating an already-open presentation to another slide without refresh increments revealRequestId without incrementing refreshRevision.
+    expect(
+      applyWorkPanelOpenRequest(refA, {
+        requestId: "req-1b",
+        threadId: refA.threadId,
+        relativePath: "decks/q4-review.pptx",
+        slide: 2,
+      }),
+    ).toBe(true);
+    const updatedSlideSurface = selectThreadRightPanelState(
+      useRightPanelStore.getState().byThreadKey,
+      refA,
+    ).surfaces.find((s) => s.id === "file:decks/q4-review.pptx");
+    expect(updatedSlideSurface).toMatchObject({
+      revealRequestId: 2,
+      revealTarget: { slide: 2 },
+      refreshRevision: 1,
     });
 
     // Opening a spreadsheet with a sheet target and a text file with a line target.
@@ -1549,6 +1569,7 @@ describe("rightPanelStore", () => {
     expect(refreshedSurface).toMatchObject({
       revealRequestId: 2,
       revealLine: null,
+      refreshRevision: 1,
     });
     expect(useRightPanelStore.getState().getUserActionRevision(refA)).toBe(revisionBefore);
   });

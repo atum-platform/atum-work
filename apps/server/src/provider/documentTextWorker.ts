@@ -3,8 +3,21 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 import { characterEntities } from "character-entities";
-import { SaxesParser } from "saxes";
-import * as Yauzl from "yauzl";
+import {
+  OoxmlLimitError,
+  type OoxmlXmlNode,
+  parseOoxmlXml,
+  readOoxmlZipXmlEntries,
+  resolveDocxMainPartPath,
+  resolvePptxSlideRelations,
+  resolvePptxSlides,
+  resolveXlsxWorkbook,
+  withoutNotesPagePlaceholders,
+  xlsxCellColumnIndex,
+  xmlAll,
+  xmlChildren,
+  xstringText as sharedXstringText,
+} from "../ooxml.ts";
 
 const MAX_INPUT = 16 * 1024 * 1024;
 const MAX_EXPANDED = 32 * 1024 * 1024;
@@ -44,17 +57,11 @@ const HIDDEN = new Set([
   "bibliography-source",
 ]);
 
-// @effect-diagnostics-next-line extendsNativeError:off - this worker loads no Effect runtime; Truncation is a local throw sentinel.
-class Truncation extends Error {}
-
-interface XmlNode {
-  name: string;
-  attrs: Record<string, string>;
-  children: Array<XmlNode | string>;
-  spaceCount?: number;
-  hasText?: boolean;
-  hasTextChoice?: boolean;
-}
+const Truncation = OoxmlLimitError;
+type XmlNode = OoxmlXmlNode;
+const children = xmlChildren;
+const all = xmlAll;
+const xstringText = (node: XmlNode) => sharedXstringText(node, HIDDEN);
 
 // ODF 1.3 Part 3 §6.1.2: paragraph character data turns TAB, CR and LF into spaces, collapses
 // space runs and trims the ends; only <text:s>, <text:tab> and <text:line-break> keep literal ones.
@@ -88,66 +95,40 @@ function collapseOdfWhitespace(paragraph: XmlNode) {
 
 function xml(source: string, extension: string): XmlNode {
   const odf = [".odt", ".ods", ".odp"].includes(extension);
-  const root: XmlNode = { name: "root", attrs: {}, children: [] };
-  const stack = [root];
-  let nodes = 0;
-  const parser = new SaxesParser();
-  if (extension === ".epub") Object.assign(parser.ENTITIES, characterEntities);
-  parser.on("opentag", (tag) => {
-    if (++nodes > 200_000 || stack.length > 128) throw new Truncation("XML structure limit");
-    const node: XmlNode = {
-      name: tag.name.split(":").at(-1)!,
-      attrs: Object.fromEntries(
-        Object.entries(tag.attributes).flatMap(([key, value]) => [
-          [key, String(value)],
-          [key.split(":").at(-1)!, String(value)],
-        ]),
-      ),
-      children: [],
-    };
-    if (odf && node.name === "s") node.spaceCount = repeatCount(node.attrs.c);
-    stack.at(-1)!.children.push(node);
-    stack.push(node);
+  return parseOoxmlXml(source, {
+    maxNodes: 200_000,
+    maxDepth: 128,
+    ...(extension === ".epub" ? { entities: characterEntities } : {}),
+    onOpenNode: (node) => {
+      if (odf && node.name === "s") node.spaceCount = repeatCount(node.attrs.c);
+    },
+    onCloseNode: (node, parent, stack) => {
+      if (odf && (node.name === "p" || node.name === "h")) collapseOdfWhitespace(node);
+      if (
+        (extension === ".docx" && node.name === "del") ||
+        (extension === ".docx" &&
+          node.name === "r" &&
+          children(node)
+            .flatMap((child) => (child.name === "rPr" ? children(child) : []))
+            .some(
+              (prop) =>
+                prop.name === "vanish" && ["true", "1", "on"].includes(prop.attrs.val ?? "1"),
+            )) ||
+        (odf && node.name === "annotation" && parent.name !== "semantics") ||
+        (extension === ".odp" &&
+          node.name === "page-thumbnail" &&
+          stack.some((ancestor) => ancestor.name === "notes"))
+      ) {
+        parent.children.pop();
+        return;
+      }
+      if (node.name === "Fallback" && !retainCompatibilityFallback(parent, node)) return;
+      if (HIDDEN.has(node.name) || (!node.hasText && node.name !== "noBreakHyphen")) return;
+      parent.hasText = true;
+      if (node.name === "Choice") parent.hasTextChoice = true;
+    },
   });
-  parser.on("closetag", () => {
-    const node = stack.pop()!;
-    const parent = stack.at(-1)!;
-    if (odf && (node.name === "p" || node.name === "h")) collapseOdfWhitespace(node);
-    if (
-      (extension === ".docx" && node.name === "del") ||
-      (extension === ".docx" &&
-        node.name === "r" &&
-        children(node)
-          .flatMap((child) => (child.name === "rPr" ? children(child) : []))
-          .some(
-            (prop) => prop.name === "vanish" && ["true", "1", "on"].includes(prop.attrs.val ?? "1"),
-          )) ||
-      (odf && node.name === "annotation" && parent.name !== "semantics") ||
-      (extension === ".odp" &&
-        node.name === "page-thumbnail" &&
-        stack.some((ancestor) => ancestor.name === "notes"))
-    ) {
-      parent.children.pop();
-      return;
-    }
-    if (node.name === "Fallback" && !retainCompatibilityFallback(parent, node)) return;
-    if (HIDDEN.has(node.name) || (!node.hasText && node.name !== "noBreakHyphen")) return;
-    parent.hasText = true;
-    if (node.name === "Choice") parent.hasTextChoice = true;
-  });
-  const text = (value: string) => {
-    const node = stack.at(-1)!;
-    node.children.push(value);
-    if (value.trim() !== "") node.hasText = true;
-  };
-  parser.on("text", text);
-  parser.on("cdata", text);
-  parser.write(source).close();
-  return root;
 }
-
-const children = (node: XmlNode | undefined) =>
-  node?.children.filter((child): child is XmlNode => typeof child !== "string") ?? [];
 
 function retainCompatibilityFallback(parent: XmlNode, fallback: XmlNode): boolean {
   // Markup-compatibility fallbacks repeat their mc:Choice content, e.g. Word text boxes.
@@ -171,12 +152,6 @@ function hasInlineTab(node: XmlNode, names: readonly string[]): boolean {
     (names.includes(node.name) || children(node).some((child) => hasInlineTab(child, names)))
   );
 }
-function* all(node: XmlNode, name: string | readonly string[]): Generator<XmlNode, void> {
-  for (const child of children(node)) {
-    if (typeof name === "string" ? child.name === name : name.includes(child.name)) yield child;
-    else yield* all(child, name);
-  }
-}
 function* text(node: XmlNode): Generator<TextPart, void> {
   if (HIDDEN.has(node.name)) return;
   // Word text boxes hold their own paragraphs inside the anchoring paragraph.
@@ -192,23 +167,6 @@ function* text(node: XmlNode): Generator<TextPart, void> {
       if (typeof child === "string") yield child;
       else yield* text(child);
     }
-}
-// SpreadsheetML `t` and `v` values are ST_Xstring: `_xHHHH_` is one UTF-16 code unit, and an
-// escaped lead underscore (`_x005F_xHHHH_`) keeps the literal `_xHHHH_`. Decoded in one pass.
-function* xstringText(node: XmlNode): Generator<string, void> {
-  if (HIDDEN.has(node.name)) return;
-  if (node.name !== "t" && node.name !== "v") {
-    for (const child of children(node)) yield* xstringText(child);
-    return;
-  }
-  yield node.children
-    .filter((child) => typeof child === "string")
-    .join("")
-    .replaceAll(
-      /_x005[Ff]_(x[\dA-Fa-f]{4}_)|_x([\dA-Fa-f]{4})_/g,
-      (_, literal?: string, hex?: string) =>
-        literal ? `_${literal}` : String.fromCharCode(Number.parseInt(hex!, 16)),
-    );
 }
 function* paragraphs(node: XmlNode): Generator<TextPart, void> {
   if (HIDDEN.has(node.name)) return;
@@ -232,18 +190,6 @@ function* paragraphs(node: XmlNode): Generator<TextPart, void> {
       if (["li", "div", "section"].includes(child.name)) yield "\n";
     }
   }
-}
-// A notes page also holds the slide image, slide number, date, header and footer placeholders.
-const NOTES_PAGE_PLACEHOLDERS = new Set(["sldImg", "sldNum", "dt", "hdr", "ftr"]);
-const isNotesPagePlaceholder = (node: XmlNode) =>
-  node.name === "sp" && NOTES_PAGE_PLACEHOLDERS.has(all(node, "ph").next().value?.attrs.type ?? "");
-function withoutNotesPagePlaceholders(node: XmlNode): XmlNode {
-  return {
-    ...node,
-    children: node.children
-      .filter((child) => typeof child === "string" || !isNotesPagePlaceholder(child))
-      .map((child) => (typeof child === "string" ? child : withoutNotesPagePlaceholders(child))),
-  };
 }
 function* inCell(parts: Iterable<TextPart>): Generator<TextPart, void> {
   yield CELL_START;
@@ -314,81 +260,11 @@ function* table(node: XmlNode): Generator<TextPart, void> {
 }
 
 async function archive(path: string): Promise<Map<string, string>> {
-  const zip = await new Promise<Yauzl.ZipFile>((resolve, reject) =>
-    Yauzl.open(
-      path,
-      { lazyEntries: true, validateEntrySizes: true, strictFileNames: true },
-      (error, result) => (error || !result ? reject(error) : resolve(result)),
-    ),
-  );
-  const files = new Map<string, string>();
-  let expanded = 0;
-  let count = 0;
-  try {
-    await new Promise<void>((resolve, reject) => {
-      zip.on("error", reject);
-      zip.on("end", resolve);
-      zip.on("entry", (entry: Yauzl.Entry) => {
-        if (++count > 2048 || zip.entryCount > 2048) {
-          reject(new Truncation("Archive limit"));
-          return;
-        }
-        if (entry.generalPurposeBitFlag & 1) {
-          reject(new Error("Encrypted archive"));
-          return;
-        }
-        if (!/\.(xml|rels|xhtml|html|htm|opf|svg)$/i.test(entry.fileName)) {
-          zip.readEntry();
-          return;
-        }
-        if (
-          entry.uncompressedSize > MAX_EXPANDED ||
-          entry.uncompressedSize > Math.max(1024, entry.compressedSize * 200)
-        ) {
-          reject(new Truncation("Archive limit"));
-          return;
-        }
-        expanded += entry.uncompressedSize;
-        if (expanded > MAX_EXPANDED) {
-          reject(new Truncation("Expanded byte limit"));
-          return;
-        }
-        zip.openReadStream(entry, (error, stream) => {
-          if (error || !stream) {
-            reject(error);
-            return;
-          }
-          const buffers: Buffer[] = [];
-          let size = 0;
-          stream.on("error", reject);
-          stream.on("data", (chunk: Buffer) => {
-            size += chunk.length;
-            if (size > entry.uncompressedSize || size > MAX_EXPANDED) {
-              stream.destroy(new Truncation("Entry byte limit"));
-              return;
-            }
-            buffers.push(chunk);
-          });
-          stream.on("end", () => {
-            const data = Buffer.concat(buffers);
-            // XML's BOM and initial '<' bytes distinguish both UTF-16 byte orders.
-            const encoding =
-              (data[0] === 0xff && data[1] === 0xfe) || (data[0] === 0x3c && data[1] === 0)
-                ? "utf-16le"
-                : (data[0] === 0xfe && data[1] === 0xff) || (data[0] === 0 && data[1] === 0x3c)
-                  ? "utf-16be"
-                  : "utf-8";
-            files.set(entry.fileName, new TextDecoder(encoding).decode(data));
-            zip.readEntry();
-          });
-        });
-      });
-      zip.readEntry();
-    });
-  } finally {
-    zip.close();
-  }
-  return files;
+  return readOoxmlZipXmlEntries(path, {
+    maxEntries: 2048,
+    maxExpandedBytes: MAX_EXPANDED,
+    maxCompressionRatio: 200,
+  });
 }
 
 const NOTEBOOK_CELL_TYPES = ["code", "markdown", "raw"];
@@ -627,22 +503,9 @@ async function* document(path: string, extension: string): AsyncGenerator<TextPa
         return { name: "root", attrs: {}, children: [] };
       }
     };
-    const relations = (name: string) =>
-      new Map(
-        [...all(read(name), "Relationship")]
-          .filter((rel) => rel.attrs.TargetMode !== "External")
-          .map((rel) => [rel.attrs.Id, rel.attrs]),
-      );
     if (extension === ".docx") {
       // The package relationship names the main part; Word for the web saves word/document2.xml.
-      const target = files.has("_rels/.rels")
-        ? [...all(read("_rels/.rels"), "Relationship")].find(
-            (rel) =>
-              rel.attrs.Type?.endsWith("/officeDocument") && rel.attrs.TargetMode !== "External",
-          )?.attrs.Target
-        : undefined;
-      const main = target && NodePath.posix.normalize(target).replace(/^\//, "");
-      yield* paragraphs(read(main && files.has(main) ? main : "word/document.xml"));
+      yield* paragraphs(read(resolveDocxMainPartPath(files, read)));
     } else if ([".odt", ".ods", ".odp"].includes(extension)) {
       const content = read("content.xml");
       if (extension === ".odt") yield* paragraphs(content);
@@ -668,7 +531,7 @@ async function* document(path: string, extension: string): AsyncGenerator<TextPa
         }
       }
     } else if (extension === ".xlsx") {
-      const workbook = read("xl/workbook.xml");
+      const { workbook, sharedStringsPath, sheets } = resolveXlsxWorkbook(files, read);
       const dateSystem = ["1", "true"].includes(
         all(workbook, "workbookPr").next().value?.attrs.date1904 ?? "",
       )
@@ -682,25 +545,14 @@ async function* document(path: string, extension: string): AsyncGenerator<TextPa
       );
       const cellFormats = styles ? all(styles, "cellXfs").next().value : undefined;
       const formats = cellFormats ? children(cellFormats) : [];
-      const rels = relations("xl/_rels/workbook.xml.rels");
-      const sharedTarget = [...rels.values()].find((rel) =>
-        rel.Type?.endsWith("/sharedStrings"),
-      )?.Target;
-      const sharedPath = sharedTarget
-        ? NodePath.posix.resolve("/xl", sharedTarget).slice(1)
-        : "xl/sharedStrings.xml";
-      const strings = files.has(sharedPath) ? [...all(read(sharedPath), "si")] : [];
+      const strings = files.has(sharedStringsPath) ? [...all(read(sharedStringsPath), "si")] : [];
       const populatedStrings = strings.map(hasCellText);
-      for (const sheet of all(workbook, "sheet")) {
-        yield `\n## Sheet: ${sheet.attrs.name}\n`;
-        const target = rels.get(sheet.attrs["r:id"] ?? sheet.attrs.id)?.Target;
-        if (!target) {
-          skip(`sheet relationship ${sheet.attrs.name}`);
+      for (const sheet of sheets) {
+        yield `\n## Sheet: ${sheet.name}\n`;
+        if (!sheet.targetPath) {
+          skip(`sheet relationship ${sheet.name}`);
           continue;
         }
-        const name = target.startsWith("/")
-          ? target.slice(1)
-          : NodePath.posix.normalize(`xl/${target}`);
         const populated = (cell: XmlNode) => {
           const value = all(cell, "v").next().value;
           if (cell.attrs.t === "s") {
@@ -713,15 +565,13 @@ async function* document(path: string, extension: string): AsyncGenerator<TextPa
           return false;
         };
         let rowCount = 0;
-        for (const row of all(read(name), "row")) {
+        for (const row of all(read(sheet.targetPath), "row")) {
           const cells: Array<XmlNode | undefined> = [];
           let nextColumn = 0;
           let columnsTruncated = false;
           for (const cell of children(row).filter((node) => node.name === "c")) {
-            const letters = cell.attrs.r?.match(/^[A-Z]+/)?.[0];
-            const column = letters
-              ? [...letters].reduce((n, char) => n * 26 + char.charCodeAt(0) - 64, 0) - 1
-              : nextColumn;
+            const parsedColumn = xlsxCellColumnIndex(cell.attrs.r);
+            const column = parsedColumn >= 0 ? parsedColumn : nextColumn;
             nextColumn = column + 1;
             if (!populated(cell)) continue;
             if (column >= 512) {
@@ -762,42 +612,16 @@ async function* document(path: string, extension: string): AsyncGenerator<TextPa
         }
       }
     } else if (extension === ".pptx") {
-      const rels = relations("ppt/_rels/presentation.xml.rels");
-      const [presentation] = children(read("ppt/presentation.xml"));
-      const slideList = children(presentation).find((node) => node.name === "sldIdLst");
-      let index = 0;
-      for (const slide of children(slideList).filter((node) => node.name === "sldId")) {
-        yield `\n\n## Slide ${++index}\n`;
-        const target = rels.get(slide.attrs["r:id"] ?? slide.attrs.id)?.Target;
-        if (!target) {
-          skip(`slide relationship ${index}`);
+      for (const slide of resolvePptxSlides(files, read)) {
+        yield `\n\n## Slide ${slide.index}\n`;
+        if (!slide.targetPath) {
+          skip(`slide relationship ${slide.index}`);
           continue;
         }
-        const name = target.startsWith("/")
-          ? target.slice(1)
-          : NodePath.posix.normalize(`ppt/${target}`);
-        yield* paragraphs(read(name));
-        const slideRels = NodePath.posix.join(
-          NodePath.posix.dirname(name),
-          "_rels",
-          `${NodePath.posix.basename(name)}.rels`,
-        );
-        if (!files.has(slideRels)) continue;
-        for (const rel of all(read(slideRels), "Relationship")) {
-          const target = rel.attrs.Target;
-          if (
-            !rel.attrs.Type?.endsWith("/notesSlide") ||
-            rel.attrs.TargetMode === "External" ||
-            !target
-          )
-            continue;
-          const notesPage = withoutNotesPagePlaceholders(
-            read(
-              target.startsWith("/")
-                ? target.slice(1)
-                : NodePath.posix.join(NodePath.posix.dirname(name), target),
-            ),
-          );
+        yield* paragraphs(read(slide.targetPath));
+        const { notesPaths } = resolvePptxSlideRelations(slide.targetPath, files, read);
+        for (const notesPath of notesPaths) {
+          const notesPage = withoutNotesPagePlaceholders(read(notesPath));
           if (!hasCellText(notesPage)) continue;
           yield "Notes:\n";
           yield* paragraphs(notesPage);

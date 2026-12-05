@@ -1371,10 +1371,12 @@ export const layer: Layer.Layer<
           }
           const providerThread = yield* Ref.get(latestProviderThread);
           const openSubagents = yield* Ref.get(openRunOwnedSubagents);
-          const savedWorkDeliverable =
+          const recordedWorkDeliverable =
             terminal.status === "completed" && terminal.promptDropped !== true
               ? consumeRunWorkDeliverable(input.run.threadId, input.run.id)
               : undefined;
+          const savedWorkDeliverable =
+            recordedWorkDeliverable?.hostSynced === true ? recordedWorkDeliverable : undefined;
           const workDeliverableFormat =
             savedWorkDeliverable === undefined &&
             workOutput !== undefined &&

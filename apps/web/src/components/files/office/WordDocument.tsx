@@ -21,16 +21,20 @@ type Opened = {
   pages: readonly WordPageSize[];
   paint: PaintPage;
   engine: ReturnType<typeof createWorkerClient<WordMethods>>;
+  loading: boolean;
 };
 
 export default function WordDocument(props: {
   bytes: ArrayBuffer;
   onDetails: (text: string) => void;
   onError: (cause: unknown) => void;
+  targetPage?: number | undefined;
+  navigationRequestId?: number | undefined;
 }) {
-  const { onError, bytes, onDetails } = props;
+  const { onError, bytes, onDetails, targetPage, navigationRequestId } = props;
   const [opened, setOpened] = useState<Opened>();
   const scroll = useRef<((index: number, y?: number) => void) | null>(null);
+  const lastAppliedNavigationRef = useRef<string | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the document worker and cancel its layout and painting requests when the document changes or unmounts.
   useEffect(() => {
     const controller = new AbortController();
@@ -82,7 +86,7 @@ export default function WordDocument(props: {
       .call("open", { bytes: buffer }, { transfer: [buffer], signal: controller.signal })
       .then(async (first) => {
         if (controller.signal.aborted) return;
-        setOpened({ pages: first.pages, paint, engine });
+        setOpened({ pages: first.pages, paint, engine, loading: first.loading });
         onDetails(
           first.loading
             ? m(msg("{count}+ pages", { count: String(first.pages.length) }))
@@ -98,7 +102,7 @@ export default function WordDocument(props: {
           const step = await engine.call("layout", undefined, { signal: controller.signal });
           if (!step.done) continue;
           if (step.pages.length > 1000) throw new Error(m(msg("Preview limited to 1,000 pages.")));
-          setOpened({ pages: step.pages, paint, engine });
+          setOpened({ pages: step.pages, paint, engine, loading: false });
           onDetails(
             m(
               msg("{count, plural, one {{count} page} other {{count} pages}}", {
@@ -115,6 +119,25 @@ export default function WordDocument(props: {
       engine.close();
     };
   }, [bytes, onDetails, onError]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Scroll to requested page once laid out or whenever a new navigation request arrives while already open.
+  useEffect(() => {
+    if (
+      !opened ||
+      opened.pages.length === 0 ||
+      targetPage === undefined ||
+      !Number.isFinite(targetPage)
+    )
+      return;
+    const requested = Math.max(1, Math.trunc(targetPage));
+    const navKey = `${navigationRequestId ?? 0}:${requested}`;
+    if (lastAppliedNavigationRef.current === navKey) return;
+    const clampedIndex = Math.min(requested, opened.pages.length) - 1;
+    scroll.current?.(clampedIndex);
+    // Keep pending until full layout completes if the requested page has not been laid out yet.
+    if (!opened.loading || opened.pages.length >= requested) {
+      lastAppliedNavigationRef.current = navKey;
+    }
+  }, [opened, targetPage, navigationRequestId]);
   if (!opened) return <FileSurfaceLoading />;
   const follow = (link: WordLink) => {
     if (link.kind === "external") {

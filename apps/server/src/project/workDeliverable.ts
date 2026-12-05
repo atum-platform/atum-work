@@ -27,7 +27,8 @@ const designFormats = ["html", "svg"] as const;
 const designMaxBytes = 512 * 1024;
 export const WORK_OFFICE_MAX_BYTES = 32 * 1024 * 1024;
 const WORK_OFFICE_MAX_ZIP_ENTRIES = 512;
-const WORK_OFFICE_MAX_EXPANDED_XML_BYTES = 64 * 1024 * 1024;
+const WORK_OFFICE_MAX_TOTAL_UNCOMPRESSED_BYTES = 64 * 1024 * 1024;
+const WORK_OFFICE_MAX_ENTRY_UNCOMPRESSED_BYTES = 32 * 1024 * 1024;
 const WORK_OFFICE_MAX_XML_PART_BYTES = 8 * 1024 * 1024;
 const MAX_TRACKED_RUN_DELIVERABLES = 512;
 const MAX_SETTLED_ARTIFACT_IDS = 1_024;
@@ -123,16 +124,32 @@ const send = (message: object) =>
     process.send!(message, (error) => resume(Effect.succeed(error === null)));
   });
 
-const pin = (identity: WorkIdentity, outputRoot: string) =>
-  Effect.callback<void>((resume) => {
-    if (!privateChannelAvailable()) return resume(Effect.void);
+interface PinResult {
+  readonly accepted: boolean;
+  readonly reason?: string;
+}
+
+const pinWithResult = (
+  identity: WorkIdentity,
+  outputRoot: string,
+  timeout: "3 seconds" | "5 seconds" = "5 seconds",
+): Effect.Effect<PinResult> =>
+  Effect.callback<PinResult>((resume) => {
+    if (!privateChannelAvailable()) {
+      return resume(
+        Effect.succeed({ accepted: false, reason: "Desktop host IPC channel is not connected." }),
+      );
+    }
+    let settled = false;
     const cleanup = () => {
       process.off("message", receive);
       process.off("disconnect", disconnect);
     };
-    const finish = () => {
+    const finish = (result: PinResult) => {
+      if (settled) return;
+      settled = true;
       cleanup();
-      resume(Effect.void);
+      resume(Effect.succeed(result));
     };
     const receive = (message: unknown) => {
       if (
@@ -143,17 +160,127 @@ const pin = (identity: WorkIdentity, outputRoot: string) =>
         "artifactId" in message &&
         message.artifactId === identity.artifactId
       ) {
-        finish();
+        const accepted = "accepted" in message && message.accepted === true;
+        finish(
+          accepted
+            ? { accepted: true }
+            : { accepted: false, reason: "Desktop host rejected deliverable pin." },
+        );
       }
     };
-    const disconnect = finish;
+    const disconnect = () =>
+      finish({
+        accepted: false,
+        reason: "Desktop IPC channel disconnected during deliverable pin.",
+      });
     process.on("message", receive);
     process.once("disconnect", disconnect);
     process.send!({ type: "work-deliverable-pin", ...identity, outputRoot }, (error) => {
-      if (error) finish();
+      if (error) {
+        finish({
+          accepted: false,
+          reason: "Could not send deliverable pin to Desktop host.",
+        });
+      }
     });
     return Effect.sync(cleanup);
-  }).pipe(Effect.timeoutOption("3 seconds"), Effect.asVoid);
+  }).pipe(
+    Effect.timeoutOption(timeout),
+    Effect.map((option) =>
+      option._tag === "Some"
+        ? option.value
+        : { accepted: false, reason: "Desktop host timed out acknowledging deliverable pin." },
+    ),
+  );
+
+const pin = (identity: WorkIdentity, outputRoot: string) =>
+  pinWithResult(identity, outputRoot, "3 seconds").pipe(Effect.asVoid);
+
+interface SettleAckResult {
+  readonly synced: boolean;
+  readonly state?: string;
+  readonly reason?: string;
+}
+
+const settleWithAck = (
+  identity: WorkIdentity,
+  result: {
+    readonly path: string;
+    readonly format: SettledWorkDeliverableFormat;
+    readonly preview: null;
+  },
+  timeout: "15 seconds" = "15 seconds",
+): Effect.Effect<SettleAckResult> =>
+  Effect.callback<SettleAckResult>((resume) => {
+    if (!privateChannelAvailable()) {
+      return resume(
+        Effect.succeed({ synced: false, reason: "Desktop host IPC channel is not connected." }),
+      );
+    }
+    let settled = false;
+    const cleanup = () => {
+      process.off("message", receive);
+      process.off("disconnect", disconnect);
+    };
+    const finish = (ack: SettleAckResult) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resume(Effect.succeed(ack));
+    };
+    const receive = (message: unknown) => {
+      if (
+        message !== null &&
+        typeof message === "object" &&
+        "type" in message &&
+        message.type === "work-deliverable-ack" &&
+        "artifactId" in message &&
+        message.artifactId === identity.artifactId &&
+        "status" in message &&
+        message.status !== null &&
+        typeof message.status === "object" &&
+        "state" in message.status &&
+        typeof message.status.state === "string"
+      ) {
+        const state = message.status.state;
+        if (state === "invalid" || state === "cancelled") {
+          finish({
+            synced: false,
+            state,
+            reason: `Desktop host rejected deliverable settlement (status: ${state}).`,
+          });
+        } else {
+          finish({ synced: true, state });
+        }
+      }
+    };
+    const disconnect = () =>
+      finish({
+        synced: false,
+        reason: "Desktop IPC channel disconnected while awaiting deliverable settlement ack.",
+      });
+    process.on("message", receive);
+    process.once("disconnect", disconnect);
+    process.send!({ type: "work-deliverable-settled", ...identity, result }, (error) => {
+      if (error) {
+        finish({
+          synced: false,
+          reason: "Could not send deliverable settlement to Desktop host.",
+        });
+      }
+    });
+    return Effect.sync(cleanup);
+  }).pipe(
+    Effect.timeoutOption(timeout),
+    Effect.map((option) =>
+      option._tag === "Some"
+        ? option.value
+        : {
+            synced: false,
+            reason: "Desktop host timed out acknowledging deliverable settlement.",
+          },
+    ),
+  );
 
 export const prepareWorkDeliverable = Effect.fn("Work.prepareDeliverable")(function* (input: {
   readonly threadId: ThreadId;
@@ -353,6 +480,7 @@ export interface SavedWorkDeliverable {
   readonly sizeBytes: number;
   readonly settled: boolean;
   readonly hostSynced: boolean;
+  readonly hostSyncReason?: string;
   readonly findings: ReadonlyArray<WorkDeliverableValidationFinding>;
 }
 
@@ -360,6 +488,7 @@ interface RecordedRunDeliverable {
   readonly artifactId: string;
   readonly format: WorkDeliverableFormat;
   readonly relativePath: string;
+  readonly hostSynced: boolean;
 }
 
 const runDeliverables = new Map<string, RecordedRunDeliverable>();
@@ -490,7 +619,9 @@ const validateOpenXmlArchive = Effect.fn("Work.validateOpenXmlArchive")(function
         return false;
       }
       const names = new Set<string>();
-      let expandedXmlBytes = 0;
+      let entryCount = 0;
+      let totalDeclaredBytes = 0;
+      let totalActualBytes = 0;
       let hasContentTypes = false;
       let hasMainPart = false;
       let contentPartCount = 0;
@@ -499,12 +630,27 @@ const validateOpenXmlArchive = Effect.fn("Work.validateOpenXmlArchive")(function
         kind === "pptx" ? /^ppt\/slides\/slide\d+\.xml$/u : /^xl\/worksheets\/sheet\d+\.xml$/u;
 
       for (let entry = yield* archive.next; entry !== null; entry = yield* archive.next) {
+        entryCount += 1;
+        if (entryCount > WORK_OFFICE_MAX_ZIP_ENTRIES) {
+          findings.push({
+            severity: "error",
+            message: `Archive exceeds the ${WORK_OFFICE_MAX_ZIP_ENTRIES} entry limit.`,
+          });
+          return false;
+        }
         const name = entry.fileName;
         if (names.has(name)) {
           findings.push({ severity: "error", message: `Duplicate archive entry: ${name}` });
           return false;
         }
         names.add(name);
+        if (entry.generalPurposeBitFlag & 1) {
+          findings.push({
+            severity: "error",
+            message: `Encrypted archive entry is not permitted: ${name}`,
+          });
+          return false;
+        }
         if (/(?:vbaProject|activeX|embeddings)\b/iu.test(name)) {
           findings.push({
             severity: "error",
@@ -516,43 +662,81 @@ const validateOpenXmlArchive = Effect.fn("Work.validateOpenXmlArchive")(function
         if (name === mainPartName) hasMainPart = true;
         if (contentPartPattern.test(name)) contentPartCount += 1;
 
-        if (!name.endsWith(".xml") && !name.endsWith(".rels")) continue;
-        if (entry.uncompressedSize > WORK_OFFICE_MAX_XML_PART_BYTES) {
+        const isXmlOrRels = name.endsWith(".xml") || name.endsWith(".rels");
+        const maxEntryBytes = isXmlOrRels
+          ? WORK_OFFICE_MAX_XML_PART_BYTES
+          : WORK_OFFICE_MAX_ENTRY_UNCOMPRESSED_BYTES;
+        if (entry.uncompressedSize > maxEntryBytes) {
           findings.push({
             severity: "error",
-            message: `XML entry ${name} exceeds ${WORK_OFFICE_MAX_XML_PART_BYTES} bytes.`,
+            message: `Archive entry ${name} exceeds ${maxEntryBytes} bytes.`,
           });
           return false;
         }
-        expandedXmlBytes += entry.uncompressedSize;
-        if (expandedXmlBytes > WORK_OFFICE_MAX_EXPANDED_XML_BYTES) {
+        totalDeclaredBytes += entry.uncompressedSize;
+        if (totalDeclaredBytes > WORK_OFFICE_MAX_TOTAL_UNCOMPRESSED_BYTES) {
           findings.push({
             severity: "error",
-            message: "Expanded XML content exceeds safety limit.",
+            message: `Expanded archive content exceeds ${WORK_OFFICE_MAX_TOTAL_UNCOMPRESSED_BYTES} byte safety limit.`,
           });
           return false;
         }
-        const xmlBytes = yield* Effect.scoped(
+
+        const streamed = yield* Effect.scoped(
           Effect.gen(function* () {
             const stream = yield* archive.streamEntry(entry);
             return yield* Effect.tryPromise({
               try: async () => {
                 const chunks: Buffer[] = [];
-                for await (const chunk of stream) chunks.push(Buffer.from(chunk));
-                return Buffer.concat(chunks, entry.uncompressedSize);
+                let entryBytes = 0;
+                let crc = 0;
+                for await (const rawChunk of stream) {
+                  const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+                  entryBytes += chunk.length;
+                  if (
+                    entryBytes > entry.uncompressedSize ||
+                    entryBytes > maxEntryBytes ||
+                    totalActualBytes + entryBytes > WORK_OFFICE_MAX_TOTAL_UNCOMPRESSED_BYTES
+                  ) {
+                    stream.destroy();
+                    throw new Error(
+                      `Expanded archive entry ${name} exceeds uncompressed safety limit.`,
+                    );
+                  }
+                  crc = NodeZlib.crc32(chunk, crc);
+                  if (isXmlOrRels) {
+                    chunks.push(chunk);
+                  }
+                }
+                if (entryBytes !== entry.uncompressedSize) {
+                  throw new Error(`Archive entry ${name} decompressed size mismatch.`);
+                }
+                return {
+                  bytes: isXmlOrRels ? Buffer.concat(chunks, entryBytes) : undefined,
+                  entryBytes,
+                  crc,
+                };
               },
-              catch: () => makeError(`Could not read archive entry ${name}.`),
+              catch: (cause) =>
+                makeError(
+                  cause instanceof Error && cause.message
+                    ? cause.message
+                    : `Could not read archive entry ${name}.`,
+                ),
             });
           }),
         );
-        if (NodeZlib.crc32(xmlBytes) !== entry.crc32) {
+        totalActualBytes += streamed.entryBytes;
+        if (streamed.crc !== entry.crc32) {
           findings.push({ severity: "error", message: `CRC32 mismatch on archive entry: ${name}` });
           return false;
         }
-        const xmlError = validateXmlWellFormed(xmlBytes);
-        if (xmlError !== undefined) {
-          findings.push({ severity: "error", message: `Invalid XML in ${name}: ${xmlError}` });
-          return false;
+        if (isXmlOrRels && streamed.bytes !== undefined) {
+          const xmlError = validateXmlWellFormed(streamed.bytes);
+          if (xmlError !== undefined) {
+            findings.push({ severity: "error", message: `Invalid XML in ${name}: ${xmlError}` });
+            return false;
+          }
         }
       }
       if (!hasContentTypes) {
@@ -837,31 +1021,64 @@ export const saveWorkDeliverable = Effect.fn("Work.saveDeliverable")(function* (
   const artifactId = NodeCrypto.randomUUID();
   const format = checked.result.format;
   let hostSynced = false;
-  let previewFileName: string | null = null;
+  let hostSyncReason: string | undefined;
 
-  if (privateChannelAvailable()) {
+  if (!isSettledWorkDeliverableFormat(format)) {
+    hostSyncReason = `Desktop host deliverable sync supports docx, html, and svg; validated ${format} locally in workspace.`;
+  } else if (!privateChannelAvailable()) {
+    hostSyncReason = "Desktop host IPC channel is not connected.";
+  } else {
     const outputRoot = NodePath.join(checked.canonicalRoot, folderName(artifactId));
-    const safeName = NodePath.basename(checked.result.relativePath) || `Deliverable.${format}`;
-    const stagedPath = NodePath.join(outputRoot, safeName);
+    const rawBase = NodePath.basename(checked.result.relativePath);
+    const stagedFileName =
+      rawBase.length > 0 &&
+      !rawBase.startsWith(".") &&
+      !rawBase.includes("/") &&
+      !rawBase.includes("\\") &&
+      rawBase.toLowerCase().endsWith(`.${format}`)
+        ? rawBase
+        : format === "html" &&
+            !rawBase.startsWith(".") &&
+            /\.htm$/iu.test(rawBase) &&
+            rawBase.length > 4
+          ? `${rawBase.slice(0, -4)}.html`
+          : filenames[format];
+    const stagedPath = NodePath.join(outputRoot, stagedFileName);
+    const cleanupStaging = () =>
+      NodeFSP.rm(outputRoot, { recursive: true, force: true }).catch(() => undefined);
+
     const staged = yield* Effect.tryPromise({
       try: async () => {
         await NodeFSP.mkdir(outputRoot, { mode: 0o700 });
-        await NodeFSP.writeFile(stagedPath, checked.bytes, { mode: 0o600 });
-        if (input.previewRelativePath !== undefined) {
-          const previewRead = await readBoundedRegularWorkspaceFile(
-            input.workspace,
-            input.previewRelativePath,
-            8 * 1024 * 1024,
-          );
-          if (previewRead.ok) {
-            const previewBase = NodePath.basename(previewRead.relativePath);
-            if (previewBase && previewBase !== safeName) {
-              await NodeFSP.writeFile(NodePath.join(outputRoot, previewBase), previewRead.bytes, {
-                mode: 0o600,
-              });
-              previewFileName = previewBase;
-            }
-          }
+        const dirStat = await NodeFSP.lstat(outputRoot);
+        if (
+          !dirStat.isDirectory() ||
+          dirStat.isSymbolicLink() ||
+          (await NodeFSP.realpath(outputRoot)) !== outputRoot ||
+          (process.platform !== "win32" && (dirStat.mode & 0o077) !== 0)
+        ) {
+          throw new Error("Staging directory failed privacy verification.");
+        }
+        const handle = await NodeFSP.open(
+          stagedPath,
+          NodeFS.constants.O_WRONLY |
+            NodeFS.constants.O_CREAT |
+            NodeFS.constants.O_EXCL |
+            NodeFS.constants.O_NOFOLLOW,
+          0o600,
+        );
+        try {
+          await handle.writeFile(checked.bytes);
+        } finally {
+          await handle.close();
+        }
+        const fileStat = await NodeFSP.lstat(stagedPath);
+        if (
+          !fileStat.isFile() ||
+          fileStat.isSymbolicLink() ||
+          (await NodeFSP.realpath(stagedPath)) !== stagedPath
+        ) {
+          throw new Error("Staged deliverable failed path verification.");
         }
       },
       catch: () => undefined,
@@ -869,33 +1086,46 @@ export const saveWorkDeliverable = Effect.fn("Work.saveDeliverable")(function* (
       Effect.as(true),
       Effect.orElseSucceed(() => false),
     );
-    if (staged) {
+
+    if (!staged) {
+      yield* Effect.promise(cleanupStaging);
+      hostSyncReason = "Could not stage deliverable in private workspace output directory.";
+    } else {
       const identity: WorkIdentity = {
         threadId: input.threadId,
         runId: input.runId ?? ("work-mcp" as RunId),
         artifactId,
       };
-      yield* pin(identity, outputRoot);
-      const sent = yield* send({
-        type: "work-deliverable-settled",
-        ...identity,
-        result: { path: safeName, format, preview: previewFileName },
-      }).pipe(
-        Effect.timeoutOption("3 seconds"),
-        Effect.map((opt) => opt._tag === "Some" && opt.value),
-      );
-      hostSynced = sent;
-      if (sent) {
-        markArtifactSettled(artifactId);
+      const pinResult = yield* pinWithResult(identity, outputRoot, "5 seconds");
+      if (!pinResult.accepted) {
+        yield* Effect.promise(cleanupStaging);
+        hostSyncReason = pinResult.reason ?? "Desktop host rejected deliverable pin.";
+      } else {
+        const ackResult = yield* settleWithAck(
+          identity,
+          { path: stagedFileName, format, preview: null },
+          "15 seconds",
+        );
+        if (ackResult.synced) {
+          hostSynced = true;
+          markArtifactSettled(artifactId);
+        } else {
+          if (ackResult.state === "invalid" || ackResult.state === "cancelled") {
+            yield* Effect.promise(cleanupStaging);
+          }
+          hostSyncReason =
+            ackResult.reason ?? "Desktop host did not confirm deliverable settlement.";
+        }
       }
     }
   }
 
-  if (input.runId !== undefined) {
+  if (input.runId !== undefined && hostSynced) {
     recordRunWorkDeliverable(input.threadId, input.runId, {
       artifactId,
       format,
       relativePath: checked.result.relativePath,
+      hostSynced: true,
     });
   }
 
@@ -907,12 +1137,130 @@ export const saveWorkDeliverable = Effect.fn("Work.saveDeliverable")(function* (
       relativePath: checked.result.relativePath,
       absolutePath: checked.result.absolutePath,
       sizeBytes: checked.result.sizeBytes,
-      settled: true,
+      settled: hostSynced,
       hostSynced,
+      ...(hostSyncReason === undefined ? {} : { hostSyncReason }),
       findings: checked.result.findings,
     },
   };
 });
+
+/**
+ * Safely writes a preview image inside a verified workspace subdirectory (e.g. `.work-previews/<slug>`).
+ * Verifies every directory component via lstat + realpath inside canonical `workspaceRoot`, writes to an
+ * exclusively created temp file (`O_CREAT | O_EXCL | O_NOFOLLOW`, `0o600`), refuses if the destination
+ * path is a symlink (including dangling symlinks), and atomically renames into place.
+ */
+export async function writeWorkspacePreviewFileSafe(
+  workspaceRoot: string,
+  previewSubdirRel: string,
+  fileName: string,
+  bytes: Buffer,
+): Promise<{ readonly relativePath: string; readonly absolutePath: string }> {
+  const canonicalRoot = await NodeFSP.realpath(NodePath.resolve(workspaceRoot));
+  if (
+    fileName.length === 0 ||
+    fileName === "." ||
+    fileName === ".." ||
+    fileName.startsWith(".") ||
+    fileName.includes("/") ||
+    fileName.includes("\\") ||
+    fileName.includes("\0")
+  ) {
+    throw new Error(`Invalid preview filename: ${fileName}`);
+  }
+  const segments = previewSubdirRel
+    .replace(/\\/gu, "/")
+    .split("/")
+    .filter((segment) => segment.length > 0);
+  if (
+    segments.length === 0 ||
+    segments[0] !== ".work-previews" ||
+    segments.some((segment) => segment === "." || segment === ".." || segment.includes("\0"))
+  ) {
+    throw new Error(`Preview directory must stay under .work-previews: ${previewSubdirRel}`);
+  }
+
+  let currentDir = canonicalRoot;
+  for (const segment of segments) {
+    const nextDir = NodePath.join(currentDir, segment);
+    let existing: NodeFS.Stats | undefined;
+    try {
+      existing = await NodeFSP.lstat(nextDir);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        throw error;
+      }
+    }
+    if (existing === undefined) {
+      try {
+        await NodeFSP.mkdir(nextDir, { mode: 0o700 });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+          throw error;
+        }
+      }
+      existing = await NodeFSP.lstat(nextDir);
+    }
+    if (existing.isSymbolicLink() || !existing.isDirectory()) {
+      throw new Error(`Refusing to write previews through non-directory or symlink: ${segment}`);
+    }
+    const realDir = await NodeFSP.realpath(nextDir);
+    if (realDir !== nextDir || !isWithinCanonicalRoot(canonicalRoot, realDir)) {
+      throw new Error(`Preview directory resolves outside workspace root: ${previewSubdirRel}`);
+    }
+    currentDir = nextDir;
+  }
+
+  const tmpPath = NodePath.join(
+    currentDir,
+    `.tmp-preview-${NodeCrypto.randomBytes(12).toString("hex")}`,
+  );
+  const handle = await NodeFSP.open(
+    tmpPath,
+    NodeFS.constants.O_WRONLY |
+      NodeFS.constants.O_CREAT |
+      NodeFS.constants.O_EXCL |
+      NodeFS.constants.O_NOFOLLOW,
+    0o600,
+  );
+  try {
+    await handle.writeFile(bytes);
+  } catch (error) {
+    await handle.close().catch(() => undefined);
+    await NodeFSP.unlink(tmpPath).catch(() => undefined);
+    throw error;
+  }
+  await handle.close();
+
+  const destPath = NodePath.join(currentDir, fileName);
+  try {
+    let destStat: NodeFS.Stats | undefined;
+    try {
+      destStat = await NodeFSP.lstat(destPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        throw error;
+      }
+    }
+    if (destStat !== undefined && (destStat.isSymbolicLink() || !destStat.isFile())) {
+      throw new Error(`Refusing to overwrite symlink or non-regular file at ${fileName}`);
+    }
+    const verifiedDir = await NodeFSP.realpath(currentDir);
+    if (verifiedDir !== currentDir || !isWithinCanonicalRoot(canonicalRoot, verifiedDir)) {
+      throw new Error(`Preview directory changed outside workspace root: ${previewSubdirRel}`);
+    }
+    await NodeFSP.rename(tmpPath, destPath);
+  } catch (error) {
+    await NodeFSP.unlink(tmpPath).catch(() => undefined);
+    throw error;
+  }
+
+  return {
+    relativePath: NodePath.posix.join(...segments, fileName),
+    absolutePath: destPath,
+  };
+}
 
 const fileExtensionFormat = (filePath: string): string | undefined => {
   const ext = NodePath.extname(filePath).toLowerCase().replace(/^\./, "");

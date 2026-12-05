@@ -7,6 +7,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import * as HtmlRender from "../../../htmlRender/HtmlRender.ts";
+import * as ProcessRunner from "../../../processRunner.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as WorkPanelService from "../../../project/WorkPanelService.ts";
@@ -17,12 +18,14 @@ import {
   resolveWorkspaceFileSafe,
   saveWorkDeliverable,
   WORK_OFFICE_MAX_BYTES,
+  writeWorkspacePreviewFileSafe,
 } from "../../../project/workDeliverable.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { inspectOfficeFileBytes } from "./officeInspect.ts";
 import {
   defaultLocalPreviewRenderer,
+  makeDefaultLocalPreviewRenderer,
   renderAndValidateWorkPreview,
   type LocalPreviewRenderer,
 } from "./officeRenderPreview.ts";
@@ -160,30 +163,34 @@ const makeMarkupRenderer = (
               "Local HTML renderer could not render a preview image; structural validation report returned.",
           };
         }
-        const canonicalRoot = await NodeFSP.realpath(NodePath.resolve(workspaceRoot));
-        const dirCheck = resolveWorkspaceFileSafe(workspaceRoot, previewSubdirRel);
-        const fileRel = NodePath.posix.join(previewSubdirRel, "page-01.png");
-        const fileCheck = resolveWorkspaceFileSafe(workspaceRoot, fileRel);
-        if (dirCheck === undefined || fileCheck === undefined) {
-          return { rendered: false, reason: "Could not resolve workspace preview directory." };
-        }
-        await NodeFSP.mkdir(NodePath.join(canonicalRoot, previewSubdirRel), { recursive: true });
-        await NodeFSP.writeFile(fileCheck.absolutePath, Buffer.from(result.value.png, "base64"));
-        return { rendered: true, previewPaths: [fileCheck.relativePath] };
+        const written = await writeWorkspacePreviewFileSafe(
+          workspaceRoot,
+          previewSubdirRel,
+          "page-01.png",
+          Buffer.from(result.value.png, "base64"),
+        );
+        return { rendered: true, previewPaths: [written.relativePath] };
       };
 
 export const makeHandlers = Effect.fn("WorkToolkit.makeHandlers")(function* (options?: {
   readonly previewRenderer?: LocalPreviewRenderer | undefined;
 }) {
   const htmlRender = Option.getOrUndefined(yield* Effect.serviceOption(HtmlRender.HtmlRender));
+  const processRunner = Option.getOrUndefined(
+    yield* Effect.serviceOption(ProcessRunner.ProcessRunner),
+  );
   const markupRenderer = makeMarkupRenderer(htmlRender);
+  const defaultOfficeRenderer =
+    processRunner === undefined
+      ? defaultLocalPreviewRenderer.renderOffice
+      : makeDefaultLocalPreviewRenderer(processRunner).renderOffice;
   const previewRenderer: LocalPreviewRenderer | undefined =
     options?.previewRenderer !== undefined
       ? options.previewRenderer
       : markupRenderer === undefined
         ? undefined
         : {
-            renderOffice: defaultLocalPreviewRenderer.renderOffice,
+            renderOffice: defaultOfficeRenderer,
             renderMarkup: markupRenderer,
           };
 
@@ -290,6 +297,7 @@ export const makeHandlers = Effect.fn("WorkToolkit.makeHandlers")(function* (opt
           relativePath: input.relativePath,
           maxPages: input.maxPages,
           renderer: previewRenderer,
+          processRunner,
         });
         if (!result.ok) {
           return yield* new OrchestratorMcpFailure({
@@ -325,6 +333,9 @@ export const makeHandlers = Effect.fn("WorkToolkit.makeHandlers")(function* (opt
           sizeBytes: saved.saved.sizeBytes,
           settled: saved.saved.settled,
           hostSynced: saved.saved.hostSynced,
+          ...(saved.saved.hostSyncReason === undefined
+            ? {}
+            : { hostSyncReason: saved.saved.hostSyncReason }),
           findings: saved.saved.findings,
         };
       }),

@@ -1,5 +1,6 @@
 import type { OfficePreviewKind } from "@t3tools/shared/filePreview";
 import { lazy, Suspense } from "react";
+import type { WorkFileRevealTarget } from "~/rightPanelStore";
 
 import { FileSurfaceLoading } from "./fileSurfaceChrome";
 
@@ -10,6 +11,8 @@ export function OfficeFilePreview(props: {
   readonly name: string;
   readonly kind: OfficePreviewKind;
   readonly sizeBytes?: number;
+  readonly revealTarget?: WorkFileRevealTarget | undefined;
+  readonly revealRequestId?: number | undefined;
   readonly onSlideChange?: (slide: {
     readonly slideIndex: number;
     readonly slideCount: number;

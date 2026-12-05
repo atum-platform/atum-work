@@ -248,6 +248,8 @@ export default function PdfViewer(props: {
   onViewChange?: (view: PdfViewState) => void;
   onOpenLink?: (url: string, event: MouseEvent) => void;
   actions?: ReactNode;
+  targetPage?: number | undefined;
+  navigationRequestId?: number | undefined;
 }) {
   const gt = useGT();
   const [savedPosition] = useState(() =>
@@ -381,6 +383,16 @@ export default function PdfViewer(props: {
   useLayoutEffect(() => {
     if (pdf) restoreView();
   }, [pdf]);
+  const lastAppliedNavRef = useRef<string | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Jump to requested PDF page whenever a navigation request arrives (including while already open).
+  useLayoutEffect(() => {
+    if (!pdf || props.targetPage === undefined || !Number.isFinite(props.targetPage)) return;
+    const requested = Math.min(Math.max(1, Math.trunc(props.targetPage)), pdf.numPages);
+    const navKey = `${props.navigationRequestId ?? 0}:${requested}`;
+    if (lastAppliedNavRef.current === navKey) return;
+    lastAppliedNavRef.current = navKey;
+    jumpToPage(requested - 1);
+  }, [pdf, props.targetPage, props.navigationRequestId]);
   const showPage = (index: number) => {
     scroll.current?.scrollTo({ top: pdfPageScrollTop(offsets, index) });
   };

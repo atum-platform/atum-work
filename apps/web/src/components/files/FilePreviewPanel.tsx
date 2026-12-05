@@ -82,7 +82,7 @@ import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
 import { type DraftId, useComposerDraftStore } from "~/composerDraftStore";
-import { usePresentationSlideStore } from "~/rightPanelStore";
+import { usePresentationSlideStore, type WorkFileRevealTarget } from "~/rightPanelStore";
 import { buildFileReviewComment, type ReviewCommentContext } from "~/reviewCommentContext";
 import { assetEnvironment } from "~/state/assets";
 import { usePreviewAvailable } from "~/browser/previewRuntime";
@@ -167,6 +167,8 @@ interface FilePreviewPanelProps {
   openInShortcutEnabled: boolean;
   revealLine: number | null;
   revealRequestId: number;
+  revealTarget?: WorkFileRevealTarget | undefined;
+  refreshRevision?: number | undefined;
   onOpenFile: (relativePath: string) => void;
   onNavigateFolder: (relativePath: string, folderTrail: string, keepSource: boolean) => void;
   /** Retained descendant breadcrumb path after navigating up; see navigateFolder. */
@@ -283,6 +285,9 @@ export function WorkspaceBrowserPreview(props: {
   readonly workspaceRoot: string;
   readonly title: string;
   readonly workspaceMutationId: string | null;
+  readonly refreshRevision?: number | undefined;
+  readonly revealTarget?: WorkFileRevealTarget | undefined;
+  readonly revealRequestId?: number | undefined;
 }) {
   const pdf = isPdfPreviewFile(props.absolutePath);
   const resource = workspaceAssetResource({
@@ -292,14 +297,21 @@ export function WorkspaceBrowserPreview(props: {
     workspaceRoot: props.workspaceRoot,
     absolutePath: props.absolutePath,
   });
+  const refreshRevision = props.refreshRevision ?? 0;
+  const assetMutationKey =
+    refreshRevision > 0
+      ? `${props.workspaceMutationId ?? ""}:refresh:${refreshRevision}`
+      : props.workspaceMutationId;
   // Each workspace mutation re-mints the URL: a file outside the workspace is signed by its
   // inode, which an atomic replace changes.
-  const assetUrl = useAssetUrlState(props.environmentId, resource, props.workspaceMutationId);
+  const assetUrl = useAssetUrlState(props.environmentId, resource, assetMutationKey);
   const refreshAssetUrl = useAssetUrlRefresh(props.environmentId, resource);
   // Servers that report the file's revision let an unchanged page stay loaded; older ones only
   // offer the workspace mutation, which changes after every command.
   const fileRevision = assetUrl._tag === "Success" ? assetUrl.fileRevision : undefined;
-  const latestRevision = fileRevision ?? props.workspaceMutationId;
+  const baseRevision = fileRevision ?? props.workspaceMutationId;
+  const latestRevision =
+    refreshRevision > 0 ? `${baseRevision ?? ""}:refresh:${refreshRevision}` : baseRevision;
   // The HTML frame keeps the URL it loaded, so it moves only once a re-minted URL has arrived.
   const [frame, setFrame] = useState<HtmlPreviewFrame | null>(null);
   const [endingGrant, setEndingGrant] = useState<string | null>(null);
@@ -361,6 +373,8 @@ export function WorkspaceBrowserPreview(props: {
       title={props.title}
       pdf={pdf}
       threadRef={props.threadRef}
+      targetPage={props.revealTarget?.page}
+      navigationRequestId={props.revealRequestId}
       pdfActions={
         <WorkspacePdfSaveAction
           environmentId={props.environmentId}
@@ -535,6 +549,8 @@ function WorkspaceDocumentPreview(props: {
   readonly name: string;
   readonly workspaceMutationId: string | null;
   readonly refreshRevision: number;
+  readonly revealTarget?: WorkFileRevealTarget | undefined;
+  readonly revealRequestId?: number | undefined;
   /** Work opens a .docx it may write in the editor; the viewer stays as its fallback. */
   readonly editableRelativePath: string | null;
 }) {
@@ -553,10 +569,14 @@ function WorkspaceDocumentPreview(props: {
         };
   // Drafts keep reloading on every workspace mutation, as before.
   const revisioned = resource._tag === "media-file";
+  const assetMutationKey =
+    props.refreshRevision > 0
+      ? `${props.workspaceMutationId ?? ""}:refresh:${props.refreshRevision}`
+      : (props.workspaceMutationId ?? undefined);
   const assetUrl = useAssetUrlState(
     props.environmentId,
     revisioned ? resource : null,
-    props.workspaceMutationId ?? undefined,
+    assetMutationKey,
   );
   const resolved =
     assetUrl._tag === "Success" ? (assetUrl.fileRevision ?? props.workspaceMutationId) : undefined;
@@ -580,6 +600,8 @@ function WorkspaceDocumentPreview(props: {
       mimeType="application/octet-stream"
       sizeBytes={0}
       asset={{ environmentId: props.environmentId, resource }}
+      revealTarget={props.revealTarget}
+      revealRequestId={props.revealRequestId}
       onSlideChange={(slide) => {
         usePresentationSlideStore
           .getState()
@@ -1282,6 +1304,8 @@ export default function FilePreviewPanel({
   openInShortcutEnabled,
   revealLine,
   revealRequestId,
+  revealTarget,
+  refreshRevision = 0,
   onOpenFile,
   onNavigateFolder,
   folderTrail,
@@ -1336,6 +1360,32 @@ export default function FilePreviewPanel({
     m,
   );
   const [fileRefreshRevision, setFileRefreshRevision] = useState(0);
+  const effectiveRefreshRevision = fileRefreshRevision + refreshRevision;
+  const effectiveMutationId =
+    effectiveRefreshRevision > 0
+      ? `${workspaceMutationId ?? ""}:refresh:${effectiveRefreshRevision}`
+      : workspaceMutationId;
+  const lastExternalRefreshRef = useRef<{ path: string | null; revision: number }>({
+    path: relativePath,
+    revision: refreshRevision,
+  });
+  const refreshProjectFile = useEffectEvent(() => {
+    file.refresh();
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Trigger a real file reload when refreshRevision increments on an already-open file.
+  useEffect(() => {
+    const prev = lastExternalRefreshRef.current;
+    if (prev.path !== relativePath) {
+      lastExternalRefreshRef.current = { path: relativePath, revision: refreshRevision };
+      return;
+    }
+    if (refreshRevision > prev.revision) {
+      lastExternalRefreshRef.current = { path: relativePath, revision: refreshRevision };
+      if (relativePath !== null && attachment === undefined && !isMedia && !isPdf && !isDocument) {
+        refreshProjectFile();
+      }
+    }
+  }, [refreshRevision, relativePath, attachment, isMedia, isPdf, isDocument]);
   const attemptedPath = file.readError?.resolvedPath ?? file.readError?.operationPath;
   // Folder links fail file reads; retain mutation refresh to detect conversion to files. Host folders own
   // roots; folderTrail keeps descendants.
@@ -1805,7 +1855,7 @@ export default function FilePreviewPanel({
               absolutePath={absolutePath}
               workspaceRoot={cwd}
               name={relativePath}
-              workspaceMutationId={workspaceMutationId}
+              workspaceMutationId={effectiveMutationId}
             />
           ) : relativePath && isAudio && absolutePath ? (
             <WorkspaceAudioPreview
@@ -1816,7 +1866,7 @@ export default function FilePreviewPanel({
               absolutePath={absolutePath}
               workspaceRoot={cwd}
               name={relativePath}
-              workspaceMutationId={workspaceMutationId}
+              workspaceMutationId={effectiveMutationId}
             />
           ) : relativePath && isImage && absolutePath ? (
             <WorkspaceImagePreview
@@ -1827,7 +1877,7 @@ export default function FilePreviewPanel({
               absolutePath={absolutePath}
               workspaceRoot={cwd}
               alt={relativePath}
-              workspaceMutationId={workspaceMutationId}
+              workspaceMutationId={effectiveMutationId}
             />
           ) : relativePath && renderBrowserFile && absolutePath ? (
             <WorkspaceBrowserPreview
@@ -1839,10 +1889,13 @@ export default function FilePreviewPanel({
               workspaceRoot={cwd}
               title={relativePath}
               workspaceMutationId={workspaceMutationId}
+              refreshRevision={effectiveRefreshRevision}
+              revealTarget={revealTarget}
+              revealRequestId={revealRequestId}
             />
           ) : relativePath && absolutePath && showsLargeText ? (
             <WorkspaceLargeTextPreview
-              key={`${absolutePath}:${renderTable}:${renderMarkdown}:${fileRefreshRevision}`}
+              key={`${absolutePath}:${renderTable}:${renderMarkdown}:${effectiveRefreshRevision}`}
               environmentId={environmentId}
               threadRef={threadRef}
               absolutePath={absolutePath}
@@ -1854,7 +1907,7 @@ export default function FilePreviewPanel({
               preview={file.data?.contents ?? ""}
               sizeBytes={file.data?.byteLength ?? 0}
               onPostRender={onFilePostRender}
-              workspaceMutationId={workspaceMutationId}
+              workspaceMutationId={effectiveMutationId}
               revealLine={revealLine}
               revealRequestId={revealRequestId}
               wordWrap={wordWrap}
@@ -1873,7 +1926,9 @@ export default function FilePreviewPanel({
               workspaceRoot={cwd}
               name={relativePath.split(/[\\/]/).at(-1) || relativePath}
               workspaceMutationId={workspaceMutationId}
-              refreshRevision={fileRefreshRevision}
+              refreshRevision={effectiveRefreshRevision}
+              revealTarget={revealTarget}
+              revealRequestId={revealRequestId}
               editableRelativePath={editableDocxPath}
             />
           ) : relativePath && file.error && file.data === null ? (

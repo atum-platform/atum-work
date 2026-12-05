@@ -87,6 +87,8 @@ function PdfDocument(props: {
   documentKey: string;
   threadRef: ScopedThreadRef | undefined;
   actions?: ReactNode;
+  targetPage?: number | undefined;
+  navigationRequestId?: number | undefined;
 }) {
   const [view, setView] = useState<PdfViewState>({ page: 0, offset: 0, zoom: null, left: 0 });
   return (
@@ -99,6 +101,8 @@ function PdfDocument(props: {
       onViewChange={setView}
       threadRef={props.threadRef}
       actions={props.actions}
+      targetPage={props.targetPage}
+      navigationRequestId={props.navigationRequestId}
     />
   );
 }
@@ -112,6 +116,8 @@ function PdfDocumentRevision(props: {
   onViewChange: (view: PdfViewState) => void;
   threadRef: ScopedThreadRef | undefined;
   actions?: ReactNode;
+  targetPage?: number | undefined;
+  navigationRequestId?: number | undefined;
 }) {
   const [src] = useState(props.src);
   const openLink = useOpenLink(props.threadRef);
@@ -122,10 +128,19 @@ function PdfDocumentRevision(props: {
     navigator.pdfViewerEnabled &&
     !/iPad|iPhone|iPod/.test(navigator.userAgent) &&
     !(navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const nativeHash =
+    props.targetPage !== undefined && Number.isFinite(props.targetPage) && props.targetPage >= 1
+      ? `#page=${Math.trunc(props.targetPage)}&navpanes=0&view=FitH`
+      : "#navpanes=0&view=FitH";
   return native ? (
     // oxlint-disable-next-line react/iframe-missing-sandbox -- Chromium's PDF plugin requires an unsandboxed frame; src is an exact-file asset grant.
     <iframe
-      src={`${src.split("#", 1)[0]}#navpanes=0&view=FitH`}
+      key={
+        props.targetPage === undefined
+          ? "default"
+          : `${props.navigationRequestId ?? 0}:${props.targetPage}`
+      }
+      src={`${src.split("#", 1)[0]}${nativeHash}`}
       title={props.title}
       className="block h-full min-h-0 w-full flex-1 border-0 bg-white"
     />
@@ -141,6 +156,8 @@ function PdfDocumentRevision(props: {
           void openLink(url, { event }).catch((cause: unknown) => console.error(cause));
         }}
         actions={props.actions}
+        targetPage={props.targetPage}
+        navigationRequestId={props.navigationRequestId}
       />
     </Suspense>
   );
@@ -162,6 +179,8 @@ export function BrowserDocumentFrame(props: {
   readonly documentId?: string | undefined;
   /** Toolbar actions for the in-app PDF viewer; Chromium's own viewer brings its own. */
   readonly pdfActions?: ReactNode;
+  readonly targetPage?: number | undefined;
+  readonly navigationRequestId?: number | undefined;
 }) {
   const key = props.documentKey ?? props.src;
   return props.pdf ? (
@@ -172,6 +191,8 @@ export function BrowserDocumentFrame(props: {
       title={props.title}
       threadRef={props.threadRef}
       actions={props.pdfActions}
+      targetPage={props.targetPage}
+      navigationRequestId={props.navigationRequestId}
     />
   ) : props.htmlRender ? (
     <HtmlRenderDocument

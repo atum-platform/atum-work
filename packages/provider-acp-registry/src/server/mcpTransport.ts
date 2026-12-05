@@ -8,7 +8,7 @@ const COMMAND_CODE_ENTRY_POINTS = [
   /(?:^|[\\/])command-code[\\/]dist[\\/](?:index|cli)\.mjs$/iu,
 ];
 const HERMES_ACP_EXECUTABLES = /^hermes-acp(?:\.exe)?$/iu;
-const HERMES_ACP_MODULES = /^(?:-m)?acp_adapter\.(?:managed|server|gateway_server)$/u;
+const HERMES_ACP_MODULES = /^(?:-m)?acp_adapter\.(?:entry|managed|server|gateway_server)$/u;
 
 /**
  * Agents that take T3's MCP endpoint over ACP HTTP:

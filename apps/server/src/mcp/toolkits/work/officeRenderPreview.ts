@@ -1,17 +1,20 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Run bounded local validators and preview renderers safely without shell interpolation.
-import * as NodeChildProcess from "node:child_process";
+// @effect-diagnostics nodeBuiltinImport:off -- Run bounded local validators and preview renderers safely on vetted snapshots.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import type { WorkDeliverableFormat } from "@t3tools/contracts";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 
+import * as ProcessRunner from "../../../processRunner.ts";
 import {
   readWorkAuthoringRuntimeEnv,
-  resolveWorkspaceFileSafe,
   validateWorkspaceDeliverable,
+  writeWorkspacePreviewFileSafe,
   type WorkDeliverableValidationFinding,
 } from "../../../project/workDeliverable.ts";
 
@@ -45,72 +48,93 @@ interface ExecResult {
   readonly notFound: boolean;
 }
 
-const execBounded = (
-  file: string,
-  args: ReadonlyArray<string>,
-  options: { readonly cwd?: string; readonly timeoutMs: number },
-): Promise<ExecResult> =>
-  new Promise((resolve) => {
-    NodeChildProcess.execFile(
-      file,
-      [...args],
-      {
-        cwd: options.cwd,
-        timeout: options.timeoutMs,
-        maxBuffer: MAX_EXEC_OUTPUT_BYTES * 4,
-        windowsHide: true,
-      },
-      (error, stdout, stderr) => {
-        const out = String(stdout ?? "").slice(0, MAX_EXEC_OUTPUT_BYTES);
-        const err = String(stderr ?? "").slice(0, MAX_EXEC_OUTPUT_BYTES);
-        if (!error) {
-          resolve({
-            ok: true,
-            exitCode: 0,
-            stdout: out,
-            stderr: err,
-            timedOut: false,
-            notFound: false,
-          });
-          return;
-        }
-        const nodeErr = error as NodeJS.ErrnoException & {
-          killed?: boolean;
-          code?: number | string;
-        };
-        const notFound = nodeErr.code === "ENOENT";
-        const timedOut = nodeErr.killed === true;
-        const exitCode = typeof nodeErr.code === "number" ? nodeErr.code : null;
-        resolve({ ok: false, exitCode, stdout: out, stderr: err, timedOut, notFound });
-      },
-    );
-  });
-
-const findExecutable = async (candidates: ReadonlyArray<string>): Promise<string | undefined> => {
-  for (const candidate of candidates) {
-    if (NodePath.isAbsolute(candidate)) {
-      try {
-        await NodeFSP.access(candidate, NodeFS.constants.X_OK);
-        return candidate;
-      } catch {
-        continue;
-      }
-    }
-    const probe = await execBounded(process.platform === "win32" ? "where" : "which", [candidate], {
-      timeoutMs: 3_000,
-    });
-    if (probe.ok) {
-      const firstLine = probe.stdout
-        .split(/\r?\n/u)
-        .find((line) => line.trim().length > 0)
-        ?.trim();
-      if (firstLine) return firstLine;
-    }
+const isNotFoundCause = (cause: unknown): boolean => {
+  if (cause === null || typeof cause !== "object") return false;
+  if ("code" in cause && cause.code === "ENOENT") return true;
+  if ("reason" in cause) return isNotFoundCause(cause.reason);
+  if ("cause" in cause) return isNotFoundCause(cause.cause);
+  if (
+    "message" in cause &&
+    typeof cause.message === "string" &&
+    /\bENOENT\b/u.test(cause.message)
+  ) {
+    return true;
   }
-  return undefined;
+  return false;
 };
 
-const safePreviewDirName = (relativePath: string): string => {
+const runBoundedProcess = (
+  runner: ProcessRunner.ProcessRunner["Service"],
+  command: string,
+  args: ReadonlyArray<string>,
+  options: { readonly cwd?: string; readonly timeoutMs: number },
+): Effect.Effect<ExecResult> =>
+  runner
+    .run({
+      command,
+      args,
+      ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
+      timeout: Duration.millis(options.timeoutMs),
+      maxOutputBytes: MAX_EXEC_OUTPUT_BYTES,
+      outputMode: "truncate",
+      timeoutBehavior: "timedOutResult",
+    })
+    .pipe(
+      Effect.map((output): ExecResult => ({
+        ok: !output.timedOut && output.code === 0,
+        exitCode: output.code,
+        stdout: output.stdout,
+        stderr: output.stderr,
+        timedOut: output.timedOut,
+        notFound: false,
+      })),
+      Effect.catch((error) =>
+        Effect.succeed<ExecResult>({
+          ok: false,
+          exitCode: null,
+          stdout: "",
+          stderr: error.message,
+          timedOut: error._tag === "ProcessTimeoutError",
+          notFound: error._tag === "ProcessSpawnError" && isNotFoundCause(error.cause),
+        }),
+      ),
+    );
+
+const findExecutable = (
+  runner: ProcessRunner.ProcessRunner["Service"],
+  candidates: ReadonlyArray<string>,
+): Effect.Effect<string | undefined> =>
+  Effect.gen(function* () {
+    for (const candidate of candidates) {
+      if (NodePath.isAbsolute(candidate)) {
+        const accessible = yield* Effect.tryPromise({
+          try: () => NodeFSP.access(candidate, NodeFS.constants.X_OK),
+          catch: () => undefined,
+        }).pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        );
+        if (accessible) return candidate;
+        continue;
+      }
+      const probe = yield* runBoundedProcess(
+        runner,
+        process.platform === "win32" ? "where" : "which",
+        [candidate],
+        { timeoutMs: 3_000 },
+      );
+      if (probe.ok) {
+        const firstLine = probe.stdout
+          .split(/\r?\n/u)
+          .find((line) => line.trim().length > 0)
+          ?.trim();
+        if (firstLine) return firstLine;
+      }
+    }
+    return undefined;
+  });
+
+export const safePreviewDirName = (relativePath: string): string => {
   const stem = NodePath.basename(relativePath, NodePath.extname(relativePath))
     .toLowerCase()
     .replace(/[^a-z0-9]+/gu, "-")
@@ -120,102 +144,103 @@ const safePreviewDirName = (relativePath: string): string => {
   return `${stem || "preview"}-${hash}`;
 };
 
-const copyBoundedPngsToWorkspace = async (
+export const copyBoundedPngsToWorkspace = async (
   workspaceRoot: string,
   previewSubdirRel: string,
   sourcePngs: ReadonlyArray<string>,
   maxPages: number,
 ): Promise<ReadonlyArray<string>> => {
-  const resolvedRoot = NodePath.resolve(workspaceRoot);
-  const canonicalRoot = await NodeFSP.realpath(resolvedRoot);
-  const targetDir = NodePath.join(canonicalRoot, previewSubdirRel);
-  const resolvedTarget = resolveWorkspaceFileSafe(workspaceRoot, previewSubdirRel);
-  if (resolvedTarget === undefined) return [];
-  await NodeFSP.mkdir(targetDir, { recursive: true });
   const saved: string[] = [];
   for (const [index, src] of sourcePngs.slice(0, maxPages).entries()) {
     const fileName = `page-${String(index + 1).padStart(2, "0")}.png`;
-    const destRel = NodePath.posix.join(previewSubdirRel, fileName);
-    const destCheck = resolveWorkspaceFileSafe(workspaceRoot, destRel);
-    if (destCheck === undefined) continue;
     const data = await NodeFSP.readFile(src);
-    await NodeFSP.writeFile(destCheck.absolutePath, data);
-    saved.push(destCheck.relativePath);
+    const written = await writeWorkspacePreviewFileSafe(
+      workspaceRoot,
+      previewSubdirRel,
+      fileName,
+      data,
+    );
+    saved.push(written.relativePath);
   }
   return saved;
 };
 
-const runExternalValidator = async (
+const runExternalValidator = (
+  runner: ProcessRunner.ProcessRunner["Service"],
   validatorPath: string,
   pythonPath: string | undefined,
   targetAbsolutePath: string,
   workspaceRoot: string,
-): Promise<{
+): Effect.Effect<{
   readonly ran: boolean;
   readonly valid: boolean;
   readonly output?: string;
   readonly findings: ReadonlyArray<WorkDeliverableValidationFinding>;
-}> => {
-  const isPython = validatorPath.toLowerCase().endsWith(".py");
-  if (isPython && pythonPath === undefined) {
+}> =>
+  Effect.gen(function* () {
+    const isPython = validatorPath.toLowerCase().endsWith(".py");
+    if (isPython && pythonPath === undefined) {
+      return {
+        ran: false,
+        valid: true,
+        findings: [
+          {
+            severity: "warning",
+            message: "Host Python runtime is not configured for the external validator.",
+          },
+        ],
+      };
+    }
+    const command = isPython ? pythonPath! : validatorPath;
+    const args = isPython ? ["-I", "-B", validatorPath, targetAbsolutePath] : [targetAbsolutePath];
+    const result = yield* runBoundedProcess(runner, command, args, {
+      cwd: workspaceRoot,
+      timeoutMs: VALIDATOR_TIMEOUT_MS,
+    });
+    if (result.notFound) {
+      return {
+        ran: false,
+        valid: true,
+        findings: [
+          {
+            severity: "warning",
+            message: "Configured external validator executable was not found.",
+          },
+        ],
+      };
+    }
+    const combined = [result.stdout.trim(), result.stderr.trim()]
+      .filter(Boolean)
+      .join("\n")
+      .slice(0, 4_000);
+    if (result.timedOut) {
+      return {
+        ran: true,
+        valid: false,
+        ...(combined ? { output: combined } : {}),
+        findings: [{ severity: "error", message: "External validator timed out." }],
+      };
+    }
+    if (!result.ok) {
+      return {
+        ran: true,
+        valid: false,
+        ...(combined ? { output: combined } : {}),
+        findings: [
+          {
+            severity: "error",
+            message: combined || `External validator exited with code ${String(result.exitCode)}.`,
+          },
+        ],
+      };
+    }
     return {
-      ran: false,
+      ran: true,
       valid: true,
-      findings: [
-        {
-          severity: "warning",
-          message: "Host Python runtime is not configured for the external validator.",
-        },
-      ],
+      ...(combined ? { output: combined } : {}),
+      findings: [],
     };
-  }
-  const command = isPython ? pythonPath! : validatorPath;
-  const args = isPython ? ["-I", "-B", validatorPath, targetAbsolutePath] : [targetAbsolutePath];
-  const result = await execBounded(command, args, {
-    cwd: workspaceRoot,
-    timeoutMs: VALIDATOR_TIMEOUT_MS,
   });
-  if (result.notFound) {
-    return {
-      ran: false,
-      valid: true,
-      findings: [
-        { severity: "warning", message: "Configured external validator executable was not found." },
-      ],
-    };
-  }
-  const combined = [result.stdout.trim(), result.stderr.trim()]
-    .filter(Boolean)
-    .join("\n")
-    .slice(0, 4_000);
-  if (result.timedOut) {
-    return {
-      ran: true,
-      valid: false,
-      ...(combined ? { output: combined } : {}),
-      findings: [{ severity: "error", message: "External validator timed out." }],
-    };
-  }
-  if (!result.ok) {
-    return {
-      ran: true,
-      valid: false,
-      ...(combined ? { output: combined } : {}),
-      findings: [
-        {
-          severity: "error",
-          message: combined || `External validator exited with code ${String(result.exitCode)}.`,
-        },
-      ],
-    };
-  }
-  return {
-    ran: true,
-    valid: true,
-    ...(combined ? { output: combined } : {}),
-    findings: [],
-  };
-};
 
 export interface LocalPreviewRenderer {
   readonly renderOffice: (input: {
@@ -239,41 +264,56 @@ export interface LocalPreviewRenderer {
   >;
 }
 
-export const defaultLocalPreviewRenderer: LocalPreviewRenderer = {
+const makeDefaultProcessRunner = () =>
+  ProcessRunner.make().pipe(Effect.provide(NodeServices.layer));
+
+export const makeDefaultLocalPreviewRenderer = (
+  runner: ProcessRunner.ProcessRunner["Service"],
+): LocalPreviewRenderer => ({
   renderOffice: async ({ workspaceRoot, absolutePath, previewSubdirRel, maxPages }) => {
     const tempDir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "atum-work-preview-"));
     try {
-      const soffice = await findExecutable([
-        "soffice",
-        "libreoffice",
-        "/Applications/LibreOffice.app/Contents/MacOS/soffice",
-      ]);
-      const pdftoppm = soffice ? await findExecutable(["pdftoppm"]) : undefined;
+      const soffice = await Effect.runPromise(
+        findExecutable(runner, [
+          "soffice",
+          "libreoffice",
+          "/Applications/LibreOffice.app/Contents/MacOS/soffice",
+        ]),
+      );
+      const pdftoppm = soffice
+        ? await Effect.runPromise(findExecutable(runner, ["pdftoppm"]))
+        : undefined;
       if (soffice && pdftoppm) {
-        const convert = await execBounded(
-          soffice,
-          ["--headless", "--convert-to", "pdf", "--outdir", tempDir, absolutePath],
-          { timeoutMs: RENDERER_TIMEOUT_MS },
+        const convert = await Effect.runPromise(
+          runBoundedProcess(
+            runner,
+            soffice,
+            ["--headless", "--convert-to", "pdf", "--outdir", tempDir, absolutePath],
+            { timeoutMs: RENDERER_TIMEOUT_MS },
+          ),
         );
         if (convert.ok) {
           const files = await NodeFSP.readdir(tempDir);
           const pdfFile = files.find((name) => name.toLowerCase().endsWith(".pdf"));
           if (pdfFile) {
             const prefix = NodePath.join(tempDir, "slide");
-            const raster = await execBounded(
-              pdftoppm,
-              [
-                "-png",
-                "-r",
-                "150",
-                "-f",
-                "1",
-                "-l",
-                String(maxPages),
-                NodePath.join(tempDir, pdfFile),
-                prefix,
-              ],
-              { timeoutMs: RENDERER_TIMEOUT_MS },
+            const raster = await Effect.runPromise(
+              runBoundedProcess(
+                runner,
+                pdftoppm,
+                [
+                  "-png",
+                  "-r",
+                  "150",
+                  "-f",
+                  "1",
+                  "-l",
+                  String(maxPages),
+                  NodePath.join(tempDir, pdfFile),
+                  prefix,
+                ],
+                { timeoutMs: RENDERER_TIMEOUT_MS },
+              ),
             );
             if (raster.ok) {
               const pngs = (await NodeFSP.readdir(tempDir))
@@ -297,12 +337,12 @@ export const defaultLocalPreviewRenderer: LocalPreviewRenderer = {
       }
 
       if (process.platform === "darwin") {
-        const qlmanage = await findExecutable(["qlmanage"]);
+        const qlmanage = await Effect.runPromise(findExecutable(runner, ["qlmanage"]));
         if (qlmanage) {
-          const ql = await execBounded(
-            qlmanage,
-            ["-t", "-s", "1200", "-o", tempDir, absolutePath],
-            { timeoutMs: 15_000 },
+          const ql = await Effect.runPromise(
+            runBoundedProcess(runner, qlmanage, ["-t", "-s", "1200", "-o", tempDir, absolutePath], {
+              timeoutMs: 15_000,
+            }),
           );
           if (ql.ok) {
             const pngs = (await NodeFSP.readdir(tempDir))
@@ -333,6 +373,40 @@ export const defaultLocalPreviewRenderer: LocalPreviewRenderer = {
       await NodeFSP.rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
     }
   },
+});
+
+export const defaultLocalPreviewRenderer: LocalPreviewRenderer = {
+  renderOffice: async (input) => {
+    const runner = await Effect.runPromise(makeDefaultProcessRunner());
+    return makeDefaultLocalPreviewRenderer(runner).renderOffice(input);
+  },
+};
+
+const writeVettedTempFile = async (
+  bytes: Buffer,
+  format: WorkDeliverableFormat,
+): Promise<{ readonly tempDir: string; readonly tempFilePath: string }> => {
+  const tempDir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "atum-work-vetted-"));
+  const tempFilePath = NodePath.join(tempDir, `deliverable.${format}`);
+  try {
+    const handle = await NodeFSP.open(
+      tempFilePath,
+      NodeFS.constants.O_WRONLY |
+        NodeFS.constants.O_CREAT |
+        NodeFS.constants.O_EXCL |
+        NodeFS.constants.O_NOFOLLOW,
+      0o600,
+    );
+    try {
+      await handle.writeFile(bytes);
+    } finally {
+      await handle.close();
+    }
+    return { tempDir, tempFilePath };
+  } catch (error) {
+    await NodeFSP.rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
+    throw error;
+  }
 };
 
 export const renderAndValidateWorkPreview = Effect.fn("Work.renderAndValidatePreview")(
@@ -341,6 +415,7 @@ export const renderAndValidateWorkPreview = Effect.fn("Work.renderAndValidatePre
     readonly relativePath: string;
     readonly maxPages?: number | undefined;
     readonly renderer?: LocalPreviewRenderer | undefined;
+    readonly processRunner?: ProcessRunner.ProcessRunner["Service"] | undefined;
   }): Effect.fn.Return<
     | { readonly ok: true; readonly output: RenderPreviewOutput }
     | { readonly ok: false; readonly message: string }
@@ -352,96 +427,167 @@ export const renderAndValidateWorkPreview = Effect.fn("Work.renderAndValidatePre
 
     const format = checked.result.format;
     const findings: WorkDeliverableValidationFinding[] = [...checked.result.findings];
-    let valid = checked.result.valid;
-    let externalValidatorRan = false;
-    let externalValidatorOutput: string | undefined;
+    if (!checked.result.valid) {
+      return {
+        ok: true,
+        output: {
+          valid: false,
+          format,
+          relativePath: checked.result.relativePath,
+          validation: {
+            valid: false,
+            findings,
+            externalValidatorRan: false,
+          },
+          rendered: false,
+          previewPaths: [],
+        },
+      };
+    }
 
-    const env = readWorkAuthoringRuntimeEnv();
-    const externalValidatorPath =
-      format === "pptx" ? env.validatePptx : format === "xlsx" ? env.validateXlsx : undefined;
-    if (externalValidatorPath !== undefined) {
-      const extResult = yield* Effect.promise(() =>
-        runExternalValidator(
+    const runner =
+      input.processRunner ??
+      Option.getOrUndefined(yield* Effect.serviceOption(ProcessRunner.ProcessRunner)) ??
+      (yield* makeDefaultProcessRunner());
+
+    const vetted = yield* Effect.tryPromise({
+      try: () => writeVettedTempFile(checked.bytes, format),
+      catch: (cause) =>
+        cause instanceof Error ? cause.message : "Could not stage vetted deliverable snapshot.",
+    }).pipe(Effect.result);
+    if (vetted._tag === "Failure") {
+      return { ok: false, message: vetted.failure };
+    }
+
+    const { tempDir, tempFilePath } = vetted.success;
+    return yield* Effect.gen(function* () {
+      let valid = true;
+      let externalValidatorRan = false;
+      let externalValidatorOutput: string | undefined;
+
+      const env = readWorkAuthoringRuntimeEnv();
+      const externalValidatorPath =
+        format === "pptx" ? env.validatePptx : format === "xlsx" ? env.validateXlsx : undefined;
+      if (externalValidatorPath !== undefined) {
+        const extResult = yield* runExternalValidator(
+          runner,
           externalValidatorPath,
           env.python,
-          checked.result.absolutePath,
+          tempFilePath,
           input.workspaceRoot,
-        ),
-      );
-      externalValidatorRan = extResult.ran;
-      externalValidatorOutput = extResult.output;
-      if (!extResult.valid) valid = false;
-      findings.push(...extResult.findings);
-    }
-
-    const maxPages = Math.min(
-      MAX_PREVIEW_PAGES_HARD,
-      Math.max(1, Math.trunc(input.maxPages ?? MAX_PREVIEW_PAGES_DEFAULT)),
-    );
-    const previewSubdirRel = NodePath.posix.join(
-      ".work-previews",
-      safePreviewDirName(checked.result.relativePath),
-    );
-    const renderer = input.renderer ?? defaultLocalPreviewRenderer;
-
-    let rendered = false;
-    let previewPaths: ReadonlyArray<string> = [];
-    let rendererUnavailable: string | undefined;
-
-    if (format === "html" || format === "svg") {
-      if (renderer.renderMarkup !== undefined) {
-        const markupResult = yield* Effect.promise(() =>
-          renderer.renderMarkup!({
-            workspaceRoot: input.workspaceRoot,
-            absolutePath: checked.result.absolutePath,
-            relativePath: checked.result.relativePath,
-            previewSubdirRel,
-          }),
         );
-        if (markupResult.rendered) {
-          rendered = true;
-          previewPaths = markupResult.previewPaths;
+        externalValidatorRan = extResult.ran;
+        externalValidatorOutput = extResult.output;
+        if (!extResult.valid) valid = false;
+        findings.push(...extResult.findings);
+      }
+
+      if (!valid) {
+        return {
+          ok: true as const,
+          output: {
+            valid: false,
+            format,
+            relativePath: checked.result.relativePath,
+            validation: {
+              valid: false,
+              findings,
+              externalValidatorRan,
+              ...(externalValidatorOutput === undefined ? {} : { externalValidatorOutput }),
+            },
+            rendered: false,
+            previewPaths: [],
+          },
+        };
+      }
+
+      const maxPages = Math.min(
+        MAX_PREVIEW_PAGES_HARD,
+        Math.max(1, Math.trunc(input.maxPages ?? MAX_PREVIEW_PAGES_DEFAULT)),
+      );
+      const previewSubdirRel = NodePath.posix.join(
+        ".work-previews",
+        safePreviewDirName(checked.result.relativePath),
+      );
+      const renderer = input.renderer ?? makeDefaultLocalPreviewRenderer(runner);
+
+      let rendered = false;
+      let previewPaths: ReadonlyArray<string> = [];
+      let rendererUnavailable: string | undefined;
+
+      if (format === "html" || format === "svg") {
+        if (renderer.renderMarkup !== undefined) {
+          const markupResult = yield* Effect.tryPromise({
+            try: () =>
+              renderer.renderMarkup!({
+                workspaceRoot: input.workspaceRoot,
+                absolutePath: tempFilePath,
+                relativePath: checked.result.relativePath,
+                previewSubdirRel,
+              }),
+            catch: (cause) =>
+              cause instanceof Error ? cause.message : "Preview markup rendering failed.",
+          }).pipe(Effect.result);
+          if (markupResult._tag === "Failure") {
+            return { ok: false as const, message: markupResult.failure };
+          }
+          if (markupResult.success.rendered) {
+            rendered = true;
+            previewPaths = markupResult.success.previewPaths;
+          } else {
+            rendererUnavailable = markupResult.success.reason;
+          }
         } else {
-          rendererUnavailable = markupResult.reason;
+          rendererUnavailable =
+            "Use html_preview to visually render HTML/SVG markup; structural validation report returned.";
         }
       } else {
-        rendererUnavailable =
-          "Use html_preview to visually render HTML/SVG markup; structural validation report returned.";
+        const officeResult = yield* Effect.tryPromise({
+          try: () =>
+            renderer.renderOffice({
+              workspaceRoot: input.workspaceRoot,
+              absolutePath: tempFilePath,
+              relativePath: checked.result.relativePath,
+              previewSubdirRel,
+              maxPages,
+            }),
+          catch: (cause) =>
+            cause instanceof Error ? cause.message : "Preview office rendering failed.",
+        }).pipe(Effect.result);
+        if (officeResult._tag === "Failure") {
+          return { ok: false as const, message: officeResult.failure };
+        }
+        if (officeResult.success.rendered) {
+          rendered = true;
+          previewPaths = officeResult.success.previewPaths;
+        } else {
+          rendererUnavailable = officeResult.success.reason;
+        }
       }
-    } else {
-      const officeResult = yield* Effect.promise(() =>
-        renderer.renderOffice({
-          workspaceRoot: input.workspaceRoot,
-          absolutePath: checked.result.absolutePath,
-          relativePath: checked.result.relativePath,
-          previewSubdirRel,
-          maxPages,
-        }),
-      );
-      if (officeResult.rendered) {
-        rendered = true;
-        previewPaths = officeResult.previewPaths;
-      } else {
-        rendererUnavailable = officeResult.reason;
-      }
-    }
 
-    return {
-      ok: true,
-      output: {
-        valid,
-        format,
-        relativePath: checked.result.relativePath,
-        validation: {
+      return {
+        ok: true as const,
+        output: {
           valid,
-          findings,
-          externalValidatorRan,
-          ...(externalValidatorOutput === undefined ? {} : { externalValidatorOutput }),
+          format,
+          relativePath: checked.result.relativePath,
+          validation: {
+            valid,
+            findings,
+            externalValidatorRan,
+            ...(externalValidatorOutput === undefined ? {} : { externalValidatorOutput }),
+          },
+          rendered,
+          previewPaths,
+          ...(rendererUnavailable === undefined ? {} : { rendererUnavailable }),
         },
-        rendered,
-        previewPaths,
-        ...(rendererUnavailable === undefined ? {} : { rendererUnavailable }),
-      },
-    };
+      };
+    }).pipe(
+      Effect.ensuring(
+        Effect.promise(() =>
+          NodeFSP.rm(tempDir, { recursive: true, force: true }).catch(() => undefined),
+        ),
+      ),
+    );
   },
 );
