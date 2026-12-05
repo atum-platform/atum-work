@@ -694,6 +694,14 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       return;
     }
 
+    if (item.kind === "work-panel-open") {
+      yield* SubscriptionRef.update(state, (current) => ({
+        ...current,
+        latestWorkPanelOpenRequest: item.request,
+      }));
+      return;
+    }
+
     if (item.kind === "snapshot") {
       yield* Ref.set(forceSnapshot, false);
       yield* SubscriptionRef.set(lastSequence, item.snapshotSequence);

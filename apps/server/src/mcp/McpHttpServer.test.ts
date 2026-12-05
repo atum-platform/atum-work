@@ -55,6 +55,7 @@ import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerHttp from "../http.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
@@ -2585,6 +2586,261 @@ it.effect.each([false, true])(
           ran: canary,
         });
         expect((yield* noTools.call("send_to_user")).isError).toBe(true);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "curates Work MCP tools by git vs non-git workspace, hides device tools unless allow-listed, aligns tool_search visibility, and exposes Work direct tools when deferred",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const nonGitThreadId = ThreadId.make("thread-work-non-git");
+        const gitThreadId = ThreadId.make("thread-work-git");
+        const deviceAllowThreadId = ThreadId.make("thread-work-device-allow");
+        const nonGitProjectId = ProjectId.make("proj-non-git");
+        const gitProjectId = ProjectId.make("proj-git");
+
+        const scopeFor = (
+          token: string,
+          threadId: ThreadId,
+          toolAllowList?: ReadonlySet<string>,
+        ): McpInvocationContext.McpThreadInvocationScope => ({
+          environmentId,
+          requestNamespace: token,
+          thread: {
+            threadId,
+            providerSessionId: token,
+            workPresentation: true,
+            providerInstanceId: ProviderInstanceId.make("codex"),
+          },
+          client: undefined,
+          capabilities: new Set(["orchestration", "worktree", "pull-requests", "issues", "device"]),
+          issuedAt: 1,
+          ...(toolAllowList === undefined ? {} : { toolAllowList }),
+        });
+        const scopes = new Map([
+          ["nonGitToken", scopeFor("nonGitToken", nonGitThreadId)],
+          ["nonGitDeferredToken", scopeFor("nonGitDeferredToken", nonGitThreadId)],
+          ["gitToken", scopeFor("gitToken", gitThreadId)],
+          [
+            "deviceAllowToken",
+            scopeFor("deviceAllowToken", deviceAllowThreadId, new Set(["device_list"])),
+          ],
+        ]);
+        const tool = (name: string, description: string) =>
+          Tool.make(name, {
+            description,
+            success: Schema.Struct({ ok: Schema.Boolean }),
+            failure: OrchestratorMcpFailure,
+            failureMode: "return",
+          });
+        const probeTools = [
+          tool("delegate_task", "Delegates a task."),
+          tool("work_panel_state", "Reads Work panel state."),
+          tool("work_open_file", "Opens a file in Work."),
+          tool("work_office_inspect", "Inspects Office documents."),
+          tool("work_office_render_preview", "Renders Office previews."),
+          tool("work_deliverable_save", "Saves a Work deliverable."),
+          tool("html_preview", "Previews HTML."),
+          tool("html_render", "Renders HTML."),
+          tool("ask_my_agent", "Asks an owner agent."),
+          tool("schedule_task", "Schedules a recurring task."),
+          tool("pull_request_list", "Lists pull requests."),
+          tool("ci_logs", "Reads CI logs."),
+          tool("link_pull_request", "Links a pull request."),
+          tool("unlink_pull_request", "Unlinks a pull request."),
+          tool("list_thread_pull_requests", "Lists linked pull requests."),
+          tool("watch_pull_request", "Watches a pull request."),
+          tool("unwatch_pull_request", "Unwatches a pull request."),
+          tool("write_pull_request_guides", "Writes PR review guides."),
+          tool("read_pull_request_guide", "Reads PR review guide."),
+          tool("t3_worktree_status", "Checks worktree status."),
+          tool("t3_worktree_list", "Lists git worktrees."),
+          tool("t3_worktree_handoff", "Hands off a git worktree."),
+          tool("list_issues", "Lists tracker issues."),
+          tool("read_issue", "Reads an issue."),
+          tool("create_issue", "Creates an issue."),
+          tool("comment_on_issue", "Comments on an issue."),
+          tool("set_issue_state", "Updates issue state."),
+          tool("link_issue", "Links an issue."),
+          tool("unlink_issue", "Unlinks an issue."),
+          tool("list_thread_issues", "Lists thread issues."),
+          tool("device_list", "Lists mobile simulators."),
+          tool("device_open", "Opens a mobile simulator."),
+        ] as const;
+        const ProbeToolkit = Toolkit.make(...probeTools);
+        const handlers = Object.fromEntries(
+          probeTools.map((entry) => [
+            entry.name,
+            McpToolAccess.reads(() => Effect.succeed({ ok: true })),
+          ]),
+        ) as Parameters<typeof McpToolAccess.toLayer<typeof ProbeToolkit.tools>>[1];
+
+        const serverLayer = McpHttpServer.layerMcpTransport(
+          Layer.mergeAll(
+            McpHttpServer.toolkitRegistration(
+              ProbeToolkit,
+              McpToolAccess.toLayer(ProbeToolkit, handlers),
+            ),
+            McpHttpServer.layerToolSearch,
+          ),
+          true,
+        ).pipe(
+          Layer.provide(ServerSettings.layerTest()),
+          Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+          Layer.provide(
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getThreadShell: (id) =>
+                Effect.succeed(
+                  id === nonGitThreadId
+                    ? ({
+                        ...McpToolAccessTestkit.liveThreadShell(id),
+                        projectId: nonGitProjectId,
+                        worktreePath: null,
+                      } as never)
+                    : id === gitThreadId
+                      ? ({
+                          ...McpToolAccessTestkit.liveThreadShell(id),
+                          projectId: gitProjectId,
+                          worktreePath: null,
+                        } as never)
+                      : null,
+                ),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(WorkspaceFolders.WorkspaceFolders)({
+              forThread: ({ projectId }) =>
+                Effect.succeed({
+                  folders: [],
+                  extraRoots: [],
+                  isGitRepository: projectId === gitProjectId,
+                }),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+              resolve: (token) => Effect.succeed(scopes.get(token)),
+            }),
+          ),
+        );
+        yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
+          Layer.build,
+        );
+        const httpClient = yield* HttpClient.HttpClient;
+        const session = (token: string, deferred: boolean) =>
+          Effect.gen(function* () {
+            const headers = {
+              accept: "application/json, text/event-stream",
+              authorization: `Bearer ${token}`,
+              ...(deferred ? { "t3-tool-exposure": "deferred" } : {}),
+            };
+            const initialize = yield* httpClient.post("/mcp/agent", {
+              headers,
+              body: HttpBody.text(
+                `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1.0.0"}}}`,
+                "application/json",
+              ),
+            });
+            const rpc = (method: string, params: object) =>
+              httpClient
+                .post("/mcp/agent", {
+                  headers: {
+                    ...headers,
+                    "mcp-session-id": initialize.headers["mcp-session-id"]!,
+                    "mcp-protocol-version": "2025-06-18",
+                  },
+                  body: HttpBody.text(
+                    JSON.stringify({ jsonrpc: "2.0", id: 2, method, params }),
+                    "application/json",
+                  ),
+                })
+                .pipe(
+                  Effect.flatMap((response) => response.text),
+                  Effect.map((text): unknown =>
+                    text
+                      .split("\n")
+                      .filter((line) => line.startsWith("data: ") || line.startsWith("{"))
+                      .map((line) => JSON.parse(line.replace(/^data: /u, "")) as { id?: number })
+                      .find((message) => message.id === 2),
+                  ),
+                );
+            return {
+              listed: rpc("tools/list", {}).pipe(
+                Effect.map((body) =>
+                  (body as { result: { tools: ReadonlyArray<{ name: string }> } }).result.tools
+                    .map((listed) => listed.name)
+                    .sort(),
+                ),
+              ),
+              search: (query: string) =>
+                rpc("tools/call", { name: "tool_search", arguments: { query } }).pipe(
+                  Effect.map(
+                    (body) =>
+                      (
+                        body as {
+                          result: {
+                            structuredContent?: { tools?: ReadonlyArray<{ name: string }> };
+                          };
+                        }
+                      ).result.structuredContent?.tools?.map((entry) => entry.name) ?? [],
+                  ),
+                ),
+            };
+          });
+
+        // Non-git Work workspace hides all git/PR/worktree/issue and device tools from both tools/list and tool_search.
+        const nonGit = yield* session("nonGitToken", false);
+        expect(yield* nonGit.listed).toEqual([
+          "ask_my_agent",
+          "delegate_task",
+          "html_preview",
+          "html_render",
+          "schedule_task",
+          "work_deliverable_save",
+          "work_office_inspect",
+          "work_office_render_preview",
+          "work_open_file",
+          "work_panel_state",
+        ]);
+        expect(yield* nonGit.search("pull_request")).toEqual([]);
+        expect(yield* nonGit.search("worktree")).toEqual([]);
+        expect(yield* nonGit.search("issue")).toEqual([]);
+        expect(yield* nonGit.search("device")).toEqual([]);
+        expect(yield* nonGit.search("schedule")).toEqual(["schedule_task"]);
+
+        // Deferred non-git Work workspace lists Work direct tools up front without schedule_task or coding tools.
+        const nonGitDeferred = yield* session("nonGitDeferredToken", true);
+        expect(yield* nonGitDeferred.listed).toEqual([
+          "ask_my_agent",
+          "delegate_task",
+          "html_preview",
+          "html_render",
+          "tool_search",
+          "work_deliverable_save",
+          "work_office_inspect",
+          "work_office_render_preview",
+          "work_open_file",
+          "work_panel_state",
+        ]);
+
+        // Git Work workspace keeps git/PR/worktree/issue tools visible while still hiding device_* tools.
+        const gitWork = yield* session("gitToken", false);
+        const gitListed = yield* gitWork.listed;
+        expect(gitListed).toContain("pull_request_list");
+        expect(gitListed).toContain("ci_logs");
+        expect(gitListed).toContain("worktree_status");
+        expect(gitListed).toContain("list_issues");
+        expect(gitListed).not.toContain("device_list");
+        expect(gitListed).not.toContain("device_open");
+        expect(yield* gitWork.search("pull_request")).toContain("pull_request_list");
+        expect(yield* gitWork.search("worktree")).toContain("worktree_status");
+        expect(yield* gitWork.search("device")).toEqual([]);
+
+        // Explicit credential allow-list can still opt into a device_* tool.
+        const deviceAllowed = yield* session("deviceAllowToken", false);
+        expect(yield* deviceAllowed.listed).toEqual(["device_list"]);
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

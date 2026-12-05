@@ -34,6 +34,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
@@ -43,7 +44,9 @@ import * as Stream from "effect/Stream";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
+import * as WorkPanelService from "../project/WorkPanelService.ts";
 import {
+  consumeRunWorkDeliverable,
   formatActivePanelAppContext,
   prepareWorkAuthoringContext,
   prepareWorkDeliverable,
@@ -1248,6 +1251,10 @@ export const layer: Layer.Layer<
                 allowMemo: true,
               })
             : undefined;
+        const workPanelService = yield* Effect.serviceOption(WorkPanelService.WorkPanelService);
+        if (Option.isSome(workPanelService) && input.activePanelContext !== undefined) {
+          yield* workPanelService.value.recordContext(input.run.threadId, input.activePanelContext);
+        }
         const turnWorkspaceCwd = input.checkpointScope.cwd ?? input.runtimePolicy.cwd ?? null;
         const workPresentation =
           input.workPresentation ??
@@ -1364,12 +1371,29 @@ export const layer: Layer.Layer<
           }
           const providerThread = yield* Ref.get(latestProviderThread);
           const openSubagents = yield* Ref.get(openRunOwnedSubagents);
+          const savedWorkDeliverable =
+            terminal.status === "completed" && terminal.promptDropped !== true
+              ? consumeRunWorkDeliverable(input.run.threadId, input.run.id)
+              : undefined;
           const workDeliverableFormat =
+            savedWorkDeliverable === undefined &&
             workOutput !== undefined &&
             terminal.status === "completed" &&
             terminal.promptDropped !== true
               ? yield* selectWorkDeliverable(input.checkpointScope.cwd, workOutput)
               : undefined;
+          const settledWorkDeliverable =
+            savedWorkDeliverable !== undefined
+              ? {
+                  workDeliverableId: savedWorkDeliverable.artifactId,
+                  workDeliverableFormat: savedWorkDeliverable.format,
+                }
+              : workDeliverableFormat !== undefined && workOutput !== undefined
+                ? {
+                    workDeliverableId: workOutput.artifactId,
+                    workDeliverableFormat,
+                  }
+                : undefined;
           const writeTerminal = Effect.fnUntraced(
             function* (settledTerminal: ProviderTerminalEvent) {
               const restoredHandoffs =
@@ -1408,13 +1432,10 @@ export const layer: Layer.Layer<
                 ...(abandonedProviderTurn === undefined ? {} : { abandonedProviderTurn }),
                 ...(restoredHandoffs === undefined ? {} : { restoredHandoffs }),
                 terminal: settledTerminal,
-                ...(workDeliverableFormat === undefined || workOutput === undefined
+                ...(settledWorkDeliverable === undefined
                   ? {}
                   : {
-                      workDeliverable: {
-                        workDeliverableId: workOutput.artifactId,
-                        workDeliverableFormat,
-                      },
+                      workDeliverable: settledWorkDeliverable,
                     }),
                 failureItemPersisted: settledTerminal.status === "failed",
                 refreshAfterTurn,

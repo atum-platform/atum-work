@@ -12,10 +12,13 @@ import * as FileSystem from "effect/FileSystem";
 import { expect, vi } from "vite-plus/test";
 import { assertWorkBrandText } from "@t3tools/shared/workBrandCheck";
 import {
+  consumeRunWorkDeliverable,
   formatActivePanelAppContext,
   prepareWorkAuthoringContext,
   prepareWorkDeliverable,
+  readWorkAuthoringRuntimeAvailability,
   readWorkAuthoringRuntimeEnv,
+  saveWorkDeliverable,
   selectWorkDeliverable,
   settleWorkDeliverable,
 } from "./workDeliverable.ts";
@@ -521,4 +524,152 @@ it.effect("writes concrete starter instructions with semantic naming guidance", 
     expect(agents).not.toContain("Use the host-provided local authoring runtime when available.");
     assertWorkBrandText("work-starter-pptx", agents);
   }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "saveWorkDeliverable validates and settles all 5 Work formats and blocks symlink escapes",
+  () =>
+    Effect.gen(function* () {
+      const root = yield* Effect.promise(() =>
+        NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "work-save-all-")),
+      );
+      const workspace = NodePath.join(root, "workspace");
+      const outside = NodePath.join(root, "outside.html");
+      const threadId = ThreadId.make("save-thread");
+      const runId = RunId.make("save-run");
+      const makeZip = (parts: Readonly<Record<string, string>>) => {
+        const files: Buffer[] = [];
+        const directory: Buffer[] = [];
+        let offset = 0;
+        for (const [entryPath, xml] of Object.entries(parts)) {
+          const name = Buffer.from(entryPath);
+          const data = Buffer.from(xml);
+          const local = Buffer.alloc(30);
+          local.writeUInt32LE(0x04034b50);
+          local.writeUInt16LE(20, 4);
+          local.writeUInt32LE(NodeZlib.crc32(data), 14);
+          local.writeUInt32LE(data.length, 18);
+          local.writeUInt32LE(data.length, 22);
+          local.writeUInt16LE(name.length, 26);
+          const central = Buffer.alloc(46);
+          central.writeUInt32LE(0x02014b50);
+          local.copy(central, 6, 4, 28);
+          central.writeUInt32LE(offset, 42);
+          files.push(local, name, data);
+          directory.push(central, name);
+          offset += local.length + name.length + data.length;
+        }
+        const central = Buffer.concat(directory);
+        const end = Buffer.alloc(22);
+        end.writeUInt32LE(0x06054b50);
+        end.writeUInt16LE(Object.keys(parts).length, 8);
+        end.writeUInt16LE(Object.keys(parts).length, 10);
+        end.writeUInt32LE(central.length, 12);
+        end.writeUInt32LE(offset, 16);
+        return Buffer.concat([...files, central, end]);
+      };
+
+      const processFields = ["connected", "send"] as const;
+      const originals = processFields.map((key) => Object.getOwnPropertyDescriptor(process, key));
+      const send = vi.fn(
+        (message: { type: string; artifactId: string }, cb: (error: null) => void) => {
+          if (message.type === "work-deliverable-pin") {
+            process.emit(
+              "message",
+              { type: "work-deliverable-pinned", artifactId: message.artifactId, accepted: true },
+              undefined,
+            );
+          }
+          cb(null);
+          return true;
+        },
+      );
+
+      try {
+        Object.defineProperty(process, "connected", { configurable: true, value: true });
+        Object.defineProperty(process, "send", { configurable: true, value: send });
+        vi.stubEnv("ATUM_WORK_PYTHON", "/opt/work/python");
+        vi.stubEnv("ATUM_WORK_VALIDATE_PPTX", "/opt/work/validate_pptx.py");
+        vi.stubEnv("ATUM_WORK_VALIDATE_XLSX", "");
+        expect(readWorkAuthoringRuntimeAvailability()).toEqual({
+          python: true,
+          validatePptx: true,
+          validateXlsx: false,
+          memoScript: false,
+          designSkill: false,
+        });
+
+        yield* Effect.promise(async () => {
+          await NodeFSP.mkdir(workspace, { recursive: true });
+          await NodeFSP.writeFile(outside, "<html><body>outside</body></html>");
+          await NodeFSP.symlink(outside, NodePath.join(workspace, "escaped.html"));
+          await NodeFSP.writeFile(NodePath.join(workspace, "memo.docx"), memoZip(editableBody));
+          await NodeFSP.writeFile(
+            NodePath.join(workspace, "deck.pptx"),
+            makeZip({
+              "[Content_Types].xml": "<Types/>",
+              "ppt/presentation.xml": "<presentation/>",
+              "ppt/slides/slide1.xml": "<sld/>",
+            }),
+          );
+          await NodeFSP.writeFile(
+            NodePath.join(workspace, "budget.xlsx"),
+            makeZip({
+              "[Content_Types].xml": "<Types/>",
+              "xl/workbook.xml": "<workbook/>",
+              "xl/worksheets/sheet1.xml": "<worksheet/>",
+            }),
+          );
+          await NodeFSP.writeFile(NodePath.join(workspace, "flyer.html"), designs.html);
+          await NodeFSP.writeFile(NodePath.join(workspace, "diagram.svg"), designs.svg);
+        });
+
+        const escaped = yield* saveWorkDeliverable({
+          threadId,
+          runId,
+          workspace,
+          relativePath: "escaped.html",
+        });
+        expect(escaped.ok).toBe(false);
+
+        for (const [file, format] of [
+          ["memo.docx", "docx"],
+          ["deck.pptx", "pptx"],
+          ["budget.xlsx", "xlsx"],
+          ["flyer.html", "html"],
+          ["diagram.svg", "svg"],
+        ] as const) {
+          const res = yield* saveWorkDeliverable({
+            threadId,
+            runId,
+            workspace,
+            relativePath: file,
+          });
+          expect(res.ok, file).toBe(true);
+          if (!res.ok) continue;
+          expect(res.saved.format).toBe(format);
+          expect(res.saved.hostSynced).toBe(true);
+          expect(send.mock.calls.at(-1)?.[0]).toMatchObject({
+            type: "work-deliverable-settled",
+            threadId,
+            runId,
+            artifactId: res.saved.artifactId,
+            result: { path: file, format, preview: null },
+          });
+          expect(consumeRunWorkDeliverable(threadId, runId)).toEqual({
+            artifactId: res.saved.artifactId,
+            format,
+            relativePath: file,
+          });
+        }
+      } finally {
+        vi.unstubAllEnvs();
+        for (const [index, key] of processFields.entries()) {
+          const original = originals[index];
+          if (original) Object.defineProperty(process, key, original);
+          else Reflect.deleteProperty(process, key);
+        }
+        yield* Effect.promise(() => NodeFSP.rm(root, { recursive: true, force: true }));
+      }
+    }),
 );

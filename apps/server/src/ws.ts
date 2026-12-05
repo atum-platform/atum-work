@@ -11,6 +11,7 @@ import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
 import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
 import * as PeerThreadRelay from "./peer/PeerThreadRelay.ts";
+import * as WorkPanelService from "./project/WorkPanelService.ts";
 
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -933,10 +934,28 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
     readonly acceptCompactIds?: boolean;
   }) {
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+    const workPanelService = yield* Effect.serviceOption(WorkPanelService.WorkPanelService);
     const dedupeBodies = input.acceptDedupedBodies === true;
+    const withWorkPanelEvents = <E, R>(
+      stream: Stream.Stream<OrchestrationV2ThreadStreamItem, E, R>,
+    ): Stream.Stream<OrchestrationV2ThreadStreamItem, E, R> =>
+      Option.isNone(workPanelService)
+        ? stream
+        : Stream.merge(
+            stream,
+            workPanelService.value.subscribeOpenFile(input.threadId).pipe(
+              Stream.map((request): OrchestrationV2ThreadStreamItem => ({
+                kind: "work-panel-open",
+                request,
+              })),
+            ),
+            { haltStrategy: "left" },
+          );
     // Replay, snapshot, and live tail share one deduper: it must see every delivered record.
     const withLiveDedupe = <E, R>(stream: Stream.Stream<OrchestrationV2ThreadStreamItem, E, R>) =>
-      dedupeBodies ? Stream.suspend(() => Stream.map(stream, makeLiveBodyDeduper())) : stream;
+      withWorkPanelEvents(
+        dedupeBodies ? Stream.suspend(() => Stream.map(stream, makeLiveBodyDeduper())) : stream,
+      );
     const applicationEvents = yield* OrchestrationEventStore.OrchestrationEventStore;
 
     yield* Effect.annotateCurrentSpan({

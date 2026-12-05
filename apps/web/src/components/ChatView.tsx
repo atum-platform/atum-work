@@ -194,6 +194,7 @@ import { FileMetadataThreadProvider } from "../hooks/FileMetadataThreadProvider"
 import { RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY } from "../rightPanelLayout";
 import { PopoverCreateHandle } from "./ui/popover";
 import {
+  applyWorkPanelOpenRequest,
   selectActiveRightPanel,
   selectActiveRightPanelSurface,
   selectThreadPanelOpen,
@@ -281,7 +282,7 @@ import { revisionedQuery } from "../state/revisionedQuery";
 import { useEnvironmentScope } from "~/state/session";
 import { primaryServerKeybindingsAtom, serverEnvironment } from "../state/server";
 import { hostEnvironmentIdAtom } from "../state/primaryEnvironment";
-import { threadEnvironment } from "../state/threads";
+import { environmentThreadStateAtom, threadEnvironment } from "../state/threads";
 import {
   resolveProviderSkillsForCwd,
   resolveProvidersForCwd,
@@ -548,6 +549,24 @@ export default function ChatView(props: ChatViewProps) {
     waitForShell: draftThread !== null,
   });
   const serverThreadProjection = useQuietThreadProjection(routeThreadDetailRef);
+  useEffect(() => {
+    if (routeThreadDetailRef === null) return;
+    const atom = environmentThreadStateAtom(
+      routeThreadDetailRef.environmentId,
+      routeThreadDetailRef.threadId,
+    );
+    return appAtomRegistry.subscribe(
+      atom,
+      (result) => {
+        if (!AsyncResult.isSuccess(result)) return;
+        const request = result.value.latestWorkPanelOpenRequest;
+        if (request !== undefined) {
+          applyWorkPanelOpenRequest(routeThreadDetailRef, request);
+        }
+      },
+      { immediate: true },
+    );
+  }, [routeThreadDetailRef?.environmentId, routeThreadDetailRef?.threadId]);
   const serverProjection = serverThreadProjection?.projection ?? null;
   // Only the shell-less fallback needs these; with a shell, the shell carries them.
   const fallbackDetailRef = serverThreadShell === null ? routeThreadDetailRef : null;
