@@ -1,7 +1,8 @@
 import { createMemoryHistory } from "@tanstack/react-router";
-import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   ORCHESTRATION_V2_WS_METHODS,
+  RunId,
   ThreadId,
   WS_METHODS,
   type OrchestrationV2ThreadLaunchInput,
@@ -10,7 +11,7 @@ import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import { expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { officeStarters } from "@t3tools/shared/workOfficeStarters";
 import { AppRoot } from "~/AppRoot";
@@ -25,8 +26,14 @@ import {
   ENVIRONMENT_ID,
   PROJECT_ID,
   answerRpc,
+  dispatchedCommands,
+  emitThreadEvent,
   installFakeEnvironment,
+  isThreadSubscribed,
   publishFakeThread,
+  runningRun,
+  threadWithHistory,
+  userItem,
   type FakeDriver,
 } from "../../test/fakeEnvironment";
 import { render } from "../../test/render";
@@ -185,75 +192,169 @@ it.each(["light", "dark"] as const)(
   },
 );
 
-it.each(["started", "standalone"] as const)(
-  "sends a Work composer draft through the owner handoff (%s)",
+it("launches a Work composer draft locally without calling submitLearning", async () => {
+  using _environment = installFakeEnvironment([], { workStarters: true });
+  const draftId = DraftId.make("work-composer-local");
+  const threadId = ThreadId.make("draft-local");
+  const launches: OrchestrationV2ThreadLaunchInput[] = [];
+  using _launch = answerRpc(
+    ORCHESTRATION_V2_WS_METHODS.launchThread,
+    (input: OrchestrationV2ThreadLaunchInput) => {
+      launches.push(input);
+      return publishFakeThread({
+        id: threadId,
+        title: input.title,
+        modelSelection: input.modelSelection,
+        runs: [],
+        items: [],
+      }).pipe(Effect.map((projection) => ({ threadId, projection, resumed: false })));
+    },
+  );
+  const submitLearning = vi.fn(async (_input: WorkLearningSubmission) => ({
+    status: "started" as const,
+    threadId: ThreadId.make("work-learning-receipt"),
+  }));
+  vi.stubGlobal("atumWork", { readModelAccess: async () => "allowed", submitLearning });
+  using _bridge = { [Symbol.dispose]: () => vi.unstubAllGlobals() };
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const draft = useComposerDraftStore.getState();
+  draft.setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, {
+    threadId,
+  });
+  draft.setPrompt(draftId, "Remember the weekly update format.");
+  const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draftId}`] }));
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  const editor = page.getByTestId("composer-editor");
+  await expect.element(editor).toHaveTextContent("Remember the weekly update format.");
+  const send = page.getByRole("button", { name: "Submit message", exact: true });
+  await expect.element(send).toBeEnabled();
+  await send.click();
+
+  await vi.waitFor(() => expect(launches).toHaveLength(1));
+  expect(launches[0]).toMatchObject({
+    threadId,
+    initialMessage: { text: "Remember the weekly update format." },
+  });
+  expect(submitLearning).not.toHaveBeenCalled();
+});
+
+it("dispatches follow-ups on existing work-learning threads locally without calling submitLearning", async () => {
+  const thread = threadWithHistory("work-learning-existing-session", 2);
+  using _environment = installFakeEnvironment([thread], {
+    workStarters: true,
+    acceptCommands: true,
+  });
+  const submitLearning = vi.fn(async (_input: WorkLearningSubmission) => ({
+    status: "started" as const,
+    threadId: thread.id,
+  }));
+  vi.stubGlobal("atumWork", {
+    readModelAccess: async () => "allowed",
+    submitLearning,
+    supportsLearningAttachments: true,
+  });
+  using _bridge = { [Symbol.dispose]: () => vi.unstubAllGlobals() };
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  useComposerDraftStore
+    .getState()
+    .setPrompt(scopeThreadRef(ENVIRONMENT_ID, thread.id), "Continue locally.");
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await expect.element(page.getByText(`Answer 1 for ${thread.id}.`)).toBeVisible();
+  const send = page.getByRole("button", { name: "Submit message", exact: true });
+  await expect.element(send).toBeEnabled();
+  await send.click();
+
+  const sends = () => dispatchedCommands().filter((command) => command.type === "message.dispatch");
+  await vi.waitFor(() => expect(sends()).toHaveLength(1));
+  expect(sends()[0]).toMatchObject({ threadId: thread.id, text: "Continue locally." });
+  expect(submitLearning).not.toHaveBeenCalled();
+});
+
+it.each(["starting", "running"] as const)(
+  "disables follow-ups while a work-learning run is %s and dispatches locally once completed",
   async (status) => {
-    using _environment = installFakeEnvironment([], { workStarters: true });
-    const draftId = DraftId.make(`work-composer-${status}`);
-    const threadId = ThreadId.make(`draft-${status}`);
-    const attachedId = ThreadId.make("work-learning-receipt");
-    const launches: OrchestrationV2ThreadLaunchInput[] = [];
-    using _launch = answerRpc(
-      ORCHESTRATION_V2_WS_METHODS.launchThread,
-      (input: OrchestrationV2ThreadLaunchInput) => {
-        launches.push(input);
-        return publishFakeThread({
-          id: threadId,
-          title: input.title,
-          modelSelection: input.modelSelection,
-          runs: [],
-          items: [],
-        }).pipe(Effect.map((projection) => ({ threadId, projection, resumed: false })));
-      },
-    );
-    const submitLearning = vi.fn(async (input: WorkLearningSubmission) => {
-      if (status === "standalone") return { status };
-      // oxlint-disable-next-line t3code/no-manual-effect-runtime-in-tests -- This fake preload publishes the relay's shell from outside the browser's RPC runtime.
-      await Effect.runPromise(
-        publishFakeThread({
-          id: attachedId,
-          title: "Assistant work",
-          modelSelection: input.modelSelection,
-          runs: [],
-          items: [],
-        }),
-      );
-      return { status, threadId: attachedId };
+    const threadId = ThreadId.make(`work-learning-${status}-session`);
+    const runId = RunId.make(`work-learning-${status}-run`);
+    const activeRun = { ...runningRun(threadId, runId, 1, "work-learning-user-0"), status };
+    const thread = {
+      id: threadId,
+      title: "Active work learning",
+      runs: [activeRun],
+      items: [userItem(threadId, runId, "work-learning-user-0", 0, "Initial work prompt.")],
+    };
+    using _environment = installFakeEnvironment([thread], {
+      workStarters: true,
+      acceptCommands: true,
     });
-    vi.stubGlobal("atumWork", { readModelAccess: async () => "allowed", submitLearning });
+    const submitLearning = vi.fn(async (_input: WorkLearningSubmission) => ({
+      status: "started" as const,
+      threadId,
+    }));
+    vi.stubGlobal("atumWork", {
+      readModelAccess: async () => "allowed",
+      submitLearning,
+      supportsLearningAttachments: true,
+    });
     using _bridge = { [Symbol.dispose]: () => vi.unstubAllGlobals() };
     __setClientSettingsForTests({
       ...DEFAULT_CLIENT_SETTINGS,
       onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
     });
-    const draft = useComposerDraftStore.getState();
-    draft.setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, {
-      threadId,
-    });
-    draft.setPrompt(draftId, "Remember the weekly update format.");
-    const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draftId}`] }));
+    useComposerDraftStore
+      .getState()
+      .setPrompt(scopeThreadRef(ENVIRONMENT_ID, threadId), "Follow up after active run.");
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${threadId}`] }),
+    );
     await router.load();
     await using _app = await render(<AppRoot router={router} />, { router: false });
+    await expect.element(page.getByText("Initial work prompt.")).toBeVisible();
+    await vi.waitFor(() => expect(isThreadSubscribed(threadId)).toBe(true));
+
+    const busySend = page.getByRole("button", { name: "Submitting message", exact: true });
+    await expect.element(busySend).toBeDisabled();
+    await expect.element(busySend).toHaveAttribute("aria-busy", "true");
+    expect(
+      page.getByRole("button", { name: "Queue message", exact: true }).elements(),
+    ).toHaveLength(0);
+    expect(
+      page.getByRole("button", { name: "Steer message", exact: true }).elements(),
+    ).toHaveLength(0);
+
     const editor = page.getByTestId("composer-editor");
-    await expect.element(editor).toHaveTextContent("Remember the weekly update format.");
+    await userEvent.click(editor);
+    await userEvent.keyboard("{Enter}");
+    const sends = () =>
+      dispatchedCommands().filter((command) => command.type === "message.dispatch");
+    expect(sends()).toHaveLength(0);
+    expect(submitLearning).not.toHaveBeenCalled();
+
+    await emitThreadEvent(threadId, {
+      type: "run.updated",
+      payload: {
+        ...activeRun,
+        status: "completed",
+        completedAt: activeRun.startedAt,
+      },
+    });
+
     const send = page.getByRole("button", { name: "Submit message", exact: true });
     await expect.element(send).toBeEnabled();
     await send.click();
 
-    await vi.waitFor(() =>
-      expect(submitLearning).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ threadId, text: "Remember the weekly update format." }),
-      ),
-    );
-    if (status === "started") {
-      await vi.waitFor(() => expect(router.state.location.pathname).toContain(attachedId));
-      expect(launches).toHaveLength(0);
-    } else {
-      await vi.waitFor(() => expect(launches).toHaveLength(1));
-      expect(launches[0]).toMatchObject({
-        threadId,
-        initialMessage: { text: "Remember the weekly update format." },
-      });
-    }
+    await vi.waitFor(() => expect(sends()).toHaveLength(1));
+    expect(sends()[0]).toMatchObject({ threadId, text: "Follow up after active run." });
+    expect(submitLearning).not.toHaveBeenCalled();
   },
 );

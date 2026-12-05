@@ -22,10 +22,8 @@ import {
 } from "../ChatView.logic";
 import { isUsageLimitsCommand } from "@t3tools/shared/usageLimits";
 import {
-  CommandId,
   AuthOrchestrationOperateScope,
   DEFAULT_MODEL,
-  MCP_TURN_MAX_ATTACHMENTS,
   type EnvironmentId,
   type ModelSelection,
   type PreviewAnnotationPayload,
@@ -126,7 +124,6 @@ import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { countPreparingComposerImages, holdComposerSend } from "./preparingComposerImages";
 import { fileAttachmentCapabilityBlockReason } from "./composerAttachmentFiles";
 import { useLinkedEnvironments } from "../../state/peerLinks";
-import { waitForThreadShell } from "../../state/entities";
 import { readEnvironmentScope } from "../../state/session";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import {
@@ -140,8 +137,7 @@ import {
   prepareTurnAttachments,
   restoreComposerDraft,
 } from "./chatViewSend";
-import { checkWorkSubmitAccess, submitWorkLearning } from "./workSubmitAccess";
-import { localEnvironmentIdAtom } from "~/state/primaryEnvironment";
+import { checkWorkSubmitAccess } from "./workSubmitAccess";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
@@ -215,9 +211,7 @@ interface ComposerSendInput {
   readonly activeThreadBranch: string | null;
   readonly activeProject: EnvironmentProject | null;
   readonly activeProjectIsScratch: boolean;
-  readonly work: boolean;
   readonly relayReview?: boolean;
-  readonly assistantWorkRunning: boolean;
   readonly activeProjectDefaultModelSelection: ModelSelection | null;
   readonly activeMessageCount: number;
   readonly isServerThread: boolean;
@@ -321,9 +315,7 @@ export function useComposerSend(input: ComposerSendInput) {
     activeThreadBranch,
     activeProject,
     activeProjectIsScratch,
-    work,
     relayReview = false,
-    assistantWorkRunning = false,
     activeProjectDefaultModelSelection,
     activeMessageCount,
     isServerThread,
@@ -1134,137 +1126,6 @@ export function useComposerSend(input: ComposerSendInput) {
         return;
       }
     }
-    const hasLearningAttachments = composerAttachmentsSnapshot.length > 0;
-    const isLocalWorkEnvironment = appAtomRegistry.get(localEnvironmentIdAtom) === environmentId;
-    const learning = submitWorkLearning(
-      {
-        threadId: threadIdForSend,
-        requestId: messageIdForSend,
-        text: outgoingMessageText,
-        modelSelection: ctxSelectedModelSelection,
-      },
-      {
-        work:
-          work &&
-          activeProjectIsScratch &&
-          submissionIntent === "foreground" &&
-          (!hasLearningAttachments || isLocalWorkEnvironment),
-        draft: isLocalDraftThread,
-        running: assistantWorkRunning,
-        supported:
-          composerHasNoExtraContext &&
-          multipleModelSelections === null &&
-          approvalFeedbackTarget === undefined &&
-          pendingApprovals.length === 0 &&
-          freshArm === undefined,
-        ...(hasLearningAttachments
-          ? {
-              prepareAttachments: async () => {
-                if (!isLocalWorkEnvironment)
-                  throw new Error(
-                    m(
-                      msg(
-                        "Open this draft on the assistant's Work environment to send attachments.",
-                      ),
-                    ),
-                  );
-                if (composerAttachmentsSnapshot.length > MCP_TURN_MAX_ATTACHMENTS)
-                  throw new Error(
-                    m(
-                      msg("You can attach up to {count} files per assistant message.", {
-                        count: MCP_TURN_MAX_ATTACHMENTS,
-                      }),
-                    ),
-                  );
-                const capabilities = readLiveAttachmentCapabilities();
-                if (capabilities.fileBlockReason !== null)
-                  throw new Error(capabilities.fileBlockReason);
-                if (!capabilities.supportsAttachmentUploads)
-                  throw new Error(m(msg("This server does not support file attachments.")));
-                startDraftAttachmentUploads(composerAttachmentsSnapshot);
-                const uploaded = await prepareTurnAttachments({
-                  environmentId,
-                  attachments: composerAttachmentsSnapshot,
-                  usesAttachmentUploads: true,
-                  draftTarget: composerDraftTarget,
-                });
-                if (
-                  !isCurrentRouteThread() ||
-                  composerSendGenerationRef.current !== sendGeneration ||
-                  draftChangedDuringPreparation()
-                ) {
-                  throw new Error(
-                    m(msg("Draft changed while preparing this message. Review it and send again.")),
-                  );
-                }
-                return uploaded.map(({ id, name, mimeType, sizeBytes }, index) => ({
-                  id,
-                  type: composerAttachmentsSnapshot[index]!.type,
-                  name,
-                  mimeType,
-                  sizeBytes,
-                }));
-              },
-            }
-          : {}),
-      },
-    );
-    if (learning) {
-      const result = await learning;
-      if (result.status === "running") {
-        sendInFlightRef.current = false;
-        return;
-      }
-      if (result.status === "unavailable") {
-        sendInFlightRef.current = false;
-        if (isCurrentRouteThread())
-          setThreadError(threadIdForSend, m(msg("Assistant connection unavailable. Try again.")));
-        return;
-      }
-      if (result.status === "attachment-error") {
-        sendInFlightRef.current = false;
-        if (isCurrentRouteThread())
-          setThreadError(
-            threadIdForSend,
-            result.message ?? m(msg("Assistant connection unavailable. Try again.")),
-          );
-        return;
-      }
-      if (result.status === "started") {
-        try {
-          const draftChanged = draftChangedDuringPreparation();
-          if (!draftChanged) {
-            clearComposerDraftContent(composerDraftTarget);
-            releaseDraftAttachments(composerAttachmentsSnapshot);
-            if (isCurrentRouteThread()) {
-              promptRef.current = "";
-              composerRef.current?.resetCursorState();
-            }
-          }
-          setThreadError(threadIdForSend, null);
-          if (result.threadId !== threadIdForSend && isCurrentRouteThread()) {
-            const thread = scopeThreadRef(environmentId, ThreadId.make(result.threadId));
-            await waitForThreadShell(thread);
-            if (isCurrentRouteThread()) {
-              if (draftId && !draftChanged) {
-                useComposerDraftStore.getState().markDraftThreadPromoting(draftId, thread);
-                finalizePromotedDraftThreadByRef(thread);
-              }
-              await navigate({
-                to: "/$environmentId/$threadId",
-                params: buildThreadRouteParams(thread),
-                replace: isLocalDraftThread,
-              });
-            }
-          }
-        } finally {
-          sendInFlightRef.current = false;
-        }
-        return;
-      }
-    }
-    const standaloneLearning =
-      learning !== undefined && threadIdForSend.startsWith("work-learning-");
     const attachmentCapabilitiesBeforeUpload = readLiveAttachmentCapabilities();
     if (attachmentCapabilitiesBeforeUpload.fileBlockReason !== null) {
       sendInFlightRef.current = false;
@@ -1710,13 +1571,6 @@ export function useComposerSend(input: ComposerSendInput) {
         environmentId,
         input: {
           threadId: threadIdForSend,
-          ...(standaloneLearning
-            ? {
-                commandId: CommandId.make(
-                  threadIdForSend + ":work-learning-send-v1:" + messageIdForSend,
-                ),
-              }
-            : {}),
           message: {
             messageId: messageIdForSend,
             role: "user",
@@ -1767,9 +1621,6 @@ export function useComposerSend(input: ComposerSendInput) {
         failure = startResult;
       } else {
         turnStartSucceeded = true;
-        if (standaloneLearning && isCurrentRouteThread()) {
-          toastManager.add({ type: "info", title: m(msg("Standalone Work session")) });
-        }
         if (checkoutPullRequestUrl) {
           linkCheckoutPullRequest(
             scopeThreadRef(environmentId, threadIdForSend),
