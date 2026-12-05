@@ -542,3 +542,117 @@ it.each([1, 18])("continues scrolling the panel past a list of %i subagents", as
   await userEvent.wheel(list, { delta: { y: 300 } });
   await vi.waitFor(() => expect(viewport.scrollTop).toBeGreaterThan(0));
 });
+
+it("renders Work presentation labels, Lead row, and inline helper models while keeping Code default as Lineage", async () => {
+  setup();
+  const projection = makeThreadProjectionFixture();
+  const activeChildId = ThreadId.make("active-helper");
+  const earlierChildId = ThreadId.make("earlier-helper");
+  const namelessChildId = ThreadId.make("nameless-helper");
+  const now = projection.thread.updatedAt;
+  state.projection = {
+    ...projection,
+    providerSessions: [{ id: "session", status: "ready" }],
+    subagents: [
+      {
+        id: NodeId.make("agent-active"),
+        threadId: projection.thread.id,
+        runId: null,
+        parentNodeId: NodeId.make("parent"),
+        origin: "app_owned",
+        createdBy: "agent",
+        driver: "claudeAgent",
+        providerInstanceId: projection.thread.providerInstanceId,
+        providerThreadId: null,
+        childThreadId: activeChildId,
+        nativeTaskRef: null,
+        prompt: "Draft brief",
+        title: "Brief writer",
+        model: "claude-opus-4-7",
+        status: "running",
+        result: null,
+        startedAt: now,
+        completedAt: null,
+        updatedAt: now,
+      },
+      {
+        id: NodeId.make("agent-earlier"),
+        threadId: projection.thread.id,
+        runId: null,
+        parentNodeId: NodeId.make("parent"),
+        origin: "app_owned",
+        createdBy: "agent",
+        driver: "codex",
+        providerInstanceId: projection.thread.providerInstanceId,
+        providerThreadId: null,
+        childThreadId: earlierChildId,
+        nativeTaskRef: null,
+        prompt: "Check facts",
+        title: "Fact checker",
+        model: "gpt-5.4-mini",
+        status: "completed",
+        result: null,
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+      },
+      {
+        id: NodeId.make("agent-nameless"),
+        threadId: projection.thread.id,
+        runId: null,
+        parentNodeId: NodeId.make("parent"),
+        origin: "provider_native",
+        createdBy: "agent",
+        driver: "codex",
+        providerInstanceId: projection.thread.providerInstanceId,
+        providerThreadId: null,
+        childThreadId: namelessChildId,
+        nativeTaskRef: null,
+        prompt: "Quick pass",
+        title: "Nameless helper",
+        model: null,
+        status: "running",
+        result: null,
+        startedAt: now,
+        completedAt: null,
+        updatedAt: now,
+      },
+    ],
+  };
+
+  await using screen = await render(
+    <ThreadRelationshipsPanel
+      environmentId={environmentId}
+      threadId={projection.thread.id}
+      presentation="work"
+      showLineage
+      showSideChats
+    />,
+  );
+
+  await expect.element(screen.getByText("Models & helpers · 2 working")).toBeVisible();
+  await expect.element(screen.getByText("GPT-5.4", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("Lead", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("Brief writer", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("Claude Opus 4.7", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("Not reported")).not.toBeInTheDocument();
+  await expect
+    .element(screen.getByRole("button", { name: "More thread actions" }))
+    .not.toBeInTheDocument();
+
+  await screen.getByRole("button", { name: /Earlier helpers/ }).click();
+  await expect.element(screen.getByText("Fact checker", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("GPT-5.4-Mini", { exact: true })).toBeVisible();
+
+  await screen.rerender(
+    <ThreadRelationshipsPanel
+      environmentId={environmentId}
+      threadId={projection.thread.id}
+      showLineage
+      showSideChats
+    />,
+  );
+  await expect.element(screen.getByText("Lineage · 2 running")).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: /Previous agents/ })).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "More thread actions" })).toBeVisible();
+});

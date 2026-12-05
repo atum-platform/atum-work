@@ -12852,5 +12852,10 @@
   "e11028a2f8da48ae": "Good evening",
   "4ca3d9655affcdbb": "Good evening, {name}",
   "9c2796de8d7fbc8f": "Anything left for today?",
-  "1f8593cb3da2cff3": "Winding down?"
+  "1f8593cb3da2cff3": "Winding down?",
+  "38613efea3869781": "Helper models this chat brings in will appear here.",
+  "d8dc7c1b1ed3ca5b": "Lead",
+  "74bf47ebf06f4c10": "Earlier helpers",
+  "fdc9c75761841353": "Models & helpers · {runningCount} working",
+  "f1a4314c41ea2237": "Models & helpers"
 }

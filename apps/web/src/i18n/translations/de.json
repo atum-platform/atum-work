@@ -12843,5 +12843,10 @@
   "e11028a2f8da48ae": "Guten Abend",
   "4ca3d9655affcdbb": "Guten Abend, {name}",
   "9c2796de8d7fbc8f": "Noch etwas offen für heute?",
-  "1f8593cb3da2cff3": "Feierabend in Sicht?"
+  "1f8593cb3da2cff3": "Feierabend in Sicht?",
+  "38613efea3869781": "Hilfsmodelle, die dieser Chat hinzuzieht, erscheinen hier.",
+  "d8dc7c1b1ed3ca5b": "Leitung",
+  "74bf47ebf06f4c10": "Frühere Helfer",
+  "fdc9c75761841353": "Modelle & Helfer · {runningCount} aktiv",
+  "f1a4314c41ea2237": "Modelle & Helfer"
 }

@@ -14,16 +14,44 @@ import {
 } from "./threadDetailsItems";
 
 /** Menu body that shows and hides thread details items. The card's context menu and Settings share it. */
-export function ThreadDetailsItemsMenuItems() {
+export function ThreadDetailsItemsMenuItems({
+  items = THREAD_DETAILS_ITEMS,
+}: {
+  items?: ReadonlyArray<(typeof THREAD_DETAILS_ITEMS)[number]>;
+} = {}) {
   const visibility = useClientSettings(resolveThreadDetailsVisibility);
   const m = useMessages();
+  const resetItems = () => {
+    if (items === THREAD_DETAILS_ITEMS) {
+      updateClientSettings(RESET_THREAD_DETAILS_ITEMS);
+      return;
+    }
+    const current = getClientSettings();
+    const clearsUsageFlag = items.some((item) => item.id === "usage" || item.id === "context");
+    const nextSettings = clearsUsageFlag
+      ? { ...current, threadDetailsUsageEnabled: false }
+      : current;
+    const threadDetailsItems = items.reduce(
+      (next, item) =>
+        setThreadDetailsItem(
+          { ...nextSettings, threadDetailsItems: next },
+          item,
+          item.defaultVisible,
+        ),
+      current.threadDetailsItems,
+    );
+    updateClientSettings({
+      threadDetailsItems,
+      ...(clearsUsageFlag ? { threadDetailsUsageEnabled: false } : {}),
+    });
+  };
   return (
     <>
       <MenuGroup>
         <MenuGroupLabel>
           <T>Show in thread details</T>
         </MenuGroupLabel>
-        {THREAD_DETAILS_ITEMS.map((item) => (
+        {items.map((item) => (
           <MenuCheckboxItem
             key={item.id}
             checked={visibility[item.id]}
@@ -38,10 +66,7 @@ export function ThreadDetailsItemsMenuItems() {
         ))}
       </MenuGroup>
       <MenuSeparator />
-      <MenuItem
-        disabled={isDefaultThreadDetailsVisibility(visibility)}
-        onClick={() => updateClientSettings(RESET_THREAD_DETAILS_ITEMS)}
-      >
+      <MenuItem disabled={isDefaultThreadDetailsVisibility(visibility, items)} onClick={resetItems}>
         <T>Reset to default</T>
       </MenuItem>
     </>
