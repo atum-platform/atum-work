@@ -363,6 +363,10 @@
       "types": "./src/workOfficeStarters.ts",
       "import": "./src/workOfficeStarters.ts"
     },
+    "./workDeckTemplate": {
+      "types": "./src/workDeckTemplate.ts",
+      "import": "./src/workDeckTemplate.ts"
+    },
     "./imageDimensions": {
       "types": "./src/imageDimensions.ts",
       "import": "./src/imageDimensions.ts"

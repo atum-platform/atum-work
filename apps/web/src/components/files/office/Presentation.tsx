@@ -1,7 +1,7 @@
 /* oxlint-disable react/no-unstable-nested-components -- These callbacks return overlays, and are invoked as render functions. */
 import { msg, T, useGT } from "gt-react";
 import { useEffect, useRef, useState } from "react";
-import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
+import { ChevronLeftIcon, ChevronRightIcon, MessageSquarePlusIcon } from "lucide-react";
 import {
   FileSurfaceAction,
   FileSurfaceLoading,
@@ -20,6 +20,7 @@ export default function Presentation(props: {
   onDetails: (text: string) => void;
   onError: (cause: unknown) => void;
   onSlideChange?: (slide: { readonly slideIndex: number; readonly slideCount: number }) => void;
+  onSlideFeedback?: (slide: { readonly slideIndex: number; readonly slideCount: number }) => void;
   targetSlide?: number | undefined;
   navigationRequestId?: number | undefined;
 }) {
@@ -28,6 +29,7 @@ export default function Presentation(props: {
     bytes: source,
     onDetails,
     onSlideChange,
+    onSlideFeedback,
     targetSlide,
     navigationRequestId,
   } = props;
@@ -158,6 +160,18 @@ export default function Presentation(props: {
         >
           <ChevronRightIcon className="size-3.5" />
         </FileSurfaceAction>
+        {onSlideFeedback ? (
+          <FileSurfaceAction
+            label={gt("Ask about slide {page}", { page: String(page + 1) })}
+            onPress={() => {
+              const slide = { slideIndex: page + 1, slideCount: opened.slides.length };
+              reportSlideChange(slide);
+              onSlideFeedback(slide);
+            }}
+          >
+            <MessageSquarePlusIcon className="size-3.5" />
+          </FileSurfaceAction>
+        ) : null}
       </div>
       <OfficePages
         pages={opened.slides}

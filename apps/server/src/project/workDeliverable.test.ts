@@ -13,6 +13,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as TestClock from "effect/testing/TestClock";
 import { expect, vi } from "vite-plus/test";
 import { assertWorkBrandText } from "@t3tools/shared/workBrandCheck";
+import { buildWorkHtmlDeckScaffold } from "@t3tools/shared/workDeckTemplate";
 import {
   consumeRunWorkDeliverable,
   formatActivePanelAppContext,
@@ -876,6 +877,157 @@ it.effect(
           expect(checked.result.valid).toBe(false);
           expect(checked.result.findings.some((f) => f.severity === "error")).toBe(true);
         }
+      } finally {
+        yield* Effect.promise(() => NodeFSP.rm(root, { recursive: true, force: true }));
+      }
+    }),
+);
+
+it.effect(
+  "validateWorkspaceDeliverable runs deckLayoutQa only for HTML decks and preserves warnings on static decks",
+  () =>
+    Effect.gen(function* () {
+      const root = yield* Effect.promise(() =>
+        NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "work-html-deck-qa-")),
+      );
+      try {
+        const plainHtml = "<!doctype html><html><body><h1>Quarterly One-Pager</h1></body></html>";
+        const productGallery = `<!doctype html><html><body><section class="gallery"><figure class="slide"><img src="item.jpg" alt="Item" /><figcaption>Product A</figcaption></figure></section></body></html>`;
+        const dashboardDeck = `<!doctype html><html><body><section class="deck"><article class="card">KPI Summary</article></section></body></html>`;
+        const validDeck = buildWorkHtmlDeckScaffold({ title: "Q4 Board Deck" });
+        const staticDeck = `<!doctype html><html data-atum-deck><head><style>.slide { container-type: size; }</style></head><body><section class="slide"><div class="f-fit"><h1 class="s-mega">Static</h1></div></section></body></html>`;
+        const brokenDeck = `<!doctype html><html data-atum-deck><head><style>.slide { aspect-ratio: 16 / 9; }</style></head><body><section class="slide"><h1 class="s-mega clamp-2">Truncated</h1></section></body></html>`;
+
+        yield* Effect.promise(async () => {
+          await NodeFSP.writeFile(NodePath.join(root, "flyer.html"), plainHtml);
+          await NodeFSP.writeFile(NodePath.join(root, "gallery.html"), productGallery);
+          await NodeFSP.writeFile(NodePath.join(root, "dashboard.html"), dashboardDeck);
+          await NodeFSP.writeFile(NodePath.join(root, "good-deck.html"), validDeck);
+          await NodeFSP.writeFile(NodePath.join(root, "static-deck.html"), staticDeck);
+          await NodeFSP.writeFile(NodePath.join(root, "broken-deck.html"), brokenDeck);
+        });
+
+        for (const nonDeckFile of ["flyer.html", "gallery.html", "dashboard.html"] as const) {
+          const nonDeckResult = yield* validateWorkspaceDeliverable(root, nonDeckFile);
+          expect(nonDeckResult.ok).toBe(true);
+          if (nonDeckResult.ok) {
+            expect(nonDeckResult.result.valid).toBe(true);
+            expect(nonDeckResult.result.findings).toEqual([]);
+          }
+        }
+
+        const goodResult = yield* validateWorkspaceDeliverable(root, "good-deck.html");
+        expect(goodResult.ok).toBe(true);
+        if (goodResult.ok) {
+          expect(goodResult.result.valid).toBe(true);
+          expect(goodResult.result.findings).toEqual([]);
+        }
+
+        const staticResult = yield* validateWorkspaceDeliverable(root, "static-deck.html");
+        expect(staticResult.ok).toBe(true);
+        if (staticResult.ok) {
+          expect(staticResult.result.valid).toBe(true);
+          expect(staticResult.result.findings).toEqual([
+            expect.objectContaining({
+              severity: "warning",
+              message: expect.stringContaining("[deck-layout/fit-runtime-missing]"),
+            }),
+          ]);
+        }
+
+        const brokenResult = yield* validateWorkspaceDeliverable(root, "broken-deck.html");
+        expect(brokenResult.ok).toBe(true);
+        if (brokenResult.ok) {
+          expect(brokenResult.result.valid).toBe(false);
+          expect(brokenResult.result.findings).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({
+                severity: "error",
+                message: expect.stringContaining("[deck-layout/frame-not-size-container]"),
+              }),
+              expect.objectContaining({
+                severity: "error",
+                message: expect.stringContaining("[deck-layout/fit-layer-missing]"),
+              }),
+              expect.objectContaining({
+                severity: "error",
+                message: expect.stringContaining("[deck-layout/headline-truncation]"),
+              }),
+            ]),
+          );
+        }
+      } finally {
+        yield* Effect.promise(() => NodeFSP.rm(root, { recursive: true, force: true }));
+      }
+    }),
+);
+
+it("formats all ActivePanelContext activeFile fields and enforces the UTF-8 byte cap", () => {
+  const cwd = "/work/project";
+  const full = formatActivePanelAppContext(
+    {
+      isOpen: true,
+      activeSurfaceId: "file:models/q4.xlsx",
+      activeFile: {
+        relativePath: "models/q4.xlsx",
+        slideIndex: 4,
+        pageNumber: 7,
+        sheetName: "Q4 Forecast",
+        selection: "  Revenue   YoY   +42%  ",
+      },
+      openFilePaths: ["models/q4.xlsx"],
+    },
+    cwd,
+  );
+  expect(full).toBeDefined();
+  expect(full?.text).toContain("Current slide: 4");
+  expect(full?.text).not.toContain("Current slide: 4 /");
+  expect(full?.text).toContain("Current page: 7");
+  expect(full?.text).toContain("Current sheet: Q4 Forecast");
+  expect(full?.text).toContain("Selection: Revenue YoY +42%");
+  expect(Buffer.byteLength(full!.text, "utf8")).toBeLessThanOrEqual(3_600);
+
+  const hugeSelection = formatActivePanelAppContext(
+    {
+      isOpen: true,
+      activeSurfaceId: "file:decks/review.html",
+      activeFile: {
+        relativePath: "decks/review.html",
+        slideIndex: 2,
+        slideCount: 12,
+        selection: "非常に長い選択テキスト".repeat(120),
+      },
+      openFilePaths: [
+        "decks/review.html",
+        ...Array.from({ length: 12 }, (_, idx) => `docs/section-${idx + 1}-${"a".repeat(120)}.md`),
+      ],
+    },
+    cwd,
+  );
+  expect(hugeSelection).toBeDefined();
+  expect(Buffer.byteLength(hugeSelection!.text, "utf8")).toBeLessThanOrEqual(3_600);
+  expect(hugeSelection!.text).toContain("Active file: decks/review.html");
+  expect(hugeSelection!.text).toContain("Current slide: 2 / 12");
+  expect(hugeSelection!.text).toContain("Selection: ");
+});
+
+it.effect(
+  "prepareWorkAuthoringContext includes HTML deck QA guidance for pptx and design turns",
+  () =>
+    Effect.gen(function* () {
+      const root = yield* Effect.promise(() =>
+        NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "work-deck-guidance-")),
+      );
+      try {
+        const ctx = yield* prepareWorkAuthoringContext({
+          workspace: root,
+          messageText: "Create an executive pitch deck and flyer",
+        });
+        expect(ctx).toBeDefined();
+        expect(ctx?.text).toContain("container-type: size");
+        expect(ctx?.text).toContain(".f-fit");
+        expect(Buffer.byteLength(ctx!.text, "utf8")).toBeLessThanOrEqual(3_600);
+        assertWorkBrandText("work_authoring_runtime_deck", ctx!.text);
       } finally {
         yield* Effect.promise(() => NodeFSP.rm(root, { recursive: true, force: true }));
       }

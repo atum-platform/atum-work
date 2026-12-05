@@ -118,6 +118,7 @@ export function reviewCommentContextLabel(
 
 const REVIEW_SECTION_TITLES: ReadonlyMap<string, string> = new Map([
   ["File comment", msg("File comment")],
+  ["Slide feedback", msg("Slide feedback")],
   ["Review guide", msg("Review guide")],
 ]);
 

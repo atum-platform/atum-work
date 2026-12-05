@@ -50,6 +50,10 @@ export default function OfficeViewer(props: {
     readonly slideIndex: number;
     readonly slideCount: number;
   }) => void;
+  readonly onSlideFeedback?: (slide: {
+    readonly slideIndex: number;
+    readonly slideCount: number;
+  }) => void;
 }) {
   const gt = useGT();
   const [error, setError] = useState<string | null>(null);
@@ -174,6 +178,9 @@ export default function OfficeViewer(props: {
             targetSlide={props.revealTarget?.slide}
             navigationRequestId={props.revealRequestId}
             {...(props.onSlideChange === undefined ? {} : { onSlideChange: props.onSlideChange })}
+            {...(props.onSlideFeedback === undefined
+              ? {}
+              : { onSlideFeedback: props.onSlideFeedback })}
           />
         )}
       </Suspense>

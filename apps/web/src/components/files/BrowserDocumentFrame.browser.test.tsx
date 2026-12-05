@@ -3,6 +3,7 @@ import {
   injectHtmlRenderBootstrap,
   readFilePreviewScroll,
 } from "@t3tools/shared/htmlRender";
+import { buildWorkHtmlDeckScaffold } from "@t3tools/shared/workDeckTemplate";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
@@ -414,5 +415,49 @@ describe("BrowserDocumentFrame", () => {
       reports.filter((report) => report.source === shown).map((report) => report.y),
       "the next revision was uncovered before it took the reader's position",
     ).toContain(1200);
+  });
+
+  it("syncs atum-deck-slide reports from the iframe only and delivers atum-deck-goto on load and updates", async () => {
+    const deckHtml = buildWorkHtmlDeckScaffold({
+      title: "Browser Frame Deck",
+      slides: [{ title: "One" }, { title: "Two" }, { title: "Three" }],
+    });
+    const src = URL.createObjectURL(new Blob([deckHtml], { type: "text/html" }));
+    using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
+    const onSlideChange = vi.fn();
+
+    const frame = (targetSlide: number | undefined, navigationRequestId: number) => (
+      <div className="flex h-75 w-100 flex-col">
+        <BrowserDocumentFrame
+          src={src}
+          title="Deck"
+          pdf={false}
+          documentKey="deck:1"
+          documentId="deck"
+          targetSlide={targetSlide}
+          navigationRequestId={navigationRequestId}
+          onSlideChange={onSlideChange}
+        />
+      </div>
+    );
+
+    await using screen = await render(frame(2, 1));
+    await vi.waitFor(() => {
+      expect(onSlideChange).toHaveBeenLastCalledWith({ slideIndex: 2, slideCount: 3 });
+    });
+
+    // Reject spoofed messages from another window and invalid payloads.
+    const delivered = new Promise<void>((resolve) =>
+      window.addEventListener("message", () => resolve(), { once: true }),
+    );
+    window.postMessage({ type: "atum-deck-slide", slideIndex: 1, slideCount: 3 }, "*");
+    await delivered;
+    expect(onSlideChange).toHaveBeenLastCalledWith({ slideIndex: 2, slideCount: 3 });
+
+    // Deliver a new goto request while already loaded.
+    await screen.rerender(frame(3, 2));
+    await vi.waitFor(() => {
+      expect(onSlideChange).toHaveBeenLastCalledWith({ slideIndex: 3, slideCount: 3 });
+    });
   });
 });

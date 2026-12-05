@@ -83,7 +83,11 @@ import { ScrollArea } from "~/components/ui/scroll-area";
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
 import { type DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { usePresentationSlideStore, type WorkFileRevealTarget } from "~/rightPanelStore";
-import { buildFileReviewComment, type ReviewCommentContext } from "~/reviewCommentContext";
+import {
+  buildFileReviewComment,
+  buildSlideReviewComment,
+  type ReviewCommentContext,
+} from "~/reviewCommentContext";
 import { assetEnvironment } from "~/state/assets";
 import { usePreviewAvailable } from "~/browser/previewRuntime";
 import { useEnvironmentHttpBaseUrl, usePrimaryEnvironmentId } from "~/state/environments";
@@ -282,6 +286,7 @@ export function WorkspaceBrowserPreview(props: {
   readonly threadRef: ScopedThreadRef;
   readonly draft: boolean;
   readonly absolutePath: string;
+  readonly relativePath?: string | undefined;
   readonly workspaceRoot: string;
   readonly title: string;
   readonly workspaceMutationId: string | null;
@@ -365,6 +370,7 @@ export function WorkspaceBrowserPreview(props: {
     );
   }
   const documentId = `${props.environmentId}:${resource._tag}:${props.threadRef.threadId}:${props.absolutePath}`;
+  const slideRelativePath = props.relativePath ?? props.title;
   return (
     <BrowserDocumentFrame
       src={`${url}${revisionSuffix}`}
@@ -374,7 +380,22 @@ export function WorkspaceBrowserPreview(props: {
       pdf={pdf}
       threadRef={props.threadRef}
       targetPage={props.revealTarget?.page}
+      targetSlide={pdf ? undefined : props.revealTarget?.slide}
       navigationRequestId={props.revealRequestId}
+      onSlideChange={
+        pdf
+          ? undefined
+          : (slide) => {
+              usePresentationSlideStore
+                .getState()
+                .setPresentationSlide(
+                  props.threadRef,
+                  slideRelativePath,
+                  slide.slideIndex,
+                  slide.slideCount,
+                );
+            }
+      }
       pdfActions={
         <WorkspacePdfSaveAction
           environmentId={props.environmentId}
@@ -541,6 +562,7 @@ function WorkspaceAudioPreview(props: {
 function WorkspaceDocumentPreview(props: {
   readonly environmentId: EnvironmentId;
   readonly threadRef: ScopedThreadRef;
+  readonly composerDraftTarget: ScopedThreadRef | DraftId;
   readonly draft: boolean;
   readonly document: boolean;
   readonly absolutePath: string;
@@ -611,6 +633,26 @@ function WorkspaceDocumentPreview(props: {
             slide.slideIndex,
             slide.slideCount,
           );
+      }}
+      onSlideFeedback={(slide) => {
+        usePresentationSlideStore
+          .getState()
+          .setPresentationSlide(
+            props.threadRef,
+            props.relativePath,
+            slide.slideIndex,
+            slide.slideCount,
+          );
+        useComposerDraftStore.getState().addReviewComment(
+          props.composerDraftTarget,
+          buildSlideReviewComment({
+            id: `slide-feedback:${props.relativePath}:${slide.slideIndex}`,
+            filePath: props.relativePath,
+            slideIndex: slide.slideIndex,
+            slideCount: slide.slideCount,
+          }),
+        );
+        requestWorkspaceFocus({ area: "composer" });
       }}
       // The panel's breadcrumb row names the file and carries Save: one header, not two.
       headerless
@@ -1888,6 +1930,7 @@ export default function FilePreviewPanel({
               threadRef={threadRef}
               draft={draft}
               absolutePath={absolutePath}
+              relativePath={relativePath}
               workspaceRoot={cwd}
               title={relativePath}
               workspaceMutationId={workspaceMutationId}
@@ -1921,6 +1964,7 @@ export default function FilePreviewPanel({
               key={`${environmentId}:${absolutePath}`}
               environmentId={environmentId}
               threadRef={threadRef}
+              composerDraftTarget={composerDraftTarget}
               draft={draft}
               document={isDocument}
               absolutePath={absolutePath}
