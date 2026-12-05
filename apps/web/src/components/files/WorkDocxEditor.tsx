@@ -36,6 +36,10 @@ export interface WorkDocxEditorProps {
   readonly relativePath: string;
   /** Moves when the file changes on disk, including after our own saves. */
   readonly revision: string | null;
+  /** Increments when an explicit refresh is requested (e.g. work_open_file refresh: true). */
+  readonly refreshRevision?: number | undefined;
+  readonly targetPage?: number | undefined;
+  readonly navigationRequestId?: number | undefined;
   /** The read-only viewer, shown when the editor cannot open this file. */
   readonly fallback: ReactNode;
 }
@@ -87,6 +91,9 @@ export default function WorkDocxEditor(props: WorkDocxEditorProps) {
   const [state, setState] = useState<DocxFileSyncState>({ conflict: false, saveFailed: false });
   const editorRef = useRef<Editor | null>(null);
   const syncRef = useRef<DocxFileSync | null>(null);
+  const [editorReady, setEditorReady] = useState(false);
+  const [reloadScrollTick, setReloadScrollTick] = useState(0);
+  const lastHandledNavKeyRef = useRef<string | null>(null);
 
   const readDisk = async (): Promise<Uint8Array> => {
     const url = await latest.current.refreshUrl();
@@ -160,12 +167,93 @@ export default function WorkDocxEditor(props: WorkDocxEditorProps) {
   }, [initial]);
 
   const seenRevision = useRef(props.revision);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- A new file revision asks the controller to compare the disk with what the editor holds.
+  const seenRefreshRevision = useRef(props.refreshRevision);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- A new file revision or explicit refresh asks the controller to compare the disk with what the editor holds.
   useEffect(() => {
-    if (seenRevision.current === props.revision) return;
+    const sync = syncRef.current;
+    if (!sync) return;
+    const revisionChanged = seenRevision.current !== props.revision;
+    const refreshChanged = seenRefreshRevision.current !== props.refreshRevision;
+    if (!revisionChanged && !refreshChanged) return;
     seenRevision.current = props.revision;
-    void syncRef.current?.diskChanged();
-  }, [props.revision]);
+    seenRefreshRevision.current = props.refreshRevision;
+    if (!refreshChanged) {
+      void sync.diskChanged();
+      return;
+    }
+    const requestNavKey =
+      props.targetPage !== undefined && Number.isFinite(props.targetPage)
+        ? `${props.navigationRequestId ?? 0}:${Math.max(1, Math.trunc(props.targetPage))}`
+        : null;
+    void sync.diskChanged().then(() => {
+      if (syncRef.current !== sync) return;
+      if (requestNavKey === null) return;
+      const current = latest.current.props;
+      const currentNavKey =
+        current.targetPage !== undefined && Number.isFinite(current.targetPage)
+          ? `${current.navigationRequestId ?? 0}:${Math.max(1, Math.trunc(current.targetPage))}`
+          : null;
+      if (currentNavKey === requestNavKey) {
+        lastHandledNavKeyRef.current = null;
+        setReloadScrollTick((tick) => tick + 1);
+      }
+    });
+  }, [
+    initial.status,
+    props.revision,
+    props.refreshRevision,
+    props.targetPage,
+    props.navigationRequestId,
+  ]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Scrolls the mounted DOCX editor to the requested target page without remounting.
+  useEffect(() => {
+    const editor = editorRef.current;
+    if (
+      !editorReady ||
+      !editor ||
+      props.targetPage === undefined ||
+      !Number.isFinite(props.targetPage)
+    ) {
+      return;
+    }
+    const requested = Math.max(1, Math.trunc(props.targetPage));
+    const navKey = `${props.navigationRequestId ?? 0}:${requested}`;
+    if (lastHandledNavKeyRef.current === navKey) return;
+    const tryScroll = () => {
+      if (editor.snapshot().isOpening) return false;
+      const totalPages = editor.getTotalPages();
+      if (totalPages <= 0) return false;
+      const target = Math.min(requested, totalPages);
+      if (editor.scrollToPage(target)) {
+        lastHandledNavKeyRef.current = navKey;
+        return true;
+      }
+      return false;
+    };
+    if (tryScroll()) return;
+    let cancelled = false;
+    let unsubscribeChange: (() => void) | undefined;
+    let unsubscribeSelection: (() => void) | undefined;
+    const cleanup = () => {
+      unsubscribeChange?.();
+      unsubscribeChange = undefined;
+      unsubscribeSelection?.();
+      unsubscribeSelection = undefined;
+    };
+    const retry = () => {
+      if (cancelled || lastHandledNavKeyRef.current === navKey) return;
+      if (tryScroll()) cleanup();
+    };
+    unsubscribeChange = editor.on("change", retry);
+    unsubscribeSelection = editor.on("selectionChange", retry);
+    const frameId = requestAnimationFrame(retry);
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(frameId);
+      cleanup();
+    };
+  }, [editorReady, props.targetPage, props.navigationRequestId, reloadScrollTick]);
 
   if (initial.status === "failed") return props.fallback;
   if (initial.status === "loading") return <FileSurfaceLoading />;
@@ -177,6 +265,7 @@ export default function WorkDocxEditor(props: WorkDocxEditorProps) {
         colorMode={resolvedTheme === "dark" ? "dark" : "light"}
         onReady={(editor) => {
           editorRef.current = editor;
+          setEditorReady(true);
         }}
         onChange={(change) => {
           // Loads and refreshes replace the document; only the person's edits need saving.

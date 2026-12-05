@@ -8,7 +8,9 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { RunId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
+import * as TestClock from "effect/testing/TestClock";
 import { expect, vi } from "vite-plus/test";
 import { assertWorkBrandText } from "@t3tools/shared/workBrandCheck";
 import {
@@ -589,7 +591,8 @@ it.effect(
       const processFields = ["connected", "send"] as const;
       const originals = processFields.map((key) => Object.getOwnPropertyDescriptor(process, key));
       let nextPinAccepted = true;
-      let nextAckState: "saved" | "drive_unavailable" | "invalid" | "cancelled" = "saved";
+      let nextAckState: "saved" | "drive_unavailable" | "invalid" | "cancelled" | "omit" = "saved";
+      let onSettledSent: (() => void) | null = null;
       const send = vi.fn(
         (
           message: {
@@ -611,15 +614,18 @@ it.effect(
               undefined,
             );
           } else if (message.type === "work-deliverable-settled") {
-            process.emit(
-              "message",
-              {
-                type: "work-deliverable-ack",
-                artifactId: message.artifactId,
-                status: { state: nextAckState },
-              },
-              undefined,
-            );
+            if (nextAckState !== "omit") {
+              process.emit(
+                "message",
+                {
+                  type: "work-deliverable-ack",
+                  artifactId: message.artifactId,
+                  status: { state: nextAckState },
+                },
+                undefined,
+              );
+            }
+            onSettledSent?.();
           }
           cb(null);
           return true;
@@ -789,6 +795,45 @@ it.effect(
           expect(invalidAck.saved.hostSyncReason).toContain("invalid");
           expect(send).toHaveBeenCalledTimes(2);
           const stagedDir = NodePath.join(workspace, `.work-output-${invalidAck.saved.artifactId}`);
+          const exists = yield* Effect.promise(() =>
+            NodeFSP.lstat(stagedDir)
+              .then(() => true)
+              .catch(() => false),
+          );
+          expect(exists).toBe(false);
+          expect(consumeRunWorkDeliverable(threadId, runId)).toBeUndefined();
+        }
+
+        // 5. Missing ack (settlement timeout) -> hostSynced: false, cleans up staging dir, does not record run deliverable.
+        send.mockClear();
+        nextPinAccepted = true;
+        nextAckState = "omit";
+        const settledSent = new Promise<void>((resolve) => {
+          onSettledSent = resolve;
+        });
+        const fiber = yield* Effect.forkChild(
+          saveWorkDeliverable({
+            threadId,
+            runId,
+            workspace,
+            relativePath: "memo.docx",
+          }),
+        );
+        yield* Effect.promise(() => settledSent);
+        onSettledSent = null;
+        yield* Effect.yieldNow;
+        yield* TestClock.adjust("15 seconds");
+        const timedOutAck = yield* Fiber.join(fiber);
+        expect(timedOutAck.ok).toBe(true);
+        if (timedOutAck.ok) {
+          expect(timedOutAck.saved.hostSynced).toBe(false);
+          expect(timedOutAck.saved.settled).toBe(false);
+          expect(timedOutAck.saved.hostSyncReason).toContain("timed out");
+          expect(send).toHaveBeenCalledTimes(2);
+          const stagedDir = NodePath.join(
+            workspace,
+            `.work-output-${timedOutAck.saved.artifactId}`,
+          );
           const exists = yield* Effect.promise(() =>
             NodeFSP.lstat(stagedDir)
               .then(() => true)

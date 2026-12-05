@@ -1110,9 +1110,7 @@ export const saveWorkDeliverable = Effect.fn("Work.saveDeliverable")(function* (
           hostSynced = true;
           markArtifactSettled(artifactId);
         } else {
-          if (ackResult.state === "invalid" || ackResult.state === "cancelled") {
-            yield* Effect.promise(cleanupStaging);
-          }
+          yield* Effect.promise(cleanupStaging);
           hostSyncReason =
             ackResult.reason ?? "Desktop host did not confirm deliverable settlement.";
         }

@@ -623,12 +623,14 @@ function WorkspaceDocumentPreview(props: {
     <RenderErrorBoundary fallback={viewer}>
       <Suspense fallback={<FileSurfaceLoading />}>
         <WorkDocxEditor
-          key={props.refreshRevision}
           environmentId={props.environmentId}
           resource={resource}
           cwd={props.workspaceRoot}
           relativePath={props.editableRelativePath}
           revision={revision ?? null}
+          refreshRevision={props.refreshRevision}
+          targetPage={props.revealTarget?.page}
+          navigationRequestId={props.revealRequestId}
           fallback={viewer}
         />
       </Suspense>

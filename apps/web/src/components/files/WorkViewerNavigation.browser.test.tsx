@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ThreadId, type ProjectReadFileResult } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -16,6 +17,21 @@ const mocks = vi.hoisted(() => ({
     byteLength: 11,
     truncated: false,
   } as ProjectReadFileResult,
+  fileReadError: null as ProjectReadFileResult extends never ? never : unknown,
+  surfaceMode: "code" as "code" | "work",
+  serverConfig: null as {
+    readonly environment: { readonly capabilities: { readonly binaryFileWrites: boolean } };
+  } | null,
+  assetUrlState: { _tag: "Loading" } as
+    | { readonly _tag: "Loading" }
+    | { readonly _tag: "Success"; readonly url: string; readonly fileRevision?: string },
+  docxMounts: 0,
+  docxUnmounts: 0,
+  docxRenders: [] as Array<{
+    readonly refreshRevision: number | undefined;
+    readonly targetPage: number | undefined;
+    readonly navigationRequestId: number | undefined;
+  }>,
   slideScrollCalls: [] as number[],
   sheetShowCalls: [] as number[],
 }));
@@ -99,13 +115,39 @@ vi.mock(import("./office/OfficePages"), () => ({
 vi.mock(import("./projectFilesQueryState"), async (original) => ({
   ...(await original()),
   useProjectFileQuery: (() => ({
-    data: mocks.fileData,
-    error: null,
-    readError: null,
+    data: mocks.fileReadError ? null : mocks.fileData,
+    error: mocks.fileReadError ? "binary" : null,
+    readError: mocks.fileReadError,
     isNotFile: false,
     isLoading: false,
     refresh: mocks.refreshProjectFile,
   })) as never,
+}));
+
+vi.mock(import("~/atum/surfaceMode"), async (original) => ({
+  ...(await original()),
+  useActiveAtumSurfaceMode: () => mocks.surfaceMode,
+}));
+
+vi.mock(import("./WorkDocxEditor"), () => ({
+  default: (props: {
+    readonly refreshRevision?: number | undefined;
+    readonly targetPage?: number | undefined;
+    readonly navigationRequestId?: number | undefined;
+  }) => {
+    mocks.docxRenders.push({
+      refreshRevision: props.refreshRevision,
+      targetPage: props.targetPage,
+      navigationRequestId: props.navigationRequestId,
+    });
+    useEffect(() => {
+      mocks.docxMounts += 1;
+      return () => {
+        mocks.docxUnmounts += 1;
+      };
+    }, []);
+    return <div data-testid="mock-work-docx-editor" />;
+  },
 }));
 
 vi.mock(import("~/state/session"), async (original) => ({
@@ -120,10 +162,12 @@ vi.mock(import("~/state/filesystem"), async (original) => ({
 vi.mock(import("~/state/server"), async (original) => {
   const actual = await original();
   const { Atom } = await import("effect/reactivity");
-  const noConfig = Atom.make(null);
   return {
     ...actual,
-    serverEnvironment: { ...actual.serverEnvironment, configValueAtom: (() => noConfig) as never },
+    serverEnvironment: {
+      ...actual.serverEnvironment,
+      configValueAtom: (() => Atom.make(mocks.serverConfig)) as never,
+    },
   };
 });
 vi.mock(import("~/remoteOpen"), async (original) => ({
@@ -147,7 +191,7 @@ vi.mock(import("~/state/environments"), async (original) => ({
 vi.mock(import("~/assets/assetUrls"), async (original) => ({
   ...(await original()),
   useAssetUrlRefresh: () => vi.fn(async () => null),
-  useAssetUrlState: () => ({ _tag: "Loading" }) as never,
+  useAssetUrlState: () => mocks.assetUrlState as never,
 }));
 vi.mock(import("./ReadOnlySourcePreview"), () => ({
   default: ({ text }: { text: string }) => <pre data-testid="source-preview">{text}</pre>,
@@ -349,6 +393,116 @@ describe("Work viewer navigation and refresh on already-open files", () => {
         expect(mocks.refreshProjectFile).toHaveBeenCalledTimes(1);
       });
     } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("keeps writable DOCX WorkDocxEditor mounted across refresh and forwards page and refreshRevision props", async () => {
+    mocks.surfaceMode = "work";
+    mocks.serverConfig = {
+      environment: { capabilities: { binaryFileWrites: true } },
+    };
+    mocks.assetUrlState = {
+      _tag: "Success",
+      url: "blob:docx",
+      fileRevision: "rev-1",
+    };
+    mocks.fileReadError = { failure: "binary_file", relativePath: "reports/q4.docx" };
+    mocks.docxMounts = 0;
+    mocks.docxUnmounts = 0;
+    mocks.docxRenders.length = 0;
+
+    const threadId = ThreadId.make("thread-nav-writable-docx");
+    const ref = scopeThreadRef(envId, threadId);
+
+    function ConnectedDocxPreview() {
+      const surface = useRightPanelStore((state) => {
+        const panel = selectThreadRightPanelState(state.byThreadKey, ref);
+        return panel.surfaces.find((entry) => entry.id === "file:reports/q4.docx");
+      });
+      return (
+        <FilePreviewPanel
+          environmentId={envId}
+          cwd="/workspace"
+          projectName="demo"
+          relativePath={surface?.kind === "file" ? surface.relativePath : null}
+          threadRef={ref}
+          composerDraftTarget={ref}
+          keybindings={[] as never}
+          availableEditors={[]}
+          openInShortcutEnabled={false}
+          revealLine={surface?.kind === "file" ? surface.revealLine : null}
+          revealRequestId={surface?.kind === "file" ? surface.revealRequestId : 0}
+          revealTarget={surface?.kind === "file" ? surface.revealTarget : undefined}
+          refreshRevision={surface?.kind === "file" ? (surface.refreshRevision ?? 0) : 0}
+          onOpenFile={vi.fn()}
+          onNavigateFolder={vi.fn()}
+          folderTrail={undefined}
+          onPendingChange={vi.fn()}
+          selectedFilePending={false}
+          workspaceMutationId={null}
+        />
+      );
+    }
+
+    applyWorkPanelOpenRequest(ref, {
+      requestId: "docx-nav-1",
+      threadId,
+      relativePath: "reports/q4.docx",
+      page: 2,
+    });
+
+    const screen = await render(<ConnectedDocxPreview />);
+    try {
+      await vi.waitFor(() => {
+        expect(mocks.docxMounts).toBe(1);
+        expect(mocks.docxRenders.at(-1)).toMatchObject({
+          refreshRevision: 0,
+          targetPage: 2,
+        });
+      });
+      const firstRequestId = mocks.docxRenders.at(-1)!.navigationRequestId!;
+
+      await act(async () => {
+        applyWorkPanelOpenRequest(ref, {
+          requestId: "docx-nav-2",
+          threadId,
+          relativePath: "reports/q4.docx",
+          refresh: true,
+        });
+      });
+      await vi.waitFor(() => {
+        expect(mocks.docxRenders.at(-1)?.refreshRevision).toBe(1);
+      });
+      expect(mocks.docxRenders.at(-1)?.targetPage).toBeUndefined();
+      expect(mocks.docxRenders.at(-1)!.navigationRequestId!).toBeGreaterThan(firstRequestId);
+      expect(mocks.docxMounts).toBe(1);
+      expect(mocks.docxUnmounts).toBe(0);
+
+      const secondRequestId = mocks.docxRenders.at(-1)!.navigationRequestId!;
+      await act(async () => {
+        applyWorkPanelOpenRequest(ref, {
+          requestId: "docx-nav-3",
+          threadId,
+          relativePath: "reports/q4.docx",
+          page: 3,
+          refresh: true,
+        });
+      });
+      await vi.waitFor(() => {
+        expect(mocks.docxRenders.at(-1)).toMatchObject({
+          refreshRevision: 2,
+          targetPage: 3,
+        });
+      });
+      expect(mocks.docxRenders.at(-1)!.navigationRequestId!).toBeGreaterThan(secondRequestId);
+      expect(mocks.docxMounts).toBe(1);
+      expect(mocks.docxUnmounts).toBe(0);
+    } finally {
+      mocks.surfaceMode = "code";
+      mocks.serverConfig = null;
+      mocks.assetUrlState = { _tag: "Loading" };
+      mocks.fileReadError = null;
       await screen.unmount();
     }
   });

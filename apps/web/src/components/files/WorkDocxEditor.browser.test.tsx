@@ -60,19 +60,70 @@ async function documentXml(bytes: Uint8Array) {
   return (await JSZip.loadAsync(bytes)).file("word/document.xml")!.async("string");
 }
 
-function mountEditor(revision: string) {
-  const container = document.createElement("div");
-  container.style.cssText = "display:flex;flex-direction:column;width:760px;height:900px";
-  return render(
+async function replaceDocumentXml(
+  bytes: Uint8Array,
+  transform: (xml: string) => string,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const zip = await JSZip.loadAsync(bytes);
+  const xml = await zip.file("word/document.xml")!.async("string");
+  zip.file("word/document.xml", transform(xml));
+  return new Uint8Array(await zip.generateAsync({ type: "arraybuffer" }));
+}
+
+function editorElement(options: {
+  readonly revision: string;
+  readonly refreshRevision?: number | undefined;
+  readonly targetPage?: number | undefined;
+  readonly navigationRequestId?: number | undefined;
+}) {
+  return (
     <WorkDocxEditor
       environmentId={environmentId}
       resource={resource}
       cwd="/workspace"
       relativePath="report.docx"
-      revision={revision}
+      revision={options.revision}
+      refreshRevision={options.refreshRevision}
+      targetPage={options.targetPage}
+      navigationRequestId={options.navigationRequestId}
       fallback={<p>Read-only viewer</p>}
-    />,
-    { container, router: false },
+    />
+  );
+}
+
+function mountEditor(
+  revisionOrOptions:
+    | string
+    | {
+        readonly revision: string;
+        readonly refreshRevision?: number | undefined;
+        readonly targetPage?: number | undefined;
+        readonly navigationRequestId?: number | undefined;
+        readonly heightPx?: number | undefined;
+      },
+) {
+  const options =
+    typeof revisionOrOptions === "string" ? { revision: revisionOrOptions } : revisionOrOptions;
+  const container = document.createElement("div");
+  container.style.cssText = `display:flex;flex-direction:column;width:760px;height:${options.heightPx ?? 900}px`;
+  return render(editorElement(options), { container, router: false });
+}
+
+function findScrollableViewport(container: HTMLElement): HTMLElement | null {
+  const root = container.querySelector<HTMLElement>("[data-work-docx-editor]");
+  if (!root) return null;
+  for (const el of root.querySelectorAll<HTMLElement>("*")) {
+    if (el.scrollHeight > el.clientHeight + 20 && el.clientHeight > 100) {
+      const style = getComputedStyle(el);
+      if (style.overflowY === "auto" || style.overflowY === "scroll" || el.scrollTop > 0) {
+        return el;
+      }
+    }
+  }
+  return (
+    Array.from(root.querySelectorAll<HTMLElement>("*")).find(
+      (el) => el.scrollHeight > el.clientHeight + 20 && el.clientHeight > 100,
+    ) ?? null
   );
 }
 
@@ -114,4 +165,93 @@ it("falls back to the read-only viewer when the file is not a document it can op
   await using screen = await mountEditor("r1");
   await expect.element(screen.getByText("Read-only viewer")).toBeVisible();
   expect(disk.writes).toHaveLength(0);
+});
+
+it("preserves unsaved edits and conflict state across refreshRevision instead of remounting", async () => {
+  const originalBytes = new Uint8Array(await (await fetch(fixtureUrl)).arrayBuffer());
+  disk.bytes = originalBytes;
+  disk.writes = [];
+  await using screen = await mountEditor({ revision: "r1", refreshRevision: 0 });
+
+  const heading = screen.getByText("Quarterly Report").first();
+  await expect.element(heading).toBeVisible();
+  await userEvent.click(heading);
+  await userEvent.keyboard("{End} local");
+  await expect.element(screen.getByText(/Quarterly Report local/).first()).toBeVisible();
+
+  // Simulate an external agent overwrite + work_open_file({ refresh: true }) before autosave runs.
+  disk.bytes = await replaceDocumentXml(originalBytes, (xml) =>
+    xml.replace("Quarterly Report", "Agent Rewritten Heading"),
+  );
+  expect(disk.writes).toHaveLength(0);
+  await screen.rerender(editorElement({ revision: "r1", refreshRevision: 1 }));
+
+  const conflictBanner = screen.getByRole("alert");
+  await expect.element(conflictBanner).toBeVisible();
+  expect(conflictBanner.element().textContent).toContain(
+    "This file changed while you were editing it.",
+  );
+  // The unsaved local edit must remain mounted and intact until the user resolves the conflict.
+  await expect.element(screen.getByText(/Quarterly Report local/).first()).toBeVisible();
+
+  await userEvent.click(screen.getByRole("button", { name: "Reload" }));
+  await expect.element(screen.getByText("Agent Rewritten Heading").first()).toBeVisible();
+});
+
+it("scrolls writable DOCX to targetPage (with clamping) and restores scroll on refreshRevision", async () => {
+  const baseBytes = new Uint8Array(await (await fetch(fixtureUrl)).arrayBuffer());
+  const multiPageBytes = await replaceDocumentXml(baseBytes, (xml) =>
+    xml.replace(
+      "</w:body>",
+      '<w:p><w:r><w:br w:type="page"/></w:r></w:p><w:p><w:r><w:t>Page 2 Marker</w:t></w:r></w:p>' +
+        '<w:p><w:r><w:br w:type="page"/></w:r></w:p><w:p><w:r><w:t>Page 3 Marker</w:t></w:r></w:p></w:body>',
+    ),
+  );
+  disk.bytes = multiPageBytes;
+  disk.writes = [];
+
+  await using screen = await mountEditor({
+    revision: "r1",
+    refreshRevision: 0,
+    targetPage: undefined,
+    navigationRequestId: 0,
+    heightPx: 600,
+  });
+
+  await expect.element(screen.getByText("Quarterly Report").first()).toBeVisible();
+  let viewport: HTMLElement | null = null;
+  await vi.waitFor(() => {
+    viewport = findScrollableViewport(screen.container);
+    expect(viewport).not.toBeNull();
+  });
+
+  await screen.rerender(
+    editorElement({ revision: "r1", refreshRevision: 0, targetPage: 2, navigationRequestId: 1 }),
+  );
+  await vi.waitFor(() => {
+    expect(viewport!.scrollTop).toBeGreaterThan(0);
+  });
+  const page2ScrollTop = viewport!.scrollTop;
+
+  // Out-of-bounds target page clamps to the final page (page 3).
+  await screen.rerender(
+    editorElement({ revision: "r1", refreshRevision: 0, targetPage: 99, navigationRequestId: 2 }),
+  );
+  await vi.waitFor(() => {
+    expect(viewport!.scrollTop).toBeGreaterThan(page2ScrollTop);
+  });
+  const page3ScrollTop = viewport!.scrollTop;
+
+  // Combined agent refresh + page navigation reloads the clean document and scrolls to page 2.
+  disk.bytes = await replaceDocumentXml(multiPageBytes, (xml) =>
+    xml.replace("Quarterly Report", "Quarterly Report v2"),
+  );
+  await screen.rerender(
+    editorElement({ revision: "r1", refreshRevision: 1, targetPage: 2, navigationRequestId: 3 }),
+  );
+  await expect.element(screen.getByText("Quarterly Report v2").first()).toBeVisible();
+  await vi.waitFor(() => {
+    expect(viewport!.scrollTop).toBeGreaterThan(0);
+    expect(viewport!.scrollTop).toBeLessThan(page3ScrollTop);
+  });
 });
