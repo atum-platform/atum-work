@@ -12,6 +12,7 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -116,11 +117,14 @@ import * as HtmlHandlers from "./toolkits/html/handlers.ts";
 import { MessageToolkit } from "./toolkits/message/tools.ts";
 import * as MessageHandlers from "./toolkits/message/handlers.ts";
 import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolkits/html/tools.ts";
+import * as WorkHandlers from "./toolkits/work/handlers.ts";
+import { WorkToolkit } from "./toolkits/work/tools.ts";
+import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import { MCP_HTTP_PATH, WORK_AGENT_MCP_PATH } from "../httpCors.ts";
 import { assertWorkBrandText } from "@t3tools/shared/workBrandCheck";
 import { buildCodexAdditionalContext } from "../provider/CodexDeveloperInstructions.ts";
 import { canonicalWorkToolName, workToolName } from "@t3tools/shared/workToolNames";
-import { projectWorkTool, WorkToolView } from "./WorkToolView.ts";
+import { isWorkToolVisible, projectWorkTool, WorkToolView } from "./WorkToolView.ts";
 import { requestUrl } from "../requestUrl.ts";
 
 const mcpResourceMetadataUrl = (request: HttpServerRequest.HttpServerRequest) =>
@@ -321,6 +325,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   );
   const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
   const projections = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
+  const workspaceFolders = yield* Effect.serviceOption(WorkspaceFolders.WorkspaceFolders);
   const sessions = yield* Effect.serviceOption(SessionStore.SessionStore);
   // Auth runs once per request, so a response that streams on ends when the outside client's
   // session is revoked or expires. `events/stream` ends itself first with
@@ -357,6 +362,26 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
               thread === null
                 ? Effect.undefined
                 : pullRequests.value.servesProject(thread.projectId),
+            ),
+            Effect.orElseSucceed(() => undefined),
+          ),
+  });
+  const isGitWorkspaceOfThread = yield* Cache.make({
+    capacity: 1_000,
+    timeToLive: Duration.minutes(1),
+    lookup: (threadId: ThreadId): Effect.Effect<boolean | undefined> =>
+      Option.isNone(workspaceFolders) || Option.isNone(projections)
+        ? Effect.undefined
+        : projections.value.getThreadShell(threadId).pipe(
+            Effect.flatMap((thread) =>
+              thread === null
+                ? Effect.undefined
+                : workspaceFolders.value
+                    .forThread({
+                      projectId: thread.projectId,
+                      worktreePath: thread.worktreePath,
+                    })
+                    .pipe(Effect.map((workspace) => workspace.isGitRepository)),
             ),
             Effect.orElseSucceed(() => undefined),
           ),
@@ -407,6 +432,12 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       limited.thread === undefined
         ? undefined
         : yield* Cache.get(forgeOfThread, limited.thread.threadId);
+    const isGitWorkspace =
+      limited.isGitWorkspace !== undefined
+        ? limited.isGitWorkspace
+        : limited.thread === undefined
+          ? undefined
+          : yield* Cache.get(isGitWorkspaceOfThread, limited.thread.threadId);
     const threadMcpAuthorization =
       limited.client === undefined
         ? undefined
@@ -429,6 +460,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       origin,
       ...(threadMcpAuthorization === undefined ? {} : { threadMcpAuthorization }),
       ...(forge === undefined ? {} : { forge }),
+      ...(isGitWorkspace === undefined ? {} : { isGitWorkspace }),
     };
   });
   // Untraced: a span here would wrap the tool call; the HTTP server span already covers it.
@@ -1616,6 +1648,8 @@ export const layerMcpTransport = <RA, RE, RR>(
       : registrations,
   }).pipe(Layer.provide(layerMcpAuthMiddleware));
 
+export const layerWorkToolkit = toolkitRegistration(WorkToolkit, WorkHandlers.layer);
+
 export const layerAtumToolkit = atumConnectorConfigured()
   ? toolkitRegistration(AtumToolkit, AtumHandlers.layer).pipe(
       Layer.provide(ThreadCommandExecutor.layer),
@@ -1647,18 +1681,29 @@ const layerToolExposure = Layer.effect(
   McpToolExposure.McpToolExposure,
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
+    const workPresentation = yield* WorkToolView;
     return McpToolExposure.make(
-      () =>
-        server.tools
-          // Search finds only what this caller could list; these predicates read the request's scope.
-          .filter(({ annotations }) => {
-            const enabledWhen = Context.getOrUndefined(annotations, McpSchema.EnabledWhen);
-            return (
-              enabledWhen === undefined || enabledWhen({ protocolVersion: "", capabilities: {} })
-            );
-          })
-          .map(({ tool }) => ({ name: tool.name, description: tool.description ?? "" })),
+      () => {
+        const fiber = Fiber.getCurrent();
+        const scope =
+          fiber && Context.getOrUndefined(fiber.context, McpInvocationContext.McpInvocationContext);
+        return (
+          server.tools
+            // Search finds only what this caller could list; these predicates read the request's scope.
+            .filter(({ tool, annotations }) => {
+              if (workPresentation && !isWorkToolVisible(tool.name, scope)) {
+                return false;
+              }
+              const enabledWhen = Context.getOrUndefined(annotations, McpSchema.EnabledWhen);
+              return (
+                enabledWhen === undefined || enabledWhen({ protocolVersion: "", capabilities: {} })
+              );
+            })
+            .map(({ tool }) => ({ name: tool.name, description: tool.description ?? "" }))
+        );
+      },
       () => server.notifications["notifications/tools/list_changed"]({}),
+      workPresentation,
     );
   }),
 );
@@ -1675,16 +1720,21 @@ const layerDeferredListing = McpServer.visibility(
     // Untraced: it runs once per tool on every list request.
     return Effect.fnUntraced(function* ({ method, target, headers }: McpServer.MiddlewareOptions) {
       if (method !== "tools/list") return true;
-      const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
+      const scope = Option.getOrUndefined(
+        yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext),
+      );
       // A credential with a tool allow-list is shown those tools and nothing else, `tool_search`
       // included, and shown them outright: there is nothing left to defer.
-      if (Option.getOrUndefined(scope)?.toolAllowList !== undefined) {
+      if (scope?.toolAllowList !== undefined) {
         return McpInvocationContext.toolPermitted(
-          Option.getOrUndefined(scope),
+          scope,
           workPresentation ? canonicalWorkToolName(target) : target,
         );
       }
-      const providerSessionId = Option.getOrUndefined(scope)?.thread?.providerSessionId;
+      if (workPresentation && !isWorkToolVisible(target, scope)) {
+        return false;
+      }
+      const providerSessionId = scope?.thread?.providerSessionId;
       if (headers[MCP_TOOL_EXPOSURE_HEADER] !== "deferred" || providerSessionId === undefined) {
         return target !== McpToolExposure.TOOL_SEARCH;
       }
@@ -1763,5 +1813,7 @@ export const layerMilestoneEvents = Layer.effectDiscard(
 
 export const layer = Layer.merge(
   layerMcpTransport(Layer.mergeAll(layerTools, layerToolSearch, layerMilestoneEvents)),
-  Layer.fresh(layerMcpTransport(Layer.merge(layerTools, layerToolSearch), true)),
+  Layer.fresh(
+    layerMcpTransport(Layer.mergeAll(layerTools, layerWorkToolkit, layerToolSearch), true),
+  ),
 );

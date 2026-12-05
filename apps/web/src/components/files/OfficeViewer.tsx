@@ -20,6 +20,7 @@ import {
 import { FileSurfaceAction, FileSurfaceLoading, FileSurfaceNotice } from "./fileSurfaceChrome";
 import { OFFICE_PREVIEW_MAX_BYTES, type OfficeWorkerResult } from "./officePreviewProtocol";
 import { previewFailureText } from "./previewFailureMessages";
+import type { WorkFileRevealTarget } from "~/rightPanelStore";
 
 const DocumentPages = lazy(() => import("./DocumentPages"));
 const NotebookPreview = lazy(() => import("./NotebookPreview"));
@@ -58,6 +59,8 @@ export default function OfficeViewer(props: {
   readonly name: string;
   readonly kind: OfficePreviewKind;
   readonly sizeBytes?: number;
+  readonly revealTarget?: WorkFileRevealTarget | undefined;
+  readonly revealRequestId?: number | undefined;
   readonly onSlideChange?: (slide: {
     readonly slideIndex: number;
     readonly slideCount: number;
@@ -77,6 +80,8 @@ function ExtendedOfficeViewer(props: {
   readonly name: string;
   readonly kind: OfficePreviewKind;
   readonly sizeBytes?: number;
+  readonly revealTarget?: WorkFileRevealTarget | undefined;
+  readonly revealRequestId?: number | undefined;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -166,6 +171,34 @@ function ExtendedOfficeViewer(props: {
     };
   }, [props.src, props.kind, props.sizeBytes]);
   const selectPage = setPage;
+  const lastAppliedNavRef = useRef<string | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Apply agent-driven sheet/slide/page navigation requests after extended office documents load or while already open.
+  useEffect(() => {
+    const target = props.revealTarget;
+    if (!target) return;
+    const navKey = `${props.revealRequestId ?? 0}:${target.slide ?? ""}:${target.page ?? ""}:${target.sheet ?? ""}`;
+    if (workbook) {
+      if (lastAppliedNavRef.current === navKey) return;
+      if (target.sheet) {
+        const idx = workbook.sheets.findIndex(
+          (item) => item.name?.toLowerCase() === target.sheet!.trim().toLowerCase(),
+        );
+        if (idx >= 0) {
+          // oxlint-disable-next-line react/set-state-in-effect -- Jump to requested sheet index when navigation request arrives.
+          setPage(idx);
+        }
+      }
+      lastAppliedNavRef.current = navKey;
+    } else if (previewDocument && previewDocument.pages.length > 0) {
+      if (lastAppliedNavRef.current === navKey) return;
+      const requested = target.slide ?? target.page;
+      if (requested !== undefined && Number.isFinite(requested)) {
+        const clamped = Math.min(Math.max(1, Math.trunc(requested)), previewDocument.pages.length);
+        setPage(clamped - 1);
+      }
+      lastAppliedNavRef.current = navKey;
+    }
+  }, [workbook, previewDocument, props.revealTarget, props.revealRequestId]);
   if (error)
     return (
       <div

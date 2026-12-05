@@ -35,6 +35,7 @@ import { toastManager } from "~/components/ui/toast";
 import { namedClipboardTarget, useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { useClientSettings } from "~/hooks/useSettings";
 import { cn } from "~/lib/utils";
+import type { WorkFileRevealTarget } from "~/rightPanelStore";
 
 import { BinaryFilePreview } from "./BinaryFilePreview";
 import { PreviewImage } from "./PreviewImage";
@@ -113,6 +114,8 @@ export function AttachmentFilePreview(props: {
   origin?: string;
   /** The host surface already shows the file name and save action, so skip this subheader. */
   headerless?: boolean;
+  revealTarget?: WorkFileRevealTarget | undefined;
+  revealRequestId?: number | undefined;
   onSlideChange?: (slide: { readonly slideIndex: number; readonly slideCount: number }) => void;
   onRemove?: () => void;
   onClose?: () => void;
@@ -347,6 +350,8 @@ export function AttachmentFilePreview(props: {
         name={props.name}
         kind={officeKind}
         sizeBytes={props.sizeBytes}
+        revealTarget={props.revealTarget}
+        revealRequestId={props.revealRequestId}
         {...(props.onSlideChange === undefined ? {} : { onSlideChange: props.onSlideChange })}
       />
     </Suspense>
@@ -357,6 +362,8 @@ export function AttachmentFilePreview(props: {
       pdf={kind === "pdf"}
       htmlRender={props.htmlRender === true}
       threadRef={props.threadRef}
+      targetPage={props.revealTarget?.page}
+      navigationRequestId={props.revealRequestId}
       // Each mount signs or creates a new URL, so the URL cannot identify the file across visits.
       // A draft keeps its Blob key after upload, so finishing the upload does not reload the PDF.
       documentKey={

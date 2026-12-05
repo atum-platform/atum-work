@@ -6,11 +6,13 @@ import { useClosedViewStore } from "./closedViewStore";
 import { linkedThreadTitle } from "./linkedThreadSurface";
 import { reopenClosedView } from "./reopenClosedView";
 import {
+  applyWorkPanelOpenRequest,
   hostRightPanel,
   migratePersistedRightPanelState,
   pullRequestSurface,
   pullRequestSurfaceId,
   readActivePanelContext,
+  resetAppliedWorkPanelRequestsForTests,
   selectActiveRightPanel,
   selectActiveRightPanelSurface,
   selectThreadPanelVisibility,
@@ -23,6 +25,7 @@ const refA = scopeThreadRef("env-1" as EnvironmentId, ThreadId.make("thread-A"))
 const refB = scopeThreadRef("env-1" as EnvironmentId, ThreadId.make("thread-B"));
 
 beforeEach(() => {
+  resetAppliedWorkPanelRequestsForTests();
   useClosedViewStore.setState({ entries: [] });
   usePresentationSlideStore.setState({ byFileKey: {} });
   useRightPanelStore.setState({
@@ -1449,5 +1452,125 @@ describe("rightPanelStore", () => {
     store.removeThread(refA);
     expect(readActivePanelContext(refA)).toBeUndefined();
     expect(usePresentationSlideStore.getState().byFileKey).toEqual({});
+  });
+
+  it("applies server->client Work panel open requests with slide, page, sheet, line, refresh, and deduplication", () => {
+    const first = applyWorkPanelOpenRequest(refA, {
+      requestId: "req-1",
+      threadId: refA.threadId,
+      relativePath: "decks/q4-review.pptx",
+      slide: 3,
+      refresh: true,
+    });
+    expect(first).toBe(true);
+    // Duplicate requestId is ignored.
+    expect(
+      applyWorkPanelOpenRequest(refA, {
+        requestId: "req-1",
+        threadId: refA.threadId,
+        relativePath: "decks/q4-review.pptx",
+        slide: 5,
+      }),
+    ).toBe(false);
+
+    const stateAfterFirst = selectThreadRightPanelState(
+      useRightPanelStore.getState().byThreadKey,
+      refA,
+    );
+    expect(stateAfterFirst.isOpen).toBe(true);
+    expect(stateAfterFirst.activeSurfaceId).toBe("file:decks/q4-review.pptx");
+    const slideSurface = stateAfterFirst.surfaces.find((s) => s.id === "file:decks/q4-review.pptx");
+    expect(slideSurface).toMatchObject({
+      kind: "file",
+      relativePath: "decks/q4-review.pptx",
+      revealRequestId: 1,
+      revealTarget: { slide: 3 },
+      refreshRevision: 1,
+    });
+    expect(readActivePanelContext(refA)).toEqual({
+      isOpen: true,
+      activeSurfaceId: "file:decks/q4-review.pptx",
+      activeFile: {
+        relativePath: "decks/q4-review.pptx",
+        slideIndex: 3,
+        slideCount: 3,
+      },
+      openFilePaths: ["decks/q4-review.pptx"],
+    });
+
+    // Navigating an already-open presentation to another slide without refresh increments revealRequestId without incrementing refreshRevision.
+    expect(
+      applyWorkPanelOpenRequest(refA, {
+        requestId: "req-1b",
+        threadId: refA.threadId,
+        relativePath: "decks/q4-review.pptx",
+        slide: 2,
+      }),
+    ).toBe(true);
+    const updatedSlideSurface = selectThreadRightPanelState(
+      useRightPanelStore.getState().byThreadKey,
+      refA,
+    ).surfaces.find((s) => s.id === "file:decks/q4-review.pptx");
+    expect(updatedSlideSurface).toMatchObject({
+      revealRequestId: 2,
+      revealTarget: { slide: 2 },
+      refreshRevision: 1,
+    });
+
+    // Opening a spreadsheet with a sheet target and a text file with a line target.
+    expect(
+      applyWorkPanelOpenRequest(refA, {
+        requestId: "req-2",
+        threadId: refA.threadId,
+        relativePath: "models/budget.xlsx",
+        sheet: "Q4 Forecast",
+      }),
+    ).toBe(true);
+    expect(readActivePanelContext(refA)?.activeFile).toEqual({
+      relativePath: "models/budget.xlsx",
+      sheetName: "Q4 Forecast",
+    });
+
+    expect(
+      applyWorkPanelOpenRequest(refA, {
+        requestId: "req-3",
+        threadId: refA.threadId,
+        relativePath: "notes/memo.md",
+        line: 42,
+        page: 2,
+      }),
+    ).toBe(true);
+    const notesSurface = selectThreadRightPanelState(
+      useRightPanelStore.getState().byThreadKey,
+      refA,
+    ).surfaces.find((s) => s.id === "file:notes/memo.md");
+    expect(notesSurface).toMatchObject({
+      kind: "file",
+      relativePath: "notes/memo.md",
+      revealLine: 42,
+      revealRequestId: 1,
+      revealTarget: { page: 2 },
+    });
+
+    // Refreshing an already-open file increments revealRequestId without treating it as a user action.
+    const revisionBefore = useRightPanelStore.getState().getUserActionRevision(refA);
+    expect(
+      applyWorkPanelOpenRequest(refA, {
+        requestId: "req-4",
+        threadId: refA.threadId,
+        relativePath: "notes/memo.md",
+        refresh: true,
+      }),
+    ).toBe(true);
+    const refreshedSurface = selectThreadRightPanelState(
+      useRightPanelStore.getState().byThreadKey,
+      refA,
+    ).surfaces.find((s) => s.id === "file:notes/memo.md");
+    expect(refreshedSurface).toMatchObject({
+      revealRequestId: 2,
+      revealLine: null,
+      refreshRevision: 1,
+    });
+    expect(useRightPanelStore.getState().getUserActionRevision(refA)).toBe(revisionBefore);
   });
 });

@@ -9,6 +9,7 @@ import {
   ThreadId,
   type ActivePanelContext,
   type ScopedThreadRef,
+  type WorkPanelOpenRequest,
 } from "@t3tools/contracts";
 import { msg } from "gt-react";
 import { create } from "zustand";
@@ -50,6 +51,12 @@ export interface DeviceTabTarget {
   name: string;
 }
 
+export interface WorkFileRevealTarget {
+  readonly slide?: number;
+  readonly page?: number;
+  readonly sheet?: string;
+}
+
 export type RightPanelSurface =
   | { id: `browser:${string}`; kind: "preview"; resourceId: string }
   | { id: "browser:new"; kind: "preview"; resourceId: null }
@@ -75,6 +82,8 @@ export type RightPanelSurface =
       relativePath: string;
       revealLine: number | null;
       revealRequestId: number;
+      revealTarget?: WorkFileRevealTarget;
+      refreshRevision?: number;
       attachment?: ChatFileAttachment;
       /** Deepest workspace path retained for navigating back down after moving up. */
       folderTrail?: string;
@@ -223,6 +232,18 @@ interface RightPanelStoreState {
   renameDevice: (ref: ScopedThreadRef, surfaceId: string, title: string) => void;
   openBrowser: (ref: ScopedThreadRef, tabId: string | null) => void;
   openFile: (ref: ScopedThreadRef, relativePath: string, line?: number) => void;
+  /** Agent-driven file open/refresh from Work MCP (does not steal keyboard focus as a user action). */
+  openWorkFile: (
+    ref: ScopedThreadRef,
+    target: {
+      readonly relativePath: string;
+      readonly line?: number;
+      readonly slide?: number;
+      readonly page?: number;
+      readonly sheet?: string;
+      readonly refresh?: boolean;
+    },
+  ) => void;
   /** Moves in place; "" opens the root explorer. folderTrail keeps the return path; keepSource opens beside the source. */
   navigateFolder: (
     ref: ScopedThreadRef,
@@ -335,12 +356,21 @@ const fileSurface = (
   relativePath: string,
   revealLine: number | null,
   revealRequestId: number,
+  revealTarget?: WorkFileRevealTarget,
+  refreshRevision?: number,
 ): RightPanelSurface => ({
   id: `file:${relativePath}`,
   kind: "file",
   relativePath,
   revealLine,
   revealRequestId,
+  ...(revealTarget !== undefined &&
+  (revealTarget.slide !== undefined ||
+    revealTarget.page !== undefined ||
+    revealTarget.sheet !== undefined)
+    ? { revealTarget }
+    : {}),
+  ...(refreshRevision !== undefined && refreshRevision > 0 ? { refreshRevision } : {}),
 });
 
 const attachmentSurface = (attachment: ChatFileAttachment): RightPanelSurface => ({
@@ -1107,6 +1137,83 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             };
           }),
         ),
+      openWorkFile: (ref, target) => {
+        const hostRef = rightPanelHostRef(ref);
+        const hostKey = scopedThreadKey(hostRef);
+        const requestedPath = target.relativePath;
+        const relativePath = /^[A-Za-z]:\/+$/.test(requestedPath)
+          ? requestedPath
+          : requestedPath.replace(/\/+$/, "") || requestedPath;
+        const normalizedSlide =
+          target.slide !== undefined && Number.isSafeInteger(target.slide) && target.slide >= 1
+            ? target.slide
+            : undefined;
+        const normalizedPage =
+          target.page !== undefined && Number.isSafeInteger(target.page) && target.page >= 1
+            ? target.page
+            : undefined;
+        const normalizedSheet = target.sheet?.trim() || undefined;
+        const revealTarget: WorkFileRevealTarget | undefined =
+          normalizedSlide !== undefined ||
+          normalizedPage !== undefined ||
+          normalizedSheet !== undefined
+            ? {
+                ...(normalizedSlide === undefined ? {} : { slide: normalizedSlide }),
+                ...(normalizedPage === undefined ? {} : { page: normalizedPage }),
+                ...(normalizedSheet === undefined ? {} : { sheet: normalizedSheet }),
+              }
+            : undefined;
+        set((state) =>
+          automaticUpdate(state, hostKey, (current) => {
+            const withoutStandaloneExplorer = current.surfaces.filter(
+              (surface) => surface.kind !== "files",
+            );
+            const surfaceId = `file:${relativePath}` as const;
+            const existing = withoutStandaloneExplorer.find(
+              (surface): surface is Extract<RightPanelSurface, { kind: "file" }> =>
+                surface.id === surfaceId && surface.kind === "file",
+            );
+            const nextRevealLine =
+              target.line !== undefined
+                ? normalizeRevealLine(target.line)
+                : target.refresh
+                  ? null
+                  : (existing?.revealLine ?? null);
+            const nextRefreshRevision = target.refresh
+              ? (existing?.refreshRevision ?? 0) + 1
+              : (existing?.refreshRevision ?? 0);
+            const surface = fileSurface(
+              relativePath,
+              nextRevealLine,
+              (existing?.revealRequestId ?? 0) + 1,
+              revealTarget ?? (target.refresh ? undefined : existing?.revealTarget),
+              nextRefreshRevision,
+            );
+            return {
+              ...current,
+              isOpen: true,
+              activeSurfaceId: surface.id,
+              surfaces: existing
+                ? withoutStandaloneExplorer.map((entry) =>
+                    entry.id === surface.id ? surface : entry,
+                  )
+                : [...withoutStandaloneExplorer, surface],
+            };
+          }),
+        );
+        if (normalizedSlide !== undefined) {
+          const existingSlide =
+            usePresentationSlideStore.getState().byFileKey[`${hostKey}:${relativePath}`];
+          usePresentationSlideStore
+            .getState()
+            .setPresentationSlide(
+              hostRef,
+              relativePath,
+              normalizedSlide,
+              Math.max(existingSlide?.slideCount ?? normalizedSlide, normalizedSlide),
+            );
+        }
+      },
       navigateFolder: (ref, surfaceId, relativePath, folderTrail, keepSource = false) =>
         set((state) =>
           userAction(state, scopedThreadKey(ref), (current) => {
@@ -1587,13 +1694,21 @@ export function readActivePanelContext(ref: ScopedThreadRef): ActivePanelContext
     activeFilePath.length > 0
       ? usePresentationSlideStore.getState().byFileKey[`${threadKey}:${activeFilePath}`]
       : undefined;
+  const activeTarget =
+    activeSurface?.kind === "file" && !activeSurface.id.startsWith("attachment:")
+      ? activeSurface.revealTarget
+      : undefined;
   const activeFile =
     activeFilePath.length > 0 && activeFilePath.length <= 1024
       ? {
           relativePath: activeFilePath,
           ...(slide !== undefined
             ? { slideIndex: slide.slideIndex, slideCount: slide.slideCount }
-            : {}),
+            : activeTarget?.slide !== undefined
+              ? { slideIndex: activeTarget.slide }
+              : {}),
+          ...(activeTarget?.page !== undefined ? { pageNumber: activeTarget.page } : {}),
+          ...(activeTarget?.sheet !== undefined ? { sheetName: activeTarget.sheet } : {}),
         }
       : undefined;
   if (!panel.isOpen && openFilePaths.length === 0 && activeFile === undefined) {
@@ -1611,4 +1726,39 @@ export function readActivePanelContext(ref: ScopedThreadRef): ActivePanelContext
     ...(activeFile === undefined ? {} : { activeFile }),
     openFilePaths,
   };
+}
+
+const MAX_APPLIED_WORK_PANEL_REQUESTS = 256;
+const appliedWorkPanelRequestIds = new Set<string>();
+
+/**
+ * Applies a server->client `work-panel-open` stream event to `useRightPanelStore`, deduplicating by `requestId`.
+ */
+export function applyWorkPanelOpenRequest(
+  ref: ScopedThreadRef,
+  request: WorkPanelOpenRequest,
+): boolean {
+  if (appliedWorkPanelRequestIds.has(request.requestId)) {
+    return false;
+  }
+  appliedWorkPanelRequestIds.add(request.requestId);
+  if (appliedWorkPanelRequestIds.size > MAX_APPLIED_WORK_PANEL_REQUESTS) {
+    for (const oldest of appliedWorkPanelRequestIds) {
+      appliedWorkPanelRequestIds.delete(oldest);
+      if (appliedWorkPanelRequestIds.size <= MAX_APPLIED_WORK_PANEL_REQUESTS) break;
+    }
+  }
+  useRightPanelStore.getState().openWorkFile(ref, {
+    relativePath: request.relativePath,
+    ...(request.line === undefined ? {} : { line: request.line }),
+    ...(request.slide === undefined ? {} : { slide: request.slide }),
+    ...(request.page === undefined ? {} : { page: request.page }),
+    ...(request.sheet === undefined ? {} : { sheet: request.sheet }),
+    ...(request.refresh === undefined ? {} : { refresh: request.refresh }),
+  });
+  return true;
+}
+
+export function resetAppliedWorkPanelRequestsForTests(): void {
+  appliedWorkPanelRequestIds.clear();
 }

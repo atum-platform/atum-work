@@ -174,6 +174,8 @@ export interface McpInvocationScope {
   readonly origin?: string | undefined;
   /** False when the calling thread's project is on no forge T3 reads; `/mcp` reads it per request. */
   readonly forge?: boolean;
+  /** Whether the calling thread's workspace is a Git repository; `/mcp/agent` reads it per request. */
+  readonly isGitWorkspace?: boolean;
   /**
    * Set on a credential issued to work a fenced peer link started (`ProviderSessionManager`): the only
    * tools it may list or call. Undefined means every tool its capabilities reach. An allow-list, so a
@@ -227,8 +229,7 @@ export const hiddenFromSubagents = (): boolean => {
   return scope?.thread?.subagent !== true;
 };
 
-/**
- * `McpSchema.EnabledWhen` for tools that act as the calling thread: a client
+/** `McpSchema.EnabledWhen` for tools that act as the calling thread: a client
  * from outside has none. Discovery only; `McpToolAccess` still refuses the
  * call, and `toLayer` requires this on every thread-bound declaration.
  */
@@ -236,6 +237,13 @@ export const hiddenFromOutsideClients = (): boolean => {
   const fiber = Fiber.getCurrent();
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
   return scope === undefined || scope.thread !== undefined;
+};
+
+/** `McpSchema.EnabledWhen` for Work-only tools: hidden from outside clients and non-Work threads. */
+export const hiddenOutsideWorkThreads = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return scope?.thread?.workPresentation === true;
 };
 
 /** `hiddenFromOutsideClients`, and hidden from a thread whose provider cannot hold for background work. */

@@ -292,6 +292,8 @@ export function RightPanelSurfaceContent(props: {
             {...(attachment ? { attachment } : {})}
             revealLine={surface.kind === "file" ? (surface.revealLine ?? null) : null}
             revealRequestId={surface.kind === "file" ? surface.revealRequestId : 0}
+            revealTarget={surface.kind === "file" ? surface.revealTarget : undefined}
+            refreshRevision={surface.kind === "file" ? (surface.refreshRevision ?? 0) : 0}
             onOpenFile={files.onOpenFile}
             onNavigateFolder={(relativePath, folderTrail, keepSource) =>
               useRightPanelStore

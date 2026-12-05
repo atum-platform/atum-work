@@ -45,6 +45,41 @@ describe("prefersHttpMcpTransport", () => {
     expect(prefersHttpMcpTransport(local("C:\\tools\\command-code\\runner.mjs"))).toBe(false);
   });
 
+  it("uses HTTP for local Hermes ACP invocations", () => {
+    expect(prefersHttpMcpTransport(local("/usr/bin/python3", ["-m", "acp_adapter.entry"]))).toBe(
+      true,
+    );
+    expect(prefersHttpMcpTransport(local("python3", ["-macp_adapter.entry"]))).toBe(true);
+    expect(prefersHttpMcpTransport(local("/usr/bin/python3", ["-m", "acp_adapter.managed"]))).toBe(
+      true,
+    );
+    expect(
+      prefersHttpMcpTransport(local("/opt/venv/bin/python", ["-m", "acp_adapter.server"])),
+    ).toBe(true);
+    expect(
+      prefersHttpMcpTransport(local("python3", ["-m", "acp_adapter.gateway_server", "--stdio"])),
+    ).toBe(true);
+    expect(prefersHttpMcpTransport(local("python3", ["-macp_adapter.server"]))).toBe(true);
+    expect(prefersHttpMcpTransport(local("/usr/local/bin/hermes-acp"))).toBe(true);
+    expect(prefersHttpMcpTransport(local("C:\\tools\\hermes-acp.exe", ["--stdio"]))).toBe(true);
+  });
+
+  it("keeps the stdio bridge for non-Hermes modules, batch shims, and registry agents", () => {
+    expect(prefersHttpMcpTransport(local("C:\\tools\\hermes-acp.cmd"))).toBe(false);
+    expect(prefersHttpMcpTransport(local("/usr/bin/python3", ["-m", "acp_adapter.client"]))).toBe(
+      false,
+    );
+    expect(prefersHttpMcpTransport(local("/usr/bin/python3", ["-m", "other_adapter.server"]))).toBe(
+      false,
+    );
+    expect(prefersHttpMcpTransport(local("/usr/bin/python3", ["--note=acp_adapter.server"]))).toBe(
+      false,
+    );
+    expect(
+      prefersHttpMcpTransport(decodeSettings({ source: "registry", agentId: "hermes-acp" })),
+    ).toBe(false);
+  });
+
   it("keeps the stdio bridge for registry agents", () => {
     expect(
       prefersHttpMcpTransport(decodeSettings({ source: "registry", agentId: "claude-acp" })),

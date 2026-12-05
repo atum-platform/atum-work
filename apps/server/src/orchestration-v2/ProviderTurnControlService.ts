@@ -21,6 +21,7 @@ import * as Stream from "effect/Stream";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
+import * as WorkPanelService from "../project/WorkPanelService.ts";
 import {
   formatActivePanelAppContext,
   prepareWorkAuthoringContext,
@@ -462,6 +463,10 @@ export const layer: Layer.Layer<
           const workPresentation =
             isNormalUserSteer &&
             (yield* McpSessionRegistry.isActiveMcpWorkPresentation(input.threadId));
+          const workPanelService = yield* Effect.serviceOption(WorkPanelService.WorkPanelService);
+          if (Option.isSome(workPanelService) && message.activePanelContext !== undefined) {
+            yield* workPanelService.value.recordContext(input.threadId, message.activePanelContext);
+          }
           const steerWorkspaceCwd = loaded.session.value.providerSession?.cwd ?? null;
           const activePanelAppContext =
             workPresentation && message.activePanelContext !== undefined

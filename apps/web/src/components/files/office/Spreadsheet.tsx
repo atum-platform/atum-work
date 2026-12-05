@@ -52,11 +52,14 @@ export default function Spreadsheet(props: {
   view: WorkbookView;
   onDetails: (text: string) => void;
   onError: (cause: unknown) => void;
+  targetSheet?: string | undefined;
+  navigationRequestId?: number | undefined;
 }) {
-  const { onError, bytes: source, onDetails, view } = props;
+  const { onError, bytes: source, onDetails, view, targetSheet, navigationRequestId } = props;
   const gt = useGT();
   const [preview, setPreview] = useState<{ opened: Opened; error?: string }>();
   const picking = useRef<AbortController | null>(null);
+  const lastAppliedNavigationRef = useRef<string | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Open the workbook worker and cancel workbook and sheet requests when the source changes or unmounts.
   useEffect(() => {
     const controller = new AbortController();
@@ -109,6 +112,32 @@ export default function Spreadsheet(props: {
           setPreview({ opened, error: m(msg("This sheet could not be opened.")) });
       });
   };
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Switch to the requested sheet tab when a navigation request arrives (including while already open).
+  useEffect(() => {
+    if (!preview || !targetSheet) return;
+    const normalized = targetSheet.trim().toLowerCase();
+    if (!normalized) return;
+    const navKey = `${navigationRequestId ?? 0}:${normalized}`;
+    if (lastAppliedNavigationRef.current === navKey) return;
+    lastAppliedNavigationRef.current = navKey;
+    const tab = preview.opened.tabs.find(
+      (candidate) => candidate.name.toLowerCase() === normalized,
+    );
+    if (!tab || tab.index === preview.opened.layout.info.activeSheet) return;
+    picking.current?.abort();
+    const controller = new AbortController();
+    picking.current = controller;
+    const { opened } = preview;
+    void opened.engine
+      .call("show", { sheet: tab.index }, { signal: controller.signal })
+      .then((layout) => {
+        if (!controller.signal.aborted) setPreview({ opened: { ...opened, layout } });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted)
+          setPreview({ opened, error: m(msg("This sheet could not be opened.")) });
+      });
+  }, [preview, targetSheet, navigationRequestId]);
   if (!preview) return <FileSurfaceLoading />;
   const { opened, error } = preview;
   return (

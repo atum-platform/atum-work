@@ -850,6 +850,12 @@ export const ActivePanelFileContext = Schema.Struct({
   slideIndex: Schema.optional(PositiveInt),
   /** Total slide count when viewing a presentation (.pptx). */
   slideCount: Schema.optional(PositiveInt),
+  /** 1-based current page number when viewing a paginated document. */
+  pageNumber: Schema.optional(PositiveInt),
+  /** Active sheet name when viewing a spreadsheet (.xlsx). */
+  sheetName: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
+  /** Optional current text/cell selection label reported by the viewer. */
+  selection: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(1024))),
 });
 export type ActivePanelFileContext = typeof ActivePanelFileContext.Type;
 
@@ -862,6 +868,18 @@ export const ActivePanelContext = Schema.Struct({
   ),
 });
 export type ActivePanelContext = typeof ActivePanelContext.Type;
+
+export const WorkPanelOpenRequest = Schema.Struct({
+  requestId: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  threadId: ThreadId,
+  relativePath: TrimmedNonEmptyString.check(Schema.isMaxLength(1024)),
+  slide: Schema.optional(PositiveInt),
+  page: Schema.optional(PositiveInt),
+  sheet: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
+  line: Schema.optional(PositiveInt),
+  refresh: Schema.optional(Schema.Boolean),
+});
+export type WorkPanelOpenRequest = typeof WorkPanelOpenRequest.Type;
 
 export const OrchestrationV2Run = Schema.Struct({
   id: RunId,
@@ -4531,6 +4549,10 @@ export const OrchestrationV2ThreadStreamItem = withRecordIdTable(
       kind: Schema.Literal("event"),
       sequence: NonNegativeInt,
       event: OrchestrationV2DomainEvent,
+    }),
+    Schema.Struct({
+      kind: Schema.Literal("work-panel-open"),
+      request: WorkPanelOpenRequest,
     }),
     OrchestrationV2UnknownThreadStreamEvent,
   ]),
