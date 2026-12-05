@@ -18,7 +18,7 @@ import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
-import type * as Duration from "effect/Duration";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -157,6 +157,44 @@ describe("AntigravityAdapterV2 flavor", () => {
     assert.deepEqual(question?.respond({ interaction_2: "opt-dev" }), {
       outcome: { outcome: "selected", optionId: "opt-dev" },
     });
+  });
+
+  it("enables process-group interrupt teardown and configurable post-reply command grace", () => {
+    assert.isTrue(flavor.terminateRuntimeProcessGroupOnInterrupt);
+    assert.isDefined(flavor.postReplyOpenPromptCommandGrace);
+    assert.equal(Duration.toMillis(flavor.postReplyOpenPromptCommandGrace!.timeout), 45_000);
+    assert.equal(
+      Duration.toMillis(flavor.postReplyOpenPromptCommandGrace!.settleGraceAfterReap!),
+      5_000,
+    );
+
+    const disabled = makeAntigravityAcpAdapterFlavor({
+      instanceId: ProviderInstanceId.make("antigravity-test"),
+      random: undefined as never,
+      fileSystem: undefined as never,
+      path: undefined as never,
+      host: undefined as never,
+      environment: { T3_ANTIGRAVITY_POST_REPLY_GRACE_MS: "0" },
+      selfInvocation: undefined as never,
+      makeRuntime: () => Effect.die("not spawned in this test"),
+      withProcess: (_stop, task) => task,
+      defaultModel: Effect.undefined,
+    });
+    assert.isUndefined(disabled.postReplyOpenPromptCommandGrace);
+
+    const overridden = makeAntigravityAcpAdapterFlavor({
+      instanceId: ProviderInstanceId.make("antigravity-test"),
+      random: undefined as never,
+      fileSystem: undefined as never,
+      path: undefined as never,
+      host: undefined as never,
+      environment: { T3_ANTIGRAVITY_POST_REPLY_GRACE_MS: "120000" },
+      selfInvocation: undefined as never,
+      makeRuntime: () => Effect.die("not spawned in this test"),
+      withProcess: (_stop, task) => task,
+      defaultModel: Effect.undefined,
+    });
+    assert.equal(Duration.toMillis(overridden.postReplyOpenPromptCommandGrace!.timeout), 120_000);
   });
 });
 
@@ -1083,6 +1121,12 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
   options?: {
     readonly profileDirectory?: string;
     readonly initialToolCalls?: ReadonlyArray<EffectAcpSchema.SessionUpdate>;
+    readonly holdPromptUntil?: Deferred.Deferred<void>;
+    readonly commentaryBeforeToolOnly?: boolean;
+    readonly replyText?: string;
+    readonly onReapDescendants?: (
+      grace: Duration.Input | undefined,
+    ) => Effect.Effect<{ readonly reapedPids: ReadonlyArray<number> }>;
   },
 ) {
   const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -1105,6 +1149,9 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
     rawInput: { CommandLine: "node fetch_throughput.mjs", ...commandInput },
   } as const;
   let cancels = 0;
+  let processGroupTerminations = 0;
+  let runtimeSpawns = 0;
+  const reapGraces: Array<Duration.Input | undefined> = [];
   const prompts: Array<{
     readonly prompt: ReadonlyArray<EffectAcpSchema.ContentBlock>;
     readonly released: Deferred.Deferred<void> | undefined;
@@ -1124,6 +1171,7 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
     selfInvocation,
     continuationRequests: { offer: (request) => Effect.sync(() => void offers.push(request)) },
     makeRuntime: (input) => {
+      runtimeSpawns += 1;
       terminate = input.onTermination;
       return makeAntigravityAcpRuntime({
         ...input,
@@ -1144,6 +1192,19 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
           cancel: Effect.sync(() => {
             cancels += 1;
           }),
+          terminateProcessGroup: Effect.sync(() => {
+            processGroupTerminations += 1;
+          }).pipe(Effect.andThen(runtime.terminateProcessGroup ?? Effect.void)),
+          reapDescendantProcesses: (grace) =>
+            Effect.sync(() => {
+              reapGraces.push(grace);
+            }).pipe(
+              Effect.andThen(
+                options?.onReapDescendants !== undefined
+                  ? options.onReapDescendants(grace)
+                  : Effect.succeed({ reapedPids: [] as ReadonlyArray<number> }),
+              ),
+            ),
           handleSessionUpdate: (handler) =>
             Effect.sync(() => {
               sessionUpdate = handler;
@@ -1160,8 +1221,16 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
               }
               if (prompts.length > 1) {
                 yield* Deferred.succeed(steered, undefined);
-                yield* Deferred.await(releaseSteer);
+                if (steering !== undefined) {
+                  yield* Deferred.await(releaseSteer);
+                }
                 return { stopReason: "end_turn" as const };
+              }
+              if (options?.commentaryBeforeToolOnly === true) {
+                yield* send({
+                  sessionUpdate: "agent_message_chunk",
+                  content: { type: "text", text: "Searching workspace now." },
+                });
               }
               if (options?.initialToolCalls !== undefined) {
                 for (const toolUpdate of options.initialToolCalls) {
@@ -1181,11 +1250,19 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
                       },
                 );
               }
-              yield* send({
-                sessionUpdate: "agent_message_chunk",
-                content: { type: "text", text: "I'll render once the fetch finishes." },
-              });
+              if (options?.commentaryBeforeToolOnly !== true) {
+                yield* send({
+                  sessionUpdate: "agent_message_chunk",
+                  content: {
+                    type: "text",
+                    text: options?.replyText ?? "I'll render once the fetch finishes.",
+                  },
+                });
+              }
               yield* send(usage);
+              if (options?.holdPromptUntil !== undefined) {
+                yield* Deferred.await(options.holdPromptUntil);
+              }
               if (steering?.holdsFirstPrompt === true) yield* Deferred.await(steered);
               return { stopReason: "end_turn" as const };
             }),
@@ -1308,13 +1385,16 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
       (event) =>
         event.type === "turn_item.updated" &&
         event.turnItem.type === "assistant_message" &&
-        event.turnItem.status === "completed",
+        event.turnItem.streaming === false,
     ),
     requestPermission: (...args: Parameters<NonNullable<typeof requestPermission>>) =>
       requestPermission === undefined
         ? Effect.die("the adapter must handle permission requests")
         : requestPermission(...args),
     cancels: () => cancels,
+    processGroupTerminations: () => processGroupTerminations,
+    runtimeSpawns: () => runtimeSpawns,
+    reapGraces,
     prompts,
     releaseSteer: Deferred.succeed(releaseSteer, undefined),
     runtimeDies: Effect.suspend(
@@ -2181,13 +2261,13 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
   );
 
   it.effect.each([
-    // session/cancel ends the agent's commands, so only Stop may send it.
-    { ending: "Stop", cancels: 1, status: "interrupted" },
-    { ending: "a new message", cancels: 0, status: "interrupted" },
-    { ending: "the agent exiting", cancels: 0, status: "failed" },
+    // Stop terminates the detached process group; a new message leaves running commands alone.
+    { ending: "Stop", cancels: 0, processGroupTerminations: 1, status: "interrupted" },
+    { ending: "a new message", cancels: 0, processGroupTerminations: 0, status: "interrupted" },
+    { ending: "the agent exiting", cancels: 0, processGroupTerminations: 0, status: "failed" },
   ] as const)(
     "ends a run held open by a running command on $ending",
-    ({ ending, cancels, status }) =>
+    ({ ending, cancels, processGroupTerminations, status }) =>
       Effect.gen(function* () {
         const opened = yield* openSessionWithRunningCommand({ WaitMsBeforeAsync: 10000 });
         yield* opened.startTurn(1, false);
@@ -2206,7 +2286,175 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
         const terminal = (yield* opened.throughTerminal).at(-1);
         assert.equal(terminal?.type === "turn.terminal" && terminal.status, status);
         assert.equal(opened.cancels(), cancels);
+        assert.equal(opened.processGroupTerminations(), processGroupTerminations);
       }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "reaps a wedged non-daemon command after final reply + usage_update and preserves end_turn",
+    () =>
+      Effect.gen(function* () {
+        const holdPromptUntil = yield* Deferred.make<void>();
+        const fullReply = "Complete 7,551-token final analysis.";
+        const opened = yield* openSessionWithRunningCommand(
+          { WaitMsBeforeAsync: 10000 },
+          undefined,
+          undefined,
+          {
+            holdPromptUntil,
+            replyText: fullReply,
+            onReapDescendants: () =>
+              Deferred.succeed(holdPromptUntil, undefined).pipe(
+                Effect.as({ reapedPids: [52354] as ReadonlyArray<number> }),
+              ),
+          },
+        );
+        yield* opened.startTurn(1, false);
+        yield* opened.until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "assistant_message" &&
+            event.turnItem.text === fullReply,
+        );
+
+        yield* TestClock.adjust("44 seconds");
+        assert.lengthOf(opened.reapGraces, 0, "must not reap before the 45s post-reply grace");
+
+        yield* TestClock.adjust("1 second");
+        const terminalEvents = yield* opened.throughTerminal;
+        const terminal = terminalEvents.at(-1);
+        assert.equal(terminal?.type === "turn.terminal" && terminal.status, "completed");
+        assert.deepEqual(opened.reapGraces, ["2 seconds"]);
+        assert.equal(
+          opened.processGroupTerminations(),
+          0,
+          "Stage 1 reap preserves the live ACP session without killing the process group",
+        );
+        assert.include(JSON.stringify(terminalEvents), fullReply);
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "falls back to completing and restarting the runtime if session/prompt stays wedged after reap",
+    () =>
+      Effect.gen(function* () {
+        const holdPromptUntil = yield* Deferred.make<void>();
+        const fullReply = "Final reply before wedged fallback.";
+        const opened = yield* openSessionWithRunningCommand(
+          { WaitMsBeforeAsync: 10000 },
+          undefined,
+          undefined,
+          {
+            holdPromptUntil,
+            replyText: fullReply,
+            onReapDescendants: () => Effect.succeed({ reapedPids: [52354] }),
+          },
+        );
+        yield* opened.startTurn(1, false);
+        yield* opened.until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "assistant_message" &&
+            event.turnItem.text === fullReply,
+        );
+
+        yield* TestClock.adjust("45 seconds");
+        assert.deepEqual(opened.reapGraces, ["2 seconds"]);
+        assert.equal(opened.processGroupTerminations(), 0);
+
+        yield* TestClock.adjust("5 seconds");
+        const terminalEvents = yield* opened.throughTerminal;
+        const terminal = terminalEvents.at(-1);
+        assert.equal(terminal?.type === "turn.terminal" && terminal.status, "completed");
+        assert.equal(opened.processGroupTerminations(), 1);
+        assert.include(JSON.stringify(terminalEvents), fullReply);
+
+        yield* Deferred.succeed(holdPromptUntil, undefined);
+        yield* opened.startTurn(2, false);
+        assert.equal(opened.runtimeSpawns(), 2, "next turn starts a clean runtime after Stage 2");
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("does not reap IsDaemon commands or commentary-before-tool open prompts", () =>
+    Effect.gen(function* () {
+      const daemonHold = yield* Deferred.make<void>();
+      const daemonOpened = yield* openSessionWithRunningCommand(
+        { IsDaemon: true, WaitMsBeforeAsync: 500 },
+        undefined,
+        undefined,
+        { holdPromptUntil: daemonHold },
+      );
+      yield* daemonOpened.startTurn(1, false);
+      yield* daemonOpened.until(
+        (event) =>
+          event.type === "turn_item.updated" && event.turnItem.type === "assistant_message",
+      );
+      yield* TestClock.adjust("5 minutes");
+      assert.lengthOf(daemonOpened.reapGraces, 0, "IsDaemon commands must never be reaped");
+      assert.equal(daemonOpened.processGroupTerminations(), 0);
+      yield* Deferred.succeed(daemonHold, undefined);
+      yield* daemonOpened.throughTerminal;
+
+      const midTurnHold = yield* Deferred.make<void>();
+      const midTurnOpened = yield* openSessionWithRunningCommand(
+        { WaitMsBeforeAsync: 10000 },
+        undefined,
+        undefined,
+        { holdPromptUntil: midTurnHold, commentaryBeforeToolOnly: true },
+      );
+      yield* midTurnOpened.startTurn(1, false);
+      yield* midTurnOpened.until(
+        (event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.nativeItemRef?.nativeId === midTurnOpened.command.toolCallId,
+      );
+      yield* TestClock.adjust("5 minutes");
+      assert.lengthOf(
+        midTurnOpened.reapGraces,
+        0,
+        "commentary emitted before tool start must not arm post-reply grace",
+      );
+      assert.equal(midTurnOpened.processGroupTerminations(), 0);
+      yield* Deferred.succeed(midTurnHold, undefined);
+      yield* midTurnOpened.send({
+        sessionUpdate: "tool_call_update",
+        ...midTurnOpened.command,
+        status: "completed",
+      });
+      yield* midTurnOpened.send(midTurnOpened.usage);
+      yield* TestClock.adjust("3 seconds");
+      yield* midTurnOpened.throughTerminal;
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("terminates the process group on explicit Stop of a wedged open prompt", () =>
+    Effect.gen(function* () {
+      const holdPromptUntil = yield* Deferred.make<void>();
+      const opened = yield* openSessionWithRunningCommand(
+        { WaitMsBeforeAsync: 10000 },
+        undefined,
+        undefined,
+        { holdPromptUntil },
+      );
+      yield* opened.startTurn(1, false);
+      const started = yield* opened.until(
+        (event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.nativeItemRef?.nativeId === opened.command.toolCallId,
+      );
+      const turn = started.find((event) => event.type === "provider_turn.updated");
+      if (turn?.type !== "provider_turn.updated") return assert.fail("the turn must start");
+
+      yield* opened.session.interruptTurn({
+        providerThread: opened.providerThread,
+        providerTurnId: turn.providerTurn.id,
+        requestRuntimeRestart: true,
+      });
+      const terminal = (yield* opened.throughTerminal).at(-1);
+      assert.equal(terminal?.type === "turn.terminal" && terminal.status, "interrupted");
+      assert.equal(opened.processGroupTerminations(), 1);
+      yield* Deferred.succeed(holdPromptUntil, undefined);
+    }).pipe(Effect.provide(layerSession)),
   );
 });
 
