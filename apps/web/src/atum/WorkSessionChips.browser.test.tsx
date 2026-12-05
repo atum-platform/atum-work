@@ -2,6 +2,7 @@ import { createMemoryHistory } from "@tanstack/react-router";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   ORCHESTRATION_V2_WS_METHODS,
+  RunId,
   ThreadId,
   WS_METHODS,
   type OrchestrationV2ThreadLaunchInput,
@@ -10,7 +11,7 @@ import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import { expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { officeStarters } from "@t3tools/shared/workOfficeStarters";
 import { AppRoot } from "~/AppRoot";
@@ -26,9 +27,13 @@ import {
   PROJECT_ID,
   answerRpc,
   dispatchedCommands,
+  emitThreadEvent,
   installFakeEnvironment,
+  isThreadSubscribed,
   publishFakeThread,
+  runningRun,
   threadWithHistory,
+  userItem,
   type FakeDriver,
 } from "../../test/fakeEnvironment";
 import { render } from "../../test/render";
@@ -273,5 +278,79 @@ it("dispatches follow-ups on existing work-learning threads locally without call
   const sends = () => dispatchedCommands().filter((command) => command.type === "message.dispatch");
   await vi.waitFor(() => expect(sends()).toHaveLength(1));
   expect(sends()[0]).toMatchObject({ threadId: thread.id, text: "Continue locally." });
+  expect(submitLearning).not.toHaveBeenCalled();
+});
+
+it("disables follow-ups while a work-learning run is active and dispatches locally once completed", async () => {
+  const threadId = ThreadId.make("work-learning-active-session");
+  const runId = RunId.make("work-learning-active-run");
+  const activeRun = runningRun(threadId, runId, 1, "work-learning-user-0");
+  const thread = {
+    id: threadId,
+    title: "Active work learning",
+    runs: [activeRun],
+    items: [userItem(threadId, runId, "work-learning-user-0", 0, "Initial work prompt.")],
+  };
+  using _environment = installFakeEnvironment([thread], {
+    workStarters: true,
+    acceptCommands: true,
+  });
+  const submitLearning = vi.fn(async (_input: WorkLearningSubmission) => ({
+    status: "started" as const,
+    threadId,
+  }));
+  vi.stubGlobal("atumWork", {
+    readModelAccess: async () => "allowed",
+    submitLearning,
+    supportsLearningAttachments: true,
+  });
+  using _bridge = { [Symbol.dispose]: () => vi.unstubAllGlobals() };
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  useComposerDraftStore
+    .getState()
+    .setPrompt(scopeThreadRef(ENVIRONMENT_ID, threadId), "Follow up after active run.");
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${threadId}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await expect.element(page.getByText("Initial work prompt.")).toBeVisible();
+  await vi.waitFor(() => expect(isThreadSubscribed(threadId)).toBe(true));
+
+  const busySend = page.getByRole("button", { name: "Submitting message", exact: true });
+  await expect.element(busySend).toBeDisabled();
+  await expect.element(busySend).toHaveAttribute("aria-busy", "true");
+  expect(page.getByRole("button", { name: "Queue message", exact: true }).elements()).toHaveLength(
+    0,
+  );
+  expect(page.getByRole("button", { name: "Steer message", exact: true }).elements()).toHaveLength(
+    0,
+  );
+
+  const editor = page.getByTestId("composer-editor");
+  await userEvent.click(editor);
+  await userEvent.keyboard("{Enter}");
+  const sends = () => dispatchedCommands().filter((command) => command.type === "message.dispatch");
+  expect(sends()).toHaveLength(0);
+  expect(submitLearning).not.toHaveBeenCalled();
+
+  await emitThreadEvent(threadId, {
+    type: "run.updated",
+    payload: {
+      ...activeRun,
+      status: "completed",
+      completedAt: activeRun.startedAt,
+    },
+  });
+
+  const send = page.getByRole("button", { name: "Submit message", exact: true });
+  await expect.element(send).toBeEnabled();
+  await send.click();
+
+  await vi.waitFor(() => expect(sends()).toHaveLength(1));
+  expect(sends()[0]).toMatchObject({ threadId, text: "Follow up after active run." });
   expect(submitLearning).not.toHaveBeenCalled();
 });
