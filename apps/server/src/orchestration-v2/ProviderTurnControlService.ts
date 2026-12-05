@@ -21,7 +21,10 @@ import * as Stream from "effect/Stream";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
-import { formatActivePanelAppContext } from "../project/workDeliverable.ts";
+import {
+  formatActivePanelAppContext,
+  prepareWorkAuthoringContext,
+} from "../project/workDeliverable.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
@@ -454,19 +457,28 @@ export const layer: Layer.Layer<
             mcpAppModelContext,
             input.threadId,
           );
-          const workPresentation = yield* McpSessionRegistry.isActiveMcpWorkPresentation(
-            input.threadId,
-          );
+          const isNormalUserSteer =
+            message.createdBy === "user" && !message.text.trimStart().startsWith("/");
+          const workPresentation =
+            isNormalUserSteer &&
+            (yield* McpSessionRegistry.isActiveMcpWorkPresentation(input.threadId));
+          const steerWorkspaceCwd = loaded.session.value.providerSession?.cwd ?? null;
           const activePanelAppContext =
             workPresentation && message.activePanelContext !== undefined
-              ? formatActivePanelAppContext(
-                  message.activePanelContext,
-                  loaded.session.value.providerSession.cwd ?? null,
-                )
+              ? formatActivePanelAppContext(message.activePanelContext, steerWorkspaceCwd)
               : undefined;
+          const workAuthoringContext = workPresentation
+            ? yield* prepareWorkAuthoringContext({
+                workspace: steerWorkspaceCwd,
+                messageText: message.text,
+                attachmentNames: message.attachments.map((attachment) => attachment.name),
+                activePanelContext: message.activePanelContext,
+              })
+            : undefined;
           const steerAppContext = [
             ...appContext,
             ...(activePanelAppContext === undefined ? [] : [activePanelAppContext]),
+            ...(workAuthoringContext === undefined ? [] : [workAuthoringContext]),
           ];
           yield* loaded.session.value
             .steerTurn({

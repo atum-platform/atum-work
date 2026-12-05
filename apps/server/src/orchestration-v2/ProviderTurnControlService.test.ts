@@ -1,5 +1,8 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
+  EnvironmentId,
   MessageId,
   type ModelSelection,
   NodeId,
@@ -19,12 +22,16 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import { HttpServer } from "effect/http";
 import * as Layer from "effect/Layer";
+import * as NetAddress from "effect/net/NetAddress";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -466,4 +473,154 @@ it.effect("steers a running turn with its sender and the thread's MCP app model 
       { key: "mcp_app_turn-item_call-1", text: "Pressed: blue" },
     ]);
   }),
+);
+
+it.effect(
+  "steers Work threads with work_active_panel and work_authoring_runtime while omitting both for Code threads",
+  () =>
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const runSteerCase = Effect.fnUntraced(function* (input: {
+        readonly suffix: string;
+        readonly workPresentation: boolean;
+        readonly text: string;
+      }) {
+        const threadId = ThreadId.make(`thread:steer-work-${input.suffix}`);
+        const sessionId = ProviderSessionId.make(`provider-session:steer-work-${input.suffix}`);
+        const providerTurnId = ProviderTurnId.make(`provider-turn:steer-work-${input.suffix}`);
+        const attemptId = RunAttemptId.make(`run-attempt:steer-work-${input.suffix}`);
+        const providerThread = {
+          id: ProviderThreadId.make(`provider-thread:steer-work-${input.suffix}`),
+          driver,
+          providerInstanceId,
+          providerSessionId: sessionId,
+        } as OrchestrationV2ProviderThread;
+        const projection = makeProjection({
+          now,
+          threadId,
+          providerThread,
+          providerTurnId,
+          attemptId,
+        });
+        const steered: Array<ProviderAdapter.ProviderAdapterV2SteerInput> = [];
+        const runtime = {
+          instanceId: providerInstanceId,
+          driver,
+          providerSessionId: sessionId,
+          providerSession: { cwd: "/work/deck-folder" },
+          steerTurn: (steerInput: ProviderAdapter.ProviderAdapterV2SteerInput) =>
+            Effect.sync(() => void steered.push(steerInput)),
+        } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime;
+
+        const registryLayer = McpSessionRegistry.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              NodeServices.layer,
+              NodeCrypto.layer,
+              Layer.succeed(
+                HttpServer.HttpServer,
+                HttpServer.HttpServer.of({
+                  address: NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", 43123),
+                  serve: (() => Effect.void) as HttpServer.HttpServer["Service"]["serve"],
+                }),
+              ),
+              Layer.succeed(
+                ServerEnvironment.ServerEnvironment,
+                ServerEnvironment.ServerEnvironment.of({
+                  getEnvironmentId: Effect.succeed(EnvironmentId.make("environment:steer-work")),
+                  getDescriptor: Effect.die("unused"),
+                }),
+              ),
+            ),
+          ),
+        );
+
+        const layerControl = Layer.mergeAll(
+          registryLayer,
+          ProviderTurnControlService.layer.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                layerProjectionStore(() =>
+                  Effect.succeed({
+                    providerThread,
+                    providerTurn: projection.providerTurns[0],
+                    attempt: projection.attempts[0],
+                    message: {
+                      id: MessageId.make(`message:steer-work-${input.suffix}`),
+                      text: input.text,
+                      attachments: [],
+                      createdBy: "user",
+                      creationSource: "web",
+                      activePanelContext: {
+                        isOpen: true,
+                        activeSurfaceId: "file:decks/q4-review.pptx",
+                        activeFile: {
+                          relativePath: "decks/q4-review.pptx",
+                          slideIndex: 3,
+                          slideCount: 10,
+                        },
+                        openFilePaths: ["decks/q4-review.pptx", "notes.md"],
+                      },
+                    } as unknown as NonNullable<
+                      ProjectionStore.ProjectionProviderControlContext["message"]
+                    >,
+                    run: {
+                      id: RunId.make(`run:steer-work-${input.suffix}`),
+                      status: "running",
+                      activeAttemptId: attemptId,
+                    } as OrchestrationV2Run,
+                  }),
+                ),
+                layerSessions(sessionId, runtime),
+                Layer.mock(EventSink.EventSinkV2)({}),
+                McpAppModelContext.layerEmpty,
+              ),
+            ),
+          ),
+        );
+
+        yield* Effect.gen(function* () {
+          const registry = yield* McpSessionRegistry.McpSessionRegistry;
+          yield* registry.issue({
+            threadId,
+            providerInstanceId,
+            workPresentation: input.workPresentation,
+          });
+          const control = yield* ProviderTurnControlService.ProviderTurnControlServiceV2;
+          yield* control.steer({
+            threadId,
+            providerSessionId: sessionId,
+            providerThreadId: providerThread.id,
+            providerTurnId,
+            messageId: MessageId.make(`message:steer-work-${input.suffix}`),
+          });
+        }).pipe(Effect.scoped, Effect.provide(layerControl));
+
+        assert.equal(steered.length, 1);
+        return steered[0]!;
+      });
+
+      const workSteer = yield* runSteerCase({
+        suffix: "work",
+        workPresentation: true,
+        text: "Update slide 3 and build a Q4 budget workbook",
+      });
+      assert.deepEqual(
+        workSteer.appContext?.map((entry) => entry.key),
+        ["work_active_panel", "work_authoring_runtime"],
+      );
+      assert.include(
+        workSteer.appContext?.[0]?.text ?? "",
+        "/work/deck-folder/decks/q4-review.pptx",
+      );
+      assert.include(workSteer.appContext?.[0]?.text ?? "", "Current slide: 3 / 10");
+      assert.include(workSteer.appContext?.[1]?.text ?? "", "detected: pptx, xlsx");
+
+      const codeSteer = yield* runSteerCase({
+        suffix: "code",
+        workPresentation: false,
+        text: "Implement Excel workbook support in the API",
+      });
+      assert.isUndefined(codeSteer.appContext);
+    }),
 );
