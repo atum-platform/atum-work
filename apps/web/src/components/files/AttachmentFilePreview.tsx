@@ -117,6 +117,7 @@ export function AttachmentFilePreview(props: {
   revealTarget?: WorkFileRevealTarget | undefined;
   revealRequestId?: number | undefined;
   onSlideChange?: (slide: { readonly slideIndex: number; readonly slideCount: number }) => void;
+  onSlideFeedback?: (slide: { readonly slideIndex: number; readonly slideCount: number }) => void;
   onRemove?: () => void;
   onClose?: () => void;
 }) {
@@ -353,6 +354,7 @@ export function AttachmentFilePreview(props: {
         revealTarget={props.revealTarget}
         revealRequestId={props.revealRequestId}
         {...(props.onSlideChange === undefined ? {} : { onSlideChange: props.onSlideChange })}
+        {...(props.onSlideFeedback === undefined ? {} : { onSlideFeedback: props.onSlideFeedback })}
       />
     </Suspense>
   ) : kind === "pdf" || kind === "html" ? (
@@ -363,7 +365,11 @@ export function AttachmentFilePreview(props: {
       htmlRender={props.htmlRender === true}
       threadRef={props.threadRef}
       targetPage={props.revealTarget?.page}
+      targetSlide={kind === "html" ? props.revealTarget?.slide : undefined}
       navigationRequestId={props.revealRequestId}
+      {...(kind === "html" && props.onSlideChange !== undefined
+        ? { onSlideChange: props.onSlideChange }
+        : {})}
       // Each mount signs or creates a new URL, so the URL cannot identify the file across visits.
       // A draft keeps its Blob key after upload, so finishing the upload does not reload the PDF.
       documentKey={

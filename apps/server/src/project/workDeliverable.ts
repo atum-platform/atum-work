@@ -16,6 +16,7 @@ import * as Schema from "effect/Schema";
 import { SaxesParser } from "saxes";
 import { resolveRelativePathWithinWorkspaceRoot } from "../workspace/WorkspacePaths.ts";
 import { openZipArchive } from "../zipArchive.ts";
+import { analyseDeckLayout, isHtmlDeckDocument } from "./deckLayoutQa.ts";
 import { validateWorkDocx, WORK_DOCX_MAX_BYTES } from "./workDocx.ts";
 import { workDesignSkillPath } from "./workStarter.ts";
 
@@ -828,6 +829,17 @@ export const validateWorkDeliverableBytes = Effect.fn("Work.validateDeliverableB
           ],
         };
       }
+      if (isHtmlDeckDocument(decoded)) {
+        const report = analyseDeckLayout(decoded);
+        const findings: WorkDeliverableValidationFinding[] = report.issues.map((issue) => ({
+          severity: issue.severity,
+          message: `[deck-layout/${issue.code}] ${issue.message}`,
+        }));
+        return {
+          valid: findings.every((finding) => finding.severity !== "error"),
+          findings,
+        };
+      }
       return { valid: true, findings: [] };
     }
     case "svg": {
@@ -1014,7 +1026,10 @@ export const saveWorkDeliverable = Effect.fn("Work.saveDeliverable")(function* (
     return checked;
   }
   if (!checked.result.valid) {
-    const firstError = checked.result.findings[0]?.message ?? "Deliverable validation failed.";
+    const firstError =
+      checked.result.findings.find((finding) => finding.severity === "error")?.message ??
+      checked.result.findings[0]?.message ??
+      "Deliverable validation failed.";
     return {
       ok: false,
       message: firstError,
@@ -1358,10 +1373,21 @@ export function formatActivePanelAppContext(
   const headerLine = `Right-hand side panel: ${panel.isOpen ? "open" : "closed"}`;
   const lines: string[] = [headerLine];
   if (resolvedActive !== undefined && panel.activeFile !== undefined) {
-    const slideLine =
-      panel.activeFile.slideIndex !== undefined && panel.activeFile.slideCount !== undefined
-        ? `Current slide: ${panel.activeFile.slideIndex} / ${panel.activeFile.slideCount}`
-        : undefined;
+    const detailLines: string[] = [];
+    if (panel.activeFile.slideIndex !== undefined) {
+      detailLines.push(
+        panel.activeFile.slideCount !== undefined
+          ? `Current slide: ${panel.activeFile.slideIndex} / ${panel.activeFile.slideCount}`
+          : `Current slide: ${panel.activeFile.slideIndex}`,
+      );
+    }
+    if (panel.activeFile.pageNumber !== undefined) {
+      detailLines.push(`Current page: ${panel.activeFile.pageNumber}`);
+    }
+    const sheetName = panel.activeFile.sheetName?.trim();
+    if (sheetName) {
+      detailLines.push(truncateUtf8Bytes(`Current sheet: ${sheetName}`, 300));
+    }
     const format = fileExtensionFormat(resolvedActive.relativePath);
     const details = [
       ...(format === undefined ? [] : [`format: ${format}`]),
@@ -1370,14 +1396,28 @@ export function formatActivePanelAppContext(
         : [`absolute path: ${resolvedActive.absolutePath}`]),
     ];
     const activeLine = `Active file: ${resolvedActive.relativePath}${details.length > 0 ? ` (${details.join(", ")})` : ""}`;
-    const reservedOtherBytes =
-      utf8ByteLength(headerLine) +
-      1 +
-      (slideLine === undefined ? 0 : utf8ByteLength(slideLine) + 1);
+    const reservedDetailBytes = detailLines.reduce(
+      (total, line) => total + utf8ByteLength(line) + 1,
+      0,
+    );
+    const reservedOtherBytes = utf8ByteLength(headerLine) + 1 + reservedDetailBytes;
     const activeLineBudget = Math.max(0, WORK_APP_CONTEXT_MAX_BYTES - reservedOtherBytes);
     lines.push(truncateUtf8Bytes(activeLine, activeLineBudget));
-    if (slideLine !== undefined) {
-      lines.push(slideLine);
+    for (const detailLine of detailLines) {
+      const currentBytes = utf8ByteLength(lines.join("\n"));
+      if (currentBytes + 1 + utf8ByteLength(detailLine) <= WORK_APP_CONTEXT_MAX_BYTES) {
+        lines.push(detailLine);
+      }
+    }
+    const normalizedSelection = panel.activeFile.selection?.trim().replace(/\s+/gu, " ");
+    if (normalizedSelection) {
+      const currentBytes = utf8ByteLength(lines.join("\n"));
+      const remainingSelectionBytes = WORK_APP_CONTEXT_MAX_BYTES - currentBytes - 1;
+      const selectionCap =
+        otherFiles.length > 0 ? Math.min(remainingSelectionBytes, 1_024) : remainingSelectionBytes;
+      if (selectionCap > utf8ByteLength("Selection: …")) {
+        lines.push(truncateUtf8Bytes(`Selection: ${normalizedSelection}`, selectionCap));
+      }
     }
   }
   if (otherFiles.length > 0) {
@@ -1567,6 +1607,11 @@ export const prepareWorkAuthoringContext = Effect.fn("Work.prepareAuthoringConte
     if (detected.has("design")) {
       guidanceLines.push(
         "- Designs (.html / .svg): keep markup editable and self-contained with clean typography, visual hierarchy, and system fonts; avoid external scripts or remote assets unless requested.",
+      );
+    }
+    if (detected.has("pptx") || detected.has("design")) {
+      guidanceLines.push(
+        "- HTML decks (.html): build 16:9 `.slide` frames with `container-type: size` and an inner `.f-fit` shrink-to-fit wrapper, use fluid `clamp()` sizing on `.s-mega`/`.s-title`/`.s-lede` with no headline line-clamping or clipped funnel/pill labels; HTML decks are automatically layout-QA checked.",
       );
     }
     lines.push("Authoring standards:", ...guidanceLines);

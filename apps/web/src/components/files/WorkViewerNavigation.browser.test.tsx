@@ -1,11 +1,17 @@
 import { useEffect } from "react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ThreadId, type ProjectReadFileResult } from "@t3tools/contracts";
+import { buildWorkHtmlDeckScaffold } from "@t3tools/shared/workDeckTemplate";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { act, render } from "../../../test/render";
+import { useComposerDraftStore } from "~/composerDraftStore";
+import { getWorkspaceFocusRequestVersion, requestWorkspaceFocus } from "~/lib/workspaceFocus";
+import { buildSlideReviewComment } from "~/reviewCommentContext";
 import {
   applyWorkPanelOpenRequest,
+  readActivePanelContext,
   selectThreadRightPanelState,
+  usePresentationSlideStore,
   useRightPanelStore,
 } from "~/rightPanelStore";
 
@@ -24,7 +30,13 @@ const mocks = vi.hoisted(() => ({
   } | null,
   assetUrlState: { _tag: "Loading" } as
     | { readonly _tag: "Loading" }
-    | { readonly _tag: "Success"; readonly url: string; readonly fileRevision?: string },
+    | {
+        readonly _tag: "Success";
+        readonly url: string;
+        readonly fileRevision?: string;
+        readonly expiresAt?: number;
+        readonly waiting?: boolean;
+      },
   docxMounts: 0,
   docxUnmounts: 0,
   docxRenders: [] as Array<{
@@ -503,6 +515,185 @@ describe("Work viewer navigation and refresh on already-open files", () => {
       mocks.serverConfig = null;
       mocks.assetUrlState = { _tag: "Loading" };
       mocks.fileReadError = null;
+      await screen.unmount();
+    }
+  });
+
+  it("inserts a contextual slide reference and requests composer focus from Presentation quick-feedback button", async () => {
+    const threadId = ThreadId.make("thread-slide-feedback");
+    const ref = scopeThreadRef(envId, threadId);
+    const relativePath = "decks/q4.pptx";
+    const bytes = new ArrayBuffer(8);
+    const onDetails = vi.fn();
+    const onError = vi.fn();
+    const onSlideFeedbackSpy = vi.fn();
+
+    applyWorkPanelOpenRequest(ref, {
+      requestId: "slide-fb-1",
+      threadId,
+      relativePath,
+      slide: 3,
+    });
+
+    const screen = await render(
+      <Presentation
+        bytes={bytes}
+        onDetails={onDetails}
+        onError={onError}
+        targetSlide={3}
+        navigationRequestId={1}
+        onSlideChange={(slide) => {
+          usePresentationSlideStore
+            .getState()
+            .setPresentationSlide(ref, relativePath, slide.slideIndex, slide.slideCount);
+        }}
+        onSlideFeedback={(slide) => {
+          onSlideFeedbackSpy(slide);
+          usePresentationSlideStore
+            .getState()
+            .setPresentationSlide(ref, relativePath, slide.slideIndex, slide.slideCount);
+          useComposerDraftStore.getState().addReviewComment(
+            ref,
+            buildSlideReviewComment({
+              id: `slide-feedback:${relativePath}:${slide.slideIndex}`,
+              filePath: relativePath,
+              slideIndex: slide.slideIndex,
+              slideCount: slide.slideCount,
+            }),
+          );
+          requestWorkspaceFocus({ area: "composer" });
+        }}
+      />,
+    );
+
+    try {
+      await vi.waitFor(() => {
+        expect(screen.container.textContent).toContain("Slide 3 of 4");
+      });
+      const focusVersionBefore = getWorkspaceFocusRequestVersion();
+      const button = screen.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Ask about slide 3"]',
+      );
+      expect(button).not.toBeNull();
+      await act(async () => {
+        button!.click();
+      });
+
+      expect(onSlideFeedbackSpy).toHaveBeenCalledWith({ slideIndex: 3, slideCount: 4 });
+      expect(getWorkspaceFocusRequestVersion()).toBeGreaterThan(focusVersionBefore);
+      const draft = useComposerDraftStore.getState().getComposerDraft(ref);
+      expect(draft?.reviewComments).toEqual([
+        expect.objectContaining({
+          filePath: relativePath,
+          rangeLabel: "Slide 3",
+          sectionTitle: "Slide feedback",
+        }),
+      ]);
+      expect(draft?.prompt).toContain("[q4.pptx Slide 3](t3-context://v1/review-comment/");
+      expect(readActivePanelContext(ref)?.activeFile).toMatchObject({
+        relativePath,
+        slideIndex: 3,
+        slideCount: 4,
+      });
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("syncs HTML deck slide state to ActivePanelContext and navigates via atum-deck-goto on open and updates", async () => {
+    const html = buildWorkHtmlDeckScaffold({
+      title: "Q4 HTML Deck",
+      slides: [{ title: "Slide One" }, { title: "Slide Two" }, { title: "Slide Three" }],
+    });
+    const blobUrl = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+    mocks.assetUrlState = {
+      _tag: "Success",
+      url: blobUrl,
+      expiresAt: 4_102_444_800_000,
+      waiting: false,
+    };
+
+    const threadId = ThreadId.make("thread-html-deck-sync");
+    const ref = scopeThreadRef(envId, threadId);
+    const relativePath = "decks/q4-deck.html";
+
+    function ConnectedHtmlDeckPreview() {
+      const surface = useRightPanelStore((state) => {
+        const panel = selectThreadRightPanelState(state.byThreadKey, ref);
+        return panel.surfaces.find((entry) => entry.id === `file:${relativePath}`);
+      });
+      return (
+        <div className="flex h-96 w-128 flex-col">
+          <FilePreviewPanel
+            environmentId={envId}
+            cwd="/workspace"
+            projectName="demo"
+            relativePath={surface?.kind === "file" ? surface.relativePath : null}
+            threadRef={ref}
+            composerDraftTarget={ref}
+            keybindings={[] as never}
+            availableEditors={[]}
+            openInShortcutEnabled={false}
+            revealLine={surface?.kind === "file" ? surface.revealLine : null}
+            revealRequestId={surface?.kind === "file" ? surface.revealRequestId : 0}
+            revealTarget={surface?.kind === "file" ? surface.revealTarget : undefined}
+            refreshRevision={surface?.kind === "file" ? (surface.refreshRevision ?? 0) : 0}
+            onOpenFile={vi.fn()}
+            onNavigateFolder={vi.fn()}
+            folderTrail={undefined}
+            onPendingChange={vi.fn()}
+            selectedFilePending={false}
+            workspaceMutationId={null}
+          />
+        </div>
+      );
+    }
+
+    applyWorkPanelOpenRequest(ref, {
+      requestId: "html-deck-open-1",
+      threadId,
+      relativePath,
+      slide: 2,
+    });
+
+    const screen = await render(<ConnectedHtmlDeckPreview />);
+    try {
+      await vi.waitFor(() => {
+        expect(readActivePanelContext(ref)?.activeFile).toMatchObject({
+          relativePath,
+          slideIndex: 2,
+          slideCount: 3,
+        });
+      });
+
+      // Navigate while already open -> sends atum-deck-goto(3) and receives atum-deck-slide(3, 3).
+      await act(async () => {
+        applyWorkPanelOpenRequest(ref, {
+          requestId: "html-deck-open-2",
+          threadId,
+          relativePath,
+          slide: 3,
+        });
+      });
+
+      await vi.waitFor(() => {
+        expect(readActivePanelContext(ref)?.activeFile).toMatchObject({
+          relativePath,
+          slideIndex: 3,
+          slideCount: 3,
+        });
+      });
+
+      // Spoofed postMessage from another source (not the iframe) must be ignored.
+      const delivered = new Promise<void>((resolve) =>
+        window.addEventListener("message", () => resolve(), { once: true }),
+      );
+      window.postMessage({ type: "atum-deck-slide", slideIndex: 1, slideCount: 3 }, "*");
+      await delivered;
+      expect(readActivePanelContext(ref)?.activeFile?.slideIndex).toBe(3);
+    } finally {
+      mocks.assetUrlState = { _tag: "Loading" };
+      URL.revokeObjectURL(blobUrl);
       await screen.unmount();
     }
   });

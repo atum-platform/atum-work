@@ -15,6 +15,7 @@ import {
   type Project,
 } from "@t3tools/contracts";
 import { assertWorkBrandText } from "@t3tools/shared/workBrandCheck";
+import { buildWorkHtmlDeckScaffold } from "@t3tools/shared/workDeckTemplate";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -868,6 +869,108 @@ describe("WorkToolkit", () => {
               paragraphs: ["Stored in document2.xml"],
             });
           }).pipe(Effect.provide(makeHarness({ workspaceRoot: workspace })));
+        } finally {
+          yield* Effect.promise(() => NodeFSP.rm(workspace, { recursive: true, force: true }));
+        }
+      }),
+  );
+
+  it.effect(
+    "work_office_render_preview runs deckLayoutQa on HTML decks: fails broken decks before rendering and preserves warnings on static decks",
+    () =>
+      Effect.gen(function* () {
+        const workspace = yield* Effect.promise(() =>
+          NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "work-html-deck-preview-")),
+        );
+        const renderMarkupSpy = vi.fn(async () => ({
+          rendered: true as const,
+          previewPaths: [".work-previews/deck/page-01.png"],
+        }));
+        try {
+          const validDeck = buildWorkHtmlDeckScaffold({ title: "Board Review" });
+          const staticDeck = `<!doctype html><html data-atum-deck><head><style>.slide { container-type: size; }</style></head><body><section class="slide"><div class="f-fit"><h1 class="s-mega">Static Deck</h1></div></section></body></html>`;
+          const brokenDeck = `<!doctype html><html data-atum-deck><head><style>.slide { aspect-ratio: 16 / 9; }</style></head><body><section class="slide"><h1 class="s-mega clamp-2">Broken</h1></section></body></html>`;
+
+          yield* Effect.promise(async () => {
+            await NodeFSP.writeFile(NodePath.join(workspace, "valid-deck.html"), validDeck);
+            await NodeFSP.writeFile(NodePath.join(workspace, "static-deck.html"), staticDeck);
+            await NodeFSP.writeFile(NodePath.join(workspace, "broken-deck.html"), brokenDeck);
+          });
+
+          yield* Effect.gen(function* () {
+            const server = yield* McpServer.McpServer;
+
+            const broken = yield* server
+              .callTool({
+                name: "work_office_render_preview",
+                arguments: { relativePath: "broken-deck.html" },
+              })
+              .pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, makeScope()));
+            expect(broken.isError).toBe(false);
+            expect(broken.structuredContent).toMatchObject({
+              valid: false,
+              format: "html",
+              rendered: false,
+              previewPaths: [],
+              validation: {
+                valid: false,
+                externalValidatorRan: false,
+              },
+            });
+            expect(renderMarkupSpy).not.toHaveBeenCalled();
+
+            const staticRes = yield* server
+              .callTool({
+                name: "work_office_render_preview",
+                arguments: { relativePath: "static-deck.html" },
+              })
+              .pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, makeScope()));
+            expect(staticRes.isError).toBe(false);
+            expect(staticRes.structuredContent).toMatchObject({
+              valid: true,
+              format: "html",
+              rendered: true,
+              previewPaths: [".work-previews/deck/page-01.png"],
+              validation: {
+                valid: true,
+                findings: [
+                  expect.objectContaining({
+                    severity: "warning",
+                    message: expect.stringContaining("[deck-layout/fit-runtime-missing]"),
+                  }),
+                ],
+              },
+            });
+            expect(renderMarkupSpy).toHaveBeenCalledTimes(1);
+
+            const validRes = yield* server
+              .callTool({
+                name: "work_office_render_preview",
+                arguments: { relativePath: "valid-deck.html" },
+              })
+              .pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, makeScope()));
+            expect(validRes.isError).toBe(false);
+            expect(validRes.structuredContent).toMatchObject({
+              valid: true,
+              format: "html",
+              rendered: true,
+              validation: {
+                valid: true,
+                findings: [],
+              },
+            });
+            expect(renderMarkupSpy).toHaveBeenCalledTimes(2);
+          }).pipe(
+            Effect.provide(
+              makeHarness({
+                workspaceRoot: workspace,
+                previewRenderer: {
+                  renderOffice: async () => ({ rendered: false, reason: "unused" }),
+                  renderMarkup: renderMarkupSpy,
+                },
+              }),
+            ),
+          );
         } finally {
           yield* Effect.promise(() => NodeFSP.rm(workspace, { recursive: true, force: true }));
         }

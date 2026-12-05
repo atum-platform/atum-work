@@ -28,6 +28,11 @@ import {
   normalizeEventKey,
 } from "@t3tools/shared/keybindings";
 import {
+  ATUM_DECK_MAX_SLIDES,
+  atumDeckGotoMessage,
+  readAtumDeckSlideMessage,
+} from "@t3tools/shared/workDeckTemplate";
+import {
   lazy,
   type ReactNode,
   Suspense,
@@ -180,7 +185,11 @@ export function BrowserDocumentFrame(props: {
   /** Toolbar actions for the in-app PDF viewer; Chromium's own viewer brings its own. */
   readonly pdfActions?: ReactNode;
   readonly targetPage?: number | undefined;
+  readonly targetSlide?: number | undefined;
   readonly navigationRequestId?: number | undefined;
+  readonly onSlideChange?:
+    | ((slide: { readonly slideIndex: number; readonly slideCount: number }) => void)
+    | undefined;
 }) {
   const key = props.documentKey ?? props.src;
   return props.pdf ? (
@@ -208,6 +217,9 @@ export function BrowserDocumentFrame(props: {
       documentKey={key}
       src={props.src}
       title={props.title}
+      targetSlide={props.targetSlide}
+      navigationRequestId={props.navigationRequestId}
+      onSlideChange={props.onSlideChange}
     />
   );
 }
@@ -231,6 +243,23 @@ const showRevision =
 // A page whose load never fires (a stalled subresource) must not pin the previous revision.
 const FILE_DOCUMENT_SWAP_TIMEOUT_MS = 5_000;
 
+function deliverHtmlDeckGoto(
+  targetFrame: HTMLIFrameElement | null,
+  lastSentNavKeyRef: { current: string | null },
+  revisionKey: string,
+  targetSlide: number | undefined,
+  navigationRequestId: number | undefined,
+): void {
+  if (targetSlide === undefined || !Number.isFinite(targetSlide)) return;
+  const normalized = Math.trunc(targetSlide);
+  if (normalized < 1 || normalized > ATUM_DECK_MAX_SLIDES) return;
+  const navKey = `${revisionKey}:${navigationRequestId ?? 0}:${normalized}`;
+  if (lastSentNavKeyRef.current === navKey) return;
+  if (!targetFrame?.contentWindow) return;
+  lastSentNavKeyRef.current = navKey;
+  targetFrame.contentWindow.postMessage(atumDeckGotoMessage(normalized), "*");
+}
+
 // URL renewals keep a revision's first URL, so they do not discard form input or scroll. A new
 // revision loads beneath the page on screen, takes its scroll position and replaces it once
 // painted, so no blank frame shows and the reader keeps their place.
@@ -238,6 +267,11 @@ function FileDocument(props: {
   readonly documentKey: string;
   readonly src: string;
   readonly title: string;
+  readonly targetSlide?: number | undefined;
+  readonly navigationRequestId?: number | undefined;
+  readonly onSlideChange?:
+    | ((slide: { readonly slideIndex: number; readonly slideCount: number }) => void)
+    | undefined;
 }) {
   const [frames, setFrames] = useState<FileDocumentFrames>(() => ({
     shown: { key: props.documentKey, src: props.src },
@@ -253,6 +287,8 @@ function FileDocument(props: {
   const { next } = frames;
   const shownFrame = useRef<HTMLIFrameElement>(null);
   const nextFrame = useRef<HTMLIFrameElement>(null);
+  const loadedKeysRef = useRef<Set<string>>(new Set());
+  const lastSentNavKeyRef = useRef<string | null>(null);
   // The page reports its scroll position (see FILE_PREVIEW_SCROLL_SCRIPT); the next revision
   // scrolls there before it is uncovered.
   const scroll = useRef<FilePreviewScroll | null>(null);
@@ -263,7 +299,16 @@ function FileDocument(props: {
     const position = readFilePreviewScroll(event.data);
     if (position !== undefined) {
       if (event.source === shownFrame.current?.contentWindow) scroll.current = position;
-    } else if (
+      return;
+    }
+    const deckSlide = readAtumDeckSlideMessage(event.data);
+    if (deckSlide !== undefined) {
+      if (event.source === shownFrame.current?.contentWindow) {
+        props.onSlideChange?.(deckSlide);
+      }
+      return;
+    }
+    if (
       next !== null &&
       event.source === nextFrame.current?.contentWindow &&
       isFilePreviewScrollRestored(event.data)
@@ -271,7 +316,7 @@ function FileDocument(props: {
       reveal(next);
     }
   });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- listens for the frames' scroll reports
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- listens for the frames' scroll and HTML deck slide reports
   useEffect(() => {
     const onMessage = (event: MessageEvent) => onFrameMessage(event);
     window.addEventListener("message", onMessage);
@@ -283,6 +328,17 @@ function FileDocument(props: {
     const timer = setTimeout(() => setFrames(showRevision(next)), FILE_DOCUMENT_SWAP_TIMEOUT_MS);
     return () => clearTimeout(timer);
   }, [next]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- forwards HTML deck slide navigation requests to the loaded iframe
+  useEffect(() => {
+    if (!loadedKeysRef.current.has(frames.shown.key)) return;
+    deliverHtmlDeckGoto(
+      shownFrame.current,
+      lastSentNavKeyRef,
+      frames.shown.key,
+      props.targetSlide,
+      props.navigationRequestId,
+    );
+  }, [frames.shown.key, props.targetSlide, props.navigationRequestId]);
   // The shown frame stays last so it paints on top and is never moved, which would reload it.
   return (
     <div className="relative min-h-0 flex-1">
@@ -298,20 +354,31 @@ function FileDocument(props: {
             sandbox="allow-scripts allow-forms allow-popups allow-downloads"
             inert={revision === next}
             aria-hidden={revision === next ? true : undefined}
-            onLoad={
-              revision === next
-                ? (event) => {
-                    if (scroll.current === null) {
-                      reveal(revision);
-                      return;
-                    }
-                    event.currentTarget.contentWindow?.postMessage(
-                      filePreviewRestoreScrollMessage(scroll.current),
-                      "*",
-                    );
-                  }
-                : undefined
-            }
+            onLoad={(event) => {
+              loadedKeysRef.current.add(revision.key);
+              if (loadedKeysRef.current.size > 4) {
+                const oldest = loadedKeysRef.current.values().next().value;
+                if (oldest !== undefined) loadedKeysRef.current.delete(oldest);
+              }
+              if (revision === next) {
+                if (scroll.current === null) {
+                  reveal(revision);
+                  return;
+                }
+                event.currentTarget.contentWindow?.postMessage(
+                  filePreviewRestoreScrollMessage(scroll.current),
+                  "*",
+                );
+                return;
+              }
+              deliverHtmlDeckGoto(
+                event.currentTarget,
+                lastSentNavKeyRef,
+                revision.key,
+                props.targetSlide,
+                props.navigationRequestId,
+              );
+            }}
           />
         ),
       )}
