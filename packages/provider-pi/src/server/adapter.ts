@@ -550,6 +550,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             extensionPath,
             sessionPath,
             runtimeMode: input.runtimePolicy.runtimeMode,
+            runtimePolicy: input.runtimePolicy,
           });
           const scopedLaunch = yield* agentScope.wrap({
             command: options.settings.binaryPath || "pi",
@@ -3322,14 +3323,19 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
       const resolvePromptPayload = Effect.fnUntraced(function* (
         text: string,
         attachments: ReadonlyArray<ChatAttachment>,
+        appContext?: ProviderAdapter.ProviderAdapterV2TurnInput["appContext"],
       ) {
         const images: Array<{ type: "image"; data: string; mimeType: string }> = [];
-        const message = yield* providerMessageTextWithAttachmentPaths({
-          text,
-          attachments,
-          resolveAttachmentPath: host.resolveAttachmentPath,
-          resolveExtractedTextPath: host.resolveExtractedTextPath,
-        });
+        const message = ProviderAdapter.prependAppContext(
+          yield* providerMessageTextWithAttachmentPaths({
+            text,
+            attachments,
+            resolveAttachmentPath: host.resolveAttachmentPath,
+            resolveExtractedTextPath: host.resolveExtractedTextPath,
+          }),
+          appContext,
+          { rawText: text },
+        );
         for (const attachment of attachments) {
           const path = host.resolveAttachmentPath(attachment);
           if (path === null) continue;
@@ -3452,7 +3458,11 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               : parsePiCompactCommand(turnInput.message.text);
             const payload =
               !continuation && compactCommand === null
-                ? yield* resolvePromptPayload(turnInput.message.text, turnInput.message.attachments)
+                ? yield* resolvePromptPayload(
+                    turnInput.message.text,
+                    turnInput.message.attachments,
+                    turnInput.appContext,
+                  )
                 : null;
             const startedAt = yield* DateTime.now;
             const syntheticNativeTurnId = `${state.providerThread.id}:attempt:${turnInput.attemptId}`;
@@ -3617,6 +3627,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                 ? yield* resolvePromptPayload(
                     steerInput.message.text,
                     steerInput.message.attachments,
+                    steerInput.appContext,
                   )
                 : null;
             // prompt with steer atomically queues or starts; fire-and-forget under the permit avoids dialog deadlocks.

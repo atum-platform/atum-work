@@ -1106,6 +1106,54 @@ describe("PiAdapterV2", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect("forwards appContext entries into Pi outgoing prompts", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      const appThread = yield* makeAppThread("default", THREAD_ID);
+      const runId = RunId.make(`run:${THREAD_ID}:appctx`);
+      yield* runtime.startTurn({
+        appThread,
+        threadId: THREAD_ID,
+        runId,
+        runOrdinal: 1,
+        providerTurnOrdinal: 1,
+        attemptId: RunAttemptId.make(`run-attempt:${runId}:1`),
+        rootNodeId: NodeId.make(`node:${runId}:root`),
+        providerThread,
+        appContext: [
+          { key: "work_active_panel", text: "Active file: pitch.pptx\nCurrent slide: 2 / 9" },
+          { key: "work_authoring_runtime", text: "Atum Work deliverable authoring context" },
+        ],
+        message: {
+          messageId: `message:${THREAD_ID}:appctx` as never,
+          text: "Tighten slide 2",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+        },
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      const prompt = yield* fake.takeRequest("prompt");
+      const message = String(prompt["message"]);
+      assert.include(
+        message,
+        "<external_work_active_panel>Active file: pitch.pptx\nCurrent slide: 2 / 9</external_work_active_panel>",
+      );
+      assert.include(
+        message,
+        "<external_work_authoring_runtime>Atum Work deliverable authoring context</external_work_authoring_runtime>",
+      );
+      assert.include(message, "Tighten slide 2");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect("lists unavailable attachments alongside resolvable files in the native prompt", () =>
     Effect.gen(function* () {
       const host = yield* ProviderHost.ProviderHost;

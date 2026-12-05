@@ -334,14 +334,14 @@ it.effect.each(["html", "svg"] as const)(
     }),
 );
 
-it("formats active right-panel context with resolved workspace paths, slide position, and traversal protection", () => {
+it("formats active right-panel context with resolved workspace paths, slide position, and traversal omission", () => {
   const cwd = "/work/project";
   const context = formatActivePanelAppContext(
     {
       isOpen: true,
       activeSurfaceId: "file:decks/q4-review.pptx",
       activeFile: { relativePath: "decks/q4-review.pptx", slideIndex: 3, slideCount: 10 },
-      openFilePaths: ["decks/q4-review.pptx", "models/budget.xlsx", "../secret.txt"],
+      openFilePaths: ["decks/q4-review.pptx", "models/budget.xlsx", "../secret.txt", "/etc/passwd"],
     },
     cwd,
   );
@@ -355,8 +355,21 @@ it("formats active right-panel context with resolved workspace paths, slide posi
   expect(context?.text).toContain(
     `models/budget.xlsx (${NodePath.resolve(cwd, "models/budget.xlsx")})`,
   );
-  expect(context?.text).not.toContain(NodePath.resolve(cwd, "../secret.txt"));
+  expect(context?.text).not.toContain("secret.txt");
+  expect(context?.text).not.toContain("/etc/passwd");
   assertWorkBrandText("work_active_panel", context!.text);
+
+  expect(
+    formatActivePanelAppContext(
+      {
+        isOpen: true,
+        activeSurfaceId: "file:../outside.pptx",
+        activeFile: { relativePath: "../outside.pptx", slideIndex: 1, slideCount: 5 },
+        openFilePaths: ["../outside.pptx", "/etc/passwd"],
+      },
+      cwd,
+    ),
+  ).toBeUndefined();
 
   expect(
     formatActivePanelAppContext(
@@ -364,6 +377,74 @@ it("formats active right-panel context with resolved workspace paths, slide posi
       cwd,
     ),
   ).toBeUndefined();
+});
+
+it.effect(
+  "omits symlink-escaping paths from work_active_panel using canonical workspace containment",
+  () =>
+    Effect.gen(function* () {
+      const platform = yield* HostProcess.Platform;
+      if (platform === "win32") return;
+      const root = yield* Effect.promise(() =>
+        NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "work-panel-symlink-")),
+      );
+      const workspace = NodePath.join(root, "workspace");
+      const outside = NodePath.join(root, "outside");
+      try {
+        yield* Effect.promise(async () => {
+          await NodeFSP.mkdir(workspace, { recursive: true });
+          await NodeFSP.mkdir(outside, { recursive: true });
+          await NodeFSP.writeFile(NodePath.join(outside, "secret.txt"), "top-secret");
+          await NodeFSP.writeFile(NodePath.join(workspace, "notes.md"), "inside");
+          await NodeFSP.symlink(
+            NodePath.join(outside, "secret.txt"),
+            NodePath.join(workspace, "linked-secret.txt"),
+          );
+          await NodeFSP.symlink(outside, NodePath.join(workspace, "escape-dir"));
+        });
+
+        const context = formatActivePanelAppContext(
+          {
+            isOpen: true,
+            activeSurfaceId: "file:linked-secret.txt",
+            activeFile: { relativePath: "linked-secret.txt" },
+            openFilePaths: ["linked-secret.txt", "escape-dir/pending.docx", "notes.md"],
+          },
+          workspace,
+        );
+        expect(context).toBeDefined();
+        expect(context?.text).not.toContain("linked-secret.txt");
+        expect(context?.text).not.toContain("escape-dir");
+        expect(context?.text).not.toContain("Active file:");
+        expect(context?.text).toContain("notes.md");
+      } finally {
+        yield* Effect.promise(() => NodeFSP.rm(root, { recursive: true, force: true }));
+      }
+    }),
+);
+
+it("keeps work_active_panel strictly within Codex's 4,000-byte UTF-8 cap on 12 long CJK paths while preserving active file and slide", () => {
+  const cwd = "/work/日本語ワークスペース";
+  const cjkTabs = Array.from(
+    { length: 12 },
+    (_, index) =>
+      `資料フォルダ_${index + 1}/${"季度财务分析报告与战略规划汇总演示文稿".repeat(4)}_${index + 1}.xlsx`,
+  );
+  const activeRel = "発表資料/四半期レビュー経営会議.pptx";
+  const context = formatActivePanelAppContext(
+    {
+      isOpen: true,
+      activeSurfaceId: `file:${activeRel}`,
+      activeFile: { relativePath: activeRel, slideIndex: 5, slideCount: 18 },
+      openFilePaths: [activeRel, ...cjkTabs],
+    },
+    cwd,
+  );
+  expect(context).toBeDefined();
+  expect(Buffer.byteLength(context!.text, "utf8")).toBeLessThanOrEqual(4_000);
+  expect(context!.text).toContain(`Active file: ${activeRel}`);
+  expect(context!.text).toContain("Current slide: 5 / 18");
+  expect(context!.text).toMatch(/\+\d+ more$/);
 });
 
 it.effect(

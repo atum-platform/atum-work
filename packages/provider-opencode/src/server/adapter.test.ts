@@ -9,6 +9,7 @@ import type { OpencodeClient, ToolPart } from "@opencode-ai/sdk/v2";
 import { toolOutputImages } from "@t3tools/shared/toolOutput";
 import {
   CheckpointId,
+  EnvironmentId,
   NodeId,
   ProjectId,
   ProviderInstanceId,
@@ -5399,4 +5400,143 @@ it.effect("refuses a session on a server version the policy rates broken", () =>
       McpProviderSessions.layer,
     ]),
   ),
+);
+
+it.effect(
+  "omits Git/worktree orchestration guidance in OpenCode v1 for non-Git Work while preserving it for Git Work",
+  () =>
+    Effect.gen(function* () {
+      const runCase = Effect.fnUntraced(function* (isGitRepository: boolean) {
+        const suffix = isGitRepository ? "work-git" : "work-non-git";
+        const instanceId = ProviderInstanceId.make(`opencode-${suffix}`);
+        const threadId = ThreadId.make(`thread-opencode-${suffix}`);
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        yield* mcpSessions.set({
+          environmentId: EnvironmentId.make(`env-${suffix}`),
+          threadId,
+          providerSessionId: `mcp-${suffix}`,
+          providerInstanceId: instanceId,
+          endpoint: "http://127.0.0.1:43123/mcp/agent",
+          authorizationHeader: "Bearer token",
+          browserToolsAvailable: true,
+          workPresentation: true,
+        });
+        const capturedSystems: Array<string> = [];
+        const nativeEvents = asyncEventStream();
+        const client = {
+          mcp: { add: async () => ({ data: true }) },
+          event: { subscribe: async () => ({ stream: nativeEvents.stream }) },
+          session: {
+            create: async () => ({
+              data: { id: `ses_${suffix}`, time: { created: 1, updated: 1 } },
+            }),
+            promptAsync: async (input: { system?: string }) => {
+              capturedSystems.push(input.system ?? "");
+              return { data: true };
+            },
+            abort: async () => ({ data: true }),
+            children: async () => ({ data: [] }),
+          },
+        };
+        const policy = runtimePolicy("full-access", { cwd: "/workspace", isGitRepository });
+        const modelSelection = {
+          instanceId,
+          model: "anthropic/claude-sonnet",
+          options: [],
+        };
+        const adapter = yield* makeOpenCodeAdapterV2({
+          instanceId,
+          settings: OPEN_CODE_TEST_SETTINGS,
+          environment: {},
+        }).pipe(
+          Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, {
+            connectToOpenCodeServer: () =>
+              Effect.succeed({
+                url: "http://test.invalid",
+                version: "1.14.19",
+                external: false,
+                exitCode: null,
+              }),
+            createOpenCodeSdkClient: () => client,
+          } as unknown as OpenCodeRuntime.OpenCodeRuntime["Service"]),
+          Effect.provideService(ProviderHost.ProviderHost, {
+            paths: { cwd: "/workspace" },
+            resolveAttachmentPath: () => null,
+            compatibility: () => Effect.undefined,
+          } as unknown as ProviderHost.ProviderHost["Service"]),
+        );
+        const runtime = yield* adapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make(`session-${suffix}`),
+          modelSelection,
+          runtimePolicy: policy,
+        });
+        const providerThread = yield* runtime.ensureThread({
+          threadId,
+          modelSelection,
+          runtimePolicy: policy,
+        });
+        const now = yield* DateTime.now;
+        yield* runtime.startTurn({
+          appThread: {
+            id: threadId,
+            projectId: ProjectId.make(`project-${suffix}`),
+            title: suffix,
+            providerInstanceId: instanceId,
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            activeProviderThreadId: providerThread.id,
+            lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+            forkedFrom: null,
+            createdBy: "user",
+            creationSource: "web",
+            createdAt: now,
+            updatedAt: now,
+            archivedAt: null,
+            settledOverride: null,
+            settledAt: null,
+            lastVisitedAt: null,
+            deletedAt: null,
+          },
+          threadId,
+          runId: RunId.make(`run-${suffix}`),
+          runOrdinal: 1,
+          providerTurnOrdinal: 1,
+          attemptId: RunAttemptId.make(`attempt-${suffix}`),
+          rootNodeId: NodeId.make(`node-${suffix}`),
+          providerThread,
+          message: {
+            messageId: MessageId.make(`msg-${suffix}`),
+            text: "Draft an outline",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "web",
+          },
+          modelSelection,
+          runtimePolicy: policy,
+        });
+        nativeEvents.close();
+        return capturedSystems[0] ?? "";
+      });
+
+      const nonGitSystem = yield* runCase(false);
+      assert.include(nonGitSystem, "## Atum Work orientation & orchestration");
+      assert.notInclude(nonGitSystem, 'isolation:"worktree"');
+      assert.notInclude(nonGitSystem, "<pull_request_linking>");
+
+      const gitSystem = yield* runCase(true);
+      assert.include(gitSystem, "## Atum Work orientation & orchestration");
+      assert.include(gitSystem, 'isolation:"worktree"');
+    }).pipe(
+      Effect.scoped,
+      Effect.provide([
+        NodeServices.layer,
+        TestProviderHost.layer().pipe(Layer.provide(NodeServices.layer)),
+        IdAllocator.layer,
+        McpProviderSessions.layer,
+      ]),
+    ),
 );

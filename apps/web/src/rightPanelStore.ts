@@ -176,9 +176,8 @@ export interface PresentationSlideState {
   readonly slideCount: number;
 }
 
-interface RightPanelStoreState {
-  byThreadKey: Record<string, ThreadRightPanelState>;
-  presentationSlideByFileKey: Record<string, PresentationSlideState>;
+interface PresentationSlideStoreState {
+  byFileKey: Record<string, PresentationSlideState>;
   setPresentationSlide: (
     ref: ScopedThreadRef,
     relativePath: string,
@@ -186,6 +185,11 @@ interface RightPanelStoreState {
     slideCount: number,
   ) => void;
   clearPresentationSlide: (ref: ScopedThreadRef, relativePath: string) => void;
+  clearThreadSlides: (ref: ScopedThreadRef) => void;
+}
+
+interface RightPanelStoreState {
+  byThreadKey: Record<string, ThreadRightPanelState>;
   pendingMaximizeThreadKey: string | null;
   requestMaximize: (ref: ScopedThreadRef) => void;
   consumeMaximizeRequest: (ref: ScopedThreadRef) => boolean;
@@ -793,45 +797,55 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
   return { byThreadKey, threadPanelVisibilityByThreadKey };
 }
 
+export const usePresentationSlideStore = create<PresentationSlideStoreState>()((set, get) => ({
+  byFileKey: {},
+  setPresentationSlide: (ref, relativePath, slideIndex, slideCount) => {
+    if (
+      !Number.isSafeInteger(slideIndex) ||
+      !Number.isSafeInteger(slideCount) ||
+      slideIndex < 1 ||
+      slideCount < 1
+    ) {
+      return;
+    }
+    const hostKey = scopedThreadKey(rightPanelHostRef(ref));
+    const key = `${hostKey}:${relativePath}`;
+    const current = get().byFileKey[key];
+    if (current?.slideIndex === slideIndex && current.slideCount === slideCount) {
+      return;
+    }
+    set((state) => ({
+      byFileKey: {
+        ...state.byFileKey,
+        [key]: { slideIndex, slideCount },
+      },
+    }));
+  },
+  clearPresentationSlide: (ref, relativePath) => {
+    const hostKey = scopedThreadKey(rightPanelHostRef(ref));
+    const key = `${hostKey}:${relativePath}`;
+    if (!(key in get().byFileKey)) return;
+    set((state) => {
+      const { [key]: _removed, ...byFileKey } = state.byFileKey;
+      return { byFileKey };
+    });
+  },
+  clearThreadSlides: (ref) => {
+    const slidePrefix = `${scopedThreadKey(rightPanelHostRef(ref))}:`;
+    const current = get().byFileKey;
+    if (!Object.keys(current).some((key) => key.startsWith(slidePrefix))) return;
+    set((state) => ({
+      byFileKey: Object.fromEntries(
+        Object.entries(state.byFileKey).filter(([key]) => !key.startsWith(slidePrefix)),
+      ),
+    }));
+  },
+}));
+
 export const useRightPanelStore = create<RightPanelStoreState>()(
   persist(
     (set, get) => ({
       byThreadKey: {},
-      presentationSlideByFileKey: {},
-      setPresentationSlide: (ref, relativePath, slideIndex, slideCount) => {
-        if (
-          !Number.isSafeInteger(slideIndex) ||
-          !Number.isSafeInteger(slideCount) ||
-          slideIndex < 1 ||
-          slideCount < 1
-        ) {
-          return;
-        }
-        const hostKey = scopedThreadKey(rightPanelHostRef(ref));
-        const key = `${hostKey}:${relativePath}`;
-        set((state) => {
-          const current = state.presentationSlideByFileKey[key];
-          if (current?.slideIndex === slideIndex && current.slideCount === slideCount) {
-            return state;
-          }
-          return {
-            presentationSlideByFileKey: {
-              ...state.presentationSlideByFileKey,
-              [key]: { slideIndex, slideCount },
-            },
-          };
-        });
-      },
-      clearPresentationSlide: (ref, relativePath) => {
-        const hostKey = scopedThreadKey(rightPanelHostRef(ref));
-        const key = `${hostKey}:${relativePath}`;
-        set((state) => {
-          if (!(key in state.presentationSlideByFileKey)) return state;
-          const { [key]: _removed, ...presentationSlideByFileKey } =
-            state.presentationSlideByFileKey;
-          return { presentationSlideByFileKey };
-        });
-      },
       pendingMaximizeThreadKey: null,
       requestMaximize: (ref) => set({ pendingMaximizeThreadKey: scopedThreadKey(ref) }),
       consumeMaximizeRequest: (ref) => {
@@ -1407,16 +1421,12 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
                 : { ...visibility, popoverOpen: !visibility.popoverOpen },
           ),
         })),
-      removeThread: (ref) =>
+      removeThread: (ref) => {
+        usePresentationSlideStore.getState().clearThreadSlides(ref);
         set((state) => {
           const threadKey = scopedThreadKey(ref);
-          const slidePrefix = `${threadKey}:`;
-          const hasSlides = Object.keys(state.presentationSlideByFileKey).some((key) =>
-            key.startsWith(slidePrefix),
-          );
           if (
             !(threadKey in state.byThreadKey) &&
-            !hasSlides &&
             !(threadKey in state.threadPanelVisibilityByThreadKey) &&
             !(threadKey in state.userActionRevisionByThreadKey) &&
             !(threadKey in state.closeRevisionByThreadKey)
@@ -1430,21 +1440,14 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             state.userActionRevisionByThreadKey;
           const { [threadKey]: _closeRevision, ...closeRevisionByThreadKey } =
             state.closeRevisionByThreadKey;
-          const presentationSlideByFileKey = hasSlides
-            ? Object.fromEntries(
-                Object.entries(state.presentationSlideByFileKey).filter(
-                  ([key]) => !key.startsWith(slidePrefix),
-                ),
-              )
-            : state.presentationSlideByFileKey;
           return {
             byThreadKey,
-            presentationSlideByFileKey,
             threadPanelVisibilityByThreadKey,
             userActionRevisionByThreadKey,
             closeRevisionByThreadKey,
           };
-        }),
+        });
+      },
     }),
     {
       name: RIGHT_PANEL_STORAGE_KEY,
@@ -1582,7 +1585,7 @@ export function readActivePanelContext(ref: ScopedThreadRef): ActivePanelContext
       : "";
   const slide =
     activeFilePath.length > 0
-      ? state.presentationSlideByFileKey[`${threadKey}:${activeFilePath}`]
+      ? usePresentationSlideStore.getState().byFileKey[`${threadKey}:${activeFilePath}`]
       : undefined;
   const activeFile =
     activeFilePath.length > 0 && activeFilePath.length <= 1024

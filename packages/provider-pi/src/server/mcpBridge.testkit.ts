@@ -65,6 +65,7 @@ export async function loadMcpBridge(
     readonly agentInstructions?: string;
     readonly inputSchema?: Record<string, unknown>;
     readonly workPresentation?: boolean;
+    readonly nonGitWork?: boolean;
   } = {},
 ) {
   const handlers = new Map<string, AgentStartHook>();
@@ -112,6 +113,7 @@ export async function loadMcpBridge(
         T3_PI_MCP_EXTENSION_PATH: "/fixture/pi-t3-extension.ts",
         T3_PI_RUNTIME_MODE: options.runtimeMode,
         T3_AGENT_INSTRUCTIONS: options.agentInstructions,
+        ATUM_WORK_NON_GIT: options.nonGitWork ? "1" : undefined,
       },
     },
     AbortSignal,

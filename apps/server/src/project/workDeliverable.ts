@@ -10,6 +10,7 @@ import type {
   WorkDeliverableFormat,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import { resolveRelativePathWithinWorkspaceRoot } from "../workspace/WorkspacePaths.ts";
 import { validateWorkDocx, WORK_DOCX_MAX_BYTES } from "./workDocx.ts";
 import { workDesignSkillPath } from "./workStarter.ts";
 
@@ -22,7 +23,28 @@ const designFormats = ["html", "svg"] as const;
 const designMaxBytes = 512 * 1024;
 const folderName = (artifactId: string) => `.work-output-${artifactId}`;
 const shellArg = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
-const APP_CONTEXT_MAX_CHARS = 3_200;
+// Codex caps additionalContext entries at 4,000 UTF-8 bytes.
+const WORK_APP_CONTEXT_MAX_BYTES = 3_600;
+const MAX_OPEN_PANEL_TABS = 12;
+const textEncoder = new TextEncoder();
+const utf8ByteLength = (value: string): number => textEncoder.encode(value).length;
+
+const truncateUtf8Bytes = (value: string, maxBytes: number): string => {
+  if (maxBytes <= 0) return "";
+  if (utf8ByteLength(value) <= maxBytes) return value;
+  const ellipsis = "…";
+  const ellipsisBytes = utf8ByteLength(ellipsis);
+  if (maxBytes <= ellipsisBytes) return "";
+  let used = 0;
+  let result = "";
+  for (const ch of value) {
+    const chBytes = utf8ByteLength(ch);
+    if (used + chBytes + ellipsisBytes > maxBytes) break;
+    result += ch;
+    used += chBytes;
+  }
+  return `${result}${ellipsis}`;
+};
 
 const envAbsolutePath = (name: string): string | undefined => {
   const value = process.env[name]?.trim();
@@ -284,15 +306,65 @@ const fileExtensionFormat = (filePath: string): string | undefined => {
   return ext;
 };
 
-const resolvePathWithinWorkspace = (
+const canonicalRealPath = (targetPath: string): string | undefined => {
+  try {
+    return NodeFS.realpathSync(targetPath);
+  } catch {
+    return undefined;
+  }
+};
+
+const isWithinCanonicalRoot = (canonicalRoot: string, candidatePath: string): boolean => {
+  const rel = NodePath.relative(canonicalRoot, candidatePath);
+  return (
+    rel.length > 0 &&
+    rel !== "." &&
+    rel !== ".." &&
+    !rel.startsWith(`..${NodePath.sep}`) &&
+    !NodePath.isAbsolute(rel)
+  );
+};
+
+interface ResolvedPanelFilePath {
+  readonly relativePath: string;
+  readonly absolutePath?: string;
+}
+
+const resolvePanelFileWithinWorkspace = (
   resolvedRoot: string | null,
+  canonicalRoot: string | undefined,
   relativePath: string,
-): string | undefined => {
-  if (resolvedRoot === null) return undefined;
-  const candidate = NodePath.resolve(resolvedRoot, relativePath);
-  const rel = NodePath.relative(resolvedRoot, candidate);
-  if (rel === "" || rel.startsWith("..") || NodePath.isAbsolute(rel)) return undefined;
-  return candidate;
+): ResolvedPanelFilePath | undefined => {
+  const virtualRoot = resolvedRoot ?? NodePath.sep;
+  const resolved = resolveRelativePathWithinWorkspaceRoot(NodePath, virtualRoot, relativePath);
+  if (resolved === undefined) return undefined;
+  if (resolvedRoot === null) {
+    return { relativePath: resolved.relativePath };
+  }
+  if (canonicalRoot !== undefined) {
+    let probe = resolved.absolutePath;
+    const missingSegments: string[] = [];
+    while (true) {
+      const realProbe = canonicalRealPath(probe);
+      if (realProbe !== undefined) {
+        const canonicalCandidate =
+          missingSegments.length === 0
+            ? realProbe
+            : NodePath.join(realProbe, ...missingSegments.toReversed());
+        if (!isWithinCanonicalRoot(canonicalRoot, canonicalCandidate)) return undefined;
+        break;
+      }
+      if (probe === resolvedRoot) return undefined;
+      const parent = NodePath.dirname(probe);
+      if (parent === probe) return undefined;
+      missingSegments.push(NodePath.basename(probe));
+      probe = parent;
+    }
+  }
+  return {
+    relativePath: resolved.relativePath,
+    absolutePath: resolved.absolutePath,
+  };
 };
 
 export function formatActivePanelAppContext(
@@ -300,35 +372,81 @@ export function formatActivePanelAppContext(
   cwd: string | null,
 ): { readonly key: "work_active_panel"; readonly text: string } | undefined {
   const resolvedRoot = cwd ? NodePath.resolve(cwd) : null;
-  const otherFiles = panel.openFilePaths.filter(
-    (filePath) => filePath !== panel.activeFile?.relativePath,
+  const canonicalRoot = resolvedRoot === null ? undefined : canonicalRealPath(resolvedRoot);
+  const resolvedActive =
+    panel.activeFile === undefined
+      ? undefined
+      : resolvePanelFileWithinWorkspace(resolvedRoot, canonicalRoot, panel.activeFile.relativePath);
+  const seenTabs = new Set<string>(
+    resolvedActive === undefined ? [] : [resolvedActive.relativePath],
   );
-  if (panel.activeFile === undefined && otherFiles.length === 0) return undefined;
-  const lines: string[] = [`Right-hand side panel: ${panel.isOpen ? "open" : "closed"}`];
-  if (panel.activeFile !== undefined) {
-    const rel = panel.activeFile.relativePath;
-    const abs = resolvePathWithinWorkspace(resolvedRoot, rel);
-    const format = fileExtensionFormat(rel);
+  const otherFiles: ResolvedPanelFilePath[] = [];
+  for (const filePath of panel.openFilePaths) {
+    const resolvedTab = resolvePanelFileWithinWorkspace(resolvedRoot, canonicalRoot, filePath);
+    if (resolvedTab === undefined || seenTabs.has(resolvedTab.relativePath)) continue;
+    seenTabs.add(resolvedTab.relativePath);
+    otherFiles.push(resolvedTab);
+  }
+  if (resolvedActive === undefined && otherFiles.length === 0) return undefined;
+
+  const headerLine = `Right-hand side panel: ${panel.isOpen ? "open" : "closed"}`;
+  const lines: string[] = [headerLine];
+  if (resolvedActive !== undefined && panel.activeFile !== undefined) {
+    const slideLine =
+      panel.activeFile.slideIndex !== undefined && panel.activeFile.slideCount !== undefined
+        ? `Current slide: ${panel.activeFile.slideIndex} / ${panel.activeFile.slideCount}`
+        : undefined;
+    const format = fileExtensionFormat(resolvedActive.relativePath);
     const details = [
       ...(format === undefined ? [] : [`format: ${format}`]),
-      ...(abs === undefined ? [] : [`absolute path: ${abs}`]),
+      ...(resolvedActive.absolutePath === undefined
+        ? []
+        : [`absolute path: ${resolvedActive.absolutePath}`]),
     ];
-    lines.push(`Active file: ${rel}${details.length > 0 ? ` (${details.join(", ")})` : ""}`);
-    if (panel.activeFile.slideIndex !== undefined && panel.activeFile.slideCount !== undefined) {
-      lines.push(`Current slide: ${panel.activeFile.slideIndex} / ${panel.activeFile.slideCount}`);
+    const activeLine = `Active file: ${resolvedActive.relativePath}${details.length > 0 ? ` (${details.join(", ")})` : ""}`;
+    const reservedOtherBytes =
+      utf8ByteLength(headerLine) +
+      1 +
+      (slideLine === undefined ? 0 : utf8ByteLength(slideLine) + 1);
+    const activeLineBudget = Math.max(0, WORK_APP_CONTEXT_MAX_BYTES - reservedOtherBytes);
+    lines.push(truncateUtf8Bytes(activeLine, activeLineBudget));
+    if (slideLine !== undefined) {
+      lines.push(slideLine);
     }
   }
   if (otherFiles.length > 0) {
-    const listed = otherFiles.slice(0, 12).map((rel) => {
-      const abs = resolvePathWithinWorkspace(resolvedRoot, rel);
-      return abs === undefined ? rel : `${rel} (${abs})`;
-    });
-    const extra = otherFiles.length > 12 ? `, +${otherFiles.length - 12} more` : "";
-    lines.push(`Other open file tabs: ${listed.join(", ")}${extra}`);
+    const baseBytes = utf8ByteLength(lines.join("\n"));
+    const tabsPrefix = "\nOther open file tabs: ";
+    const remainingTabBudget = WORK_APP_CONTEXT_MAX_BYTES - baseBytes - utf8ByteLength(tabsPrefix);
+    const shown: string[] = [];
+    let usedTabBytes = 0;
+    for (const tab of otherFiles.slice(0, MAX_OPEN_PANEL_TABS)) {
+      const item =
+        tab.absolutePath === undefined
+          ? tab.relativePath
+          : `${tab.relativePath} (${tab.absolutePath})`;
+      const separator = shown.length === 0 ? "" : ", ";
+      const hiddenIfIncluded = otherFiles.length - (shown.length + 1);
+      const overflowSuffix = hiddenIfIncluded > 0 ? `, +${hiddenIfIncluded} more` : "";
+      const nextBytes = usedTabBytes + utf8ByteLength(separator) + utf8ByteLength(item);
+      if (nextBytes + utf8ByteLength(overflowSuffix) > remainingTabBudget) break;
+      shown.push(item);
+      usedTabBytes = nextBytes;
+    }
+    const hidden = otherFiles.length - shown.length;
+    if (shown.length > 0) {
+      const extra = hidden > 0 ? `, +${hidden} more` : "";
+      lines.push(`Other open file tabs: ${shown.join(", ")}${extra}`);
+    } else if (hidden > 0) {
+      const summary = `Other open file tabs: +${hidden} more`;
+      if (baseBytes + 1 + utf8ByteLength(summary) <= WORK_APP_CONTEXT_MAX_BYTES) {
+        lines.push(summary);
+      }
+    }
   }
   return {
     key: "work_active_panel",
-    text: lines.join("\n").slice(0, APP_CONTEXT_MAX_CHARS),
+    text: truncateUtf8Bytes(lines.join("\n"), WORK_APP_CONTEXT_MAX_BYTES),
   };
 }
 
@@ -492,7 +610,7 @@ export const prepareWorkAuthoringContext = Effect.fn("Work.prepareAuthoringConte
 
     return {
       key: "work_authoring_runtime" as const,
-      text: lines.join("\n").slice(0, APP_CONTEXT_MAX_CHARS),
+      text: truncateUtf8Bytes(lines.join("\n"), WORK_APP_CONTEXT_MAX_BYTES),
     };
   },
 );

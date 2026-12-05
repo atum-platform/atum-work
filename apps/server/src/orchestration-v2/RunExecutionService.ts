@@ -685,6 +685,7 @@ export interface RunExecutionServiceV2StartRootRunInput {
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
   readonly activePanelContext?: import("@t3tools/contracts").ActivePanelContext | undefined;
+  readonly workPresentation?: boolean | undefined;
   readonly workScratchRoot?: string;
 }
 
@@ -1248,19 +1249,23 @@ export const layer: Layer.Layer<
               })
             : undefined;
         const turnWorkspaceCwd = input.checkpointScope.cwd ?? input.runtimePolicy.cwd ?? null;
+        const workPresentation =
+          input.workPresentation ??
+          (yield* McpSessionRegistry.isActiveMcpWorkPresentation(input.run.threadId));
         const activePanelAppContext =
-          isNormalUserTurn && input.activePanelContext !== undefined
+          isNormalUserTurn && workPresentation && input.activePanelContext !== undefined
             ? formatActivePanelAppContext(input.activePanelContext, turnWorkspaceCwd)
             : undefined;
-        const workAuthoringContext = isNormalUserTurn
-          ? yield* prepareWorkAuthoringContext({
-              workspace: turnWorkspaceCwd,
-              messageText: input.message.text,
-              attachmentNames: input.message.attachments.map((attachment) => attachment.name),
-              activePanelContext: input.activePanelContext,
-              existingOutputKey: workOutput?.context.key,
-            })
-          : undefined;
+        const workAuthoringContext =
+          isNormalUserTurn && workPresentation
+            ? yield* prepareWorkAuthoringContext({
+                workspace: turnWorkspaceCwd,
+                messageText: input.message.text,
+                attachmentNames: input.message.attachments.map((attachment) => attachment.name),
+                activePanelContext: input.activePanelContext,
+                existingOutputKey: workOutput?.context.key,
+              })
+            : undefined;
         const terminalEvent = yield* Ref.make<ProviderTerminalEvent | null>(null);
         const latestTurnItemOrdinal = yield* Ref.make(input.providerTurnOrdinal * 100);
         const latestProviderThread = yield* Ref.make(input.providerThread);

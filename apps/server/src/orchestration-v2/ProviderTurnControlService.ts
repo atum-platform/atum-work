@@ -19,6 +19,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import { formatActivePanelAppContext } from "../project/workDeliverable.ts";
 import * as EventSink from "./EventSink.ts";
@@ -453,10 +454,16 @@ export const layer: Layer.Layer<
             mcpAppModelContext,
             input.threadId,
           );
+          const workPresentation = yield* McpSessionRegistry.isActiveMcpWorkPresentation(
+            input.threadId,
+          );
           const activePanelAppContext =
-            message.activePanelContext === undefined
-              ? undefined
-              : formatActivePanelAppContext(message.activePanelContext, null);
+            workPresentation && message.activePanelContext !== undefined
+              ? formatActivePanelAppContext(
+                  message.activePanelContext,
+                  loaded.session.value.providerSession.cwd ?? null,
+                )
+              : undefined;
           const steerAppContext = [
             ...appContext,
             ...(activePanelAppContext === undefined ? [] : [activePanelAppContext]),

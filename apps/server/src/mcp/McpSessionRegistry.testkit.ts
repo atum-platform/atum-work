@@ -20,6 +20,7 @@ export const layer = Layer.succeed(
         },
       }),
     resolve: () => Effect.undefined,
+    isWorkPresentation: () => Effect.succeed(false),
     touch: () => Effect.void,
     revokeProviderSession: () => Effect.void,
     revokeThread: () => Effect.void,

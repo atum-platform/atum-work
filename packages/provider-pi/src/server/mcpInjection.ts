@@ -3,7 +3,10 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
 import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcpSession";
+import type { ProviderAdapterV2RuntimePolicy } from "@t3tools/provider-core/server/ProviderAdapter";
+import { isNonGitWorkWorkspace } from "@t3tools/provider-core/server/runtimeInstructions";
 import {
+  ATUM_WORK_NON_GIT_ENV,
   PI_T3_MCP_EXTENSION_FILENAME,
   PI_T3_MCP_EXTENSION_SOURCE,
   T3_MCP_BEARER_ENV,
@@ -260,12 +263,17 @@ export function buildPiRpcLaunch(input: {
   readonly disableExtensions?: boolean;
   readonly disableTools?: boolean;
   readonly runtimeMode?: "approval-required" | "auto-accept-edits" | "auto" | "full-access";
+  readonly runtimePolicy?:
+    | Pick<ProviderAdapterV2RuntimePolicy, "workspace" | "isGitRepository">
+    | undefined;
 }): {
   readonly args: ReadonlyArray<string>;
   readonly env: NodeJS.ProcessEnv;
 } {
   const hasT3Extension = input.disableExtensions !== true && input.extensionPath !== undefined;
   const hasT3Mcp = hasT3Extension && input.mcpSession !== undefined;
+  const isNonGitWork =
+    hasT3Mcp && isNonGitWorkWorkspace(input.mcpSession?.workPresentation, input.runtimePolicy);
   const extensionSafeArgs =
     input.disableExtensions === true
       ? withoutExplicitExtensions(input.launchArgs)
@@ -299,6 +307,7 @@ export function buildPiRpcLaunch(input: {
   delete environment[T3_AGENT_INSTRUCTIONS_ENV];
   delete environment[T3_MCP_BEARER_ENV];
   delete environment[T3_PI_MCP_EXTENSION_PATH_ENV];
+  delete environment[ATUM_WORK_NON_GIT_ENV];
 
   return {
     args,
@@ -320,6 +329,7 @@ export function buildPiRpcLaunch(input: {
             [T3_MCP_BEARER_ENV]: bearerTokenFromAuthorizationHeader(
               input.mcpSession.authorizationHeader,
             ),
+            ...(isNonGitWork ? { [ATUM_WORK_NON_GIT_ENV]: "1" } : {}),
           }
         : {}),
     },

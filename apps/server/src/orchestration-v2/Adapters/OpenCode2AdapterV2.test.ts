@@ -8870,6 +8870,32 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         assert.deepInclude(collected.at(-1), { type: "turn.terminal", status: "completed" });
       }),
   );
+
+  it.effect("forwards appContext entries into OpenCode v2 outgoing prompts", () =>
+    Effect.gen(function* () {
+      const expectedText =
+        [
+          "<external_work_active_panel>Active file: pitch.pptx\nCurrent slide: 2 / 9</external_work_active_panel>",
+          "<external_work_authoring_runtime>Atum Work deliverable authoring context</external_work_authoring_runtime>",
+        ].join("\n") + "\n\nTighten slide 2";
+      const { runtime, thread } = yield* resumed([
+        out("session.prompt", { sessionID: SESSION, text: expectedText }),
+        promptAccepted,
+        event("session.execution.succeeded", { sessionID: SESSION }),
+      ]);
+      const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+      const input = turnInput(thread);
+      yield* runtime.startTurn({
+        ...input,
+        appContext: [
+          { key: "work_active_panel", text: "Active file: pitch.pptx\nCurrent slide: 2 / 9" },
+          { key: "work_authoring_runtime", text: "Atum Work deliverable authoring context" },
+        ],
+        message: { ...input.message, text: "Tighten slide 2" },
+      });
+      assert.equal((yield* Fiber.join(terminal))?.status, "completed");
+    }),
+  );
 });
 
 const providerTurnId = Effect.gen(function* () {

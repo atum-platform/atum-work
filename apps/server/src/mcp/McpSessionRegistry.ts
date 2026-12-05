@@ -42,6 +42,7 @@ export interface McpSessionRegistryShape {
   readonly resolve: (
     rawToken: string,
   ) => Effect.Effect<McpInvocationContext.McpThreadInvocationScope | undefined>;
+  readonly isWorkPresentation: (threadId: ThreadId) => Effect.Effect<boolean>;
   readonly touch: (threadId: ThreadId) => Effect.Effect<void>;
   readonly revokeProviderSession: (providerSessionId: string) => Effect.Effect<void>;
   readonly revokeThread: (threadId: ThreadId) => Effect.Effect<void>;
@@ -219,6 +220,18 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
     },
   );
 
+  const isWorkPresentation: McpSessionRegistryShape["isWorkPresentation"] = Effect.fn(
+    "McpSessionRegistry.isWorkPresentation",
+  )(function* (threadId) {
+    const { records } = yield* SynchronizedRef.get(state);
+    for (const record of records.values()) {
+      if (record.scope.thread.threadId === threadId && record.scope.thread.workPresentation) {
+        return true;
+      }
+    }
+    return false;
+  });
+
   const touch: McpSessionRegistryShape["touch"] = Effect.fn("McpSessionRegistry.touch")(
     function* (threadId) {
       const alive = yield* currentAliveMark;
@@ -242,6 +255,7 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
   return McpSessionRegistry.of({
     issue,
     resolve,
+    isWorkPresentation,
     touch,
     revokeProviderSession: Effect.fn("McpSessionRegistry.revokeProviderSession")(
       function* (providerSessionId) {
@@ -277,6 +291,11 @@ export const layer = Layer.effect(McpSessionRegistry, make);
 
 export const touchActiveMcpThread = (threadId: ThreadId): Effect.Effect<void> =>
   activeMcpSessionRegistry ? activeMcpSessionRegistry.touch(threadId) : Effect.void;
+
+export const isActiveMcpWorkPresentation = (threadId: ThreadId): Effect.Effect<boolean> =>
+  typeof activeMcpSessionRegistry?.isWorkPresentation === "function"
+    ? activeMcpSessionRegistry.isWorkPresentation(threadId)
+    : Effect.succeed(false);
 
 export const __testing = {
   make: makeWithOptions,
