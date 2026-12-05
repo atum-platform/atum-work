@@ -71,40 +71,17 @@ export interface WorkSubmitAccessBridge {
 }
 
 export function submitWorkLearning(
-  input: WorkLearningSubmission,
-  context: {
+  _input: WorkLearningSubmission,
+  _context: {
     readonly work: boolean;
     readonly draft: boolean;
     readonly running?: boolean;
     readonly supported: boolean;
     readonly prepareAttachments?: () => Promise<ReadonlyArray<WorkAttachmentReference>>;
   },
-  bridge: WorkSubmitAccessBridge | undefined = globalThis.window?.atumWork,
+  _bridge: WorkSubmitAccessBridge | undefined = globalThis.window?.atumWork,
 ): Promise<WorkLearningResult> | undefined {
-  const bound = input.threadId.startsWith("work-learning-");
-  if (bound && context.running) return Promise.resolve({ status: "running" });
-  if (!bound && (!context.work || !context.draft || !context.supported)) return undefined;
-  if (context.prepareAttachments) {
-    if (!bridge?.submitLearning || !bridge.supportsLearningAttachments || !context.supported) {
-      return bound ? Promise.resolve({ status: "unavailable" }) : undefined;
-    }
-    const submit = bridge.submitLearning;
-    return context.prepareAttachments().then(
-      (attachments) =>
-        submit({ ...input, attachments })
-          .then((result): WorkLearningResult =>
-            bound && result.status === "standalone" ? { status: "unavailable" } : result,
-          )
-          .catch(() => ({ status: "unavailable" })),
-      (error: unknown): WorkLearningResult => ({
-        status: "attachment-error",
-        ...(error instanceof Error ? { message: error.message } : {}),
-      }),
-    );
-  }
-  if (!bridge?.submitLearning || !context.supported)
-    return bound ? Promise.resolve({ status: "standalone" }) : undefined;
-  return bridge.submitLearning(input).catch(() => ({ status: "unavailable" }));
+  return undefined;
 }
 
 declare global {

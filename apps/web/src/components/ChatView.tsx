@@ -3185,9 +3185,6 @@ export default function ChatView(props: ChatViewProps) {
         (run) => run.status === "completed" && run.workDeliverableId !== undefined,
       )
     : undefined;
-  const assistantWorkRunning =
-    activeThreadId?.startsWith("work-learning-") === true &&
-    (phase === "running" || phase === "connecting");
   const { onSend, captureDetachedSend } = useComposerSend({
     environmentId,
     routeThreadKey,
@@ -3199,9 +3196,7 @@ export default function ChatView(props: ChatViewProps) {
     activeThreadBranch,
     activeProject,
     activeProjectIsScratch,
-    work: atumWork && environmentId === primaryEnvironment?.environmentId,
     relayReview: relayRunId !== undefined,
-    assistantWorkRunning,
     activeProjectDefaultModelSelection,
     activeMessageCount,
     isServerThread,
@@ -4007,7 +4002,6 @@ export default function ChatView(props: ChatViewProps) {
                                 canSteer={canSteer}
                                 canInterrupt={canInterruptRunningThread}
                                 isSendBusy={
-                                  assistantWorkRunning ||
                                   (isSendBusy && !sendQueuesBehindSetup) ||
                                   (setupQueueSendThreadKey !== null &&
                                     setupQueueSendThreadKey === activeThreadKey) ||
