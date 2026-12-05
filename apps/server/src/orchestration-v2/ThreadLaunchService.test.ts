@@ -656,7 +656,7 @@ it.effect("persists a hidden unattended launch through its send and interrupt li
   return Effect.gen(function* () {
     const launches = yield* ThreadLaunch.ThreadLaunchService;
     const threads = yield* ThreadManagement.ThreadManagementService;
-    const { threadId, projection } = yield* launches.launch({
+    const launch = {
       ...launchInput({
         command: "command:hidden:launch",
         thread: "thread:hidden",
@@ -666,11 +666,22 @@ it.effect("persists a hidden unattended launch through its send and interrupt li
       createdBy: "agent",
       creationSource: "mcp",
       hidden: true,
-      unattended: true,
-    });
+    } as const;
+    const unattendedLaunch = { ...launch, unattended: true } as const;
+    const { threadId, projection } = yield* launches.launch(unattendedLaunch);
     assert.isTrue((yield* threads.getThreadShell(threadId))?.hidden);
     assert.isTrue((yield* threads.getThreadShell(threadId))?.unattended);
     assert.isTrue((yield* threads.getThreadProjection(threadId)).thread.hidden);
+    for (const retry of [
+      launch,
+      {
+        ...unattendedLaunch,
+        modelSelection: { ...launch.modelSelection, model: "different-model" },
+      },
+    ]) {
+      const error = yield* launches.launch(retry).pipe(Effect.flip);
+      assert.include(String(error.cause), "original unattended setting and model selection");
+    }
     const followUp = yield* threads.sendToThread({
       projectId,
       commandId: CommandId.make("command:hidden:follow-up"),

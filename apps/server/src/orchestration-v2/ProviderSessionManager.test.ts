@@ -1066,6 +1066,43 @@ function makePendingRuntimeRequestEvents(input: {
   });
 }
 
+it.effect("refuses unattended Codex sessions before spawning or reusing the runtime", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    yield* Effect.gen(function* () {
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const allocator = yield* IdAllocator.IdAllocatorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const threadId = ThreadId.make("thread:unattended-codex");
+      const providerSessionId = yield* allocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      const input = { threadId, providerSessionId, modelSelection, runtimePolicy };
+      yield* eventSink.write({
+        events: [
+          yield* makeThreadCreatedEvent({
+            idAllocator: allocator,
+            threadId,
+            now: yield* DateTime.now,
+          }),
+        ],
+      });
+      const unattended = manager.open({ ...input, unattended: true }).pipe(Effect.flip);
+      const fresh = yield* unattended;
+      assert.instanceOf(fresh, ProviderSessionManager.ProviderSessionOpenError);
+      assert.include(String(fresh.cause), "apply_patch");
+      assert.equal((yield* Ref.get(state)).openCount, 0);
+      const interactive = yield* manager.open(input);
+      const reused = yield* unattended;
+      assert.instanceOf(reused, ProviderSessionManager.ProviderSessionOpenError);
+      assert.include(String(reused.cause), "apply_patch");
+      assert.strictEqual(yield* manager.open(input), interactive);
+      assert.equal((yield* Ref.get(state)).openCount, 1);
+    }).pipe(Effect.provide(layerTest({ state })));
+  }),
+);
+
 it.effect("ProviderSessionManagerV2 opens independent sessions concurrently", () =>
   Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);

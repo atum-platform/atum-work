@@ -9,6 +9,7 @@ Work native forward grant with audience `owner_schedule`.
 ```json
 {
   "scratch": true,
+  "hidden": true,
   "title": "Scheduled sweep",
   "modelSelection": { "instanceId": "claudeAgent", "model": "<advertised model ID>" },
   "message": "<draft request and bounded evidence>",
@@ -21,10 +22,19 @@ Use the selected Claude provider's advertised instance ID. Work creates a
 hidden thread and starts its first run with the evidence in `message`. Supply
 a plain-text prompt without a leading slash command. Omit attachments, MCP
 servers, provider output schema and automatic title generation. The normal
-launch receipt includes `threadId` and `runId` for read and wait. A
-non-Claude selection returns `invalid_request` before thread creation.
-A retry must reuse the original request ID, provider and model. After dispatch
+launch receipt includes `threadId` and `runId` for read and wait.
+A retry must reuse the original request ID, unattended flag and model
+selection, including model options. After dispatch
 may have been accepted, S2 retains ownership of settlement and the deadline.
+
+Codex and Antigravity return `invalid_request` before thread creation.
+Work also enforces this provider boundary when opening or reusing a runtime.
+
+- The pinned Codex app-server registers `apply_patch` from model metadata even
+  with its shell tool disabled. This route needs an enforceable relay-only tool
+  profile. [Codex tool registration](https://github.com/openai/codex/blob/rust-v0.166.0/codex-rs/core/src/tools/spec_plan.rs#L1426)
+- Antigravity's ACP permission handler cannot mediate operations the CLI
+  already allows, such as workspace reads. [Antigravity CLI permissions](https://antigravity.google/docs/cli-permissions)
 
 For a scheduled Hermes turn with live tools, check that the launch schema also
 advertises `unattendedAgentTools` and `mcpServers`. Send
@@ -38,8 +48,9 @@ native permission prompts disabled, an empty tool catalog, strict MCP, and no
 inherited settings, hooks, or workspace instructions. The tool-attached variant
 keeps native tools empty and preapproves only the attached agent server. It
 disables hooks, settings sources, and automatic memory, and uses strict MCP to
-exclude other servers. Claude Code safe mode disables the explicit MCP
-attachment, so only the tool-free launch uses that flag. Work refuses startup
+exclude other servers. Both variants start Claude Code in safe mode. For the
+attached variant, Work registers the verified server over stdin before sending
+the first prompt. Work refuses startup
 when it detects managed Claude policy because managed hooks can override
 session settings. Use a test Mac on an unmanaged Claude plan for the canary.
 

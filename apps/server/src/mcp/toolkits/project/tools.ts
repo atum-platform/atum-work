@@ -132,7 +132,7 @@ const ProjectCloneTool = Tool.make("t3_project_clone", {
 const ThreadLaunchTool = Tool.make("t3_thread_launch", {
   ...shared,
   description:
-    "Launch a top-level thread. Set `message`. Inherit project, model and modes within caller limits. Outside threads set `projectId` or `scratch`. Reuse `clientRequestId` on retry. Read or wait and cite `link`. Native owner relay: work-learning-v1 keys.",
+    "Start a top-level thread with `message`. Inherit project, model and modes. Outside threads use `projectId` or `scratch`. Retry with `clientRequestId`. Read or wait. Cite `link`. Relay via work-learning-v1.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: Schema.optional(ProjectId),

@@ -80,6 +80,15 @@ it.effect("registers only the scheduled owner's agent relay for an unattended la
       )
       .pipe(Effect.flip);
     expect(wrongOwner.code).toBe("thread_mcp_attachment_denied");
+    for (const override of [
+      { servers: [] },
+      { servers: [server, { ...server, name: "extra" }] },
+      { servers: [{ ...server, name: "extra" }] },
+      { cloudBrowserRelay: true },
+    ] as const) {
+      const refused = yield* relay.around({ ...launch, ...override }, request).pipe(Effect.flip);
+      expect(refused.code).toBe("thread_mcp_attachment_denied");
+    }
     const wrongAddress = yield* relay
       .around(
         {

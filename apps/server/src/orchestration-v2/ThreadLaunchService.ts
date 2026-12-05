@@ -2,6 +2,7 @@ import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { modelSelectionsEqual } from "@t3tools/shared/model";
 import {
   CommandId,
   type ChatAttachment,
@@ -76,6 +77,21 @@ import { prepareWorkStarter, workStarterFile } from "../project/workStarter.ts";
 
 // The agent waits for its branch name; a rate-limited provider would hold it for minutes.
 const BRANCH_NAME_TIMEOUT = "20 seconds";
+
+export function unattendedLaunchMatches(
+  thread: { readonly unattended?: true | undefined; readonly modelSelection: ModelSelection },
+  request: {
+    readonly unattended?: true | undefined;
+    readonly modelSelection?: ModelSelection | undefined;
+  },
+) {
+  return (
+    (!thread.unattended && !request.unattended) ||
+    (thread.unattended === request.unattended &&
+      request.modelSelection !== undefined &&
+      modelSelectionsEqual(thread.modelSelection, request.modelSelection))
+  );
+}
 
 export type ThreadLaunchWorkspaceStrategy =
   | { readonly type: "root"; readonly branch?: string | undefined }
@@ -1593,6 +1609,13 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError(mapError(input, "resolve-project", threadId)));
         if (committedThread?.projectId !== input.projectId) {
           return yield* mapError(input, "resolve-project", threadId)("Project identity changed.");
+        }
+        if (!unattendedLaunchMatches(committedThread, input)) {
+          return yield* mapError(
+            input,
+            "create-thread",
+            threadId,
+          )("The request ID must reuse the original unattended setting and model selection.");
         }
         let runId: RunId | null = null;
         let messageSequence: number | undefined;
