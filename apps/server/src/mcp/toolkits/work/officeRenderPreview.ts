@@ -5,6 +5,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import type { WorkDeliverableFormat } from "@t3tools/contracts";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -100,39 +101,39 @@ const runBoundedProcess = (
       ),
     );
 
-const findExecutable = (
+const findExecutable = Effect.fn("Work.findExecutable")(function* (
   runner: ProcessRunner.ProcessRunner["Service"],
   candidates: ReadonlyArray<string>,
-): Effect.Effect<string | undefined> =>
-  Effect.gen(function* () {
-    for (const candidate of candidates) {
-      if (NodePath.isAbsolute(candidate)) {
-        const accessible = yield* Effect.tryPromise({
-          try: () => NodeFSP.access(candidate, NodeFS.constants.X_OK),
-          catch: () => undefined,
-        }).pipe(
-          Effect.as(true),
-          Effect.orElseSucceed(() => false),
-        );
-        if (accessible) return candidate;
-        continue;
-      }
-      const probe = yield* runBoundedProcess(
-        runner,
-        process.platform === "win32" ? "where" : "which",
-        [candidate],
-        { timeoutMs: 3_000 },
+): Effect.fn.Return<string | undefined> {
+  const platform = yield* HostProcess.Platform;
+  for (const candidate of candidates) {
+    if (NodePath.isAbsolute(candidate)) {
+      const accessible = yield* Effect.tryPromise({
+        try: () => NodeFSP.access(candidate, NodeFS.constants.X_OK),
+        catch: () => undefined,
+      }).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
       );
-      if (probe.ok) {
-        const firstLine = probe.stdout
-          .split(/\r?\n/u)
-          .find((line) => line.trim().length > 0)
-          ?.trim();
-        if (firstLine) return firstLine;
-      }
+      if (accessible) return candidate;
+      continue;
     }
-    return undefined;
-  });
+    const probe = yield* runBoundedProcess(
+      runner,
+      platform === "win32" ? "where" : "which",
+      [candidate],
+      { timeoutMs: 3_000 },
+    );
+    if (probe.ok) {
+      const firstLine = probe.stdout
+        .split(/\r?\n/u)
+        .find((line) => line.trim().length > 0)
+        ?.trim();
+      if (firstLine) return firstLine;
+    }
+  }
+  return undefined;
+});
 
 export const safePreviewDirName = (relativePath: string): string => {
   const stem = NodePath.basename(relativePath, NodePath.extname(relativePath))
@@ -165,82 +166,81 @@ export const copyBoundedPngsToWorkspace = async (
   return saved;
 };
 
-const runExternalValidator = (
+const runExternalValidator = Effect.fn("Work.runExternalValidator")(function* (
   runner: ProcessRunner.ProcessRunner["Service"],
   validatorPath: string,
   pythonPath: string | undefined,
   targetAbsolutePath: string,
   workspaceRoot: string,
-): Effect.Effect<{
+): Effect.fn.Return<{
   readonly ran: boolean;
   readonly valid: boolean;
   readonly output?: string;
   readonly findings: ReadonlyArray<WorkDeliverableValidationFinding>;
-}> =>
-  Effect.gen(function* () {
-    const isPython = validatorPath.toLowerCase().endsWith(".py");
-    if (isPython && pythonPath === undefined) {
-      return {
-        ran: false,
-        valid: true,
-        findings: [
-          {
-            severity: "warning",
-            message: "Host Python runtime is not configured for the external validator.",
-          },
-        ],
-      };
-    }
-    const command = isPython ? pythonPath! : validatorPath;
-    const args = isPython ? ["-I", "-B", validatorPath, targetAbsolutePath] : [targetAbsolutePath];
-    const result = yield* runBoundedProcess(runner, command, args, {
-      cwd: workspaceRoot,
-      timeoutMs: VALIDATOR_TIMEOUT_MS,
-    });
-    if (result.notFound) {
-      return {
-        ran: false,
-        valid: true,
-        findings: [
-          {
-            severity: "warning",
-            message: "Configured external validator executable was not found.",
-          },
-        ],
-      };
-    }
-    const combined = [result.stdout.trim(), result.stderr.trim()]
-      .filter(Boolean)
-      .join("\n")
-      .slice(0, 4_000);
-    if (result.timedOut) {
-      return {
-        ran: true,
-        valid: false,
-        ...(combined ? { output: combined } : {}),
-        findings: [{ severity: "error", message: "External validator timed out." }],
-      };
-    }
-    if (!result.ok) {
-      return {
-        ran: true,
-        valid: false,
-        ...(combined ? { output: combined } : {}),
-        findings: [
-          {
-            severity: "error",
-            message: combined || `External validator exited with code ${String(result.exitCode)}.`,
-          },
-        ],
-      };
-    }
+}> {
+  const isPython = validatorPath.toLowerCase().endsWith(".py");
+  if (isPython && pythonPath === undefined) {
+    return {
+      ran: false,
+      valid: true,
+      findings: [
+        {
+          severity: "warning",
+          message: "Host Python runtime is not configured for the external validator.",
+        },
+      ],
+    };
+  }
+  const command = isPython ? pythonPath! : validatorPath;
+  const args = isPython ? ["-I", "-B", validatorPath, targetAbsolutePath] : [targetAbsolutePath];
+  const result = yield* runBoundedProcess(runner, command, args, {
+    cwd: workspaceRoot,
+    timeoutMs: VALIDATOR_TIMEOUT_MS,
+  });
+  if (result.notFound) {
+    return {
+      ran: false,
+      valid: true,
+      findings: [
+        {
+          severity: "warning",
+          message: "Configured external validator executable was not found.",
+        },
+      ],
+    };
+  }
+  const combined = [result.stdout.trim(), result.stderr.trim()]
+    .filter(Boolean)
+    .join("\n")
+    .slice(0, 4_000);
+  if (result.timedOut) {
     return {
       ran: true,
-      valid: true,
+      valid: false,
       ...(combined ? { output: combined } : {}),
-      findings: [],
+      findings: [{ severity: "error", message: "External validator timed out." }],
     };
-  });
+  }
+  if (!result.ok) {
+    return {
+      ran: true,
+      valid: false,
+      ...(combined ? { output: combined } : {}),
+      findings: [
+        {
+          severity: "error",
+          message: combined || `External validator exited with code ${String(result.exitCode)}.`,
+        },
+      ],
+    };
+  }
+  return {
+    ran: true,
+    valid: true,
+    ...(combined ? { output: combined } : {}),
+    findings: [],
+  };
+});
 
 export interface LocalPreviewRenderer {
   readonly renderOffice: (input: {
@@ -336,7 +336,7 @@ export const makeDefaultLocalPreviewRenderer = (
         }
       }
 
-      if (process.platform === "darwin") {
+      if (HostProcess.Platform.defaultValue() === "darwin") {
         const qlmanage = await Effect.runPromise(findExecutable(runner, ["qlmanage"]));
         if (qlmanage) {
           const ql = await Effect.runPromise(

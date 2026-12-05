@@ -122,7 +122,6 @@ export default function Presentation(props: {
     if (lastAppliedNavigationRef.current === navKey) return;
     lastAppliedNavigationRef.current = navKey;
     const clampedIndex = Math.min(Math.max(1, Math.trunc(targetSlide)), opened.slides.length) - 1;
-    // oxlint-disable-next-line react/set-state-in-effect -- Imperatively jump the active slide in response to a navigation request.
     setPage(clampedIndex);
     reportSlideChange({ slideIndex: clampedIndex + 1, slideCount: opened.slides.length });
     scroll.current?.(clampedIndex);

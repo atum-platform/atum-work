@@ -36,31 +36,29 @@ describe("McpToolExposure", () => {
     }),
   );
 
-  it.effect("lists Work direct tools up front in Work presentation when deferred", () =>
-    Effect.gen(function* () {
-      const exposure = McpToolExposure.make(
-        () => [],
-        () => Effect.void,
-        true,
-      );
-      for (const name of [
-        "orchestrator_capabilities",
-        "delegate_task",
-        "task_status",
-        "tool_search",
-        "work_panel_state",
-        "work_open_file",
-        "work_office_inspect",
-        "work_office_render_preview",
-        "work_deliverable_save",
-        "html_preview",
-        "html_render",
-        "ask_my_agent",
-      ]) {
-        expect(exposure.isListed("w1", name), name).toBe(true);
-      }
-      expect(exposure.isListed("w1", "schedule_task")).toBe(false);
-      expect(exposure.isListed("w1", "pull_request_list")).toBe(false);
-    }),
-  );
+  it("lists Work direct tools up front in Work presentation when deferred", () => {
+    const exposure = McpToolExposure.make(
+      () => [],
+      () => Effect.void,
+      true,
+    );
+    for (const name of [
+      "orchestrator_capabilities",
+      "delegate_task",
+      "task_status",
+      "tool_search",
+      "work_panel_state",
+      "work_open_file",
+      "work_office_inspect",
+      "work_office_render_preview",
+      "work_deliverable_save",
+      "html_preview",
+      "html_render",
+      "ask_my_agent",
+    ]) {
+      expect(exposure.isListed("w1", name), name).toBe(true);
+    }
+    expect(exposure.isListed("w1", "schedule_task")).toBe(false);
+    expect(exposure.isListed("w1", "pull_request_list")).toBe(false);
+  });
 });

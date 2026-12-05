@@ -4,6 +4,7 @@ import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeZlib from "node:zlib";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import type {
   ActivePanelContext,
   RunId,
@@ -757,9 +758,11 @@ const validateOpenXmlArchive = Effect.fn("Work.validateOpenXmlArchive")(function
       return findings.every((finding) => finding.severity !== "error");
     }),
   ).pipe(
-    Effect.catchTag("InvalidOfficeZip", (error) => {
-      findings.push({ severity: "error", message: error.message });
-      return Effect.succeed(false);
+    Effect.catchTags({
+      InvalidOfficeZip: (error) => {
+        findings.push({ severity: "error", message: error.message });
+        return Effect.succeed(false);
+      },
     }),
   );
   return { valid: result, findings };
@@ -1046,6 +1049,7 @@ export const saveWorkDeliverable = Effect.fn("Work.saveDeliverable")(function* (
     const stagedPath = NodePath.join(outputRoot, stagedFileName);
     const cleanupStaging = () =>
       NodeFSP.rm(outputRoot, { recursive: true, force: true }).catch(() => undefined);
+    const platform = yield* HostProcess.Platform;
 
     const staged = yield* Effect.tryPromise({
       try: async () => {
@@ -1055,7 +1059,7 @@ export const saveWorkDeliverable = Effect.fn("Work.saveDeliverable")(function* (
           !dirStat.isDirectory() ||
           dirStat.isSymbolicLink() ||
           (await NodeFSP.realpath(outputRoot)) !== outputRoot ||
-          (process.platform !== "win32" && (dirStat.mode & 0o077) !== 0)
+          (platform !== "win32" && (dirStat.mode & 0o077) !== 0)
         ) {
           throw new Error("Staging directory failed privacy verification.");
         }

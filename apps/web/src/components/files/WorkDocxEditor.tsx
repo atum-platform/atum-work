@@ -170,6 +170,7 @@ export default function WorkDocxEditor(props: WorkDocxEditorProps) {
   const seenRefreshRevision = useRef(props.refreshRevision);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- A new file revision or explicit refresh asks the controller to compare the disk with what the editor holds.
   useEffect(() => {
+    if (initial.status !== "ready") return;
     const sync = syncRef.current;
     if (!sync) return;
     const revisionChanged = seenRevision.current !== props.revision;
@@ -194,7 +195,6 @@ export default function WorkDocxEditor(props: WorkDocxEditorProps) {
           ? `${current.navigationRequestId ?? 0}:${Math.max(1, Math.trunc(current.targetPage))}`
           : null;
       if (currentNavKey === requestNavKey) {
-        lastHandledNavKeyRef.current = null;
         setReloadScrollTick((tick) => tick + 1);
       }
     });
@@ -218,7 +218,7 @@ export default function WorkDocxEditor(props: WorkDocxEditorProps) {
       return;
     }
     const requested = Math.max(1, Math.trunc(props.targetPage));
-    const navKey = `${props.navigationRequestId ?? 0}:${requested}`;
+    const navKey = `${props.navigationRequestId ?? 0}:${requested}:${reloadScrollTick}`;
     if (lastHandledNavKeyRef.current === navKey) return;
     const tryScroll = () => {
       if (editor.snapshot().isOpening) return false;

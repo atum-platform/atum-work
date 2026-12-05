@@ -73,12 +73,12 @@ const make = Effect.gen(function* () {
   };
 
   return WorkPanelService.of({
-    recordContext: Effect.fn("WorkPanelService.recordContext")(function* (threadId, panel) {
-      setTracked(threadId, panel);
-    }),
-    getContext: Effect.fn("WorkPanelService.getContext")(function* (threadId) {
-      return panelByThreadId.get(threadId);
-    }),
+    recordContext: Effect.fn("WorkPanelService.recordContext")((threadId, panel) =>
+      Effect.sync(() => setTracked(threadId, panel)),
+    ),
+    getContext: Effect.fn("WorkPanelService.getContext")((threadId) =>
+      Effect.sync(() => panelByThreadId.get(threadId)),
+    ),
     publishOpenFile: Effect.fn("WorkPanelService.publishOpenFile")(function* (
       request: WorkPanelOpenRequest,
     ) {

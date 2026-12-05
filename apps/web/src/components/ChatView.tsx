@@ -549,24 +549,25 @@ export default function ChatView(props: ChatViewProps) {
     waitForShell: draftThread !== null,
   });
   const serverThreadProjection = useQuietThreadProjection(routeThreadDetailRef);
+  const workPanelEnvironmentId = routeThreadDetailRef?.environmentId ?? null;
+  const workPanelThreadId = routeThreadDetailRef?.threadId ?? null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribes to the external thread state atom to forward Work panel open requests into the right panel store.
   useEffect(() => {
-    if (routeThreadDetailRef === null) return;
-    const atom = environmentThreadStateAtom(
-      routeThreadDetailRef.environmentId,
-      routeThreadDetailRef.threadId,
-    );
+    if (workPanelEnvironmentId === null || workPanelThreadId === null) return;
+    const targetRef = scopeThreadRef(workPanelEnvironmentId, workPanelThreadId);
+    const atom = environmentThreadStateAtom(workPanelEnvironmentId, workPanelThreadId);
     return appAtomRegistry.subscribe(
       atom,
       (result) => {
         if (!AsyncResult.isSuccess(result)) return;
         const request = result.value.latestWorkPanelOpenRequest;
         if (request !== undefined) {
-          applyWorkPanelOpenRequest(routeThreadDetailRef, request);
+          applyWorkPanelOpenRequest(targetRef, request);
         }
       },
       { immediate: true },
     );
-  }, [routeThreadDetailRef?.environmentId, routeThreadDetailRef?.threadId]);
+  }, [workPanelEnvironmentId, workPanelThreadId]);
   const serverProjection = serverThreadProjection?.projection ?? null;
   // Only the shell-less fallback needs these; with a shell, the shell carries them.
   const fallbackDetailRef = serverThreadShell === null ? routeThreadDetailRef : null;

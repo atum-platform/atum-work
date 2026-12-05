@@ -194,7 +194,6 @@ function ExtendedOfficeViewer(props: {
       const requested = target.slide ?? target.page;
       if (requested !== undefined && Number.isFinite(requested)) {
         const clamped = Math.min(Math.max(1, Math.trunc(requested)), previewDocument.pages.length);
-        // oxlint-disable-next-line react/set-state-in-effect -- Jump to requested page/slide index when navigation request arrives.
         setPage(clamped - 1);
       }
       lastAppliedNavRef.current = navKey;
