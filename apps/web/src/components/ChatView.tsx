@@ -1615,9 +1615,14 @@ export default function ChatView(props: ChatViewProps) {
   const activeWorkStartedAt =
     deriveActiveWorkStartedAt(activeActivityRun, activeRuntime, localDispatchStartedAt) ??
     runlessWorkStartedAt;
+  const assistantWorkRunning =
+    activeThreadId?.startsWith("work-learning-") === true &&
+    (phase === "running" || phase === "connecting");
   const activeRunPreparing = activeActivityRun?.status === "preparing";
   const sendQueuesBehindSetup =
-    isServerThread && (activeRunPreparing || activeActivityRun?.status === "starting");
+    isServerThread &&
+    !assistantWorkRunning &&
+    (activeRunPreparing || activeActivityRun?.status === "starting");
   const [setupQueueSendThreadKey, setSetupQueueSendThreadKey] = useState<string | null>(null);
   const downloadFileAttachment = async (attachment: ChatFileAttachment) => {
     const connection = readPreparedConnection(environmentId);
@@ -3185,9 +3190,6 @@ export default function ChatView(props: ChatViewProps) {
         (run) => run.status === "completed" && run.workDeliverableId !== undefined,
       )
     : undefined;
-  const assistantWorkRunning =
-    activeThreadId?.startsWith("work-learning-") === true &&
-    (phase === "running" || phase === "connecting");
   const { onSend, captureDetachedSend } = useComposerSend({
     environmentId,
     routeThreadKey,
