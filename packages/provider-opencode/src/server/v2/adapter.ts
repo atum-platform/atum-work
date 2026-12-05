@@ -70,7 +70,10 @@ import { isOpenRouterFreeDailyLimit, openRouterFreeError } from "../openRouterFr
 import { readableProviderErrorMessage } from "../providerErrorMessage.ts";
 import { workInstructionText } from "@t3tools/shared/workToolNames";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildRuntimeInstructions,
+  isNonGitWorkWorkspace,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import { t3OrchestrationSystemPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { HTML_RENDER_TOOL_NAME } from "@t3tools/shared/htmlRender";
@@ -4380,12 +4383,15 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
     const promptText = Effect.fnUntraced(function* (
       turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
     ) {
-      return (yield* providerMessageTextWithAttachmentPaths({
+      const text = (yield* providerMessageTextWithAttachmentPaths({
         text: turnInput.message.text,
         attachments: turnInput.message.attachments,
         resolveAttachmentPath: host.resolveAttachmentPath,
         resolveExtractedTextPath: host.resolveExtractedTextPath,
       })).trim();
+      return ProviderAdapter.prependAppContext(text, turnInput.appContext, {
+        rawText: turnInput.message.text,
+      });
     });
 
     const promptFiles = Effect.fnUntraced(function* (attachments: ReadonlyArray<ChatAttachment>) {
@@ -4482,6 +4488,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           mcpAvailable,
           mcpSession?.capabilities?.has("device") === true,
           mcpSession?.workPresentation,
+          !isNonGitWorkWorkspace(mcpSession?.workPresentation, turnInput.runtimePolicy),
         ),
         mcpAvailable
           ? (mcpSession?.workPresentation ? workInstructionText : (text: string) => text)(
@@ -5173,12 +5180,16 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           state.strandedSteers.delete(inboxID);
           const { files, messageText } = yield* Effect.gen(function* () {
             const files = yield* promptFiles(steerInput.message.attachments);
-            const messageText = (yield* providerMessageTextWithAttachmentPaths({
-              text: steerInput.message.text,
-              attachments: steerInput.message.attachments,
-              resolveAttachmentPath: host.resolveAttachmentPath,
-              resolveExtractedTextPath: host.resolveExtractedTextPath,
-            })).trim();
+            const messageText = ProviderAdapter.prependAppContext(
+              (yield* providerMessageTextWithAttachmentPaths({
+                text: steerInput.message.text,
+                attachments: steerInput.message.attachments,
+                resolveAttachmentPath: host.resolveAttachmentPath,
+                resolveExtractedTextPath: host.resolveExtractedTextPath,
+              })).trim(),
+              steerInput.appContext,
+              { rawText: steerInput.message.text },
+            );
             return { files, messageText };
           }).pipe(
             Effect.onInterrupt(() =>

@@ -9,6 +9,7 @@ import type { OpencodeClient, ToolPart } from "@opencode-ai/sdk/v2";
 import { toolOutputImages } from "@t3tools/shared/toolOutput";
 import {
   CheckpointId,
+  EnvironmentId,
   NodeId,
   ProjectId,
   ProviderInstanceId,
@@ -5399,4 +5400,362 @@ it.effect("refuses a session on a server version the policy rates broken", () =>
       McpProviderSessions.layer,
     ]),
   ),
+);
+
+it.effect(
+  "omits Git/worktree orchestration guidance in OpenCode v1 for non-Git Work while preserving it for Git Work",
+  () =>
+    Effect.gen(function* () {
+      const runCase = Effect.fnUntraced(function* (isGitRepository: boolean) {
+        const suffix = isGitRepository ? "work-git" : "work-non-git";
+        const instanceId = ProviderInstanceId.make(`opencode-${suffix}`);
+        const threadId = ThreadId.make(`thread-opencode-${suffix}`);
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        yield* mcpSessions.set({
+          environmentId: EnvironmentId.make(`env-${suffix}`),
+          threadId,
+          providerSessionId: `mcp-${suffix}`,
+          providerInstanceId: instanceId,
+          endpoint: "http://127.0.0.1:43123/mcp/agent",
+          authorizationHeader: "Bearer token",
+          browserToolsAvailable: true,
+          workPresentation: true,
+        });
+        const capturedSystems: Array<string> = [];
+        const nativeEvents = asyncEventStream();
+        const client = {
+          mcp: { add: async () => ({ data: true }) },
+          event: { subscribe: async () => ({ stream: nativeEvents.stream }) },
+          session: {
+            create: async () => ({
+              data: { id: `ses_${suffix}`, time: { created: 1, updated: 1 } },
+            }),
+            promptAsync: async (input: { system?: string }) => {
+              capturedSystems.push(input.system ?? "");
+              return { data: true };
+            },
+            abort: async () => ({ data: true }),
+            children: async () => ({ data: [] }),
+          },
+        };
+        const policy = runtimePolicy("full-access", { cwd: "/workspace", isGitRepository });
+        const modelSelection = {
+          instanceId,
+          model: "anthropic/claude-sonnet",
+          options: [],
+        };
+        const adapter = yield* makeOpenCodeAdapterV2({
+          instanceId,
+          settings: OPEN_CODE_TEST_SETTINGS,
+          environment: {},
+        }).pipe(
+          Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, {
+            connectToOpenCodeServer: () =>
+              Effect.succeed({
+                url: "http://test.invalid",
+                version: "1.14.19",
+                external: false,
+                exitCode: null,
+              }),
+            createOpenCodeSdkClient: () => client,
+          } as unknown as OpenCodeRuntime.OpenCodeRuntime["Service"]),
+          Effect.provideService(ProviderHost.ProviderHost, {
+            paths: { cwd: "/workspace" },
+            resolveAttachmentPath: () => null,
+            compatibility: () => Effect.undefined,
+          } as unknown as ProviderHost.ProviderHost["Service"]),
+        );
+        const runtime = yield* adapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make(`session-${suffix}`),
+          modelSelection,
+          runtimePolicy: policy,
+        });
+        const providerThread = yield* runtime.ensureThread({
+          threadId,
+          modelSelection,
+          runtimePolicy: policy,
+        });
+        const now = yield* DateTime.now;
+        yield* runtime.startTurn({
+          appThread: {
+            id: threadId,
+            projectId: ProjectId.make(`project-${suffix}`),
+            title: suffix,
+            providerInstanceId: instanceId,
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            activeProviderThreadId: providerThread.id,
+            lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+            forkedFrom: null,
+            createdBy: "user",
+            creationSource: "web",
+            createdAt: now,
+            updatedAt: now,
+            archivedAt: null,
+            settledOverride: null,
+            settledAt: null,
+            lastVisitedAt: null,
+            deletedAt: null,
+          },
+          threadId,
+          runId: RunId.make(`run-${suffix}`),
+          runOrdinal: 1,
+          providerTurnOrdinal: 1,
+          attemptId: RunAttemptId.make(`attempt-${suffix}`),
+          rootNodeId: NodeId.make(`node-${suffix}`),
+          providerThread,
+          message: {
+            messageId: MessageId.make(`msg-${suffix}`),
+            text: "Draft an outline",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "web",
+          },
+          modelSelection,
+          runtimePolicy: policy,
+        });
+        nativeEvents.close();
+        return capturedSystems[0] ?? "";
+      });
+
+      const nonGitSystem = yield* runCase(false);
+      assert.include(nonGitSystem, "## Atum Work orientation & orchestration");
+      assert.notInclude(nonGitSystem, 'isolation:"worktree"');
+      assert.notInclude(nonGitSystem, "<pull_request_linking>");
+
+      const gitSystem = yield* runCase(true);
+      assert.include(gitSystem, "## Atum Work orientation & orchestration");
+      assert.include(gitSystem, 'isolation:"worktree"');
+    }).pipe(
+      Effect.scoped,
+      Effect.provide([
+        NodeServices.layer,
+        TestProviderHost.layer().pipe(Layer.provide(NodeServices.layer)),
+        IdAllocator.layer,
+        McpProviderSessions.layer,
+      ]),
+    ),
+);
+
+it.effect(
+  "forwards appContext entries into OpenCode 1.x startTurn and steerTurn while preserving leading slash commands",
+  () =>
+    Effect.gen(function* () {
+      const nativeEvents = asyncEventStream();
+      const promptParts: Array<ReadonlyArray<{ readonly type?: string; readonly text?: string }>> =
+        [];
+      const commandCalls: Array<{ readonly command?: string; readonly arguments?: string }> = [];
+      const harness = yield* makeOpenCodeRuntimeHarness("work-app-context", "root", {
+        event: { subscribe: async () => ({ stream: nativeEvents.stream }) },
+        command: {
+          list: async () => ({ data: [{ name: "review" }] }),
+        },
+        session: {
+          create: async () => ({ data: { id: "root", time: { created: 1, updated: 1 } } }),
+          get: async () => ({ data: { id: "root", time: { created: 1, updated: 1 } } }),
+          messages: async () => ({ data: [] }),
+          promptAsync: async (input: {
+            parts?: ReadonlyArray<{ readonly type?: string; readonly text?: string }>;
+          }) => {
+            promptParts.push(input.parts ?? []);
+            return { data: true };
+          },
+          command: async (input: { command?: string; arguments?: string }) => {
+            commandCalls.push(input);
+            return { data: true };
+          },
+          abort: async () => ({ data: true }),
+          children: async () => ({ data: [] }),
+        },
+      });
+      const now = yield* DateTime.now;
+      const modelSelection = {
+        instanceId: harness.providerThread.providerInstanceId,
+        model: "anthropic/claude-sonnet",
+        options: [],
+      };
+      const appContext = [
+        { key: "work_active_panel", text: "Active file: pitch.pptx\nCurrent slide: 2 / 9" },
+        { key: "work_authoring_runtime", text: "Atum Work deliverable authoring context" },
+      ] as const;
+
+      const baseTurnInput = (messageId: string, text: string, runOrdinal: number) => ({
+        appThread: {
+          id: harness.threadId,
+          projectId: ProjectId.make("project-opencode-work-app-context"),
+          title: "work-app-context",
+          providerInstanceId: modelSelection.instanceId,
+          modelSelection,
+          runtimeMode: "full-access" as const,
+          interactionMode: "default" as const,
+          branch: null,
+          worktreePath: null,
+          activeProviderThreadId: harness.providerThread.id,
+          lineage: {
+            parentThreadId: null,
+            relationshipToParent: null,
+            rootThreadId: harness.threadId,
+          },
+          forkedFrom: null,
+          createdBy: "user" as const,
+          creationSource: "web" as const,
+          createdAt: now,
+          updatedAt: now,
+          archivedAt: null,
+          settledOverride: null,
+          settledAt: null,
+          lastVisitedAt: null,
+          deletedAt: null,
+        },
+        threadId: harness.threadId,
+        runId: RunId.make(`run-opencode-work-app-context-${runOrdinal}`),
+        runOrdinal,
+        providerTurnOrdinal: runOrdinal,
+        attemptId: RunAttemptId.make(`attempt-opencode-work-app-context-${runOrdinal}`),
+        rootNodeId: NodeId.make(`node-opencode-work-app-context-${runOrdinal}`),
+        providerThread: harness.providerThread,
+        appContext,
+        message: {
+          messageId: MessageId.make(messageId),
+          text,
+          attachments: [],
+          createdBy: "user" as const,
+          creationSource: "web" as const,
+        },
+        modelSelection,
+        runtimePolicy: runtimePolicy("full-access", { cwd: "/workspace" }),
+      });
+
+      yield* harness.runtime.startTurn(baseTurnInput("msg-start", "Tighten slide 2", 1));
+      const turn = yield* harness.awaitLatestTurn();
+      yield* harness.runtime.steerTurn({
+        threadId: harness.threadId,
+        runId: RunId.make("run-opencode-work-app-context-1"),
+        providerThread: harness.providerThread,
+        providerTurnId: turn.id,
+        appContext,
+        message: {
+          messageId: MessageId.make("msg-steer"),
+          text: "Also add a Q4 revenue table",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+        },
+      });
+      yield* harness.runtime.steerTurn({
+        threadId: harness.threadId,
+        runId: RunId.make("run-opencode-work-app-context-1"),
+        providerThread: harness.providerThread,
+        providerTurnId: turn.id,
+        appContext,
+        message: {
+          messageId: MessageId.make("msg-slash-steer"),
+          text: "/review staged changes",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+        },
+      });
+      yield* harness.runtime.steerTurn({
+        threadId: harness.threadId,
+        runId: RunId.make("run-opencode-work-app-context-1"),
+        providerThread: harness.providerThread,
+        providerTurnId: turn.id,
+        appContext,
+        message: {
+          messageId: MessageId.make("msg-unknown-slash-steer"),
+          text: "/custom-slash keep raw",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+        },
+      });
+      nativeEvents.close();
+
+      const startText = promptParts[0]?.find((part) => part.type === "text")?.text ?? "";
+      const steerText = promptParts[1]?.find((part) => part.type === "text")?.text ?? "";
+      const unknownSlashSteerText =
+        promptParts[2]?.find((part) => part.type === "text")?.text ?? "";
+      for (const [label, sent] of [
+        ["startTurn", startText],
+        ["steerTurn", steerText],
+      ] as const) {
+        assert.include(
+          sent,
+          "<external_work_active_panel>Active file: pitch.pptx\nCurrent slide: 2 / 9</external_work_active_panel>",
+          `${label} should include work_active_panel`,
+        );
+        assert.include(
+          sent,
+          "<external_work_authoring_runtime>Atum Work deliverable authoring context</external_work_authoring_runtime>",
+          `${label} should include work_authoring_runtime`,
+        );
+      }
+      assert.include(startText, "Tighten slide 2");
+      assert.include(steerText, "Also add a Q4 revenue table");
+      assert.deepInclude(commandCalls[0], { command: "review", arguments: "staged changes" });
+      assert.equal(unknownSlashSteerText, "/custom-slash keep raw");
+
+      // Leading slash command on startTurn keeps raw command text intact even with appContext present.
+      const slashEvents = asyncEventStream();
+      const slashStartParts: Array<
+        ReadonlyArray<{ readonly type?: string; readonly text?: string }>
+      > = [];
+      const slashHarness = yield* makeOpenCodeRuntimeHarness("work-app-context-slash", "root2", {
+        event: { subscribe: async () => ({ stream: slashEvents.stream }) },
+        session: {
+          create: async () => ({ data: { id: "root2", time: { created: 1, updated: 1 } } }),
+          get: async () => ({ data: { id: "root2", time: { created: 1, updated: 1 } } }),
+          messages: async () => ({ data: [] }),
+          promptAsync: async (input: {
+            parts?: ReadonlyArray<{ readonly type?: string; readonly text?: string }>;
+          }) => {
+            slashStartParts.push(input.parts ?? []);
+            return { data: true };
+          },
+          abort: async () => ({ data: true }),
+          children: async () => ({ data: [] }),
+        },
+      });
+      const slashModelSelection = {
+        instanceId: slashHarness.providerThread.providerInstanceId,
+        model: "anthropic/claude-sonnet",
+        options: [],
+      };
+      yield* slashHarness.runtime.startTurn({
+        ...baseTurnInput("msg-slash-start", "/review staged changes", 1),
+        appThread: {
+          ...baseTurnInput("msg-slash-start", "/review staged changes", 1).appThread,
+          id: slashHarness.threadId,
+          providerInstanceId: slashModelSelection.instanceId,
+          modelSelection: slashModelSelection,
+          activeProviderThreadId: slashHarness.providerThread.id,
+          lineage: {
+            parentThreadId: null,
+            relationshipToParent: null,
+            rootThreadId: slashHarness.threadId,
+          },
+        },
+        threadId: slashHarness.threadId,
+        providerThread: slashHarness.providerThread,
+        modelSelection: slashModelSelection,
+      });
+      slashEvents.close();
+      assert.equal(
+        slashStartParts[0]?.find((part) => part.type === "text")?.text,
+        "/review staged changes",
+      );
+    }).pipe(
+      Effect.scoped,
+      Effect.provide([
+        NodeServices.layer,
+        TestProviderHost.layer().pipe(Layer.provide(NodeServices.layer)),
+        IdAllocator.layer,
+        McpProviderSessions.layer,
+      ]),
+    ),
 );

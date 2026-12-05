@@ -11,35 +11,39 @@ import { officeStarters } from "@t3tools/shared/workOfficeStarters";
 const starterFormats = {
   docx: {
     name: "Untitled.docx",
+    exampleName: "project-brief.docx",
     skill: "work-document",
     description: "Create and revise editable Word documents.",
     instructions:
-      "Use native Word headings, paragraphs, lists and tables. Keep text editable. Render the result with the local authoring runtime and check pagination and overflow.",
+      "Use native Word headings, paragraphs, lists, and tables, and keep all text editable. Use the Python authoring runtime and helper paths injected in turn context when configured, and verify pagination and margins before finishing.",
   },
   xlsx: {
     name: "Untitled.xlsx",
+    exampleName: "q4-budget-model.xlsx",
     skill: "work-spreadsheet",
     description: "Create and revise editable Excel workbooks.",
     instructions:
-      "Use formulas for derived values and native charts for visualizations. Check formula references, recalculate a copy with the local authoring runtime and verify results against known values.",
+      "Use live Excel formulas for derived values (never hardcode computed totals), native charts for visualizations, and clean formatting. Use the Python runtime and XLSX validator command injected in turn context when configured to recalculate formulas and confirm zero formula errors.",
   },
   pptx: {
     name: "Untitled.pptx",
+    exampleName: "investor-pitch-deck.pptx",
     skill: "work-slides",
     description: "Create and revise editable PowerPoint slides.",
     instructions:
-      "Use editable text and shapes and preserve a supplied slide master. Keep slide content in bounds and render all slides with the local authoring runtime to check layout.",
+      "Use editable text and shapes, preserve any supplied slide master or theme, and keep all content cleanly within slide bounds. Use the Python runtime and PPTX validator command injected in turn context when configured to render and inspect slides before finishing.",
   },
   svg: {
     name: "Untitled.svg",
+    exampleName: "q4-deck.html",
     skill: "work-design",
-    description: "Create and revise editable SVG designs.",
+    description: "Create and revise editable HTML and SVG designs.",
     instructions:
-      "Use editable HTML or SVG and keep the design self-contained. Exclude scripts, external resources and embedded documents. Work generates the PNG preview when it saves the design.",
+      "Use editable, self-contained HTML or SVG with system fonts and clear visual hierarchy. Exclude scripts, external network resources, and embedded documents unless requested. Atum Work generates the preview automatically when the design is saved.",
   },
 } satisfies Record<
   WorkDocumentFormat,
-  { name: string; skill: string; description: string; instructions: string }
+  { name: string; exampleName: string; skill: string; description: string; instructions: string }
 >;
 
 const blankDesign =
@@ -75,7 +79,8 @@ export const prepareWorkStarter = Effect.fn("Work.prepareStarter")(function* (
   const starter = starterFormats[format];
   const body = [
     `The starting file for this Work session is \`${starter.name}\`.`,
-    "Use the host-provided local authoring runtime when available. If the required tool is unavailable, report that and preserve the starting file.",
+    "Concrete authoring runtime paths (Python runtime, PPTX/XLSX validators, and document/design helpers) are injected in turn context when configured on the host. If a required tool is unavailable, report what is missing clearly and preserve the starting file.",
+    `When editing an existing open file, keep editing it in place unless asked for a new copy. When creating a new deliverable, choose a short semantic filename matching the topic (such as \`${starter.exampleName}\`) instead of leaving every new output named \`${starter.name}\`, and link the saved file by its absolute path in Markdown so it opens in the side panel.`,
     starter.instructions,
   ].join("\n\n");
   const stagedSkill = format === "svg" ? yield* workDesignSkill() : undefined;

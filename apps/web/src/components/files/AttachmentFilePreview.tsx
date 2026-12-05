@@ -113,6 +113,7 @@ export function AttachmentFilePreview(props: {
   origin?: string;
   /** The host surface already shows the file name and save action, so skip this subheader. */
   headerless?: boolean;
+  onSlideChange?: (slide: { readonly slideIndex: number; readonly slideCount: number }) => void;
   onRemove?: () => void;
   onClose?: () => void;
 }) {
@@ -346,6 +347,7 @@ export function AttachmentFilePreview(props: {
         name={props.name}
         kind={officeKind}
         sizeBytes={props.sizeBytes}
+        {...(props.onSlideChange === undefined ? {} : { onSlideChange: props.onSlideChange })}
       />
     </Suspense>
   ) : kind === "pdf" || kind === "html" ? (

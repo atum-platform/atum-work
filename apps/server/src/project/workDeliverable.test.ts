@@ -10,8 +10,12 @@ import { RunId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import { expect, vi } from "vite-plus/test";
+import { assertWorkBrandText } from "@t3tools/shared/workBrandCheck";
 import {
+  formatActivePanelAppContext,
+  prepareWorkAuthoringContext,
   prepareWorkDeliverable,
+  readWorkAuthoringRuntimeEnv,
   selectWorkDeliverable,
   settleWorkDeliverable,
 } from "./workDeliverable.ts";
@@ -328,4 +332,193 @@ it.effect.each(["html", "svg"] as const)(
         yield* Effect.promise(() => NodeFSP.rm(root, { recursive: true, force: true }));
       }
     }),
+);
+
+it("formats active right-panel context with resolved workspace paths, slide position, and traversal omission", () => {
+  const cwd = "/work/project";
+  const context = formatActivePanelAppContext(
+    {
+      isOpen: true,
+      activeSurfaceId: "file:decks/q4-review.pptx",
+      activeFile: { relativePath: "decks/q4-review.pptx", slideIndex: 3, slideCount: 10 },
+      openFilePaths: ["decks/q4-review.pptx", "models/budget.xlsx", "../secret.txt", "/etc/passwd"],
+    },
+    cwd,
+  );
+  expect(context).toBeDefined();
+  expect(context?.key).toBe("work_active_panel");
+  expect(context?.text).toContain("Right-hand side panel: open");
+  expect(context?.text).toContain(
+    `Active file: decks/q4-review.pptx (format: pptx, absolute path: ${NodePath.resolve(cwd, "decks/q4-review.pptx")})`,
+  );
+  expect(context?.text).toContain("Current slide: 3 / 10");
+  expect(context?.text).toContain(
+    `models/budget.xlsx (${NodePath.resolve(cwd, "models/budget.xlsx")})`,
+  );
+  expect(context?.text).not.toContain("secret.txt");
+  expect(context?.text).not.toContain("/etc/passwd");
+  assertWorkBrandText("work_active_panel", context!.text);
+
+  expect(
+    formatActivePanelAppContext(
+      {
+        isOpen: true,
+        activeSurfaceId: "file:../outside.pptx",
+        activeFile: { relativePath: "../outside.pptx", slideIndex: 1, slideCount: 5 },
+        openFilePaths: ["../outside.pptx", "/etc/passwd"],
+      },
+      cwd,
+    ),
+  ).toBeUndefined();
+
+  expect(
+    formatActivePanelAppContext(
+      { isOpen: true, activeSurfaceId: "terminal:1", openFilePaths: [] },
+      cwd,
+    ),
+  ).toBeUndefined();
+});
+
+it.effect(
+  "omits symlink-escaping paths from work_active_panel using canonical workspace containment",
+  () =>
+    Effect.gen(function* () {
+      const platform = yield* HostProcess.Platform;
+      if (platform === "win32") return;
+      const root = yield* Effect.promise(() =>
+        NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "work-panel-symlink-")),
+      );
+      const workspace = NodePath.join(root, "workspace");
+      const outside = NodePath.join(root, "outside");
+      try {
+        yield* Effect.promise(async () => {
+          await NodeFSP.mkdir(workspace, { recursive: true });
+          await NodeFSP.mkdir(outside, { recursive: true });
+          await NodeFSP.writeFile(NodePath.join(outside, "secret.txt"), "top-secret");
+          await NodeFSP.writeFile(NodePath.join(workspace, "notes.md"), "inside");
+          await NodeFSP.symlink(
+            NodePath.join(outside, "secret.txt"),
+            NodePath.join(workspace, "linked-secret.txt"),
+          );
+          await NodeFSP.symlink(outside, NodePath.join(workspace, "escape-dir"));
+        });
+
+        const context = formatActivePanelAppContext(
+          {
+            isOpen: true,
+            activeSurfaceId: "file:linked-secret.txt",
+            activeFile: { relativePath: "linked-secret.txt" },
+            openFilePaths: ["linked-secret.txt", "escape-dir/pending.docx", "notes.md"],
+          },
+          workspace,
+        );
+        expect(context).toBeDefined();
+        expect(context?.text).not.toContain("linked-secret.txt");
+        expect(context?.text).not.toContain("escape-dir");
+        expect(context?.text).not.toContain("Active file:");
+        expect(context?.text).toContain("notes.md");
+      } finally {
+        yield* Effect.promise(() => NodeFSP.rm(root, { recursive: true, force: true }));
+      }
+    }),
+);
+
+it("keeps work_active_panel strictly within Codex's 4,000-byte UTF-8 cap on 12 long CJK paths while preserving active file and slide", () => {
+  const cwd = "/work/日本語ワークスペース";
+  const cjkTabs = Array.from(
+    { length: 12 },
+    (_, index) =>
+      `資料フォルダ_${index + 1}/${"季度财务分析报告与战略规划汇总演示文稿".repeat(4)}_${index + 1}.xlsx`,
+  );
+  const activeRel = "発表資料/四半期レビュー経営会議.pptx";
+  const context = formatActivePanelAppContext(
+    {
+      isOpen: true,
+      activeSurfaceId: `file:${activeRel}`,
+      activeFile: { relativePath: activeRel, slideIndex: 5, slideCount: 18 },
+      openFilePaths: [activeRel, ...cjkTabs],
+    },
+    cwd,
+  );
+  expect(context).toBeDefined();
+  expect(Buffer.byteLength(context!.text, "utf8")).toBeLessThanOrEqual(4_000);
+  expect(context!.text).toContain(`Active file: ${activeRel}`);
+  expect(context!.text).toContain("Current slide: 5 / 18");
+  expect(context!.text).toMatch(/\+\d+ more$/);
+});
+
+it.effect(
+  "injects universal pptx/xlsx/docx/design authoring runtime context in regular folders and respects env fallbacks",
+  () =>
+    Effect.gen(function* () {
+      const root = yield* Effect.promise(() =>
+        NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "work-authoring-")),
+      );
+      try {
+        const py = "/opt/atum-work/python3";
+        const memoPy = "/opt/atum-work/memo-python";
+        const validatePptx = "/opt/atum-work/validate_pptx.py";
+        const validateXlsx = "/opt/atum-work/validate_xlsx.py";
+
+        vi.stubEnv("ATUM_WORK_PYTHON", "");
+        vi.stubEnv("ATUM_WORK_MEMO_PYTHON", memoPy);
+        vi.stubEnv("ATUM_WORK_VALIDATE_PPTX", validatePptx);
+        vi.stubEnv("ATUM_WORK_VALIDATE_XLSX", validateXlsx);
+        expect(readWorkAuthoringRuntimeEnv().python).toBe(memoPy);
+
+        vi.stubEnv("ATUM_WORK_PYTHON", py);
+        expect(readWorkAuthoringRuntimeEnv().python).toBe(py);
+
+        const unrelated = yield* prepareWorkAuthoringContext({
+          workspace: root,
+          messageText: "Refactor the HTTP middleware",
+        });
+        expect(unrelated).toBeUndefined();
+
+        const deckAndSheet = yield* prepareWorkAuthoringContext({
+          workspace: root,
+          messageText: "Build a Q4 financial model spreadsheet from our open slide deck",
+          activePanelContext: {
+            isOpen: true,
+            activeSurfaceId: "file:decks/q4.pptx",
+            activeFile: { relativePath: "decks/q4.pptx", slideIndex: 2, slideCount: 8 },
+            openFilePaths: ["decks/q4.pptx"],
+          },
+        });
+        expect(deckAndSheet).toBeDefined();
+        expect(deckAndSheet?.key).toBe("work_authoring_runtime");
+        expect(deckAndSheet?.text).toContain(py);
+        expect(deckAndSheet?.text).toContain(validatePptx);
+        expect(deckAndSheet?.text).toContain(validateXlsx);
+        expect(deckAndSheet?.text).toContain("investor-pitch-deck.pptx");
+        expect(deckAndSheet?.text).toContain("q4-budget-model.xlsx");
+        expect(Buffer.byteLength(deckAndSheet!.text, "utf8")).toBeLessThan(4000);
+        assertWorkBrandText("work_authoring_runtime", deckAndSheet!.text);
+
+        // IPC settlement stays safely guarded for formats Desktop hasn't opted into.
+        expect(
+          yield* selectWorkDeliverable(root, {
+            artifactId: "artifact-1",
+            formats: ["pptx", "xlsx"],
+          }),
+        ).toBeUndefined();
+      } finally {
+        vi.unstubAllEnvs();
+        yield* Effect.promise(() => NodeFSP.rm(root, { recursive: true, force: true }));
+      }
+    }),
+);
+
+it.effect("writes concrete starter instructions with semantic naming guidance", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "work-starter-copy-" });
+    const slidesDir = NodePath.join(root, "slides");
+    yield* prepareWorkStarter(slidesDir, "pptx");
+    const agents = yield* fs.readFileString(NodePath.join(slidesDir, "AGENTS.md"));
+    expect(agents).toContain("PPTX validator");
+    expect(agents).toContain("investor-pitch-deck.pptx");
+    expect(agents).not.toContain("Use the host-provided local authoring runtime when available.");
+    assertWorkBrandText("work-starter-pptx", agents);
+  }).pipe(Effect.provide(NodeServices.layer)),
 );

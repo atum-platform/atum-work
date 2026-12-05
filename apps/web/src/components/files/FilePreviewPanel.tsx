@@ -82,6 +82,7 @@ import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
 import { type DraftId, useComposerDraftStore } from "~/composerDraftStore";
+import { usePresentationSlideStore } from "~/rightPanelStore";
 import { buildFileReviewComment, type ReviewCommentContext } from "~/reviewCommentContext";
 import { assetEnvironment } from "~/state/assets";
 import { usePreviewAvailable } from "~/browser/previewRuntime";
@@ -529,6 +530,7 @@ function WorkspaceDocumentPreview(props: {
   readonly draft: boolean;
   readonly document: boolean;
   readonly absolutePath: string;
+  readonly relativePath: string;
   readonly workspaceRoot: string;
   readonly name: string;
   readonly workspaceMutationId: string | null;
@@ -578,6 +580,16 @@ function WorkspaceDocumentPreview(props: {
       mimeType="application/octet-stream"
       sizeBytes={0}
       asset={{ environmentId: props.environmentId, resource }}
+      onSlideChange={(slide) => {
+        usePresentationSlideStore
+          .getState()
+          .setPresentationSlide(
+            props.threadRef,
+            props.relativePath,
+            slide.slideIndex,
+            slide.slideCount,
+          );
+      }}
       // The panel's breadcrumb row names the file and carries Save: one header, not two.
       headerless
     />
@@ -1857,6 +1869,7 @@ export default function FilePreviewPanel({
               draft={draft}
               document={isDocument}
               absolutePath={absolutePath}
+              relativePath={relativePath}
               workspaceRoot={cwd}
               name={relativePath.split(/[\\/]/).at(-1) || relativePath}
               workspaceMutationId={workspaceMutationId}

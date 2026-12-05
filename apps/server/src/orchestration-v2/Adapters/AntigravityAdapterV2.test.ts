@@ -2702,4 +2702,82 @@ describe("AntigravityAdapterV2 session system prompt", () => {
         assert.include(sent, "<pull_request_linking>");
       }).pipe(Effect.provide(layerSession)),
   );
+
+  it.effect(
+    "omits PR linking system prompt append in Antigravity for non-Git Work and keeps it for Git Work",
+    () =>
+      Effect.gen(function* () {
+        const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const crypto = yield* SecureRandom.SecureRandom;
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        const mockAgentPath = yield* path.fromFileUrl(
+          new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
+        );
+        const runCase = Effect.fnUntraced(function* (isGitRepository: boolean) {
+          const suffix = isGitRepository ? "git" : "nongit";
+          const capturedAppends: Array<string | undefined> = [];
+          const instanceId = ProviderInstanceId.make(`antigravity-work-${suffix}`);
+          const threadId = ThreadId.make(`thread-antigravity-work-${suffix}`);
+          yield* mcpSessions.set({
+            environmentId: EnvironmentId.make(`env-antigravity-work-${suffix}`),
+            threadId,
+            providerSessionId: `mcp-antigravity-work-${suffix}`,
+            providerInstanceId: instanceId,
+            endpoint: "http://127.0.0.1:43123/mcp/agent",
+            authorizationHeader: "Bearer token",
+            browserToolsAvailable: true,
+            workPresentation: true,
+          });
+          const adapter = yield* makeAntigravityAdapterV2({
+            instanceId,
+            selfInvocation: yield* resolveSelfInvocation(),
+            makeRuntime: (input) => {
+              capturedAppends.push(input.sessionSystemPromptAppend);
+              return makeAntigravityAcpRuntime({
+                ...input,
+                childProcessSpawner,
+                spawn: {
+                  command: process.execPath,
+                  args: [mockAgentPath],
+                  cwd: input.cwd,
+                  env: {
+                    T3_ACP_ANTIGRAVITY: "1",
+                    T3_ACP_AGENT_VERSION: "1.5.0",
+                  },
+                },
+              }).pipe(Effect.provideService(SecureRandom.SecureRandom, crypto));
+            },
+            withProcess: (_stop, task) => task,
+            defaultModel: Effect.undefined,
+          });
+          const workspace = yield* fileSystem.makeTempDirectoryScoped({
+            prefix: `t3-ag-work-${suffix}-`,
+          });
+          const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            cwd: workspace,
+            isGitRepository,
+          });
+          const modelSelection = { instanceId, model: "gemini-test-low" } as const;
+          const session = yield* adapter.openSession({
+            threadId,
+            providerSessionId: ProviderSessionId.make(`session-antigravity-work-${suffix}`),
+            modelSelection,
+            runtimePolicy,
+          });
+          yield* session.ensureThread({
+            threadId,
+            modelSelection,
+            runtimePolicy,
+          });
+          return capturedAppends[0];
+        });
+
+        assert.isUndefined(yield* runCase(false));
+        assert.include((yield* runCase(true)) ?? "", "<pull_request_linking>");
+      }).pipe(Effect.provide(layerSession), Effect.scoped),
+  );
 });

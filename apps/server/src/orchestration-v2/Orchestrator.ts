@@ -3664,6 +3664,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : { modelSelection: steer?.modelSelection ?? run.modelSelection }),
         text: message.text,
         ...(message.context ? { context: message.context } : {}),
+        ...(message.activePanelContext === undefined
+          ? {}
+          : { activePanelContext: message.activePanelContext }),
         attachments: message.attachments,
         ...(message.delegatedCompletion === undefined
           ? {}
@@ -6436,6 +6439,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly text: string;
     readonly attachments: ReadonlyArray<ChatAttachment>;
     readonly context?: import("@t3tools/contracts").OrchestrationMessageContext | undefined;
+    readonly activePanelContext?: import("@t3tools/contracts").ActivePanelContext | undefined;
     readonly createdBy: OrchestrationV2ConversationMessage["createdBy"];
     readonly creationSource: OrchestrationV2ConversationMessage["creationSource"];
     readonly scheduledTaskId?: OrchestrationV2ConversationMessage["scheduledTaskId"];
@@ -6605,6 +6609,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           text: input.text,
           attachments: input.attachments,
           ...(input.context ? { context: input.context } : {}),
+          ...(input.activePanelContext === undefined
+            ? {}
+            : { activePanelContext: input.activePanelContext }),
           streaming: false,
           createdAt: now,
           updatedAt: now,
@@ -7985,6 +7992,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         messageId: command.messageId,
         text: dispatchText,
         ...(command.context ? { context: command.context } : {}),
+        ...(command.activePanelContext === undefined
+          ? {}
+          : { activePanelContext: command.activePanelContext }),
         attachments: command.attachments,
         createdBy: command.createdBy,
         creationSource: command.creationSource,
@@ -8338,6 +8348,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         role: "user",
         text: dispatchText,
         ...(command.context ? { context: command.context } : {}),
+        ...(command.activePanelContext === undefined
+          ? {}
+          : { activePanelContext: command.activePanelContext }),
         attachments: command.attachments,
         streaming: false,
         createdAt: now,
@@ -8782,6 +8795,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         role: "user",
         text: dispatchText,
         ...(command.context ? { context: command.context } : {}),
+        ...(command.activePanelContext === undefined
+          ? {}
+          : { activePanelContext: command.activePanelContext }),
         attachments: command.attachments,
         streaming: false,
         createdAt: now,
@@ -9593,6 +9609,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       role: "user",
       text: dispatchText,
       ...(command.context ? { context: command.context } : {}),
+      ...(command.activePanelContext === undefined
+        ? {}
+        : { activePanelContext: command.activePanelContext }),
       attachments: command.attachments,
       streaming: false,
       createdAt: now,

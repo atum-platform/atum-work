@@ -1,6 +1,7 @@
 import * as NodeAssert from "node:assert/strict";
 
 import { T3_CODE_DEVICE_TOOL_INSTRUCTIONS } from "@t3tools/provider-core/server/orchestrationInstructions";
+import { assertWorkBrandText } from "@t3tools/shared/workBrandCheck";
 import { describe, it } from "vite-plus/test";
 
 import {
@@ -77,6 +78,46 @@ describe("Codex device context", () => {
     NodeAssert.ok(!tools(true).includes("ToolSearch"));
     NodeAssert.ok(!tools(false).includes("## T3 Code devices"));
   });
+});
+
+describe("Codex Atum Work context", () => {
+  it.each([true, false] as const)(
+    "keeps every Work entry under the 4,000-byte cap and brand-clean (isGitRepository=%s)",
+    (isGitRepository) => {
+      const context = buildCodexAdditionalContext(
+        {
+          model: "gpt-6.1-sol",
+          modelName: "GPT-6.1 Sol",
+          reasoningEffort: "high",
+          workPresentation: true,
+          runtimePolicy: { isGitRepository },
+        },
+        { browser: true, device: true },
+      );
+
+      for (const [key, entry] of Object.entries(context)) {
+        const bytes = Buffer.byteLength(entry.value, "utf8");
+        NodeAssert.ok(
+          bytes <= CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES,
+          `${key}: ${bytes} UTF-8 bytes exceeds Codex's per-entry cap`,
+        );
+        assertWorkBrandText(`codex-work/${key}`, entry.value);
+      }
+
+      const combined = Object.values(context)
+        .map((entry) => entry.value)
+        .join("\n");
+      NodeAssert.ok(combined.includes("Choosing & orchestrating models"));
+      NodeAssert.ok(combined.includes("orchestrator_capabilities"));
+      if (isGitRepository) {
+        NodeAssert.ok(combined.includes("<pull_request_linking>"));
+        NodeAssert.ok(combined.includes('isolation:"worktree"'));
+      } else {
+        NodeAssert.ok(!combined.includes("<pull_request_linking>"));
+        NodeAssert.ok(!combined.includes("worktree"));
+      }
+    },
+  );
 });
 
 function runtimeInstructions(runtime: Parameters<typeof buildCodexAdditionalContext>[0]) {

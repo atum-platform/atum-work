@@ -841,8 +841,27 @@ export const OrchestrationV2RunOutput = Schema.Struct({
 });
 export type OrchestrationV2RunOutput = typeof OrchestrationV2RunOutput.Type;
 
-export const WorkDeliverableFormat = Schema.Literals(["docx", "html", "svg"]);
+export const WorkDeliverableFormat = Schema.Literals(["docx", "pptx", "xlsx", "html", "svg"]);
 export type WorkDeliverableFormat = typeof WorkDeliverableFormat.Type;
+
+export const ActivePanelFileContext = Schema.Struct({
+  relativePath: TrimmedNonEmptyString.check(Schema.isMaxLength(1024)),
+  /** 1-based current slide number when viewing a presentation (.pptx). */
+  slideIndex: Schema.optional(PositiveInt),
+  /** Total slide count when viewing a presentation (.pptx). */
+  slideCount: Schema.optional(PositiveInt),
+});
+export type ActivePanelFileContext = typeof ActivePanelFileContext.Type;
+
+export const ActivePanelContext = Schema.Struct({
+  isOpen: Schema.Boolean,
+  activeSurfaceId: Schema.NullOr(TrimmedNonEmptyString.check(Schema.isMaxLength(1024))),
+  activeFile: Schema.optional(ActivePanelFileContext),
+  openFilePaths: Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(1024))).check(
+    Schema.isMaxLength(32),
+  ),
+});
+export type ActivePanelContext = typeof ActivePanelContext.Type;
 
 export const OrchestrationV2Run = Schema.Struct({
   id: RunId,
@@ -1570,6 +1589,7 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
   role: Schema.Literals(["user", "assistant", "system"]),
   text: Schema.String,
   context: Schema.optional(OrchestrationMessageContext),
+  activePanelContext: Schema.optional(ActivePanelContext),
   attachments: Schema.Array(ChatAttachment),
   streaming: Schema.Boolean,
   createdAt: Schema.DateTimeUtc,
@@ -3388,6 +3408,7 @@ export const OrchestrationV2Command = Schema.Union([
         text: Schema.String,
         attachments: Schema.Array(ChatAttachment),
         context: Schema.optional(OrchestrationMessageContext),
+        activePanelContext: Schema.optional(ActivePanelContext),
         titleSeed: Schema.optional(TrimmedNonEmptyString),
         scheduledTaskId: Schema.optional(ScheduledTaskId),
         senderThreadId: Schema.optional(ThreadId),
@@ -3655,6 +3676,7 @@ export const OrchestrationV2Command = Schema.Union([
     messageId: MessageId,
     text: Schema.String,
     context: Schema.optional(OrchestrationMessageContext),
+    activePanelContext: Schema.optional(ActivePanelContext),
     attachments: Schema.Array(ChatAttachment),
     titleSeed: Schema.optional(TrimmedNonEmptyString),
     modelSelection: Schema.optional(ModelSelection),
@@ -4228,6 +4250,7 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
       messageId: Schema.optional(MessageId),
       text: Schema.String,
       context: Schema.optional(OrchestrationMessageContext),
+      activePanelContext: Schema.optional(ActivePanelContext),
       attachments: Schema.Array(ChatAttachment),
     }),
   ),

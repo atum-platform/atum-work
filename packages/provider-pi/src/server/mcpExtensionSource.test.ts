@@ -738,3 +738,28 @@ it("keeps configured agent instructions stable in Pi's native system prompt", as
   assert.include(first!.systemPrompt, "Atum orientation");
   assert.deepEqual(first, next);
 });
+
+it("omits Git and PR linking instructions in Pi for non-Git Work while preserving them in Git Work and Code", async () => {
+  const nonGitWork = await loadMcpBridge({ workPresentation: true, nonGitWork: true });
+  const nonGitSections: Record<string, string> = {};
+  await nonGitWork.handlers.get("before_agent_start")!(
+    { systemPrompt: "base", systemPromptOptions: { sections: nonGitSections } },
+    { ui: { notify: assert.fail } },
+  );
+  assert.include(
+    nonGitSections.atum_work_orchestration,
+    "## Atum Work orientation & orchestration",
+  );
+  assert.notInclude(nonGitSections.atum_work_orchestration, "<pull_request_linking>");
+  assert.notInclude(nonGitSections.atum_work_orchestration, 'isolation:"worktree"');
+
+  const gitWork = await loadMcpBridge({ workPresentation: true, nonGitWork: false });
+  const gitSections: Record<string, string> = {};
+  await gitWork.handlers.get("before_agent_start")!(
+    { systemPrompt: "base", systemPromptOptions: { sections: gitSections } },
+    { ui: { notify: assert.fail } },
+  );
+  assert.include(gitSections.atum_work_orchestration, "## Atum Work orientation & orchestration");
+  assert.include(gitSections.atum_work_orchestration, PULL_REQUEST_LINKING_INSTRUCTIONS);
+  assert.include(gitSections.atum_work_orchestration, 'isolation:"worktree"');
+});

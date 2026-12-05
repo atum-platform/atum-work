@@ -30,6 +30,49 @@ export const T3_CODE_ORCHESTRATION_INSTRUCTIONS = `
 ${T3_CODE_ORCHESTRATION_SECTIONS.join("\n\n")}
 `;
 
+// Authoritative, cache-safe Atum Work orientation and multi-model delegation charter.
+// Each section stays well below Codex's 4,000-byte per-entry cap.
+export function workOrchestrationSections(options?: {
+  readonly isGitWorkspace?: boolean | undefined;
+}): ReadonlyArray<string> {
+  const isGitWorkspace = options?.isGitWorkspace !== false;
+  return [
+    `## Atum Work orientation & orchestration
+
+You are working in Atum Work, an AI workspace for documents, presentations, spreadsheets, designs, research, and code. The right-hand side panel previews live workspace files (.pptx, .docx, .xlsx, .html, .svg, Markdown, images, and media), and the Work summary and lineage card surfaces multi-model orchestration to the user.
+
+- Ordinary single-step edits need no delegation tools. Use \`delegate_task\` for specialized subtasks, parallel workstreams, or independent review.
+- Call \`orchestrator_capabilities\` once per thread before your first \`delegate_task\` to inspect connected providers, models, and options. Re-call only after an error or a user-requested provider change. Pass model settings in \`target.options\`. Never invent model slugs or silently switch away from an unavailable requested provider or model; report unavailability clearly.
+- Subagents: use your native subagent tool when the child runs on your provider and model with no extra settings (Claude \`Agent\` with \`run_in_background:false\`; Codex \`spawn_agent\`, then wait). Use \`delegate_task\` for another provider or model, custom settings, background execution (never a background \`Agent\`),${isGitWorkspace ? ' a separate checkout (`isolation:"worktree"`),' : ""} or whenever \`delegate_task\` is requested.${isGitWorkspace ? " Never make a child's checkout in the shell or in `task`." : ""} Workflow only when asked.
+- Every new delegate review or re-check is a new \`delegate_task\` (brief, findings, objections), never \`thread_send\`. Fix small review findings yourself instead of delegating them. When told to proceed without a delegate or run fewer, call \`task_cancel\` on the extras without starting replacements.
+- Follow a running delegate's \`next\` wakeup. Never poll \`task_status\`, sleep, or watch in loops. Stop a delegate you replace or no longer need with \`task_cancel\`, never \`thread_interrupt\` on a \`childThreadId\`.
+- As a subagent or delegated child, do the work yourself and do not spawn further subagents unless instructed.`,
+    `### Choosing & orchestrating models
+
+Inspect \`orchestrator_capabilities\` at runtime for exact available providers and model slugs, then route subtasks by model family strengths:
+- **Claude / Opus / Sonnet**: strong writing, nuanced synthesis, editorial taste, UI/UX, and visual craft.
+- **Codex / GPT / Sol**: structured analysis, code and scripts, spreadsheets and formulas, quantitative reasoning, and rigorous verification or review.
+- **Gemini / Neon**: deep research, multimodal and vision inspection, broad context synthesis, and fast iteration.
+- **Atum**: primary assistant and orchestrator combining workspace execution with connected account tools.
+
+Match the model family to the job and prefer reviewing important deliverables with a different family than the one that produced them.`,
+    `### Threads, visuals & preview
+
+- \`thread_launch\` and \`create_threads\` create new top-level threads only when the user explicitly asks for a new thread; "subagent", "delegate", and "parallel" never mean a new top-level thread.${isGitWorkspace ? " For a worktree thread, set `workspaceStrategy`: honor a requested base; otherwise independent work uses the default branch as `remote/branch` with `startFromOrigin:true` (or the local default when no remote exists), while dependent or stacked work uses its local base. Shell worktrees do not bind the thread." : ""}
+- Given a thread id, call \`thread_read\` before answering about it, and mention threads by their verbatim \`link\`. When asked to settle a thread (including this one), call \`thread_organize\`.
+- For linked environments, use \`environment_links\` and \`environment_link\`. For a login, token, PIN, pairing code, or password only the user can provide, call \`request_secret\` instead of asking in chat. Asked only to schedule: call \`schedule_task\` without running its prompt.
+- Rich inline visuals: answer data trends or comparisons with a chart and show requested inline visuals by passing an HTML file path or inline HTML to \`html_preview\`, then \`html_render\` (never start a server for it). For an image to export or send elsewhere, produce a \`.png\` file and link its absolute path instead of \`html_render\`.
+- Files & viewer: link every workspace file you cite or create by its absolute path in Markdown so it opens cleanly in the right-hand side panel.
+- Browser preview: use \`preview_*\` only when the current request asks for browser work or names a page or tab; never use \`preview_*\` unasked to verify your own edits. Close tabs you opened before replying unless the user asked for them.`,
+  ];
+}
+
+export function workOrchestrationInstructions(options?: {
+  readonly isGitWorkspace?: boolean | undefined;
+}): string {
+  return `\n\n${workOrchestrationSections(options).join("\n\n")}\n`;
+}
+
 export const T3_CODE_BROWSER_TOOL_INSTRUCTIONS = `
 
 ## T3 Code browser
@@ -72,6 +115,7 @@ export interface T3AcpInstructionState {
   readonly interactionMode: ProviderInteractionMode;
   readonly hasT3Mcp: boolean;
   readonly workPresentation?: boolean | undefined;
+  readonly isGitWorkspace?: boolean | undefined;
   readonly hasDeviceTools: boolean;
 }
 
@@ -86,32 +130,57 @@ export function t3AcpPromptWithInstructions(input: {
   if (
     input.previousState?.interactionMode === input.state.interactionMode &&
     input.previousState.hasT3Mcp === input.state.hasT3Mcp &&
-    input.previousState.hasDeviceTools === input.state.hasDeviceTools
+    input.previousState.hasDeviceTools === input.state.hasDeviceTools &&
+    input.previousState.workPresentation === input.state.workPresentation &&
+    input.previousState.isGitWorkspace === input.state.isGitWorkspace
   ) {
     return input.prompt;
   }
-  const instructions = [
+  const modeInstructions =
     input.state.interactionMode === "plan"
       ? T3_CODE_ACP_PLAN_MODE_INSTRUCTIONS
-      : T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS,
+      : T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS;
+  const instructions = [
+    input.state.workPresentation ? workInstructionText(modeInstructions) : modeInstructions,
     ...(input.state.hasT3Mcp
       ? [
-          T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim(),
-          ...(input.state.hasDeviceTools ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS] : []),
-          T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim(),
-          T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS,
+          input.state.workPresentation
+            ? workInstructionText(T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim())
+            : T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim(),
+          ...(input.state.hasDeviceTools
+            ? [
+                input.state.workPresentation
+                  ? workInstructionText(T3_CODE_DEVICE_TOOL_INSTRUCTIONS)
+                  : T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
+              ]
+            : []),
+          input.state.workPresentation
+            ? workOrchestrationInstructions({ isGitWorkspace: input.state.isGitWorkspace }).trim()
+            : T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim(),
+          input.state.workPresentation
+            ? workInstructionText(T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS)
+            : T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS,
         ]
       : []),
   ];
   const tag = input.state.workPresentation ? "atum_work_instructions" : "t3_code_instructions";
   const guidance = instructions.join("\n\n");
-  return `<${tag}>\n${input.state.workPresentation ? workInstructionText(guidance) : guidance}\n</${tag}>\n\n<user_request>\n${input.prompt}\n</user_request>`;
+  return `<${tag}>\n${guidance}\n</${tag}>\n\n<user_request>\n${input.prompt}\n</user_request>`;
 }
 
-const orchestrationInstructions = (hasDeviceTools: boolean) =>
-  hasDeviceTools
-    ? `${T3_CODE_ORCHESTRATION_INSTRUCTIONS}\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS}\n`
+const orchestrationInstructions = (
+  hasDeviceTools: boolean,
+  workPresentation = false,
+  isGitWorkspace?: boolean,
+) => {
+  const base = workPresentation
+    ? workOrchestrationInstructions({ isGitWorkspace })
     : T3_CODE_ORCHESTRATION_INSTRUCTIONS;
+  const device = workPresentation
+    ? workInstructionText(T3_CODE_DEVICE_TOOL_INSTRUCTIONS)
+    : T3_CODE_DEVICE_TOOL_INSTRUCTIONS;
+  return hasDeviceTools ? `${base}\n${device}\n` : base;
+};
 
 /** For providers whose instructions ride on the prompt, so a compacted conversation loses them. */
 export function t3OrchestrationPrompt(input: {
@@ -120,34 +189,48 @@ export function t3OrchestrationPrompt(input: {
   readonly hasDeviceTools: boolean;
   readonly orchestrationDelivered: boolean;
   readonly workPresentation?: boolean | undefined;
+  readonly isGitWorkspace?: boolean | undefined;
   readonly deviceInstructionsDelivered: boolean;
   /** Guidance for this provider's own tools, sent until `providerInstructionsDelivered`. */
   readonly providerInstructions?: string;
   readonly providerInstructionsDelivered?: boolean;
 }): string {
   if (!input.hasT3Mcp) return input.prompt;
+  const deviceInstructions = input.workPresentation
+    ? workInstructionText(T3_CODE_DEVICE_TOOL_INSTRUCTIONS)
+    : T3_CODE_DEVICE_TOOL_INSTRUCTIONS;
   const instructions = [
     !input.orchestrationDelivered
-      ? orchestrationInstructions(input.hasDeviceTools)
+      ? orchestrationInstructions(
+          input.hasDeviceTools,
+          input.workPresentation === true,
+          input.isGitWorkspace,
+        )
       : input.hasDeviceTools && !input.deviceInstructionsDelivered
-        ? T3_CODE_DEVICE_TOOL_INSTRUCTIONS
+        ? deviceInstructions
         : undefined,
-    input.providerInstructionsDelivered === true ? undefined : input.providerInstructions,
+    input.providerInstructionsDelivered === true
+      ? undefined
+      : input.providerInstructions === undefined
+        ? undefined
+        : input.workPresentation
+          ? workInstructionText(input.providerInstructions)
+          : input.providerInstructions,
   ].flatMap((part) => (part === undefined ? [] : [part.trim()]));
   if (instructions.length === 0) return input.prompt;
   const tag = input.workPresentation
     ? "atum_work_orchestration_instructions"
     : "t3_code_orchestration_instructions";
   const guidance = instructions.join("\n\n").trim();
-  return `<${tag}>${input.workPresentation ? workInstructionText(guidance) : guidance}</${tag}>\n\n<user_request>\n${input.prompt}\n</user_request>`;
+  return `<${tag}>${guidance}</${tag}>\n\n<user_request>\n${input.prompt}\n</user_request>`;
 }
 
 export function t3OrchestrationSystemPrompt(
   hasT3Mcp: boolean,
   hasDeviceTools: boolean,
   workPresentation = false,
+  isGitWorkspace?: boolean,
 ): string | undefined {
   if (!hasT3Mcp) return undefined;
-  const guidance = orchestrationInstructions(hasDeviceTools);
-  return workPresentation ? workInstructionText(guidance) : guidance;
+  return orchestrationInstructions(hasDeviceTools, workPresentation, isGitWorkspace);
 }

@@ -54,7 +54,10 @@ import { ServerSettingsService } from "../serverSettings.ts";
 import { SourceControlRepositoryService } from "../sourceControl/SourceControlRepositoryService.ts";
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import { VcsStatusBroadcaster } from "../vcs/VcsStatusBroadcaster.ts";
-import { buildCodexAdditionalContext } from "./CodexDeveloperInstructions.ts";
+import {
+  buildCodexAdditionalContext,
+  CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES,
+} from "./CodexDeveloperInstructions.ts";
 import { DocumentText } from "./DocumentText.ts";
 import { EnvironmentThemeService } from "../environmentTheme.ts";
 import { ProviderRegistry } from "./ProviderRegistry.ts";
@@ -164,15 +167,18 @@ it.effect("advertises an Atum tool catalog and first-party instructions", () =>
     expect(toolListBytes(mcp.tools)).toBeLessThanOrEqual(budget.mcpToolListJsonBytes);
     for (const { tool } of mcp.tools)
       assertWorkBrandText("tool/" + tool.name, JSON.stringify(tool));
-    assertWorkBrandText(
-      "Codex",
-      JSON.stringify(
-        buildCodexAdditionalContext(
-          { model: "fixture", workPresentation: true },
-          { browser: true, device: true },
-        ),
-      ),
-    );
+    for (const isGitRepository of [true, false] as const) {
+      const codexContext = buildCodexAdditionalContext(
+        { model: "fixture", workPresentation: true, runtimePolicy: { isGitRepository } },
+        { browser: true, device: true },
+      );
+      for (const [key, entry] of Object.entries(codexContext)) {
+        expect(utf8Bytes(entry.value), `Codex Work entry ${key}`).toBeLessThanOrEqual(
+          CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES,
+        );
+      }
+      assertWorkBrandText(`Codex(${String(isGitRepository)})`, JSON.stringify(codexContext));
+    }
     assertWorkBrandText("Claude", claudeSystemAppend(true));
     assertWorkBrandText(
       "ACP",

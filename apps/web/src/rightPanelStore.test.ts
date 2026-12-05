@@ -1,6 +1,6 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts";
-import { beforeEach, describe, expect, it } from "vite-plus/test";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { useClosedViewStore } from "./closedViewStore";
 import { linkedThreadTitle } from "./linkedThreadSurface";
@@ -10,10 +10,12 @@ import {
   migratePersistedRightPanelState,
   pullRequestSurface,
   pullRequestSurfaceId,
+  readActivePanelContext,
   selectActiveRightPanel,
   selectActiveRightPanelSurface,
   selectThreadPanelVisibility,
   selectThreadRightPanelState,
+  usePresentationSlideStore,
   useRightPanelStore,
 } from "./rightPanelStore";
 
@@ -22,6 +24,7 @@ const refB = scopeThreadRef("env-1" as EnvironmentId, ThreadId.make("thread-B"))
 
 beforeEach(() => {
   useClosedViewStore.setState({ entries: [] });
+  usePresentationSlideStore.setState({ byFileKey: {} });
   useRightPanelStore.setState({
     byThreadKey: {},
     threadPanelVisibilityByThreadKey: {},
@@ -1392,5 +1395,59 @@ describe("rightPanelStore", () => {
     store.reconcileBrowserSurfaces(refA, ["tab-a", "tab-b"]);
     expect(surfaceIds()).toEqual(["browser:tab-a", "terminal:term-1", "diff", "browser:tab-b"]);
     expect(store.getUserActionRevision(refA)).toBe(revision);
+  });
+
+  it("reads active right-panel file context with non-persisted live slide tracking", () => {
+    const store = useRightPanelStore.getState();
+    const slideStore = usePresentationSlideStore.getState();
+    expect(readActivePanelContext(refA)).toBeUndefined();
+
+    store.openFile(refA, "decks/investor-pitch.pptx");
+    store.openFile(refA, "budget.xlsx");
+    store.activateSurface(refA, "file:decks/investor-pitch.pptx");
+
+    const { storage } = useRightPanelStore.persist.getOptions();
+    const setItemSpy = vi.spyOn(storage!, "setItem");
+    const slideListener = vi.fn();
+    const rightPanelListener = vi.fn();
+    const unsubSlide = usePresentationSlideStore.subscribe(slideListener);
+    const unsubRightPanel = useRightPanelStore.subscribe(rightPanelListener);
+    try {
+      slideStore.setPresentationSlide(refA, "decks/investor-pitch.pptx", 4, 15);
+      // Identical slide update must not re-notify or touch persisted storage.
+      slideStore.setPresentationSlide(refA, "decks/investor-pitch.pptx", 4, 15);
+      expect(slideListener).toHaveBeenCalledTimes(1);
+      expect(rightPanelListener).not.toHaveBeenCalled();
+      expect(setItemSpy).not.toHaveBeenCalled();
+    } finally {
+      unsubSlide();
+      unsubRightPanel();
+      setItemSpy.mockRestore();
+    }
+
+    expect(readActivePanelContext(refA)).toEqual({
+      isOpen: true,
+      activeSurfaceId: "file:decks/investor-pitch.pptx",
+      activeFile: {
+        relativePath: "decks/investor-pitch.pptx",
+        slideIndex: 4,
+        slideCount: 15,
+      },
+      openFilePaths: ["decks/investor-pitch.pptx", "budget.xlsx"],
+    });
+
+    const unhost = hostRightPanel(refB, refA);
+    expect(readActivePanelContext(refB)).toEqual(readActivePanelContext(refA));
+    unhost();
+
+    slideStore.clearPresentationSlide(refA, "decks/investor-pitch.pptx");
+    expect(readActivePanelContext(refA)?.activeFile).toEqual({
+      relativePath: "decks/investor-pitch.pptx",
+    });
+
+    slideStore.setPresentationSlide(refA, "decks/investor-pitch.pptx", 7, 15);
+    store.removeThread(refA);
+    expect(readActivePanelContext(refA)).toBeUndefined();
+    expect(usePresentationSlideStore.getState().byFileKey).toEqual({});
   });
 });

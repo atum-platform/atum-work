@@ -10,6 +10,10 @@ export function OfficeFilePreview(props: {
   readonly name: string;
   readonly kind: OfficePreviewKind;
   readonly sizeBytes?: number;
+  readonly onSlideChange?: (slide: {
+    readonly slideIndex: number;
+    readonly slideCount: number;
+  }) => void;
 }) {
   return (
     <Suspense fallback={<FileSurfaceLoading />}>

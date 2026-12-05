@@ -43,7 +43,12 @@ import * as Stream from "effect/Stream";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
-import { prepareWorkDeliverable, selectWorkDeliverable } from "../project/workDeliverable.ts";
+import {
+  formatActivePanelAppContext,
+  prepareWorkAuthoringContext,
+  prepareWorkDeliverable,
+  selectWorkDeliverable,
+} from "../project/workDeliverable.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CheckpointService from "./CheckpointService.ts";
 import * as EventSink from "./EventSink.ts";
@@ -679,6 +684,8 @@ export interface RunExecutionServiceV2StartRootRunInput {
   readonly message: ProviderAdapter.ProviderAdapterV2TurnMessage;
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
+  readonly activePanelContext?: import("@t3tools/contracts").ActivePanelContext | undefined;
+  readonly workPresentation?: boolean | undefined;
   readonly workScratchRoot?: string;
 }
 
@@ -1223,12 +1230,14 @@ export const layer: Layer.Layer<
         if (responseStreamingMode === null) {
           return;
         }
-        const workOutput =
+        const isNormalUserTurn =
           input.runtimePolicy.interactionMode === "default" &&
           input.message.createdBy === "user" &&
           !isDelegatedAppThread(input.appThread) &&
           !input.message.text.trimStart().startsWith("/") &&
-          input.resume !== true &&
+          input.resume !== true;
+        const workOutput =
+          isNormalUserTurn &&
           input.workScratchRoot !== undefined &&
           input.appThread.worktreePath === input.checkpointScope.cwd
             ? yield* prepareWorkDeliverable({
@@ -1236,7 +1245,25 @@ export const layer: Layer.Layer<
                 runId: input.run.id,
                 workspace: input.checkpointScope.cwd,
                 scratchRoot: input.workScratchRoot,
-                allowMemo: input.session.driver === "claudeAgent",
+                allowMemo: true,
+              })
+            : undefined;
+        const turnWorkspaceCwd = input.checkpointScope.cwd ?? input.runtimePolicy.cwd ?? null;
+        const workPresentation =
+          input.workPresentation ??
+          (yield* McpSessionRegistry.isActiveMcpWorkPresentation(input.run.threadId));
+        const activePanelAppContext =
+          isNormalUserTurn && workPresentation && input.activePanelContext !== undefined
+            ? formatActivePanelAppContext(input.activePanelContext, turnWorkspaceCwd)
+            : undefined;
+        const workAuthoringContext =
+          isNormalUserTurn && workPresentation
+            ? yield* prepareWorkAuthoringContext({
+                workspace: turnWorkspaceCwd,
+                messageText: input.message.text,
+                attachmentNames: input.message.attachments.map((attachment) => attachment.name),
+                activePanelContext: input.activePanelContext,
+                existingOutputKey: workOutput?.context.key,
               })
             : undefined;
         const terminalEvent = yield* Ref.make<ProviderTerminalEvent | null>(null);
@@ -2311,6 +2338,12 @@ export const layer: Layer.Layer<
           mcpAppModelContext,
           input.run.threadId,
         );
+        const turnAppContext = [
+          ...appContext,
+          ...(activePanelAppContext === undefined ? [] : [activePanelAppContext]),
+          ...(workOutput === undefined ? [] : [workOutput.context]),
+          ...(workAuthoringContext === undefined ? [] : [workAuthoringContext]),
+        ];
         const turnInput = {
           appThread: input.appThread,
           threadId: input.run.threadId,
@@ -2331,11 +2364,7 @@ export const layer: Layer.Layer<
           message: input.message,
           modelSelection: input.modelSelection,
           runtimePolicy: input.runtimePolicy,
-          ...(workOutput !== undefined
-            ? { appContext: [...appContext, workOutput.context] }
-            : appContext.length === 0
-              ? {}
-              : { appContext }),
+          ...(turnAppContext.length === 0 ? {} : { appContext: turnAppContext }),
         };
         // Check after the context read: ingestion can settle the run while
         // it awaits. A failed ownership read fails the start below.

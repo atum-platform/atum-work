@@ -19,7 +19,12 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
+import {
+  formatActivePanelAppContext,
+  prepareWorkAuthoringContext,
+} from "../project/workDeliverable.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
@@ -452,6 +457,29 @@ export const layer: Layer.Layer<
             mcpAppModelContext,
             input.threadId,
           );
+          const isNormalUserSteer =
+            message.createdBy === "user" && !message.text.trimStart().startsWith("/");
+          const workPresentation =
+            isNormalUserSteer &&
+            (yield* McpSessionRegistry.isActiveMcpWorkPresentation(input.threadId));
+          const steerWorkspaceCwd = loaded.session.value.providerSession?.cwd ?? null;
+          const activePanelAppContext =
+            workPresentation && message.activePanelContext !== undefined
+              ? formatActivePanelAppContext(message.activePanelContext, steerWorkspaceCwd)
+              : undefined;
+          const workAuthoringContext = workPresentation
+            ? yield* prepareWorkAuthoringContext({
+                workspace: steerWorkspaceCwd,
+                messageText: message.text,
+                attachmentNames: message.attachments.map((attachment) => attachment.name),
+                activePanelContext: message.activePanelContext,
+              })
+            : undefined;
+          const steerAppContext = [
+            ...appContext,
+            ...(activePanelAppContext === undefined ? [] : [activePanelAppContext]),
+            ...(workAuthoringContext === undefined ? [] : [workAuthoringContext]),
+          ];
           yield* loaded.session.value
             .steerTurn({
               threadId: input.threadId,
@@ -461,7 +489,7 @@ export const layer: Layer.Layer<
               ...(input.modelSelection === undefined
                 ? {}
                 : { modelSelection: input.modelSelection }),
-              ...(appContext.length === 0 ? {} : { appContext }),
+              ...(steerAppContext.length === 0 ? {} : { appContext: steerAppContext }),
               message: {
                 messageId: message.id,
                 text: withMessageSenderNote(

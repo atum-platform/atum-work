@@ -40,6 +40,8 @@ export interface ThreadWorkspace {
   readonly folders: ReadonlyArray<ThreadFolder>;
   /** Paths of the folders outside the thread's cwd, which an agent needs granted to reach. */
   readonly extraRoots: ReadonlyArray<string>;
+  /** Whether the thread's root workspace or any tracked folder is a Git repository. */
+  readonly isGitRepository?: boolean;
 }
 
 const EMPTY_WORKSPACE: ThreadWorkspace = { folders: [], extraRoots: [] };
@@ -134,6 +136,17 @@ const folderProbes = Effect.gen(function* () {
       Effect.orElseSucceed(() => false),
     );
 
+  const isInsideGitRepository = Effect.fnUntraced(function* (folder: string) {
+    let current = path.resolve(folder);
+    for (let depth = 0; depth < 64; depth += 1) {
+      if (yield* exists(path.join(current, ".git"))) return true;
+      const parent = path.dirname(current);
+      if (parent === current) return false;
+      current = parent;
+    }
+    return false;
+  });
+
   const childFolders = (folder: string) =>
     fileSystem.readDirectory(folder).pipe(
       Effect.orElseSucceed((): ReadonlyArray<string> => []),
@@ -145,7 +158,7 @@ const folderProbes = Effect.gen(function* () {
       ),
     );
 
-  return { exists, realPath, classify, ownsHistory, childFolders };
+  return { exists, realPath, classify, ownsHistory, isInsideGitRepository, childFolders };
 });
 
 const readCodeWorkspaceFolders = Effect.fn("WorkspaceFolders.readCodeWorkspaceFolders")(function* (
@@ -362,7 +375,7 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectStore.ProjectStoreV2;
   const taskFolders = yield* TaskFolderStore.TaskFolderStore;
 
-  const { exists, realPath, classify } = yield* folderProbes;
+  const { exists, realPath, classify, isInsideGitRepository } = yield* folderProbes;
 
   const readProject = Effect.fn("WorkspaceFolders.readProject")(function* (projectId: ProjectId) {
     const row = yield* projects
@@ -482,13 +495,24 @@ const make = Effect.gen(function* () {
             (cause) => new WorkspaceFoldersError({ operation: "list", detail: cause.detail }),
           ),
         );
-      return taskFolder === null
-        ? EMPTY_WORKSPACE
-        : yield* forTaskFolder(input.worktreePath, taskFolder);
+      if (taskFolder !== null) {
+        const workspace = yield* forTaskFolder(input.worktreePath, taskFolder);
+        return {
+          ...workspace,
+          isGitRepository:
+            workspace.folders.some((folder) => folder.isGitRepository) ||
+            (yield* isInsideGitRepository(input.worktreePath)),
+        };
+      }
+      return {
+        ...EMPTY_WORKSPACE,
+        isGitRepository: yield* isInsideGitRepository(input.worktreePath),
+      };
     }
     const project = yield* readProject(input.projectId);
+    const rootIsGit = yield* isInsideGitRepository(project.workspaceRoot);
     const tracked = yield* foldersOf(project);
-    if (tracked.length === 0) return EMPTY_WORKSPACE;
+    if (tracked.length === 0) return { ...EMPTY_WORKSPACE, isGitRepository: rootIsGit };
     const folders = (yield* classifyAll(tracked)).flatMap((folder) =>
       folder.state === "missing"
         ? []
@@ -504,7 +528,11 @@ const make = Effect.gen(function* () {
         ),
       { concurrency: DETECTION_CONCURRENCY },
     );
-    return { folders, extraRoots: [...new Set(outside.flat())] };
+    return {
+      folders,
+      extraRoots: [...new Set(outside.flat())],
+      isGitRepository: rootIsGit || folders.some((folder) => folder.isGitRepository),
+    };
   });
 
   const submodules: WorkspaceFolders["Service"]["submodules"] = Effect.fn(

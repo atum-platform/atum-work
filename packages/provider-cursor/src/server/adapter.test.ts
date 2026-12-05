@@ -1261,6 +1261,132 @@ describe("CursorAdapterV2", () => {
     ),
   );
 
+  it.effect("forwards appContext entries into Cursor outgoing prompts", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const workspace = yield* fileSystem.makeTempDirectoryScoped({ prefix: "cursor-v2-appctx-" });
+      const sentMessages: Array<string> = [];
+      const instanceId = ProviderInstanceId.make("cursor");
+      const threadId = ThreadId.make("cursor-appctx-thread");
+      const modelSelection = { instanceId, model: "composer-2.5" };
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: workspace,
+      });
+      const adapter = yield* makeCursorAdapterV2({
+        instanceId,
+        environment: { HOME: workspace },
+      }).pipe(
+        Effect.provideService(CursorAgentSdk.CursorAgentSdkRunner, {
+          assertComplete: Effect.void,
+          open: () =>
+            Effect.succeed({
+              agentId: "native-cursor-appctx",
+              listMessages: Effect.succeed([]),
+              close: Effect.void,
+              rewindAfterRun: () => Effect.void,
+              send: (input) =>
+                Effect.sync(() => {
+                  sentMessages.push(
+                    typeof input.message === "string" ? input.message : input.message.text,
+                  );
+                  return {
+                    agentId: "native-cursor-appctx",
+                    runId: "native-cursor-appctx-run",
+                    wait: Effect.succeed({
+                      id: "native-cursor-appctx-run",
+                      requestId: "native-cursor-appctx-req",
+                      status: "finished" as const,
+                      model: { id: "composer-2.5" },
+                      durationMs: 1,
+                    }),
+                    cancel: Effect.void,
+                  };
+                }),
+            }),
+        }),
+        Effect.provide(TestProviderHost.layer({ cwd: workspace })),
+      );
+      const runtime = yield* adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make("cursor-appctx-session"),
+        modelSelection,
+        runtimePolicy,
+      });
+      const providerThread = yield* runtime.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+      });
+      const now = yield* DateTime.now;
+      yield* runtime.startTurn({
+        threadId,
+        providerThread,
+        modelSelection,
+        runtimePolicy,
+        runId: RunId.make("cursor-appctx-run"),
+        runOrdinal: 1,
+        providerTurnOrdinal: 1,
+        attemptId: RunAttemptId.make("cursor-appctx-attempt"),
+        rootNodeId: NodeId.make("cursor-appctx-root"),
+        appThread: {
+          id: threadId,
+          projectId: ProjectId.make("cursor-appctx-project"),
+          createdBy: "user",
+          creationSource: "web",
+          title: "Cursor appContext",
+          providerInstanceId: instanceId,
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          activeProviderThreadId: providerThread.id,
+          lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+          forkedFrom: null,
+          createdAt: now,
+          updatedAt: now,
+          archivedAt: null,
+          settledOverride: null,
+          settledAt: null,
+          lastVisitedAt: null,
+          deletedAt: null,
+        },
+        appContext: [
+          { key: "work_active_panel", text: "Active file: pitch.pptx\nCurrent slide: 2 / 9" },
+          { key: "work_authoring_runtime", text: "Atum Work deliverable authoring context" },
+        ],
+        message: {
+          messageId: MessageId.make("cursor-appctx-message"),
+          createdBy: "user",
+          creationSource: "web",
+          text: "Tighten slide 2",
+          attachments: [],
+        },
+      });
+      yield* runtime.events.pipe(
+        Stream.takeUntil((event) => event.type === "turn.terminal"),
+        Stream.runDrain,
+      );
+      const sent = sentMessages.at(-1) ?? "";
+      assert.include(
+        sent,
+        "<external_work_active_panel>Active file: pitch.pptx\nCurrent slide: 2 / 9</external_work_active_panel>",
+      );
+      assert.include(
+        sent,
+        "<external_work_authoring_runtime>Atum Work deliverable authoring context</external_work_authoring_runtime>",
+      );
+      assert.include(sent, "Tighten slide 2");
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(NodeServices.layer, IdAllocator.layer, McpProviderSessions.layer),
+      ),
+    ),
+  );
+
   it.effect("carries a dropped prompt forward, and resumes a checkpointed one natively", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

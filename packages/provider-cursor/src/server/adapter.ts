@@ -61,7 +61,10 @@ import {
 } from "./skills.ts";
 import { cursorWorkspaceMcpServers } from "./workspaceMcpServers.ts";
 import { t3OrchestrationPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildRuntimeInstructions,
+  isNonGitWorkWorkspace,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
@@ -2866,9 +2869,8 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
             return { message: "/compress", prompt: undefined, runtimeInstructions: undefined };
           }
           const mcpSession = yield* mcpSessions.read(turnInput.threadId);
-          const newText = t3OrchestrationPrompt({
-            workPresentation: mcpSession?.workPresentation,
-            prompt: yield* providerMessageTextWithAttachmentPaths({
+          const promptWithAppContext = ProviderAdapter.prependAppContext(
+            yield* providerMessageTextWithAttachmentPaths({
               text: yield* resolveCursorSkillText(
                 rawText,
                 turnInput.runtimePolicy.cwd ?? undefined,
@@ -2877,6 +2879,16 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
               resolveAttachmentPath: host.resolveAttachmentPath,
               resolveExtractedTextPath: host.resolveExtractedTextPath,
             }),
+            turnInput.appContext,
+            { rawText },
+          );
+          const newText = t3OrchestrationPrompt({
+            workPresentation: mcpSession?.workPresentation,
+            isGitWorkspace: !isNonGitWorkWorkspace(
+              mcpSession?.workPresentation,
+              turnInput.runtimePolicy,
+            ),
+            prompt: promptWithAppContext,
             hasT3Mcp: mcpServers !== undefined,
             hasDeviceTools,
             orchestrationDelivered: delivered.orchestration,
@@ -3378,15 +3390,19 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                 });
               }
               // The live run already has the runtime instructions from startTurn.
-              const text = yield* providerMessageTextWithAttachmentPaths({
-                text: yield* resolveCursorSkillText(
-                  turnInput.message.text,
-                  context.input.runtimePolicy.cwd ?? undefined,
-                ),
-                attachments: turnInput.message.attachments,
-                resolveAttachmentPath: host.resolveAttachmentPath,
-                resolveExtractedTextPath: host.resolveExtractedTextPath,
-              });
+              const text = ProviderAdapter.prependAppContext(
+                yield* providerMessageTextWithAttachmentPaths({
+                  text: yield* resolveCursorSkillText(
+                    turnInput.message.text,
+                    context.input.runtimePolicy.cwd ?? undefined,
+                  ),
+                  attachments: turnInput.message.attachments,
+                  resolveAttachmentPath: host.resolveAttachmentPath,
+                  resolveExtractedTextPath: host.resolveExtractedTextPath,
+                }),
+                turnInput.appContext,
+                { rawText: turnInput.message.text },
+              );
               if (text.trim().length === 0) {
                 return yield* new ProviderAdapter.ProviderAdapterProtocolError({
                   driver: CursorAgentSdk.CURSOR_PROVIDER,

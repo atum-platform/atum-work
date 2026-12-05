@@ -43,6 +43,10 @@ export default function OfficeViewer(props: {
   readonly name: string;
   readonly kind: Extract<OfficePreviewKind, "docx" | "xlsx" | "pptx">;
   readonly sizeBytes?: number;
+  readonly onSlideChange?: (slide: {
+    readonly slideIndex: number;
+    readonly slideCount: number;
+  }) => void;
 }) {
   const gt = useGT();
   const [error, setError] = useState<string | null>(null);
@@ -117,7 +121,6 @@ export default function OfficeViewer(props: {
       </div>
     );
   if (!prepared) return <FileSurfaceLoading />;
-  const Viewer = props.kind === "docx" ? WordDocument : Presentation;
   const paged = props.kind !== "xlsx";
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
@@ -150,8 +153,15 @@ export default function OfficeViewer(props: {
             onDetails={setDetails}
             onError={fail}
           />
+        ) : props.kind === "docx" ? (
+          <WordDocument bytes={prepared.bytes} onDetails={setDetails} onError={fail} />
         ) : (
-          <Viewer bytes={prepared.bytes} onDetails={setDetails} onError={fail} />
+          <Presentation
+            bytes={prepared.bytes}
+            onDetails={setDetails}
+            onError={fail}
+            {...(props.onSlideChange === undefined ? {} : { onSlideChange: props.onSlideChange })}
+          />
         )}
       </Suspense>
     </div>

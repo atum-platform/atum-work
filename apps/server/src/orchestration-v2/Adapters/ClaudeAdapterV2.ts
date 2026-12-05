@@ -227,8 +227,12 @@ import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapsh
 import {
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
+  workOrchestrationInstructions,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildRuntimeInstructions,
+  isNonGitWorkWorkspace,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import {
   mcpToolPresentation,
   normalizeMcpText,
@@ -2495,6 +2499,7 @@ export function makeClaudeQueryOptions(input: {
   readonly cwd: string | null;
   /** The thread's other folders: listed in the system prompt and granted as directories. */
   readonly workspace?: ProviderAdapter.ProviderAdapterV2RuntimePolicy["workspace"];
+  readonly isGitRepository?: ProviderAdapter.ProviderAdapterV2RuntimePolicy["isGitRepository"];
   readonly attachmentsDir?: string;
   readonly settings?: ClaudeSettings;
   readonly promptSuggestions?: boolean;
@@ -2710,13 +2715,26 @@ export function makeClaudeQueryOptions(input: {
           harness: "Claude Code",
           workPresentation: input.workPresentation,
           agentFeedback,
-          runtimePolicy: { cwd: input.cwd, workspace: input.workspace },
+          runtimePolicy: {
+            cwd: input.cwd,
+            workspace: input.workspace,
+            ...(input.isGitRepository === undefined
+              ? {}
+              : { isGitRepository: input.isGitRepository }),
+          },
         }) +
           (input.mcpServers === undefined
             ? ""
-            : present(
-                T3_CODE_ORCHESTRATION_INSTRUCTIONS +
-                  CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS +
+            : (input.workPresentation
+                ? workOrchestrationInstructions({
+                    isGitWorkspace: !isNonGitWorkWorkspace(true, {
+                      workspace: input.workspace,
+                      isGitRepository: input.isGitRepository,
+                    }),
+                  })
+                : T3_CODE_ORCHESTRATION_INSTRUCTIONS) +
+              present(
+                CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS +
                   CLAUDE_SEND_TO_USER_INSTRUCTIONS +
                   (deviceInstructions
                     ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH}\n`
@@ -13828,6 +13846,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ...(turnInput.runtimePolicy.workspace === undefined
               ? {}
               : { workspace: turnInput.runtimePolicy.workspace }),
+            ...(turnInput.runtimePolicy.isGitRepository === undefined
+              ? {}
+              : { isGitRepository: turnInput.runtimePolicy.isGitRepository }),
             attachmentsDir,
             settings: adapterOptions.settings,
             // Delegated threads have no one typing, so they never ask for suggestions.

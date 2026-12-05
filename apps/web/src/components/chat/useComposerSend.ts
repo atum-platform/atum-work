@@ -3,6 +3,7 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m } from "~/i18n/messages";
 import { isClearComposerCommand, parseSideChatCommand } from "@t3tools/shared/composerTrigger";
 import { readWorktreeBaseBranch } from "../../worktreeRepositoryChoiceStore";
+import { readActivePanelContext } from "../../rightPanelStore";
 import { armFreshSession, disarmFreshSession, readFreshSessionArm } from "./freshSessionArms";
 import {
   mergeDirectPreviewAnnotation,
@@ -1699,6 +1700,11 @@ export function useComposerSend(input: ComposerSendInput) {
             draftId === null ? null : useComposerDraftStore.getState().getDraftSession(draftId),
           )
         : null;
+      const activePanelContext =
+        readActivePanelContext(scopeThreadRef(environmentId, activeThread.id)) ??
+        (activeThread.id === threadIdForSend
+          ? undefined
+          : readActivePanelContext(scopeThreadRef(environmentId, threadIdForSend)));
       if (backgroundThreadRef) beginBackgroundDraftSubmissionByRef(backgroundThreadRef);
       const startPromise = startThreadTurn({
         environmentId,
@@ -1721,6 +1727,7 @@ export function useComposerSend(input: ComposerSendInput) {
                 boundAttachmentIds(turnAttachmentsResult.value, composerAttachmentsSnapshot),
               ),
             }),
+            ...(activePanelContext === undefined ? {} : { activePanelContext }),
           },
           modelSelection: ctxSelectedModelSelection,
           titleSeed: title,

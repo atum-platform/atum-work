@@ -74,6 +74,8 @@ export const ProviderAdapterV2RuntimePolicy = Schema.Struct({
    */
   maxRuntimeMode: Schema.optional(RuntimeMode),
   workspace: Schema.optional(ProviderAdapterV2RuntimeWorkspace),
+  /** Whether the thread's workspace (cwd or tracked folders) is a Git repository. */
+  isGitRepository: Schema.optional(Schema.Boolean),
 });
 export type ProviderAdapterV2RuntimePolicy = typeof ProviderAdapterV2RuntimePolicy.Type;
 
@@ -584,6 +586,26 @@ export interface ProviderAdapterV2EnsureThreadInput {
   readonly forceNewNativeThread?: boolean;
 }
 
+export interface ProviderAdapterV2AppContextEntry {
+  readonly key: string;
+  readonly text: string;
+}
+
+export function formatAppContextEntry(entry: ProviderAdapterV2AppContextEntry): string {
+  return `<external_${entry.key}>${entry.text}</external_${entry.key}>`;
+}
+
+export function prependAppContext(
+  text: string,
+  appContext: ReadonlyArray<ProviderAdapterV2AppContextEntry> | undefined,
+  options?: { readonly rawText?: string },
+): string {
+  if (appContext === undefined || appContext.length === 0) return text;
+  if ((options?.rawText ?? text).trimStart().startsWith("/")) return text;
+  const formatted = appContext.map(formatAppContextEntry).join("\n");
+  return text.length > 0 ? `${formatted}\n\n${text}` : formatted;
+}
+
 export interface ProviderAdapterV2TurnInput {
   readonly agentFeedback?: AgentFeedbackMode;
   readonly appThread: OrchestrationV2AppThread;
@@ -602,7 +624,7 @@ export interface ProviderAdapterV2TurnInput {
   readonly inlineContextLength?: number;
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapterV2RuntimePolicy;
-  readonly appContext?: ReadonlyArray<{ readonly key: string; readonly text: string }>;
+  readonly appContext?: ReadonlyArray<ProviderAdapterV2AppContextEntry>;
 }
 
 export type ProviderAdapterV2ResumeTurnInput = Omit<

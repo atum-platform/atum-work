@@ -16,6 +16,20 @@ Link each PR you create, take over, or push to: link_pull_request, or link_pull_
 If available, call link_issue for each issue you take on or file, even via CLI; skip issues you only read.
 </pull_request_linking>`;
 
+/** True when running in Atum Work against a workspace that is not a Git repository. */
+export function isNonGitWorkWorkspace(
+  workPresentation: boolean | undefined,
+  runtimePolicy?: Pick<ProviderAdapterV2RuntimePolicy, "workspace" | "isGitRepository"> | undefined,
+): boolean {
+  if (!workPresentation) return false;
+  if (runtimePolicy?.isGitRepository !== undefined) return !runtimePolicy.isGitRepository;
+  const folders = runtimePolicy?.workspace?.folders;
+  if (folders !== undefined && folders.length > 0) {
+    return !folders.some((folder) => folder.isGitRepository);
+  }
+  return false;
+}
+
 /** Omit model and effort when the harness manages them dynamically. */
 export function buildRuntimeInstructions(runtime: {
   readonly harness: string;
@@ -27,8 +41,10 @@ export function buildRuntimeInstructions(runtime: {
   readonly reasoningEffort?: string | undefined;
   /** False when the session's system prompt already carries the linking instructions. */
   readonly pullRequestLinking?: boolean;
-  /** Adds the folder list of a multi-folder thread. */
-  readonly runtimePolicy?: Pick<ProviderAdapterV2RuntimePolicy, "cwd" | "workspace"> | undefined;
+  /** Adds the folder list of a multi-folder thread and detects Git workspaces. */
+  readonly runtimePolicy?:
+    | Pick<ProviderAdapterV2RuntimePolicy, "cwd" | "workspace" | "isGitRepository">
+    | undefined;
 }): string {
   const harness = toSingleLine(runtime.harness);
   const model = toSingleLine(runtime.model ?? "");
@@ -38,19 +54,29 @@ export function buildRuntimeInstructions(runtime: {
     modelName && modelName !== model ? `${modelName} (model slug: ${model})` : model;
   const modelInfo = model && model !== "auto" && model !== "default" ? `, as ${modelLabel}` : "";
   const effortInfo = effort ? ` with ${effort} reasoning effort` : "";
-  const product = runtime.workPresentation ? "Atum Work" : "T3 Code";
-  const runtimeInfo = `<runtime_info>In case you're asked: you are running in ${product} through the ${harness} harness${modelInfo}${effortInfo}. No need to mention this otherwise. You can embed images, video, and audio using Markdown image syntax with absolute file paths. Link every other file you cite or produce by its absolute path, as in [http.ts:42](/abs/path/http.ts:42), so the user can open it in ${product}'s files viewer.</runtime_info>`;
+  const runtimeInfo = runtime.workPresentation
+    ? `<runtime_info>You are running in Atum Work through the ${harness} harness${modelInfo}${effortInfo}. Atum Work is an AI workspace for documents, presentations, spreadsheets, designs, research, and code, with a right-hand side panel that previews live files (.pptx, .docx, .xlsx, .html, .svg, Markdown, images, and media) and a Work summary and lineage card showing multi-model orchestration. Embed images, video, and audio using Markdown image syntax with absolute file paths. Link every other file you cite or produce by its absolute path, as in [report.docx](/abs/path/report.docx), so the user can open it directly in Atum Work's right-hand side panel.</runtime_info>`
+    : `<runtime_info>In case you're asked: you are running in T3 Code through the ${harness} harness${modelInfo}${effortInfo}. No need to mention this otherwise. You can embed images, video, and audio using Markdown image syntax with absolute file paths. Link every other file you cite or produce by its absolute path, as in [http.ts:42](/abs/path/http.ts:42), so the user can open it in T3 Code's files viewer.</runtime_info>`;
   const legacyFeedback = AGENT_FEEDBACK_INSTRUCTIONS[runtime.agentFeedback ?? "off"];
   const feedbackLine = runtime.workPresentation
     ? workInstructionText(legacyFeedback)
     : legacyFeedback;
   const feedback = feedbackLine ? `\n${feedbackLine}` : "";
   const workspace =
-    runtime.runtimePolicy === undefined ? "" : buildWorkspaceInstructions(runtime.runtimePolicy);
-  const linked =
-    runtime.pullRequestLinking === false
-      ? runtimeInfo
-      : `${runtimeInfo}\n\n${PULL_REQUEST_LINKING_INSTRUCTIONS}`;
+    runtime.runtimePolicy === undefined
+      ? ""
+      : buildWorkspaceInstructions(runtime.runtimePolicy, {
+          workPresentation: runtime.workPresentation,
+        });
+  const suppressPullRequestLinking =
+    runtime.pullRequestLinking === false ||
+    isNonGitWorkWorkspace(runtime.workPresentation, runtime.runtimePolicy);
+  const pullRequestLinkingBlock = runtime.workPresentation
+    ? workInstructionText(PULL_REQUEST_LINKING_INSTRUCTIONS)
+    : PULL_REQUEST_LINKING_INSTRUCTIONS;
+  const linked = suppressPullRequestLinking
+    ? runtimeInfo
+    : `${runtimeInfo}\n\n${pullRequestLinkingBlock}`;
   return [
     linked + feedback,
     ...(runtime.agentInstructions ? [runtime.agentInstructions] : []),
@@ -88,12 +114,18 @@ const folderPath = (value: string) =>
 /** Lists a multi-folder thread's folders. Empty for single-folder threads, so their text is unchanged. */
 export function buildWorkspaceInstructions(
   runtimePolicy: Pick<ProviderAdapterV2RuntimePolicy, "cwd" | "workspace">,
+  options?: { readonly workPresentation?: boolean | undefined },
 ): string {
   const workspace = runtimePolicy.workspace;
   if (workspace === undefined || workspace.folders.length === 0) return "";
+  const hasGitFolder = workspace.folders.some((folder) => folder.isGitRepository);
+  const summaryLine =
+    options?.workPresentation === true && !hasGitFolder
+      ? "This workspace spans several folders."
+      : "This project spans several folders. Each Git repository has its own history and branches: run Git commands inside the repository you change, and commit each one separately.";
   const head = [
     "<workspace_folders>",
-    "This project spans several folders. Each Git repository has its own history and branches: run Git commands inside the repository you change, and commit each one separately.",
+    summaryLine,
     ...(runtimePolicy.cwd === null
       ? []
       : [`- Your working directory: ${folderPath(runtimePolicy.cwd)}`]),
