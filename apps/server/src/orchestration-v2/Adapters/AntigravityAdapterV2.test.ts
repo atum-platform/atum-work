@@ -37,7 +37,7 @@ import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
-import { makeAcpAdapterV2 } from "@t3tools/provider-acp/server/adapter";
+import { type AcpAdapterV2Flavor, makeAcpAdapterV2 } from "@t3tools/provider-acp/server/adapter";
 import { makeAntigravityAcpRuntime } from "../../provider/acp/AntigravityAcpSupport.ts";
 import { normalizeAntigravitySessionUpdate } from "../../provider/acp/AntigravityProtocol.ts";
 import { ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE } from "../../provider/antigravityAuthSupport.ts";
@@ -1134,6 +1134,9 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
     readonly onReapDescendants?: (
       grace: Duration.Input | undefined,
     ) => Effect.Effect<{ readonly reapedPids: ReadonlyArray<number> }>;
+    readonly wrapHasPendingReply?: (
+      hasPendingReply: NonNullable<AcpAdapterV2Flavor["hasPendingReply"]>,
+    ) => NonNullable<AcpAdapterV2Flavor["hasPendingReply"]>;
   },
 ) {
   const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -1283,18 +1286,28 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
     defaultModel: Effect.undefined,
     ...(profileDirectory === undefined ? {} : { profileDirectory }),
   };
-  const adapter =
+  const baseFlavor =
     options === undefined
+      ? undefined
+      : makeAntigravityAcpAdapterFlavor({
+          ...adapterOptions,
+          random: crypto,
+          fileSystem: yield* FileSystem.FileSystem,
+          path,
+          host: yield* ProviderHost.ProviderHost,
+        });
+  const adapter =
+    baseFlavor === undefined
       ? yield* makeAntigravityAdapterV2(adapterOptions)
       : yield* makeAcpAdapterV2({
           instanceId,
-          flavor: makeAntigravityAcpAdapterFlavor({
-            ...adapterOptions,
-            random: crypto,
-            fileSystem: yield* FileSystem.FileSystem,
-            path,
-            host: yield* ProviderHost.ProviderHost,
-          }),
+          flavor: {
+            ...baseFlavor,
+            ...(options?.wrapHasPendingReply !== undefined &&
+            baseFlavor.hasPendingReply !== undefined
+              ? { hasPendingReply: options.wrapHasPendingReply(baseFlavor.hasPendingReply) }
+              : {}),
+          },
           selfInvocation,
           ...(adapterOptions.continuationRequests === undefined
             ? {}
@@ -2677,6 +2690,130 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
 
         yield* Fiber.interrupt(permission);
         yield* Deferred.succeed(holdPromptUntil, undefined);
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "revalidates inbox pending reply under permits before Stage 2 teardown and clears reap markers",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profile = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-antigravity-stage2-inbox-",
+        });
+        const messagesDir = path.join(
+          profile,
+          "antigravity-acp",
+          "brain",
+          "mock-session-1",
+          ".system_generated",
+          "messages",
+        );
+        const writeMessageFile = (name: string, body: string) =>
+          fileSystem
+            .makeDirectory(messagesDir, { recursive: true })
+            .pipe(
+              Effect.andThen(fileSystem.writeFileString(path.join(messagesDir, name), body)),
+              Effect.orDie,
+            );
+        const holdPromptUntil = yield* Deferred.make<void>();
+        const stage1Reaped = yield* Deferred.make<void>();
+        const underPermitRechecked = yield* Deferred.make<void>();
+        const initialReply = "Initial reply before late inbox wake.";
+        const wakeReply = "Handled late inbox wake cleanly.";
+        let pendingReplyChecks = 0;
+
+        const opened = yield* openSessionWithRunningCommand(
+          { WaitMsBeforeAsync: 10000 },
+          undefined,
+          undefined,
+          {
+            profileDirectory: profile,
+            holdPromptUntil,
+            replyText: initialReply,
+            onReapDescendants: () =>
+              Deferred.succeed(stage1Reaped, undefined).pipe(Effect.as({ reapedPids: [52354] })),
+            wrapHasPendingReply: (read) => (sessionId) =>
+              Effect.gen(function* () {
+                pendingReplyChecks += 1;
+                const result = yield* read(sessionId);
+                // Call #2 is Stage 2's pre-permit check; land a high-priority wake in the inbox
+                // right after it returns false, before Stage 2 checks again under both permits.
+                if (pendingReplyChecks === 2) {
+                  assert.isFalse(result);
+                  yield* writeMessageFile(
+                    "msg-late-wake.json",
+                    JSON.stringify({
+                      id: "msg-late-wake",
+                      priority: "MESSAGE_PRIORITY_HIGH",
+                      sender: "mock-session-1/task-late-wake",
+                    }),
+                  );
+                } else if (pendingReplyChecks === 3) {
+                  assert.isTrue(result);
+                  yield* Deferred.succeed(underPermitRechecked, undefined);
+                }
+                return result;
+              }),
+          },
+        );
+
+        yield* opened.startTurn(1, false);
+        yield* opened.until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "assistant_message" &&
+            event.turnItem.text === initialReply,
+        );
+
+        yield* TestClock.adjust("45 seconds");
+        yield* Deferred.await(stage1Reaped);
+        assert.deepEqual(opened.reapGraces, ["2 seconds"]);
+        assert.equal(opened.processGroupTerminations(), 0);
+        assert.equal(pendingReplyChecks, 1);
+
+        // Let the watchdog enter the 5s settle timeout before advancing TestClock past it:
+        // call #2 (pre-permit) sees false and writes the wake; call #3 (under permits) reads true
+        // from disk, clears reap markers, and rearms cleanly.
+        yield* Effect.yieldNow;
+        yield* TestClock.adjust("5 seconds");
+        yield* Deferred.await(underPermitRechecked);
+        // Yield once so Stage 2 finishes its rearm return path before inspecting events.
+        yield* TestClock.adjust("1 second");
+        assert.equal(pendingReplyChecks, 3);
+        assert.equal(
+          opened.processGroupTerminations(),
+          0,
+          "Stage 2 must not terminate the process group when a wake arrives before permits",
+        );
+        const bufferedAfterRearm = yield* opened.drainEvents;
+        assert.isFalse(
+          bufferedAfterRearm.some((event) => event.type === "turn.terminal"),
+          "Stage 2 must not finalize completed when under-permit inbox check finds a pending reply",
+        );
+
+        // Release prompt before completing the command: because Stage 1 reap markers were cleared,
+        // deferred background work keeps the turn open until the late wake reply finishes cleanly.
+        yield* Deferred.succeed(holdPromptUntil, undefined);
+        yield* opened.send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: wakeReply },
+        });
+        yield* writeMessageFile("read.json", JSON.stringify({ "msg-late-wake": true }));
+        yield* opened.send({
+          sessionUpdate: "tool_call_update",
+          ...opened.command,
+          status: "completed",
+        });
+        yield* opened.send(opened.usage);
+        yield* TestClock.adjust("3 seconds");
+
+        const terminalEvents = yield* opened.throughTerminal;
+        const terminal = terminalEvents.at(-1);
+        assert.equal(terminal?.type === "turn.terminal" && terminal.status, "completed");
+        assert.equal(opened.processGroupTerminations(), 0);
+        assert.include(JSON.stringify(terminalEvents), wakeReply);
       }).pipe(Effect.provide(layerSession)),
   );
 });

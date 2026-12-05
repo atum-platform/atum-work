@@ -2906,6 +2906,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             runtimeGeneration,
             Effect.gen(function* () {
               yield* Ref.set(runtimeRestartRequired, true);
+              clearSessionOutlivingTools();
               if (!followsAgentWorkState) {
                 // An open prompt fails with its transport. A turn held open for a running tool
                 // has no prompt, so nothing else ends it.
@@ -2947,7 +2948,6 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 yield* publishNativeChildStatus(child, "failed");
               }
               agentRequests.clear();
-              clearSessionOutlivingTools();
               yield* Ref.set(wakeBuffer, []);
               yield* Ref.set(continuationRequested, false);
               yield* cancelPendingRuntimeRequests();
@@ -9251,6 +9251,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               if (confirmed.value._tag === "rearm") continue;
 
               const reapedIds = confirmed.value.runningCommandIds;
+              const clearReapedMarkers = () => {
+                for (const toolCallId of reapedIds) {
+                  context.reapedCommandToolCallIds.delete(toolCallId);
+                }
+              };
               const activeRuntime = runtime;
               if (activeRuntime.reapDescendantProcesses !== undefined) {
                 const reapResult = yield* activeRuntime.reapDescendantProcesses("2 seconds").pipe(
@@ -9281,11 +9286,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 if (yield* readPendingReply()) {
                   yield* runRuntimeCallbackAtGeneration(
                     promptGeneration,
-                    Effect.sync(() => {
-                      for (const toolCallId of reapedIds) {
-                        context.reapedCommandToolCallIds.delete(toolCallId);
-                      }
-                    }),
+                    Effect.sync(clearReapedMarkers),
                   );
                   quietSince = yield* Clock.currentTimeMillis;
                   continue;
@@ -9301,12 +9302,19 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                         checkQuietWindow: false,
                       });
                       if (guard._tag !== "ready") {
-                        if (guard._tag === "rearm") {
-                          for (const toolCallId of reapedIds) {
-                            context.reapedCommandToolCallIds.delete(toolCallId);
-                          }
-                        }
+                        if (guard._tag === "rearm") clearReapedMarkers();
                         return guard._tag;
+                      }
+                      if (yield* readPendingReply()) {
+                        clearReapedMarkers();
+                        return "rearm" as const;
+                      }
+                      const rechecked = yield* evaluateSyncGuards(yield* Clock.currentTimeMillis, {
+                        checkQuietWindow: false,
+                      });
+                      if (rechecked._tag !== "ready") {
+                        if (rechecked._tag === "rearm") clearReapedMarkers();
+                        return rechecked._tag;
                       }
                       context.postReplyGraceWatchdog = undefined;
                       openAgentRequests.clear();
