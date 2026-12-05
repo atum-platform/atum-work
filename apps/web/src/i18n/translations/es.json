@@ -12838,5 +12838,10 @@
   "e11028a2f8da48ae": "Buenas noches",
   "4ca3d9655affcdbb": "Buenas noches, {name}",
   "9c2796de8d7fbc8f": "¿Queda algo para hoy?",
-  "1f8593cb3da2cff3": "¿Cerrando el día?"
+  "1f8593cb3da2cff3": "¿Cerrando el día?",
+  "38613efea3869781": "Los modelos auxiliares que este chat incorpore aparecerán aquí.",
+  "d8dc7c1b1ed3ca5b": "Principal",
+  "74bf47ebf06f4c10": "Ayudantes anteriores",
+  "fdc9c75761841353": "Modelos y ayudantes · {runningCount} trabajando",
+  "f1a4314c41ea2237": "Modelos y ayudantes"
 }

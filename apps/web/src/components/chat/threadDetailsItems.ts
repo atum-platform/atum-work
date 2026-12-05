@@ -29,6 +29,10 @@ export const THREAD_DETAILS_ITEMS = [
   { id: "context", label: msg("Context window"), defaultVisible: false },
 ] as const;
 
+export const WORK_THREAD_DETAILS_ITEMS = THREAD_DETAILS_ITEMS.filter(
+  (item) => item.id === "usage" || item.id === "context",
+);
+
 export type ThreadDetailsItemId = (typeof THREAD_DETAILS_ITEMS)[number]["id"];
 export type ThreadDetailsVisibility = Readonly<Record<ThreadDetailsItemId, boolean>>;
 
@@ -66,8 +70,11 @@ export function setThreadDetailsItem(
   return visible === defaultVisible(item, settings) ? rest : { ...rest, [item.id]: visible };
 }
 
-export function isDefaultThreadDetailsVisibility(visibility: ThreadDetailsVisibility) {
-  return THREAD_DETAILS_ITEMS.every((item) => visibility[item.id] === item.defaultVisible);
+export function isDefaultThreadDetailsVisibility(
+  visibility: ThreadDetailsVisibility,
+  items: ReadonlyArray<ThreadDetailsItem> = THREAD_DETAILS_ITEMS,
+) {
+  return items.every((item) => visibility[item.id] === item.defaultVisible);
 }
 
 /** Also clears the retired Labs flag, so Usage and Context return to off. */
