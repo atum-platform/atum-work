@@ -243,7 +243,11 @@ export const layer = (origins: ReadonlySet<string>) =>
             const consent = client?.nativeConsent;
             if (
               input.unattendedAgentTools &&
-              (!input.launch || consent?.audience !== "owner_schedule")
+              (!input.launch ||
+                consent?.audience !== "owner_schedule" ||
+                input.cloudBrowserRelay ||
+                input.servers?.length !== 1 ||
+                input.servers[0]?.name !== ATUM_AGENT_TOOLS_NAME)
             )
               return Effect.fail(attachmentDenied());
             const previousLearning = threads.get(input.threadId)?.assistantConsent;

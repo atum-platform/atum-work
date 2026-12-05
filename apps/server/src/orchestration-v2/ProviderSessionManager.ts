@@ -56,6 +56,7 @@ import {
 import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import { unattendedProviderRefusal } from "./RuntimePolicy.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
@@ -3306,12 +3307,9 @@ export const layerWithOptions = (
               if (live !== undefined) yield* releaseForLinkedEnvironments(live);
               const existing = (yield* Ref.get(sessions)).get(key);
               if (existing !== undefined) {
-                if (input.unattended && existing.runtime.driver !== "claudeAgent") {
-                  return yield* new ProviderSessionOpenError({
-                    instanceId: input.modelSelection.instanceId,
-                    providerSessionId: input.providerSessionId,
-                    cause: "Unattended launch is supported only for Claude providers.",
-                  });
+                if (input.unattended) {
+                  const refusal = unattendedProviderRefusal(existing.runtime.driver);
+                  if (refusal !== undefined) return yield* relayError(refusal);
                 }
                 const attached = existing.attachedThreadIds.has(input.threadId);
                 if (input.cloudBrowserRelay && !attached)
@@ -3345,12 +3343,9 @@ export const layerWithOptions = (
                     }),
                 ),
               );
-              if (input.unattended && adapter.driver !== "claudeAgent") {
-                return yield* new ProviderSessionOpenError({
-                  instanceId: input.modelSelection.instanceId,
-                  providerSessionId: input.providerSessionId,
-                  cause: "Unattended launch is supported only for Claude providers.",
-                });
+              if (input.unattended) {
+                const refusal = unattendedProviderRefusal(adapter.driver);
+                if (refusal !== undefined) return yield* relayError(refusal);
               }
               if (
                 input.cloudBrowserRelay &&

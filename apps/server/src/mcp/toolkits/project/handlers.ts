@@ -24,6 +24,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { OrchestratorRuntimeModeAboveCeilingError } from "../../../orchestration-v2/Orchestrator.ts";
 import { outputRequestProblem } from "../../../orchestration-v2/runOutput.ts";
+import { unattendedProviderRefusal } from "../../../orchestration-v2/RuntimePolicy.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as Claims from "../../../orchestration-v2/AttachmentClaims.ts";
@@ -278,9 +279,6 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
         if (
           input.unattendedAgentTools &&
           (!input.unattended ||
-            input.scratch !== true ||
-            input.hidden !== true ||
-            input.cloudBrowserRelay ||
             input.mcpServers?.length !== 1 ||
             input.mcpServers[0]?.name !== ThreadMcpServers.ATUM_AGENT_TOOLS_NAME)
         )
@@ -291,18 +289,21 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           });
         if (
           input.unattended &&
-          (!input.modelSelection ||
+          (input.scratch !== true ||
+            input.hidden !== true ||
+            !input.modelSelection ||
             !input.message?.trim() ||
             input.message.trimStart().startsWith("/") ||
             attachments.length > 0 ||
             input.generateTitle ||
             input.outputSchema !== undefined ||
+            input.cloudBrowserRelay ||
             (input.mcpServers !== undefined && !input.unattendedAgentTools))
         )
           return yield* new OrchestratorMcpFailure({
             code: "invalid_request",
             message:
-              "Unattended launch requires a Claude model and a plain-text first message. Only the scheduled Atum agent attachment may be supplied.",
+              "Unattended launch requires a hidden scratch thread, a model and a plain-text first message. Only the scheduled Atum agent attachment may be supplied.",
           });
         if (input.generateTitle === true && !input.message?.trim() && attachments.length === 0)
           return yield* new OrchestratorMcpFailure({
@@ -359,15 +360,14 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           launched === null || launched.deletedAt !== null ? undefined : launched.modelSelection;
         const replaying = launchedModel !== undefined;
         if (
-          input.unattended &&
-          launchedModel !== undefined &&
-          (launched?.unattended !== true ||
-            launchedModel.instanceId !== input.modelSelection?.instanceId ||
-            launchedModel.model !== input.modelSelection.model)
+          launched !== null &&
+          replaying &&
+          !ThreadLaunch.unattendedLaunchMatches(launched, input)
         )
           return yield* new OrchestratorMcpFailure({
             code: "invalid_request",
-            message: "The request ID must replay the original unattended Claude launch.",
+            message:
+              "The request ID must reuse the original unattended setting and model selection.",
           });
         if (isLearning && replaying) {
           const existing = yield* context.threads
@@ -416,15 +416,16 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           const { instanceId, model } = input.modelSelection;
           const registry = yield* ProviderRegistry.ProviderRegistry;
           const providers = yield* registry.getProviders;
-          if (
-            input.unattended &&
-            providers.find((provider) => provider.instanceId === instanceId)?.driver !==
-              "claudeAgent"
-          )
-            return yield* new OrchestratorMcpFailure({
-              code: "invalid_request",
-              message: "Unattended launch is supported only for Claude providers.",
-            });
+          if (input.unattended) {
+            const refusal = unattendedProviderRefusal(
+              providers.find((provider) => provider.instanceId === instanceId)?.driver,
+            );
+            if (refusal !== undefined)
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: refusal,
+              });
+          }
           // The thread runs in this folder, whose own provider config can add models.
           const cwd =
             input.workspaceStrategy?.type === "existing_worktree"

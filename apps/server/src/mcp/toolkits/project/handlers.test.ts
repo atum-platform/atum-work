@@ -26,6 +26,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import type * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { ChildProcessSpawner } from "effect/process";
 import * as TestClock from "effect/testing/TestClock";
@@ -1310,18 +1311,23 @@ const deletedProject = (id: ProjectId) => ({
   deletedAt: "2026-01-01T00:00:00.000Z",
 });
 
-it.effect("only a scheduled forward client can launch an unattended Claude thread", () =>
+it.live("admits only isolated unattended launches from a scheduled forward client", () =>
   Effect.gen(function* () {
     const launchWith = Effect.fnUntraced(function* (
-      driver: "claudeAgent" | "codex",
+      driver: "claudeAgent" | "codex" | "antigravity" | "cursor",
       audience?: ForwardGrant["audience"],
+      overrides: Readonly<Record<string, Schema.Json | undefined>> = {},
+      retries: ReadonlyArray<typeof overrides> = [],
     ) {
       const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
       const instanceId = ProviderInstanceId.make("test-provider");
       const model = "fixture-model";
-      const { projectId, dependencies } = clientLaunchHarness({
+      const { dependencies } = clientLaunchHarness({
         runtimeModeCeiling: "full-access",
         launched,
+        relayAuthorization: ThreadMcpServers.authorizationReferences(
+          '{"relay":"Bearer synthetic"}',
+        )!,
         providers: [
           {
             instanceId,
@@ -1363,36 +1369,114 @@ it.effect("only a scheduled forward client can launch an unattended Claude threa
           ),
         ),
       );
-      const result = yield* toolkit
-        .handle("t3_thread_launch", {
-          projectId,
-          title: "Scheduled draft",
-          message: "Draft from this evidence.",
-          modelSelection: { instanceId, model },
-          unattended: true,
-        })
-        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
-      return { launched, result: result.at(-1)?.result };
+      const defaultRequest = {
+        scratch: true,
+        hidden: true,
+        title: "Scheduled draft",
+        message: "Draft from this evidence.",
+        modelSelection: { instanceId, model },
+        clientRequestId: "scheduled-draft",
+        unattended: true,
+      } as const;
+      const launch = (override: typeof overrides) => {
+        const entries = Object.entries<Schema.Json | undefined>({
+          ...defaultRequest,
+          ...overrides,
+          ...override,
+        });
+        const request = Object.fromEntries(
+          entries.filter((entry): entry is [string, Schema.Json] => entry[1] !== undefined),
+        );
+        return toolkit.handle("t3_thread_launch", request).pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.map((result) => result.at(-1)?.result),
+          Effect.provide(dependencies),
+        );
+      };
+      const result = yield* launch({});
+      return { launched, result, retries: yield* Effect.forEach(retries, launch) };
     });
 
-    const codex = yield* launchWith("codex", "owner_schedule");
-    expect(codex.result).toMatchObject({
-      code: "invalid_request",
-      message: expect.stringContaining("only for Claude"),
-    });
-    expect(codex.launched).toEqual([]);
+    const withAgentTools = {
+      unattendedAgentTools: true,
+      mcpServers: [
+        {
+          name: "atum-agent-tools",
+          url: "https://relay.example/a/agent/mcp",
+          headersRef: "relay",
+        },
+      ],
+    } as const;
+    for (const [driver, reason] of [
+      ["codex", "Codex"],
+      ["antigravity", "Antigravity CLI"],
+      ["cursor", "Claude"],
+    ] as const) {
+      const refused = yield* launchWith(driver, "owner_schedule", withAgentTools);
+      expect(refused.result).toMatchObject({
+        code: "invalid_request",
+        message: expect.stringContaining(reason),
+      });
+      expect(refused.launched).toEqual([]);
+    }
     for (const audience of [undefined, "owner_dm"] as const) {
-      const untrusted = yield* launchWith("claudeAgent", audience);
+      const untrusted = yield* launchWith("claudeAgent", audience, withAgentTools);
       expect(untrusted.result).toMatchObject({
         code: "invalid_request",
         message: expect.stringContaining("scheduled forward grant"),
       });
       expect(untrusted.launched).toEqual([]);
     }
-    const claude = yield* launchWith("claudeAgent", "owner_schedule");
-    expect(claude.launched).toHaveLength(1);
-    expect(claude.launched[0]).toMatchObject({ hidden: true, unattended: true });
-  }),
+    for (const override of [
+      { hidden: false },
+      { scratch: false },
+      { message: "  /help" },
+      { message: "  " },
+      { modelSelection: undefined },
+      { generateTitle: true },
+      {
+        attachments: [
+          { type: "file", id: "upload", name: "report.txt", mimeType: "text/plain", sizeBytes: 1 },
+        ],
+      },
+      { outputSchema: { type: "object" } },
+      { mcpServers: withAgentTools.mcpServers },
+      { ...withAgentTools, cloudBrowserRelay: true },
+      { unattendedAgentTools: true },
+    ] as const) {
+      const refused = yield* launchWith("claudeAgent", "owner_schedule", override);
+      expect(refused.result).toMatchObject({ code: "invalid_request" });
+      expect(refused.launched).toEqual([]);
+    }
+    const attached = yield* launchWith("claudeAgent", "owner_schedule", withAgentTools);
+    expect(attached.result).toHaveProperty("threadId");
+    expect(attached.launched).toHaveLength(1);
+    expect(attached.launched[0]).toMatchObject({ hidden: true, unattended: true });
+
+    const claude = yield* launchWith("claudeAgent", "owner_schedule", {}, [
+      { unattended: undefined },
+      {
+        modelSelection: { instanceId: ProviderInstanceId.make("test-provider"), model: "changed" },
+      },
+      {
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("test-provider"),
+          model: "fixture-model",
+          options: [{ id: "effort", value: "high" }],
+        },
+      },
+      {},
+    ]);
+    expect(claude.result).toHaveProperty("threadId");
+    expect(claude.retries).toEqual([
+      expect.objectContaining({ code: "invalid_request" }),
+      expect.objectContaining({ code: "invalid_request" }),
+      expect.objectContaining({ code: "invalid_request" }),
+      expect.objectContaining({ threadId: claude.launched[0]?.threadId }),
+    ]);
+    expect(claude.launched).toHaveLength(2);
+  }).pipe(Effect.provide(ThreadMcpServers.layer(new Set(["https://relay.example"])))),
 );
 
 it.effect("deleting a project through MCP also discards its clone record", () =>

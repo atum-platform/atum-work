@@ -4,6 +4,7 @@ import {
   ModelSelection,
   OrchestrationV2AppThread,
   ProjectId,
+  type ProviderDriverKind,
   ProviderInstanceId,
   RuntimeMode,
   ThreadId,
@@ -19,6 +20,19 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import * as ServerSettings from "../serverSettings.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as ProjectStore from "./ProjectStore.ts";
+
+export function unattendedProviderRefusal(driver: ProviderDriverKind | undefined) {
+  switch (driver) {
+    case "claudeAgent":
+      return undefined;
+    case "codex":
+      return "Codex unattended launch is disabled because the app-server cannot disable all local tools, including model-provided apply_patch.";
+    case "antigravity":
+      return "Antigravity CLI unattended launch is disabled because the ACP client cannot enforce relay-only access to tools the CLI can run without requesting permission.";
+    default:
+      return "Unattended launch requires a provider with verified isolation. Currently only Claude supports it.";
+  }
+}
 
 export class RuntimePolicyResolveError extends Schema.TaggedError<RuntimePolicyResolveError>()(
   "RuntimePolicyResolveError",
