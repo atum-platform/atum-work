@@ -50,14 +50,21 @@ it.live(
         expect(initial.map((server) => server.url)).toEqual([
           `${origin}/mcp/google`,
           `${origin}/mcp/owner-chats`,
+          `${origin}/mcp/agent-learning`,
         ]);
         expect(initial.map((server) => server.name)).toEqual([
           expect.stringMatching(/^atum-account-google-[0-9a-f]{16}$/),
           expect.stringMatching(/^atum-account-owner-chats-[0-9a-f]{16}$/),
+          expect.stringMatching(/^atum-account-agent-learning-[0-9a-f]{16}$/),
         ]);
-        expect(initial.every((server) => server.omitWhenRelayAttached)).toBe(true);
-        expect(initial[0]?.authorizationHeader).toBe(`Bearer ${mac("atum-work-mcp-bearer-v1")}`);
-        expect(initial[0]?.authorizationHeader).not.toContain(token);
+        expect(initial.every((server) => server.omitWhenRelayAttached === true)).toBe(true);
+        const expectedAuthHeader = `Bearer ${mac("atum-work-mcp-bearer-v1")}`;
+        expect(initial.map((server) => server.authorizationHeader)).toEqual([
+          expectedAuthHeader,
+          expectedAuthHeader,
+          expectedAuthHeader,
+        ]);
+        expect(expectedAuthHeader).not.toContain(token);
         expect(yield* read(token)).toEqual(initial);
 
         token = "b".repeat(43);

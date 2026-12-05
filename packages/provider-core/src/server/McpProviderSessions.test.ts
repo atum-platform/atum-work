@@ -20,10 +20,15 @@ it.effect("withholds host account services only while a thread has relay servers
       url: "http://127.0.0.1:43123/mcp/owner-chats",
       omitWhenRelayAttached: true,
     } satisfies ManagedMcpServer;
+    const learning = {
+      name: "atum-account-agent-learning-fixture",
+      url: "http://127.0.0.1:43123/mcp/agent-learning",
+      omitWhenRelayAttached: true,
+    } satisfies ManagedMcpServer;
     const host = { name: "host-fixture", url: "http://127.0.0.1:43123/mcp/host" };
     const relay = { name: "relay", url: "http://127.0.0.1:43124/attachment" };
     const attachment = yield* Ref.make<ReadonlyArray<ManagedMcpServer>>([relay]);
-    const hostServers = [google, chats, host];
+    const hostServers = [google, chats, learning, host];
     const layer = McpProviderSessions.layerWithManagedServers(
       Effect.succeed(hostServers),
       (thread) => (thread === attached ? Ref.get(attachment) : Effect.succeed([])),

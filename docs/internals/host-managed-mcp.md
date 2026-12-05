@@ -6,13 +6,14 @@ inherited pipe. Work verifies a fresh proof from the connector before it
 publishes account servers to a provider. A missing, stale, or unavailable
 connector leaves sessions usable without the account tools.
 
-Provider MCP credentials authorize only Google and Owner Chats, and cannot
-call the connector's other routes. The connector derives those credentials and
-the names independently from its in-memory token. The names are stable for
-one connector lifetime and keep a repository's configured server names from
-shadowing the account tools. Codex also overrides same-name project config
-with the per-thread registration. Work does not persist an account MCP
-manifest.
+Provider MCP credentials authorize only Google, Owner Chats, and Agent Learning
+(`/mcp/agent-learning`), and cannot call the connector's other routes. The
+connector derives those credentials and the names (`atum-account-google-<suffix>`,
+`atum-account-owner-chats-<suffix>`, and `atum-account-agent-learning-<suffix>`)
+independently from its in-memory token. The names are stable for one connector
+lifetime and keep a repository's configured server names from shadowing the
+account tools. Codex also overrides same-name project config with the per-thread
+registration. Work does not persist an account MCP manifest.
 
 Claude registers account servers over its control channel. Codex sends them as
 optional per-thread configuration. ACP uses a homogeneous HTTP list only when
@@ -74,12 +75,14 @@ logs and persistent retry payloads.
   `t3-code` and its `t3-code-` prefix. URLs can use any path on an allowed
   origin and must omit credentials, query strings, and fragments.
 
-A nonempty attachment suppresses the host-managed Google and Owner Chats
-servers. The relay supplies screened Google access through `atum_google`.
-Owner Chats also exposes third-party text in previews and search results. Its
-untrusted-text markers frame that content for the model, which would still
-receive it outside the relay's screening. Threads without attachments retain
-the host account tools.
+A nonempty attachment suppresses the host-managed Google, Owner Chats, and Agent
+Learning servers via `omitWhenRelayAttached`. The relay supplies screened Google
+access through `atum_google` and turn-scoped learning tools through
+`atum-agent-tools`, avoiding duplicate learning tools on Hermes-initiated relay
+turns. Owner Chats also exposes third-party text in previews and search results.
+Its untrusted-text markers frame that content for the model, which would still
+receive it outside the relay's screening. Threads without attachments retain the
+host account tools.
 
 Work provider sessions discover owner Macs through the relay's attached
 terminal. The first-party MCP catalog withholds environment pairing tools
