@@ -5,8 +5,10 @@ import {
   type OrchestrationV2ProviderCapabilities,
   type ProviderSetupError,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import type { SelfInvocation } from "@t3tools/shared/nodeRuntime";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -144,6 +146,41 @@ interface AntigravityFlavorServices {
   readonly fileSystem: FileSystem.FileSystem;
   readonly path: Path.Path;
   readonly host: ProviderHost.ProviderHost["Service"];
+  readonly environment?: NodeJS.ProcessEnv;
+}
+
+const ANTIGRAVITY_POST_REPLY_GRACE_MS_ENV = "T3_ANTIGRAVITY_POST_REPLY_GRACE_MS";
+const DEFAULT_ANTIGRAVITY_POST_REPLY_GRACE_TIMEOUT: Duration.Input = "45 seconds";
+const DEFAULT_ANTIGRAVITY_POST_REPLY_SETTLE_GRACE: Duration.Input = "5 seconds";
+
+function resolveAntigravityPostReplyGrace(
+  environment: NodeJS.ProcessEnv | undefined,
+): AcpAdapterV2Flavor["postReplyOpenPromptCommandGrace"] {
+  const raw = environment?.[ANTIGRAVITY_POST_REPLY_GRACE_MS_ENV]?.trim();
+  if (raw !== undefined && raw.length > 0) {
+    const normalized = raw.toLowerCase();
+    if (
+      normalized === "0" ||
+      normalized === "off" ||
+      normalized === "false" ||
+      normalized === "disabled"
+    ) {
+      return undefined;
+    }
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return {
+        timeout: Duration.millis(Math.trunc(parsed)),
+        isCommand: antigravityCommandOutlivesPrompt,
+        settleGraceAfterReap: DEFAULT_ANTIGRAVITY_POST_REPLY_SETTLE_GRACE,
+      };
+    }
+  }
+  return {
+    timeout: DEFAULT_ANTIGRAVITY_POST_REPLY_GRACE_TIMEOUT,
+    isCommand: antigravityCommandOutlivesPrompt,
+    settleGraceAfterReap: DEFAULT_ANTIGRAVITY_POST_REPLY_SETTLE_GRACE,
+  };
 }
 
 export function makeAntigravityAcpAdapterFlavor(
@@ -221,6 +258,8 @@ export function makeAntigravityAcpAdapterFlavor(
     ),
   );
 
+  const postReplyOpenPromptCommandGrace = resolveAntigravityPostReplyGrace(options.environment);
+
   return {
     driver: ANTIGRAVITY_PROVIDER,
     runtimeHarness: "Antigravity",
@@ -256,6 +295,8 @@ export function makeAntigravityAcpAdapterFlavor(
       timeout: "30 minutes",
       isCommand: antigravityCommandOutlivesPrompt,
     },
+    ...(postReplyOpenPromptCommandGrace === undefined ? {} : { postReplyOpenPromptCommandGrace }),
+    terminateRuntimeProcessGroupOnInterrupt: true,
     // session/cancel ends the agent's running commands, so only Stop sends it once the prompt
     // has ended. A message sent while a command runs leaves the command alone.
     preserveRuntimeOnSettledInterrupt: true,
@@ -334,6 +375,7 @@ export const makeAntigravityAdapterV2 = Effect.fn("makeAntigravityAdapterV2")(fu
     fileSystem: yield* FileSystem.FileSystem,
     path: yield* Path.Path,
     host: yield* ProviderHost.ProviderHost,
+    environment: yield* HostProcess.Environment,
   };
   return yield* makeAcpAdapterV2({
     instanceId: options.instanceId,

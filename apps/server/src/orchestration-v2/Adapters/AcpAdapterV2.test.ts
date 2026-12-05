@@ -635,6 +635,10 @@ const makePromptInactivityHarness = Effect.fnUntraced(function* (input: {
   readonly cancelled?: Deferred.Deferred<void>;
   readonly followAgentWorkState?: boolean;
   readonly sessionScope?: Scope.Scope;
+  readonly flavorOverrides?: Partial<AcpAdapterV2Flavor>;
+  readonly wrapRuntime?: (
+    runtime: AcpSessionRuntime.AcpSessionRuntime["Service"],
+  ) => AcpSessionRuntime.AcpSessionRuntime["Service"];
 }) {
   const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const natives: Array<AcpSessionRuntime.AcpSessionRuntime["Service"]> = [];
@@ -645,6 +649,7 @@ const makePromptInactivityHarness = Effect.fnUntraced(function* (input: {
       driver: ACP_TEST_DRIVER,
       capabilities: AcpProviderCapabilitiesV2,
       promptInactivityTimeout: "15 minutes",
+      ...input.flavorOverrides,
       ...(input.watchPromptOutcome === undefined
         ? {}
         : { watchPromptOutcome: input.watchPromptOutcome }),
@@ -655,7 +660,7 @@ const makePromptInactivityHarness = Effect.fnUntraced(function* (input: {
         environment: input.environment,
         wrapRuntime: (runtime) => {
           natives.push(runtime);
-          return {
+          const wrapped: AcpSessionRuntime.AcpSessionRuntime["Service"] = {
             ...runtime,
             prompt: input.wrapPrompt?.(runtime.prompt) ?? runtime.prompt,
             cancel:
@@ -663,6 +668,7 @@ const makePromptInactivityHarness = Effect.fnUntraced(function* (input: {
                 ? runtime.cancel
                 : Deferred.succeed(input.cancelled, undefined).pipe(Effect.andThen(runtime.cancel)),
           };
+          return input.wrapRuntime?.(wrapped) ?? wrapped;
         },
       }),
     },
@@ -6146,6 +6152,281 @@ describe("AcpAdapterV2", () => {
       assert.equal(approved?.status, "completed");
       assert.lengthOf(harness.natives, 1);
     }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "caps silent running non-daemon execute tool pausing at postSettleCommandHold.timeout",
+    () =>
+      Effect.gen(function* () {
+        let processGroupTerminations = 0;
+        const harness = yield* makePromptInactivityHarness({
+          environment: (runtimeOrdinal) =>
+            runtimeOrdinal === 1 ? { T3_ACP_EMIT_TRACKED_TOOL_CALL_KIND_THEN_HANG: "execute" } : {},
+          flavorOverrides: {
+            postSettleCommandHold: {
+              timeout: "30 minutes",
+              isCommand: (tool) => tool.kind === "execute",
+            },
+          },
+          wrapRuntime: (runtime) => ({
+            ...runtime,
+            terminateProcessGroup: Effect.sync(() => {
+              processGroupTerminations += 1;
+            }).pipe(Effect.andThen(runtime.terminateProcessGroup ?? Effect.void)),
+          }),
+        });
+        yield* harness.startTurn(1);
+        yield* harness.runtime.events.pipe(
+          Stream.filter(
+            (event) =>
+              event.type === "turn_item.updated" &&
+              event.turnItem.nativeItemRef?.nativeId === "tracked-tool-call",
+          ),
+          Stream.runHead,
+        );
+        yield* harness.emitUpdate({
+          sessionId: "mock-session-1",
+          update: {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "tracked-tool-call",
+            status: "in_progress",
+          },
+        });
+        // Survives past the 15-minute prompt inactivity timeout up to the 30-minute command ceiling.
+        yield* TestClock.adjust("29 minutes");
+        assert.isTrue(yield* harness.nextTurnRejected(2));
+        assert.equal(processGroupTerminations, 0);
+
+        yield* TestClock.adjust("1 minute");
+        yield* harness.startTurn(2);
+        const [silent, next] = yield* harness.terminals(2);
+        assert.equal(silent?.status, "failed");
+        assert.equal(processGroupTerminations, 1);
+        assert.equal(next?.status, "completed");
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("keeps silent command ceiling reset on progress and leaves approvals uncapped", () =>
+    Effect.gen(function* () {
+      const harness = yield* makePromptInactivityHarness({
+        environment: () => ({ T3_ACP_EMIT_TRACKED_TOOL_CALL_KIND_THEN_HANG: "execute" }),
+        flavorOverrides: {
+          postSettleCommandHold: {
+            timeout: "30 minutes",
+            isCommand: (tool) => tool.kind === "execute",
+          },
+        },
+      });
+      yield* harness.startTurn(1);
+      yield* harness.runtime.events.pipe(
+        Stream.filter(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === "tracked-tool-call",
+        ),
+        Stream.runHead,
+      );
+      yield* harness.emitUpdate({
+        sessionId: "mock-session-1",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "tracked-tool-call",
+          status: "in_progress",
+        },
+      });
+      yield* TestClock.adjust("20 minutes");
+      yield* harness.emitUpdate({
+        sessionId: "mock-session-1",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "tracked-tool-call",
+          status: "in_progress",
+          rawOutput: { output: "still working" },
+        },
+      });
+      yield* TestClock.adjust("25 minutes");
+      assert.isTrue(
+        yield* harness.nextTurnRejected(2),
+        "activity reset should keep the command running 25m after its last update",
+      );
+
+      const approvalHarness = yield* makePromptInactivityHarness({
+        environment: () => ({ T3_ACP_EMIT_TOOL_CALLS: "1" }),
+        runtimeMode: "approval-required",
+        flavorOverrides: {
+          postSettleCommandHold: {
+            timeout: "30 minutes",
+            isCommand: (tool) => tool.kind === "execute",
+          },
+        },
+      });
+      yield* approvalHarness.startTurn(1);
+      yield* approvalHarness.runtime.events.pipe(
+        Stream.filter(
+          (event) =>
+            event.type === "runtime_request.updated" && event.runtimeRequest.status === "pending",
+        ),
+        Stream.runHead,
+      );
+      yield* TestClock.adjust("1 hour");
+      assert.isTrue(
+        yield* approvalHarness.nextTurnRejected(2),
+        "open approvals must stay uncapped even with postSettleCommandHold configured",
+      );
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "enforces postReplyOpenPromptCommandGrace guards for replyOpen, pendingReply, and mixed tools",
+    () =>
+      Effect.gen(function* () {
+        let pendingReply = true;
+        let reapCalls = 0;
+        const releasePrompt = yield* Deferred.make<void>();
+        const harness = yield* makePromptInactivityHarness({
+          environment: () => ({ T3_ACP_HANG_PROMPT_FOREVER: "1" }),
+          flavorOverrides: {
+            replyEndsWithUsageUpdate: true,
+            hasPendingReply: () => Effect.sync(() => pendingReply),
+            postReplyOpenPromptCommandGrace: {
+              timeout: "45 seconds",
+              isCommand: (tool) => tool.kind === "execute",
+              settleGraceAfterReap: "5 seconds",
+            },
+          },
+          wrapPrompt: (prompt) => (payload, options) =>
+            Effect.gen(function* () {
+              if (options?.dispatched !== undefined) {
+                yield* Deferred.succeed(options.dispatched, undefined);
+              }
+              void prompt;
+              void payload;
+              yield* Deferred.await(releasePrompt);
+              return { stopReason: "end_turn" as const };
+            }),
+          wrapRuntime: (runtime) => ({
+            ...runtime,
+            reapDescendantProcesses: () =>
+              Effect.sync(() => {
+                reapCalls += 1;
+              }).pipe(
+                Effect.andThen(Deferred.succeed(releasePrompt, undefined)),
+                Effect.as({ reapedPids: [4242] as ReadonlyArray<number> }),
+              ),
+          }),
+        });
+
+        const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+        yield* harness.runtime.events.pipe(
+          Stream.runForEach((event) => Queue.offer(events, event)),
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        const until = (match: (event: ProviderAdapter.ProviderAdapterV2Event) => boolean) =>
+          Effect.gen(function* () {
+            while (true) {
+              const event = yield* Queue.take(events);
+              if (match(event)) return event;
+            }
+          });
+        yield* harness.startTurn(1);
+        yield* harness.emitUpdate({
+          sessionId: "mock-session-1",
+          update: {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "cmd-1",
+            kind: "execute",
+            title: "find /",
+            status: "in_progress",
+          },
+        });
+        yield* harness.emitUpdate({
+          sessionId: "mock-session-1",
+          update: {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "read-1",
+            kind: "read",
+            title: "Read file",
+            status: "in_progress",
+          },
+        });
+        yield* harness.emitUpdate({
+          sessionId: "mock-session-1",
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "All done with the analysis." },
+          },
+        });
+        yield* until(
+          (event) =>
+            event.type === "turn_item.updated" && event.turnItem.type === "assistant_message",
+        );
+        // Guard 2: replyOpen is still true before usage_update.
+        yield* TestClock.adjust("45 seconds");
+        assert.equal(reapCalls, 0);
+
+        // Close reply while non-command tool `read-1` is still running -> Guard 4 blocks reap.
+        yield* harness.emitUpdate({
+          sessionId: "mock-session-1",
+          update: { sessionUpdate: "usage_update", used: 100, size: 1000 },
+        });
+        yield* until((event) => event.type === "provider_thread.updated");
+        yield* TestClock.adjust("45 seconds");
+        assert.equal(reapCalls, 0, "mixed non-command tool must block post-reply reap");
+
+        // Finish `read-1` and close reply again while `hasPendingReply` is true -> Guard 3 blocks reap.
+        yield* harness.emitUpdate({
+          sessionId: "mock-session-1",
+          update: {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "read-1",
+            status: "completed",
+          },
+        });
+        yield* until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === "read-1" &&
+            event.turnItem.status === "completed",
+        );
+        yield* harness.emitUpdate({
+          sessionId: "mock-session-1",
+          update: { sessionUpdate: "usage_update", used: 110, size: 1000 },
+        });
+        yield* until((event) => event.type === "provider_thread.updated");
+        yield* TestClock.adjust("45 seconds");
+        assert.equal(reapCalls, 0, "pendingReply=true must block post-reply reap");
+
+        // Guard 5: progress update on the command resets the 45s quiet clock.
+        pendingReply = false;
+        yield* TestClock.adjust("30 seconds");
+        yield* harness.emitUpdate({
+          sessionId: "mock-session-1",
+          update: {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "cmd-1",
+            status: "in_progress",
+            rawOutput: { output: "still printing" },
+          },
+        });
+        yield* until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === "cmd-1",
+        );
+        yield* harness.emitUpdate({
+          sessionId: "mock-session-1",
+          update: { sessionUpdate: "usage_update", used: 115, size: 1000 },
+        });
+        yield* until((event) => event.type === "provider_thread.updated");
+        yield* TestClock.adjust("30 seconds");
+        assert.equal(reapCalls, 0, "recent command activity must reset the 45s quiet window");
+
+        // Remaining 15s of silence -> Stage 1 reaps and preserves end_turn.
+        yield* TestClock.adjust("15 seconds");
+        const terminal = yield* until((event) => event.type === "turn.terminal");
+        assert.equal(reapCalls, 1);
+        assert.equal(terminal.type === "turn.terminal" && terminal.status, "completed");
+      }).pipe(Effect.provide(layerTest)),
   );
 
   it.effect("fails a running prompt once when its agent process exits", () =>

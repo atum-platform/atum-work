@@ -18,7 +18,7 @@ import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
-import type * as Duration from "effect/Duration";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -37,7 +37,7 @@ import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
-import { makeAcpAdapterV2 } from "@t3tools/provider-acp/server/adapter";
+import { type AcpAdapterV2Flavor, makeAcpAdapterV2 } from "@t3tools/provider-acp/server/adapter";
 import { makeAntigravityAcpRuntime } from "../../provider/acp/AntigravityAcpSupport.ts";
 import { normalizeAntigravitySessionUpdate } from "../../provider/acp/AntigravityProtocol.ts";
 import { ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE } from "../../provider/antigravityAuthSupport.ts";
@@ -157,6 +157,44 @@ describe("AntigravityAdapterV2 flavor", () => {
     assert.deepEqual(question?.respond({ interaction_2: "opt-dev" }), {
       outcome: { outcome: "selected", optionId: "opt-dev" },
     });
+  });
+
+  it("enables process-group interrupt teardown and configurable post-reply command grace", () => {
+    assert.isTrue(flavor.terminateRuntimeProcessGroupOnInterrupt);
+    assert.isDefined(flavor.postReplyOpenPromptCommandGrace);
+    assert.equal(Duration.toMillis(flavor.postReplyOpenPromptCommandGrace!.timeout), 45_000);
+    assert.equal(
+      Duration.toMillis(flavor.postReplyOpenPromptCommandGrace!.settleGraceAfterReap!),
+      5_000,
+    );
+
+    const disabled = makeAntigravityAcpAdapterFlavor({
+      instanceId: ProviderInstanceId.make("antigravity-test"),
+      random: undefined as never,
+      fileSystem: undefined as never,
+      path: undefined as never,
+      host: undefined as never,
+      environment: { T3_ANTIGRAVITY_POST_REPLY_GRACE_MS: "0" },
+      selfInvocation: undefined as never,
+      makeRuntime: () => Effect.die("not spawned in this test"),
+      withProcess: (_stop, task) => task,
+      defaultModel: Effect.undefined,
+    });
+    assert.isUndefined(disabled.postReplyOpenPromptCommandGrace);
+
+    const overridden = makeAntigravityAcpAdapterFlavor({
+      instanceId: ProviderInstanceId.make("antigravity-test"),
+      random: undefined as never,
+      fileSystem: undefined as never,
+      path: undefined as never,
+      host: undefined as never,
+      environment: { T3_ANTIGRAVITY_POST_REPLY_GRACE_MS: "120000" },
+      selfInvocation: undefined as never,
+      makeRuntime: () => Effect.die("not spawned in this test"),
+      withProcess: (_stop, task) => task,
+      defaultModel: Effect.undefined,
+    });
+    assert.equal(Duration.toMillis(overridden.postReplyOpenPromptCommandGrace!.timeout), 120_000);
   });
 });
 
@@ -1082,7 +1120,23 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
   steering?: { readonly agentVersion: string; readonly holdsFirstPrompt: boolean },
   options?: {
     readonly profileDirectory?: string;
+    readonly runtimeMode?: "full-access" | "approval-required";
     readonly initialToolCalls?: ReadonlyArray<EffectAcpSchema.SessionUpdate>;
+    readonly holdPromptUntil?: Deferred.Deferred<void>;
+    readonly commentaryBeforeToolOnly?: boolean;
+    readonly replyText?: string;
+    readonly onPrompt?: (
+      turnIndex: number,
+      send: (
+        update: EffectAcpSchema.SessionUpdate,
+      ) => Effect.Effect<void, EffectAcpErrors.AcpError>,
+    ) => Effect.Effect<{ readonly stopReason: "end_turn" }, EffectAcpErrors.AcpError>;
+    readonly onReapDescendants?: (
+      grace: Duration.Input | undefined,
+    ) => Effect.Effect<{ readonly reapedPids: ReadonlyArray<number> }>;
+    readonly wrapHasPendingReply?: (
+      hasPendingReply: NonNullable<AcpAdapterV2Flavor["hasPendingReply"]>,
+    ) => NonNullable<AcpAdapterV2Flavor["hasPendingReply"]>;
   },
 ) {
   const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -1105,6 +1159,9 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
     rawInput: { CommandLine: "node fetch_throughput.mjs", ...commandInput },
   } as const;
   let cancels = 0;
+  let processGroupTerminations = 0;
+  let runtimeSpawns = 0;
+  const reapGraces: Array<Duration.Input | undefined> = [];
   const prompts: Array<{
     readonly prompt: ReadonlyArray<EffectAcpSchema.ContentBlock>;
     readonly released: Deferred.Deferred<void> | undefined;
@@ -1124,6 +1181,7 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
     selfInvocation,
     continuationRequests: { offer: (request) => Effect.sync(() => void offers.push(request)) },
     makeRuntime: (input) => {
+      runtimeSpawns += 1;
       terminate = input.onTermination;
       return makeAntigravityAcpRuntime({
         ...input,
@@ -1144,6 +1202,19 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
           cancel: Effect.sync(() => {
             cancels += 1;
           }),
+          terminateProcessGroup: Effect.sync(() => {
+            processGroupTerminations += 1;
+          }).pipe(Effect.andThen(runtime.terminateProcessGroup ?? Effect.void)),
+          reapDescendantProcesses: (grace) =>
+            Effect.sync(() => {
+              reapGraces.push(grace);
+            }).pipe(
+              Effect.andThen(
+                options?.onReapDescendants !== undefined
+                  ? options.onReapDescendants(grace)
+                  : Effect.succeed({ reapedPids: [] as ReadonlyArray<number> }),
+              ),
+            ),
           handleSessionUpdate: (handler) =>
             Effect.sync(() => {
               sessionUpdate = handler;
@@ -1158,10 +1229,21 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
               if (promptOptions?.dispatched !== undefined) {
                 yield* Deferred.succeed(promptOptions.dispatched, undefined);
               }
+              if (options?.onPrompt !== undefined) {
+                return yield* options.onPrompt(prompts.length, send);
+              }
               if (prompts.length > 1) {
                 yield* Deferred.succeed(steered, undefined);
-                yield* Deferred.await(releaseSteer);
+                if (steering !== undefined) {
+                  yield* Deferred.await(releaseSteer);
+                }
                 return { stopReason: "end_turn" as const };
+              }
+              if (options?.commentaryBeforeToolOnly === true) {
+                yield* send({
+                  sessionUpdate: "agent_message_chunk",
+                  content: { type: "text", text: "Searching workspace now." },
+                });
               }
               if (options?.initialToolCalls !== undefined) {
                 for (const toolUpdate of options.initialToolCalls) {
@@ -1181,11 +1263,19 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
                       },
                 );
               }
-              yield* send({
-                sessionUpdate: "agent_message_chunk",
-                content: { type: "text", text: "I'll render once the fetch finishes." },
-              });
+              if (options?.commentaryBeforeToolOnly !== true) {
+                yield* send({
+                  sessionUpdate: "agent_message_chunk",
+                  content: {
+                    type: "text",
+                    text: options?.replyText ?? "I'll render once the fetch finishes.",
+                  },
+                });
+              }
               yield* send(usage);
+              if (options?.holdPromptUntil !== undefined) {
+                yield* Deferred.await(options.holdPromptUntil);
+              }
               if (steering?.holdsFirstPrompt === true) yield* Deferred.await(steered);
               return { stopReason: "end_turn" as const };
             }),
@@ -1196,18 +1286,28 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
     defaultModel: Effect.undefined,
     ...(profileDirectory === undefined ? {} : { profileDirectory }),
   };
-  const adapter =
+  const baseFlavor =
     options === undefined
+      ? undefined
+      : makeAntigravityAcpAdapterFlavor({
+          ...adapterOptions,
+          random: crypto,
+          fileSystem: yield* FileSystem.FileSystem,
+          path,
+          host: yield* ProviderHost.ProviderHost,
+        });
+  const adapter =
+    baseFlavor === undefined
       ? yield* makeAntigravityAdapterV2(adapterOptions)
       : yield* makeAcpAdapterV2({
           instanceId,
-          flavor: makeAntigravityAcpAdapterFlavor({
-            ...adapterOptions,
-            random: crypto,
-            fileSystem: yield* FileSystem.FileSystem,
-            path,
-            host: yield* ProviderHost.ProviderHost,
-          }),
+          flavor: {
+            ...baseFlavor,
+            ...(options?.wrapHasPendingReply !== undefined &&
+            baseFlavor.hasPendingReply !== undefined
+              ? { hasPendingReply: options.wrapHasPendingReply(baseFlavor.hasPendingReply) }
+              : {}),
+          },
           selfInvocation,
           ...(adapterOptions.continuationRequests === undefined
             ? {}
@@ -1217,7 +1317,7 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
           },
         });
   const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-    runtimeMode: "full-access",
+    runtimeMode: options?.runtimeMode ?? "full-access",
     interactionMode: "default",
     cwd: process.cwd(),
   });
@@ -1302,19 +1402,23 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
     send,
     startTurn,
     until,
+    drainEvents: Queue.clear(events),
     throughTerminal: until((event) => event.type === "turn.terminal"),
     // The reply before end_turn closes when the prompt settles, held open or not.
     throughPromptSettled: until(
       (event) =>
         event.type === "turn_item.updated" &&
         event.turnItem.type === "assistant_message" &&
-        event.turnItem.status === "completed",
+        event.turnItem.streaming === false,
     ),
     requestPermission: (...args: Parameters<NonNullable<typeof requestPermission>>) =>
       requestPermission === undefined
         ? Effect.die("the adapter must handle permission requests")
         : requestPermission(...args),
     cancels: () => cancels,
+    processGroupTerminations: () => processGroupTerminations,
+    runtimeSpawns: () => runtimeSpawns,
+    reapGraces,
     prompts,
     releaseSteer: Deferred.succeed(releaseSteer, undefined),
     runtimeDies: Effect.suspend(
@@ -2181,13 +2285,13 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
   );
 
   it.effect.each([
-    // session/cancel ends the agent's commands, so only Stop may send it.
-    { ending: "Stop", cancels: 1, status: "interrupted" },
-    { ending: "a new message", cancels: 0, status: "interrupted" },
-    { ending: "the agent exiting", cancels: 0, status: "failed" },
+    // Stop terminates the detached process group; a new message leaves running commands alone.
+    { ending: "Stop", cancels: 0, processGroupTerminations: 1, status: "interrupted" },
+    { ending: "a new message", cancels: 0, processGroupTerminations: 0, status: "interrupted" },
+    { ending: "the agent exiting", cancels: 0, processGroupTerminations: 0, status: "failed" },
   ] as const)(
     "ends a run held open by a running command on $ending",
-    ({ ending, cancels, status }) =>
+    ({ ending, cancels, processGroupTerminations, status }) =>
       Effect.gen(function* () {
         const opened = yield* openSessionWithRunningCommand({ WaitMsBeforeAsync: 10000 });
         yield* opened.startTurn(1, false);
@@ -2206,6 +2310,510 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
         const terminal = (yield* opened.throughTerminal).at(-1);
         assert.equal(terminal?.type === "turn.terminal" && terminal.status, status);
         assert.equal(opened.cancels(), cancels);
+        assert.equal(opened.processGroupTerminations(), processGroupTerminations);
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "reaps a wedged non-daemon command after final reply + usage_update and preserves end_turn",
+    () =>
+      Effect.gen(function* () {
+        const holdPromptUntil = yield* Deferred.make<void>();
+        const fullReply = "Complete 7,551-token final analysis.";
+        const opened = yield* openSessionWithRunningCommand(
+          { WaitMsBeforeAsync: 10000 },
+          undefined,
+          undefined,
+          {
+            holdPromptUntil,
+            replyText: fullReply,
+            onReapDescendants: () =>
+              Deferred.succeed(holdPromptUntil, undefined).pipe(
+                Effect.as({ reapedPids: [52354] as ReadonlyArray<number> }),
+              ),
+          },
+        );
+        yield* opened.startTurn(1, false);
+        yield* opened.until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "assistant_message" &&
+            event.turnItem.text === fullReply,
+        );
+
+        yield* TestClock.adjust("44 seconds");
+        assert.lengthOf(opened.reapGraces, 0, "must not reap before the 45s post-reply grace");
+
+        yield* TestClock.adjust("1 second");
+        const terminalEvents = yield* opened.throughTerminal;
+        const terminal = terminalEvents.at(-1);
+        assert.equal(terminal?.type === "turn.terminal" && terminal.status, "completed");
+        assert.deepEqual(opened.reapGraces, ["2 seconds"]);
+        assert.equal(
+          opened.processGroupTerminations(),
+          0,
+          "Stage 1 reap preserves the live ACP session without killing the process group",
+        );
+        assert.include(JSON.stringify(terminalEvents), fullReply);
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "falls back to completing and restarting the runtime if session/prompt stays wedged after reap",
+    () =>
+      Effect.gen(function* () {
+        const holdPromptUntil = yield* Deferred.make<void>();
+        const fullReply = "Final reply before wedged fallback.";
+        const opened = yield* openSessionWithRunningCommand(
+          { WaitMsBeforeAsync: 10000 },
+          undefined,
+          undefined,
+          {
+            holdPromptUntil,
+            replyText: fullReply,
+            onReapDescendants: () => Effect.succeed({ reapedPids: [52354] }),
+          },
+        );
+        yield* opened.startTurn(1, false);
+        yield* opened.until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "assistant_message" &&
+            event.turnItem.text === fullReply,
+        );
+
+        yield* TestClock.adjust("45 seconds");
+        assert.deepEqual(opened.reapGraces, ["2 seconds"]);
+        assert.equal(opened.processGroupTerminations(), 0);
+
+        yield* TestClock.adjust("5 seconds");
+        const terminalEvents = yield* opened.throughTerminal;
+        const terminal = terminalEvents.at(-1);
+        assert.equal(terminal?.type === "turn.terminal" && terminal.status, "completed");
+        assert.equal(opened.processGroupTerminations(), 1);
+        assert.include(JSON.stringify(terminalEvents), fullReply);
+
+        yield* Deferred.succeed(holdPromptUntil, undefined);
+        yield* opened.startTurn(2, false);
+        assert.equal(opened.runtimeSpawns(), 2, "next turn starts a clean runtime after Stage 2");
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("does not reap IsDaemon commands or commentary-before-tool open prompts", () =>
+    Effect.gen(function* () {
+      const daemonHold = yield* Deferred.make<void>();
+      const daemonOpened = yield* openSessionWithRunningCommand(
+        { IsDaemon: true, WaitMsBeforeAsync: 500 },
+        undefined,
+        undefined,
+        { holdPromptUntil: daemonHold },
+      );
+      yield* daemonOpened.startTurn(1, false);
+      yield* daemonOpened.until(
+        (event) =>
+          event.type === "turn_item.updated" && event.turnItem.type === "assistant_message",
+      );
+      yield* TestClock.adjust("5 minutes");
+      assert.lengthOf(daemonOpened.reapGraces, 0, "IsDaemon commands must never be reaped");
+      assert.equal(daemonOpened.processGroupTerminations(), 0);
+      yield* Deferred.succeed(daemonHold, undefined);
+      yield* daemonOpened.throughTerminal;
+
+      const midTurnHold = yield* Deferred.make<void>();
+      const midTurnOpened = yield* openSessionWithRunningCommand(
+        { WaitMsBeforeAsync: 10000 },
+        undefined,
+        undefined,
+        { holdPromptUntil: midTurnHold, commentaryBeforeToolOnly: true },
+      );
+      yield* midTurnOpened.startTurn(1, false);
+      yield* midTurnOpened.until(
+        (event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.nativeItemRef?.nativeId === midTurnOpened.command.toolCallId,
+      );
+      yield* TestClock.adjust("5 minutes");
+      assert.lengthOf(
+        midTurnOpened.reapGraces,
+        0,
+        "commentary emitted before tool start must not arm post-reply grace",
+      );
+      assert.equal(midTurnOpened.processGroupTerminations(), 0);
+      yield* Deferred.succeed(midTurnHold, undefined);
+      yield* midTurnOpened.send({
+        sessionUpdate: "tool_call_update",
+        ...midTurnOpened.command,
+        status: "completed",
+      });
+      yield* midTurnOpened.send(midTurnOpened.usage);
+      yield* TestClock.adjust("3 seconds");
+      yield* midTurnOpened.throughTerminal;
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("terminates the process group on explicit Stop of a wedged open prompt", () =>
+    Effect.gen(function* () {
+      const holdPromptUntil = yield* Deferred.make<void>();
+      const opened = yield* openSessionWithRunningCommand(
+        { WaitMsBeforeAsync: 10000 },
+        undefined,
+        undefined,
+        { holdPromptUntil },
+      );
+      yield* opened.startTurn(1, false);
+      const started = yield* opened.until(
+        (event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.nativeItemRef?.nativeId === opened.command.toolCallId,
+      );
+      const turn = started.find((event) => event.type === "provider_turn.updated");
+      if (turn?.type !== "provider_turn.updated") return assert.fail("the turn must start");
+
+      yield* opened.session.interruptTurn({
+        providerThread: opened.providerThread,
+        providerTurnId: turn.providerTurn.id,
+        requestRuntimeRestart: true,
+      });
+      const terminal = (yield* opened.throughTerminal).at(-1);
+      assert.equal(terminal?.type === "turn.terminal" && terminal.status, "interrupted");
+      assert.equal(opened.processGroupTerminations(), 1);
+      yield* Deferred.succeed(holdPromptUntil, undefined);
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "protects a live prior-turn IsDaemon command from Stage 1 reap and Stage 2 teardown until it exits",
+    () =>
+      Effect.gen(function* () {
+        const turn2Hold = yield* Deferred.make<void>();
+        const turn3Hold = yield* Deferred.make<void>();
+        const usage = { sessionUpdate: "usage_update", used: 9000, size: 1048576 } as const;
+        const opened = yield* openSessionWithRunningCommand(
+          { WaitMsBeforeAsync: 10000 },
+          undefined,
+          undefined,
+          {
+            onReapDescendants: () =>
+              Deferred.succeed(turn3Hold, undefined).pipe(Effect.as({ reapedPids: [61234] })),
+            onPrompt: (turnIndex, send) =>
+              Effect.gen(function* () {
+                if (turnIndex === 1) {
+                  yield* send({
+                    sessionUpdate: "tool_call",
+                    toolCallId: "call_daemon_1",
+                    kind: "execute",
+                    title: "vite dev",
+                    status: "in_progress",
+                    rawInput: { CommandLine: "vite dev", IsDaemon: true, WaitMsBeforeAsync: 500 },
+                  });
+                  yield* send({
+                    sessionUpdate: "agent_message_chunk",
+                    content: { type: "text", text: "Dev server started." },
+                  });
+                  yield* send(usage);
+                  return { stopReason: "end_turn" as const };
+                }
+                if (turnIndex === 2) {
+                  yield* send({
+                    sessionUpdate: "tool_call",
+                    toolCallId: "call_wedged_2",
+                    kind: "execute",
+                    title: "find /",
+                    status: "in_progress",
+                    rawInput: { CommandLine: "find /", WaitMsBeforeAsync: 10000 },
+                  });
+                  yield* send({
+                    sessionUpdate: "agent_message_chunk",
+                    content: { type: "text", text: "Turn 2 final reply." },
+                  });
+                  yield* send(usage);
+                  yield* Deferred.await(turn2Hold);
+                  return { stopReason: "end_turn" as const };
+                }
+                yield* send({
+                  sessionUpdate: "tool_call",
+                  toolCallId: "call_wedged_3",
+                  kind: "execute",
+                  title: "sleep 999",
+                  status: "in_progress",
+                  rawInput: { CommandLine: "sleep 999", WaitMsBeforeAsync: 10000 },
+                });
+                yield* send({
+                  sessionUpdate: "agent_message_chunk",
+                  content: { type: "text", text: "Turn 3 final reply." },
+                });
+                yield* send(usage);
+                yield* Deferred.await(turn3Hold);
+                return { stopReason: "end_turn" as const };
+              }),
+          },
+        );
+
+        // Turn 1 starts a live IsDaemon command that continues after Turn 1 finishes.
+        yield* opened.startTurn(1, false);
+        const turn1Terminal = (yield* opened.throughTerminal).at(-1);
+        assert.equal(turn1Terminal?.type === "turn.terminal" && turn1Terminal.status, "completed");
+
+        // Turn 2 runs a wedged non-daemon command while Turn 1's daemon is still alive.
+        yield* opened.startTurn(2, false);
+        yield* opened.until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "assistant_message" &&
+            event.turnItem.text === "Turn 2 final reply.",
+        );
+        yield* TestClock.adjust("45 seconds");
+        yield* TestClock.adjust("5 seconds");
+        yield* TestClock.adjust("1 minute");
+        assert.lengthOf(
+          opened.reapGraces,
+          0,
+          "live prior-turn IsDaemon command must block Stage 1 reap",
+        );
+        assert.equal(
+          opened.processGroupTerminations(),
+          0,
+          "live prior-turn IsDaemon command must block Stage 2 process-group teardown",
+        );
+
+        // Cleanly settle Turn 2, then complete Turn 1's daemon between turns.
+        yield* opened.send({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "call_wedged_2",
+          status: "completed",
+        });
+        yield* Deferred.succeed(turn2Hold, undefined);
+        const turn2Terminal = (yield* opened.throughTerminal).at(-1);
+        assert.equal(turn2Terminal?.type === "turn.terminal" && turn2Terminal.status, "completed");
+
+        yield* opened.send({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "call_daemon_1",
+          status: "completed",
+        });
+
+        // Turn 3 has no live prior daemon -> Stage 1 reaps and settles cleanly.
+        yield* opened.startTurn(3, false);
+        yield* opened.until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "assistant_message" &&
+            event.turnItem.text === "Turn 3 final reply.",
+        );
+        yield* TestClock.adjust("45 seconds");
+        const turn3Terminal = (yield* opened.throughTerminal).at(-1);
+        assert.equal(turn3Terminal?.type === "turn.terminal" && turn3Terminal.status, "completed");
+        assert.deepEqual(opened.reapGraces, ["2 seconds"]);
+        assert.equal(opened.processGroupTerminations(), 0);
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "revalidates pending approvals during the 5s settle window before Stage 2 teardown",
+    () =>
+      Effect.gen(function* () {
+        const holdPromptUntil = yield* Deferred.make<void>();
+        const fullReply = "Final reply before approval during settle window.";
+        const opened = yield* openSessionWithRunningCommand(
+          { WaitMsBeforeAsync: 10000 },
+          undefined,
+          undefined,
+          {
+            runtimeMode: "approval-required",
+            holdPromptUntil,
+            replyText: fullReply,
+            onReapDescendants: () => Effect.succeed({ reapedPids: [52354] }),
+          },
+        );
+        yield* opened.startTurn(1, false);
+        yield* opened.until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "assistant_message" &&
+            event.turnItem.text === fullReply,
+        );
+
+        yield* TestClock.adjust("45 seconds");
+        assert.deepEqual(opened.reapGraces, ["2 seconds"]);
+        assert.equal(opened.processGroupTerminations(), 0);
+
+        // An approval request arrives during the 5s settle window while replyOpen is false.
+        yield* TestClock.adjust("2 seconds");
+        const permission = yield* opened
+          .requestPermission(
+            {
+              sessionId: "mock-session-1",
+              toolCall: {
+                toolCallId: "call_follow_up_approval",
+                kind: "execute",
+                title: "rm -rf dist",
+                status: "pending",
+              },
+              options: [
+                { optionId: "allow", name: "Allow", kind: "allow_once" },
+                { optionId: "deny", name: "Deny", kind: "reject_once" },
+              ],
+            },
+            { requestId: "permission-settle-window", method: "session/request_permission" },
+          )
+          .pipe(Effect.forkScoped({ startImmediately: true }));
+        yield* opened.until(
+          (event) =>
+            event.type === "runtime_request.updated" && event.runtimeRequest.status === "pending",
+        );
+
+        // Advance well past the 5s settle window; Stage 2 must rearm instead of tearing down.
+        yield* TestClock.adjust("5 seconds");
+        yield* TestClock.adjust("10 seconds");
+        assert.equal(
+          opened.processGroupTerminations(),
+          0,
+          "Stage 2 must not terminate the process group while an approval is pending",
+        );
+        assert.isUndefined(
+          permission.pollUnsafe(),
+          "Stage 2 must not cancel a pending approval opened during the settle window",
+        );
+        const buffered = yield* opened.drainEvents;
+        assert.isFalse(
+          buffered.some((event) => event.type === "turn.terminal"),
+          "Stage 2 must not publish turn.terminal while an approval is pending",
+        );
+        assert.isFalse(
+          buffered.some(
+            (event) =>
+              event.type === "runtime_request.updated" &&
+              event.runtimeRequest.status === "cancelled",
+          ),
+          "Stage 2 must not cancel the pending approval request",
+        );
+
+        yield* Fiber.interrupt(permission);
+        yield* Deferred.succeed(holdPromptUntil, undefined);
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "revalidates inbox pending reply under permits before Stage 2 teardown and clears reap markers",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profile = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-antigravity-stage2-inbox-",
+        });
+        const messagesDir = path.join(
+          profile,
+          "antigravity-acp",
+          "brain",
+          "mock-session-1",
+          ".system_generated",
+          "messages",
+        );
+        const writeMessageFile = (name: string, body: string) =>
+          fileSystem
+            .makeDirectory(messagesDir, { recursive: true })
+            .pipe(
+              Effect.andThen(fileSystem.writeFileString(path.join(messagesDir, name), body)),
+              Effect.orDie,
+            );
+        const holdPromptUntil = yield* Deferred.make<void>();
+        const stage1Reaped = yield* Deferred.make<void>();
+        const underPermitRechecked = yield* Deferred.make<void>();
+        const initialReply = "Initial reply before late inbox wake.";
+        const wakeReply = "Handled late inbox wake cleanly.";
+        let pendingReplyChecks = 0;
+
+        const opened = yield* openSessionWithRunningCommand(
+          { WaitMsBeforeAsync: 10000 },
+          undefined,
+          undefined,
+          {
+            profileDirectory: profile,
+            holdPromptUntil,
+            replyText: initialReply,
+            onReapDescendants: () =>
+              Deferred.succeed(stage1Reaped, undefined).pipe(Effect.as({ reapedPids: [52354] })),
+            wrapHasPendingReply: (read) => (sessionId) =>
+              Effect.gen(function* () {
+                pendingReplyChecks += 1;
+                const result = yield* read(sessionId);
+                // Call #2 is Stage 2's pre-permit check; land a high-priority wake in the inbox
+                // right after it returns false, before Stage 2 checks again under both permits.
+                if (pendingReplyChecks === 2) {
+                  assert.isFalse(result);
+                  yield* writeMessageFile(
+                    "msg-late-wake.json",
+                    JSON.stringify({
+                      id: "msg-late-wake",
+                      priority: "MESSAGE_PRIORITY_HIGH",
+                      sender: "mock-session-1/task-late-wake",
+                    }),
+                  );
+                } else if (pendingReplyChecks === 3) {
+                  assert.isTrue(result);
+                  yield* Deferred.succeed(underPermitRechecked, undefined);
+                }
+                return result;
+              }),
+          },
+        );
+
+        yield* opened.startTurn(1, false);
+        yield* opened.until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "assistant_message" &&
+            event.turnItem.text === initialReply,
+        );
+
+        yield* TestClock.adjust("45 seconds");
+        yield* Deferred.await(stage1Reaped);
+        assert.deepEqual(opened.reapGraces, ["2 seconds"]);
+        assert.equal(opened.processGroupTerminations(), 0);
+        assert.equal(pendingReplyChecks, 1);
+
+        // Let the watchdog enter the 5s settle timeout before advancing TestClock past it:
+        // call #2 (pre-permit) sees false and writes the wake; call #3 (under permits) reads true
+        // from disk, clears reap markers, and rearms cleanly.
+        yield* Effect.yieldNow;
+        yield* TestClock.adjust("5 seconds");
+        yield* Deferred.await(underPermitRechecked);
+        // Yield once so Stage 2 finishes its rearm return path before inspecting events.
+        yield* TestClock.adjust("1 second");
+        assert.equal(pendingReplyChecks, 3);
+        assert.equal(
+          opened.processGroupTerminations(),
+          0,
+          "Stage 2 must not terminate the process group when a wake arrives before permits",
+        );
+        const bufferedAfterRearm = yield* opened.drainEvents;
+        assert.isFalse(
+          bufferedAfterRearm.some((event) => event.type === "turn.terminal"),
+          "Stage 2 must not finalize completed when under-permit inbox check finds a pending reply",
+        );
+
+        // Release prompt before completing the command: because Stage 1 reap markers were cleared,
+        // deferred background work keeps the turn open until the late wake reply finishes cleanly.
+        yield* Deferred.succeed(holdPromptUntil, undefined);
+        yield* opened.send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: wakeReply },
+        });
+        yield* writeMessageFile("read.json", JSON.stringify({ "msg-late-wake": true }));
+        yield* opened.send({
+          sessionUpdate: "tool_call_update",
+          ...opened.command,
+          status: "completed",
+        });
+        yield* opened.send(opened.usage);
+        yield* TestClock.adjust("3 seconds");
+
+        const terminalEvents = yield* opened.throughTerminal;
+        const terminal = terminalEvents.at(-1);
+        assert.equal(terminal?.type === "turn.terminal" && terminal.status, "completed");
+        assert.equal(opened.processGroupTerminations(), 0);
+        assert.include(JSON.stringify(terminalEvents), wakeReply);
       }).pipe(Effect.provide(layerSession)),
   );
 });
