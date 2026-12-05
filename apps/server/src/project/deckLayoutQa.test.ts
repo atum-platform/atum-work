@@ -1,6 +1,10 @@
 import { buildWorkHtmlDeckScaffold } from "@t3tools/shared/workDeckTemplate";
 import { describe, expect, it } from "vite-plus/test";
-import { analyseDeckLayout, isHtmlDeckDocument } from "./deckLayoutQa.ts";
+import {
+  analyseDeckLayout,
+  analyseHtmlDeliverableIfDeck,
+  isHtmlDeckDocument,
+} from "./deckLayoutQa.ts";
 
 const FIT_RUNTIME = `<script>
   for (const el of document.querySelectorAll(".f-fit")) {
@@ -294,5 +298,50 @@ describe("deckLayoutQa", () => {
     </body></html>`;
     const report = analyseDeckLayout(html);
     expect(report).toEqual({ isDeck: true, slideCount: 1, issues: [] });
+  });
+
+  it("preserves UTF-16 tag offsets across Unicode case-expanding characters like Turkish dotted İ", () => {
+    const turkishDeck = buildWorkHtmlDeckScaffold({
+      title: "İstanbul Board Review",
+      slides: [
+        { title: "İstanbul Expansion", subtitle: "Marmara enterprise rollout" },
+        { title: "İzmir Operations", subtitle: "EMEA corridor scale-up" },
+      ],
+    });
+    expect(isHtmlDeckDocument(turkishDeck)).toBe(true);
+    expect(analyseDeckLayout(turkishDeck)).toEqual({
+      isDeck: true,
+      slideCount: 2,
+      issues: [],
+    });
+    expect(analyseHtmlDeliverableIfDeck(turkishDeck)).toEqual({
+      isDeck: true,
+      slideCount: 2,
+      issues: [],
+    });
+  });
+
+  it("includes script and style elements in sibling ordering for :first-child, :last-child, and :only-child", () => {
+    const html = `<!doctype html><html data-atum-deck><head><style>
+      .slide { container-type: size; }
+      .fit-trailing h1:last-child { -webkit-line-clamp: 2; }
+      .fit-trailing h1:only-child { -webkit-line-clamp: 2; }
+      .fit-leading h1:first-child { -webkit-line-clamp: 2; }
+      .fit-solo h1:only-child { -webkit-line-clamp: 2; }
+    </style></head><body>
+      <section class="slide"><div class="f-fit fit-trailing"><h1>Headline</h1><script>void 0;</script></div></section>
+      <section class="slide"><div class="f-fit fit-leading"><style>.noop {}</style><h1>Headline</h1></div></section>
+      <section class="slide"><div class="f-fit fit-solo"><h1>Only</h1></div></section>
+      ${FIT_RUNTIME}
+    </body></html>`;
+    const report = analyseDeckLayout(html);
+    expect(report.slideCount).toBe(3);
+    expect(report.issues).toEqual([
+      expect.objectContaining({
+        code: "headline-truncation",
+        severity: "error",
+        slideIndex: 3,
+      }),
+    ]);
   });
 });

@@ -502,15 +502,30 @@ function parseStylesheets(styles: ReadonlyArray<string>): ReadonlyArray<ParsedCs
   return rules;
 }
 
-function findClosingRawTag(lowerHtml: string, start: number, tagName: string): number {
-  const needle = `</${tagName}`;
+function findClosingRawTag(html: string, start: number, tagName: string): number {
+  const tagLen = tagName.length;
   let pos = start;
-  while (pos < lowerHtml.length) {
-    const idx = lowerHtml.indexOf(needle, pos);
+  while (pos < html.length) {
+    const idx = html.indexOf("</", pos);
     if (idx === -1) return -1;
-    const after = idx + needle.length;
-    if (after >= lowerHtml.length) return idx;
-    const nextCode = lowerHtml.charCodeAt(after);
+    const tagStart = idx + 2;
+    const after = tagStart + tagLen;
+    if (after > html.length) return -1;
+    let matched = true;
+    for (let k = 0; k < tagLen; k += 1) {
+      const code = html.charCodeAt(tagStart + k);
+      const lowered = code >= 65 && code <= 90 ? code + 32 : code;
+      if (lowered !== tagName.charCodeAt(k)) {
+        matched = false;
+        break;
+      }
+    }
+    if (!matched) {
+      pos = tagStart;
+      continue;
+    }
+    if (after >= html.length) return idx;
+    const nextCode = html.charCodeAt(after);
     if (nextCode === 62 || isAsciiWhitespace(nextCode) || nextCode === 47) {
       return idx;
     }
@@ -528,7 +543,6 @@ function parseHtmlDocument(html: string): ParsedHtmlDocument {
 
   let i = 0;
   const len = html.length;
-  const lowerHtml = html.toLowerCase();
 
   while (i < len) {
     const lt = html.indexOf("<", i);
@@ -559,7 +573,7 @@ function parseHtmlDocument(html: string): ParsedHtmlDocument {
       while (cursor < len && isAsciiWhitespace(html.charCodeAt(cursor))) cursor += 1;
       const nameStart = cursor;
       while (cursor < len && isTagNameChar(html.charCodeAt(cursor))) cursor += 1;
-      const closeName = lowerHtml.slice(nameStart, cursor);
+      const closeName = html.slice(nameStart, cursor).toLowerCase();
       const gt = html.indexOf(">", cursor);
       i = gt === -1 ? len : gt + 1;
       if (closeName.length > 0) {
@@ -582,7 +596,7 @@ function parseHtmlDocument(html: string): ParsedHtmlDocument {
 
     let cursor = i + 1;
     while (cursor < len && isTagNameChar(html.charCodeAt(cursor))) cursor += 1;
-    const tag = lowerHtml.slice(i + 1, cursor);
+    const tag = html.slice(i + 1, cursor).toLowerCase();
 
     const attrs = new Map<string, string>();
     let selfClosing = false;
@@ -612,7 +626,7 @@ function parseHtmlDocument(html: string): ParsedHtmlDocument {
         if (isAsciiWhitespace(c) || c === 61 || c === 62 || c === 47) break;
         cursor += 1;
       }
-      const attrName = lowerHtml.slice(attrStart, cursor);
+      const attrName = html.slice(attrStart, cursor).toLowerCase();
       if (attrName.length === 0) {
         cursor += 1;
         continue;
@@ -652,8 +666,9 @@ function parseHtmlDocument(html: string): ParsedHtmlDocument {
 
     i = cursor;
 
-    if ((tag === "style" || tag === "script") && !selfClosing) {
-      const closeIdx = findClosingRawTag(lowerHtml, i, tag);
+    const isRawTextTag = (tag === "style" || tag === "script") && !selfClosing;
+    if (isRawTextTag) {
+      const closeIdx = findClosingRawTag(html, i, tag);
       const rawContent = closeIdx === -1 ? html.slice(i) : html.slice(i, closeIdx);
       if (tag === "style") {
         if (styles.length < MAX_STYLE_BLOCKS) styles.push(rawContent);
@@ -666,7 +681,6 @@ function parseHtmlDocument(html: string): ParsedHtmlDocument {
         const closeEnd = html.indexOf(">", closeIdx);
         i = closeEnd === -1 ? len : closeEnd + 1;
       }
-      continue;
     }
 
     if (elements.length >= MAX_HTML_ELEMENTS) {
@@ -700,7 +714,7 @@ function parseHtmlDocument(html: string): ParsedHtmlDocument {
     }
     elements.push(element);
 
-    if (!selfClosing && !VOID_HTML_TAGS.has(tag)) {
+    if (!selfClosing && !isRawTextTag && !VOID_HTML_TAGS.has(tag)) {
       stack.push(element);
     }
   }
