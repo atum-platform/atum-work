@@ -21,19 +21,23 @@ export interface DeckLayoutReport {
   readonly issues: ReadonlyArray<DeckLayoutIssue>;
 }
 
+type Specificity = readonly [number, number, number];
+
+interface CssDeclaration {
+  readonly value: string;
+  readonly important: boolean;
+}
+
 interface ParsedElement {
   readonly tag: string;
   readonly id: string | undefined;
   readonly classes: ReadonlySet<string>;
   readonly attrs: ReadonlyMap<string, string>;
-  readonly inlineStyle: ReadonlyMap<string, string>;
-  readonly ancestors: ReadonlyArray<ParsedElement>;
+  readonly inlineStyle: ReadonlyMap<string, CssDeclaration>;
+  readonly parent: ParsedElement | undefined;
+  readonly depth: number;
+  readonly siblingIndex: number;
   readonly children: ParsedElement[];
-}
-
-interface ParsedCssRule {
-  readonly selectors: ReadonlyArray<string>;
-  readonly declarations: ReadonlyMap<string, string>;
 }
 
 interface ParsedHtmlDocument {
@@ -41,6 +45,58 @@ interface ParsedHtmlDocument {
   readonly styles: ReadonlyArray<string>;
   readonly scripts: ReadonlyArray<string>;
 }
+
+interface ParsedCssRule {
+  readonly selectors: ReadonlyArray<ParsedComplexSelector>;
+  readonly declarations: ReadonlyMap<string, CssDeclaration>;
+  readonly order: number;
+}
+
+type StructuralPseudoKind = "root" | "first-child" | "last-child" | "only-child";
+
+type PseudoMatcher =
+  | { readonly kind: StructuralPseudoKind }
+  | {
+      readonly kind: "functional";
+      readonly name: "not" | "is" | "where";
+      readonly args: ReadonlyArray<ParsedComplexSelector>;
+    };
+
+interface CompoundMatcher {
+  readonly tag?: string;
+  readonly id?: string;
+  readonly classes: ReadonlyArray<string>;
+  readonly attrs: ReadonlyArray<{
+    readonly name: string;
+    readonly op?: "=" | "~=" | "*=" | "^=" | "$=";
+    readonly value?: string;
+  }>;
+  readonly pseudos: ReadonlyArray<PseudoMatcher>;
+  readonly specificity: Specificity;
+  readonly hasDynamicPseudo: boolean;
+  readonly supported: boolean;
+}
+
+interface SelectorPart {
+  readonly compound: CompoundMatcher;
+  readonly combinatorToNext?: " " | ">";
+}
+
+interface ParsedComplexSelector {
+  readonly parts: ReadonlyArray<SelectorPart>;
+  readonly specificity: Specificity;
+  readonly hasDynamicPseudo: boolean;
+}
+
+const MAX_HTML_ELEMENTS = 20_000;
+const MAX_DOM_CLOSE_SCAN = 256;
+const MAX_ANCESTOR_HOPS = 256;
+const MAX_STYLE_BLOCKS = 128;
+const MAX_SCRIPT_BLOCKS = 128;
+const MAX_CSS_RULES = 4_000;
+const MAX_CSS_AT_DEPTH = 16;
+const MAX_SELECTOR_PARTS = 32;
+const MAX_PSEUDO_NESTING_DEPTH = 4;
 
 const VOID_HTML_TAGS: ReadonlySet<string> = new Set([
   "area",
@@ -67,10 +123,19 @@ const AT_RULE_DESCEND: ReadonlySet<string> = new Set([
   "document",
 ]);
 
-const DECK_ROOT_CLASSES: ReadonlySet<string> = new Set(["deck", "deck-frame", "slide"]);
 const PRIMARY_MESSAGE_CLASSES: ReadonlySet<string> = new Set(["s-mega", "s-title", "s-lede"]);
+const DECK_SLOT_CLASSES: ReadonlySet<string> = new Set([
+  "s-mega",
+  "s-title",
+  "s-lede",
+  "s-kicker",
+  "slide-body",
+  "slide-footer",
+  "f-fit",
+]);
 const FUNNEL_LABEL_CLASSES: ReadonlySet<string> = new Set(["funnel-label", "pill-label"]);
 const CLAMP_CLASS_PATTERN = /^(?:line-)?clamp-[1-9]\d*$/u;
+const DECK_MARKER_PREFILTER = /data-atum-deck|data-slide|deck-frame|\bslide\b/iu;
 const NON_CLAMP_VALUES: ReadonlySet<string> = new Set([
   "",
   "none",
@@ -79,6 +144,29 @@ const NON_CLAMP_VALUES: ReadonlySet<string> = new Set([
   "revert",
   "revert-layer",
   "0",
+]);
+
+const DYNAMIC_PSEUDOS: ReadonlySet<string> = new Set([
+  "hover",
+  "focus",
+  "focus-visible",
+  "focus-within",
+  "active",
+  "visited",
+  "target",
+  "before",
+  "after",
+  "placeholder",
+  "selection",
+  "first-line",
+  "first-letter",
+]);
+
+const STRUCTURAL_PSEUDOS: ReadonlySet<string> = new Set([
+  "root",
+  "first-child",
+  "last-child",
+  "only-child",
 ]);
 
 function isAsciiWhitespace(code: number): boolean {
@@ -98,6 +186,26 @@ function isTagNameChar(code: number): boolean {
 
 function isAsciiAlpha(code: number): boolean {
   return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function compareSpecificity(a: Specificity, b: Specificity): number {
+  if (a[0] !== b[0]) return a[0] - b[0];
+  if (a[1] !== b[1]) return a[1] - b[1];
+  return a[2] - b[2];
+}
+
+function addSpecificity(a: Specificity, b: Specificity): Specificity {
+  return [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+}
+
+function maxSpecificity(list: ReadonlyArray<Specificity>): Specificity {
+  let best: Specificity = [0, 0, 0];
+  for (const item of list) {
+    if (compareSpecificity(item, best) > 0) {
+      best = item;
+    }
+  }
+  return best;
 }
 
 function stripCssComments(css: string): string {
@@ -184,9 +292,9 @@ function stripJsComments(script: string): string {
   return out;
 }
 
-function parseCssDeclarations(raw: string): Map<string, string> {
+function parseCssDeclarations(raw: string): Map<string, CssDeclaration> {
   const cleaned = stripCssComments(raw);
-  const declarations = new Map<string, string>();
+  const declarations = new Map<string, CssDeclaration>();
   let start = 0;
   let depthParen = 0;
   let quote = 0;
@@ -198,10 +306,16 @@ function parseCssDeclarations(raw: string): Map<string, string> {
     const prop = segment.slice(0, colon).trim().toLowerCase();
     if (prop.length === 0) return;
     let value = segment.slice(colon + 1).trim();
-    if (value.toLowerCase().endsWith("!important")) {
-      value = value.slice(0, -10).trim();
+    let important = false;
+    if (/!\s*important$/iu.test(value)) {
+      important = true;
+      value = value.replace(/!\s*important$/iu, "").trim();
     }
-    declarations.set(prop, value.toLowerCase());
+    const normalized = value.toLowerCase();
+    const prev = declarations.get(prop);
+    if (prev === undefined || !prev.important || important) {
+      declarations.set(prop, { value: normalized, important });
+    }
   };
 
   for (let i = 0; i < len; i += 1) {
@@ -268,10 +382,11 @@ function splitTopLevel(input: string, delimiterCode: number): string[] {
   return parts;
 }
 
-function parseCssBlock(css: string, out: ParsedCssRule[]): void {
+function parseCssBlock(css: string, out: ParsedCssRule[], atDepth: number): void {
+  if (atDepth > MAX_CSS_AT_DEPTH || out.length >= MAX_CSS_RULES) return;
   let i = 0;
   const len = css.length;
-  while (i < len) {
+  while (i < len && out.length < MAX_CSS_RULES) {
     while (i < len && (isAsciiWhitespace(css.charCodeAt(i)) || css.charCodeAt(i) === 59)) {
       i += 1;
     }
@@ -355,17 +470,25 @@ function parseCssBlock(css: string, out: ParsedCssRule[]): void {
         const isPrintOnly =
           atName === "media" && /^\s*@media\s+print\b/iu.test(prelude) && !prelude.includes(",");
         if (!isPrintOnly) {
-          parseCssBlock(body, out);
+          parseCssBlock(body, out, atDepth + 1);
         }
       }
       continue;
     }
 
-    const selectors = splitTopLevel(prelude, 44);
-    if (selectors.length === 0) continue;
+    const rawSelectors = splitTopLevel(prelude, 44);
+    if (rawSelectors.length === 0) continue;
     const declarations = parseCssDeclarations(body);
-    if (declarations.size > 0) {
-      out.push({ selectors, declarations });
+    if (declarations.size === 0) continue;
+    const selectors: ParsedComplexSelector[] = [];
+    for (const rawSelector of rawSelectors) {
+      const parsedSelector = parseComplexSelector(rawSelector, 0);
+      if (parsedSelector !== null) {
+        selectors.push(parsedSelector);
+      }
+    }
+    if (selectors.length > 0) {
+      out.push({ selectors, declarations, order: out.length });
     }
   }
 }
@@ -373,21 +496,21 @@ function parseCssBlock(css: string, out: ParsedCssRule[]): void {
 function parseStylesheets(styles: ReadonlyArray<string>): ReadonlyArray<ParsedCssRule> {
   const rules: ParsedCssRule[] = [];
   for (const style of styles) {
-    parseCssBlock(stripCssComments(style), rules);
+    if (rules.length >= MAX_CSS_RULES) break;
+    parseCssBlock(stripCssComments(style), rules, 0);
   }
   return rules;
 }
 
-function findClosingRawTag(html: string, start: number, tagName: string): number {
-  const lower = html.toLowerCase();
+function findClosingRawTag(lowerHtml: string, start: number, tagName: string): number {
   const needle = `</${tagName}`;
   let pos = start;
-  while (pos < lower.length) {
-    const idx = lower.indexOf(needle, pos);
+  while (pos < lowerHtml.length) {
+    const idx = lowerHtml.indexOf(needle, pos);
     if (idx === -1) return -1;
     const after = idx + needle.length;
-    if (after >= lower.length) return idx;
-    const nextCode = lower.charCodeAt(after);
+    if (after >= lowerHtml.length) return idx;
+    const nextCode = lowerHtml.charCodeAt(after);
     if (nextCode === 62 || isAsciiWhitespace(nextCode) || nextCode === 47) {
       return idx;
     }
@@ -401,9 +524,11 @@ function parseHtmlDocument(html: string): ParsedHtmlDocument {
   const styles: string[] = [];
   const scripts: string[] = [];
   const stack: ParsedElement[] = [];
+  let topLevelCount = 0;
 
   let i = 0;
   const len = html.length;
+  const lowerHtml = html.toLowerCase();
 
   while (i < len) {
     const lt = html.indexOf("<", i);
@@ -434,11 +559,12 @@ function parseHtmlDocument(html: string): ParsedHtmlDocument {
       while (cursor < len && isAsciiWhitespace(html.charCodeAt(cursor))) cursor += 1;
       const nameStart = cursor;
       while (cursor < len && isTagNameChar(html.charCodeAt(cursor))) cursor += 1;
-      const closeName = html.slice(nameStart, cursor).toLowerCase();
+      const closeName = lowerHtml.slice(nameStart, cursor);
       const gt = html.indexOf(">", cursor);
       i = gt === -1 ? len : gt + 1;
       if (closeName.length > 0) {
-        for (let s = stack.length - 1; s >= 0; s -= 1) {
+        const minIndex = Math.max(0, stack.length - MAX_DOM_CLOSE_SCAN);
+        for (let s = stack.length - 1; s >= minIndex; s -= 1) {
           if (stack[s]!.tag === closeName) {
             stack.length = s;
             break;
@@ -456,7 +582,7 @@ function parseHtmlDocument(html: string): ParsedHtmlDocument {
 
     let cursor = i + 1;
     while (cursor < len && isTagNameChar(html.charCodeAt(cursor))) cursor += 1;
-    const tag = html.slice(i + 1, cursor).toLowerCase();
+    const tag = lowerHtml.slice(i + 1, cursor);
 
     const attrs = new Map<string, string>();
     let selfClosing = false;
@@ -486,7 +612,7 @@ function parseHtmlDocument(html: string): ParsedHtmlDocument {
         if (isAsciiWhitespace(c) || c === 61 || c === 62 || c === 47) break;
         cursor += 1;
       }
-      const attrName = html.slice(attrStart, cursor).toLowerCase();
+      const attrName = lowerHtml.slice(attrStart, cursor);
       if (attrName.length === 0) {
         cursor += 1;
         continue;
@@ -527,11 +653,11 @@ function parseHtmlDocument(html: string): ParsedHtmlDocument {
     i = cursor;
 
     if ((tag === "style" || tag === "script") && !selfClosing) {
-      const closeIdx = findClosingRawTag(html, i, tag);
+      const closeIdx = findClosingRawTag(lowerHtml, i, tag);
       const rawContent = closeIdx === -1 ? html.slice(i) : html.slice(i, closeIdx);
       if (tag === "style") {
-        styles.push(rawContent);
-      } else {
+        if (styles.length < MAX_STYLE_BLOCKS) styles.push(rawContent);
+      } else if (scripts.length < MAX_SCRIPT_BLOCKS) {
         scripts.push(rawContent);
       }
       if (closeIdx === -1) {
@@ -540,6 +666,10 @@ function parseHtmlDocument(html: string): ParsedHtmlDocument {
         const closeEnd = html.indexOf(">", closeIdx);
         i = closeEnd === -1 ? len : closeEnd + 1;
       }
+      continue;
+    }
+
+    if (elements.length >= MAX_HTML_ELEMENTS) {
       continue;
     }
 
@@ -552,16 +682,19 @@ function parseHtmlDocument(html: string): ParsedHtmlDocument {
     );
     const idValue = attrs.get("id")?.trim();
     const styleAttr = attrs.get("style");
+    const parent = stack.at(-1);
+    const siblingIndex = parent !== undefined ? parent.children.length : topLevelCount++;
     const element: ParsedElement = {
       tag,
       id: idValue && idValue.length > 0 ? idValue : undefined,
       classes,
       attrs,
       inlineStyle: styleAttr ? parseCssDeclarations(styleAttr) : new Map(),
-      ancestors: [...stack],
+      parent,
+      depth: stack.length,
+      siblingIndex,
       children: [],
     };
-    const parent = stack.at(-1);
     if (parent !== undefined) {
       parent.children.push(element);
     }
@@ -575,34 +708,18 @@ function parseHtmlDocument(html: string): ParsedHtmlDocument {
   return { elements, styles, scripts };
 }
 
-interface CompoundMatcher {
-  readonly tag?: string;
-  readonly id?: string;
-  readonly classes: ReadonlyArray<string>;
-  readonly attrs: ReadonlyArray<{
-    readonly name: string;
-    readonly op?: "=" | "~=" | "*=" | "^=" | "$=";
-    readonly value?: string;
-  }>;
-  readonly hasDynamicPseudo: boolean;
-  readonly supported: boolean;
+function unsupportedCompound(hasDynamicPseudo: boolean): CompoundMatcher {
+  return {
+    classes: [],
+    attrs: [],
+    pseudos: [],
+    specificity: [0, 0, 0],
+    hasDynamicPseudo,
+    supported: false,
+  };
 }
 
-const DYNAMIC_PSEUDOS: ReadonlySet<string> = new Set([
-  "hover",
-  "focus",
-  "focus-visible",
-  "focus-within",
-  "active",
-  "visited",
-  "target",
-  "before",
-  "after",
-  "placeholder",
-  "selection",
-]);
-
-function parseCompoundSelector(raw: string): CompoundMatcher {
+function parseCompoundSelector(raw: string, pseudoDepth: number): CompoundMatcher {
   let i = 0;
   const len = raw.length;
   let tag: string | undefined;
@@ -613,7 +730,11 @@ function parseCompoundSelector(raw: string): CompoundMatcher {
     readonly op?: "=" | "~=" | "*=" | "^=" | "$=";
     readonly value?: string;
   }> = [];
+  const pseudos: PseudoMatcher[] = [];
   let hasDynamicPseudo = false;
+  let specIds = 0;
+  let specClassLike = 0;
+  let specTags = 0;
 
   while (i < len) {
     const ch = raw.charCodeAt(i);
@@ -627,25 +748,29 @@ function parseCompoundSelector(raw: string): CompoundMatcher {
       const start = i;
       while (i < len && !".#[]:".includes(raw[i]!)) i += 1;
       const name = raw.slice(start, i);
-      if (name.length === 0) return { classes, attrs, hasDynamicPseudo, supported: false };
+      if (name.length === 0) return unsupportedCompound(hasDynamicPseudo);
       classes.push(name);
+      specClassLike += 1;
       continue;
     }
     if (ch === 35) {
       i += 1;
       const start = i;
       while (i < len && !".#[]:".includes(raw[i]!)) i += 1;
-      id = raw.slice(start, i);
+      const parsedId = raw.slice(start, i);
+      if (parsedId.length === 0) return unsupportedCompound(hasDynamicPseudo);
+      id = parsedId;
+      specIds += 1;
       continue;
     }
     if (ch === 91) {
       const end = raw.indexOf("]", i + 1);
-      if (end === -1) return { classes, attrs, hasDynamicPseudo, supported: false };
+      if (end === -1) return unsupportedCompound(hasDynamicPseudo);
       const inner = raw.slice(i + 1, end).trim();
       i = end + 1;
       const match =
         /^([a-zA-Z_][\w:-]*)(?:\s*([~*^$]?=)\s*(?:"([^"]*)"|'([^']*)'|([^\s\]]+)))?$/u.exec(inner);
-      if (!match) return { classes, attrs, hasDynamicPseudo, supported: false };
+      if (!match) return unsupportedCompound(hasDynamicPseudo);
       const attrName = match[1]!.toLowerCase();
       const op = match[2] as "=" | "~=" | "*=" | "^=" | "$=" | undefined;
       const value = match[3] ?? match[4] ?? match[5];
@@ -654,35 +779,91 @@ function parseCompoundSelector(raw: string): CompoundMatcher {
         ...(op === undefined ? {} : { op }),
         ...(value === undefined ? {} : { value }),
       });
+      specClassLike += 1;
       continue;
     }
     if (ch === 58) {
-      i += 1;
-      if (i < len && raw.charCodeAt(i) === 58) {
-        hasDynamicPseudo = true;
-        i += 1;
-      }
+      const isDoubleColon = i + 1 < len && raw.charCodeAt(i + 1) === 58;
+      i += isDoubleColon ? 2 : 1;
       const start = i;
       while (i < len && !".#[]:(".includes(raw[i]!)) i += 1;
       const pseudoName = raw.slice(start, i).toLowerCase();
-      if (DYNAMIC_PSEUDOS.has(pseudoName)) {
-        hasDynamicPseudo = true;
-      }
+      if (pseudoName.length === 0) return unsupportedCompound(hasDynamicPseudo);
+
+      let argText: string | undefined;
       if (i < len && raw.charCodeAt(i) === 40) {
+        const argStart = i + 1;
         let depth = 1;
+        let quote = 0;
         i += 1;
         while (i < len && depth > 0) {
-          if (raw.charCodeAt(i) === 40) depth += 1;
-          else if (raw.charCodeAt(i) === 41) depth -= 1;
+          const c = raw.charCodeAt(i);
+          if (quote !== 0) {
+            if (c === 92) {
+              i += 2;
+              continue;
+            }
+            if (c === quote) quote = 0;
+            i += 1;
+            continue;
+          }
+          if (c === 34 || c === 39) {
+            quote = c;
+          } else if (c === 40) {
+            depth += 1;
+          } else if (c === 41) {
+            depth -= 1;
+          }
           i += 1;
         }
+        if (depth !== 0) return unsupportedCompound(hasDynamicPseudo);
+        argText = raw.slice(argStart, i - 1);
       }
-      continue;
+
+      if (isDoubleColon || DYNAMIC_PSEUDOS.has(pseudoName)) {
+        hasDynamicPseudo = true;
+        specTags += isDoubleColon ? 1 : 0;
+        specClassLike += isDoubleColon ? 0 : 1;
+        continue;
+      }
+
+      if (argText === undefined && STRUCTURAL_PSEUDOS.has(pseudoName)) {
+        pseudos.push({ kind: pseudoName as StructuralPseudoKind });
+        specClassLike += 1;
+        continue;
+      }
+
+      if (
+        argText !== undefined &&
+        (pseudoName === "not" || pseudoName === "is" || pseudoName === "where") &&
+        pseudoDepth < MAX_PSEUDO_NESTING_DEPTH
+      ) {
+        const rawArgs = splitTopLevel(argText, 44);
+        if (rawArgs.length === 0) return unsupportedCompound(hasDynamicPseudo);
+        const parsedArgs: ParsedComplexSelector[] = [];
+        for (const rawArg of rawArgs) {
+          const parsedArg = parseComplexSelector(rawArg, pseudoDepth + 1);
+          if (parsedArg === null) return unsupportedCompound(hasDynamicPseudo);
+          parsedArgs.push(parsedArg);
+        }
+        pseudos.push({ kind: "functional", name: pseudoName, args: parsedArgs });
+        if (pseudoName !== "where") {
+          const argSpec = maxSpecificity(parsedArgs.map((arg) => arg.specificity));
+          specIds += argSpec[0];
+          specClassLike += argSpec[1];
+          specTags += argSpec[2];
+        }
+        continue;
+      }
+
+      // Fail closed on unmodeled pseudo-classes (e.g. :nth-child, :has, :checked) so we never match blindly.
+      return unsupportedCompound(hasDynamicPseudo);
     }
     const start = i;
     while (i < len && !".#[]:".includes(raw[i]!)) i += 1;
-    if (i === start) return { classes, attrs, hasDynamicPseudo, supported: false };
+    if (i === start) return unsupportedCompound(hasDynamicPseudo);
     tag = raw.slice(start, i).toLowerCase();
+    specTags += 1;
   }
 
   return {
@@ -690,12 +871,33 @@ function parseCompoundSelector(raw: string): CompoundMatcher {
     ...(id === undefined ? {} : { id }),
     classes,
     attrs,
+    pseudos,
+    specificity: [specIds, specClassLike, specTags],
     hasDynamicPseudo,
     supported: true,
   };
 }
 
-function matchesCompound(element: ParsedElement, compound: CompoundMatcher): boolean {
+function matchesStructuralPseudo(element: ParsedElement, kind: StructuralPseudoKind): boolean {
+  switch (kind) {
+    case "root":
+      return element.parent === undefined || element.tag === "html";
+    case "first-child":
+      return element.parent !== undefined ? element.siblingIndex === 0 : element.tag === "html";
+    case "last-child":
+      return (
+        element.parent !== undefined && element.siblingIndex === element.parent.children.length - 1
+      );
+    case "only-child":
+      return element.parent !== undefined && element.parent.children.length === 1;
+  }
+}
+
+function matchesCompound(
+  element: ParsedElement,
+  compound: CompoundMatcher,
+  allowDynamicPseudo: boolean,
+): boolean {
   if (!compound.supported) return false;
   if (compound.tag !== undefined && compound.tag !== "*" && element.tag !== compound.tag) {
     return false;
@@ -729,15 +931,21 @@ function matchesCompound(element: ParsedElement, compound: CompoundMatcher): boo
       }
     }
   }
+  for (const pseudo of compound.pseudos) {
+    if (pseudo.kind !== "functional") {
+      if (!matchesStructuralPseudo(element, pseudo.kind)) return false;
+      continue;
+    }
+    const anyMatched = pseudo.args.some((arg) =>
+      matchesParsedSelector(element, arg, allowDynamicPseudo),
+    );
+    if (pseudo.name === "not" && anyMatched) return false;
+    if ((pseudo.name === "is" || pseudo.name === "where") && !anyMatched) return false;
+  }
   return true;
 }
 
-interface SelectorPart {
-  readonly compound: CompoundMatcher;
-  readonly combinatorToNext?: " " | ">";
-}
-
-function parseComplexSelector(selector: string): ReadonlyArray<SelectorPart> | null {
+function parseComplexSelector(selector: string, pseudoDepth: number): ParsedComplexSelector | null {
   const tokens: Array<string> = [];
   let i = 0;
   const len = selector.length;
@@ -828,11 +1036,17 @@ function parseComplexSelector(selector: string): ReadonlyArray<SelectorPart> | n
 
   if (tokens.length === 0) return null;
   const parts: SelectorPart[] = [];
+  let specificity: Specificity = [0, 0, 0];
+  let hasDynamicPseudo = false;
+
   for (let t = 0; t < tokens.length; t += 1) {
+    if (parts.length >= MAX_SELECTOR_PARTS) return null;
     const token = tokens[t]!;
     if (token === ">" || token === " ") return null;
-    const compound = parseCompoundSelector(token);
+    const compound = parseCompoundSelector(token, pseudoDepth);
     if (!compound.supported) return null;
+    specificity = addSpecificity(specificity, compound.specificity);
+    if (compound.hasDynamicPseudo) hasDynamicPseudo = true;
     const next = tokens[t + 1];
     if (next === ">" || next === " ") {
       parts.push({ compound, combinatorToNext: next });
@@ -841,44 +1055,90 @@ function parseComplexSelector(selector: string): ReadonlyArray<SelectorPart> | n
       parts.push({ compound });
     }
   }
-  return parts;
+  if (parts.length === 0 || parts.at(-1)!.combinatorToNext !== undefined) return null;
+
+  return { parts, specificity, hasDynamicPseudo };
 }
 
-function matchesSelector(
+function matchesParsedSelector(
   element: ParsedElement,
-  selector: string,
+  selector: ParsedComplexSelector,
   allowDynamicPseudo: boolean,
 ): boolean {
-  const parts = parseComplexSelector(selector);
-  if (parts === null || parts.length === 0) return false;
-  if (!allowDynamicPseudo && parts.some((part) => part.compound.hasDynamicPseudo)) {
+  if (!allowDynamicPseudo && selector.hasDynamicPseudo) {
     return false;
   }
+  const { parts } = selector;
+  if (parts.length === 0) return false;
 
-  const last = parts.at(-1)!;
-  if (!matchesCompound(element, last.compound)) return false;
-  if (parts.length === 1) return true;
+  // Iteratively match trailing child (`>`) chain anchored at `element`, then greedily match earlier chains at lowest qualifying ancestors.
+  let idx = parts.length - 1;
+  let anchor: ParsedElement | undefined = element;
+  if (!matchesCompound(anchor, parts[idx]!.compound, allowDynamicPseudo)) return false;
 
-  const matchAncestors = (partIndex: number, ancestorIndex: number): boolean => {
-    if (partIndex < 0) return true;
-    const part = parts[partIndex]!;
-    const combinator = part.combinatorToNext;
-    if (combinator === ">") {
-      if (ancestorIndex < 0) return false;
-      const parent = element.ancestors[ancestorIndex]!;
-      return (
-        matchesCompound(parent, part.compound) && matchAncestors(partIndex - 1, ancestorIndex - 1)
-      );
+  while (idx > 0 && parts[idx - 1]!.combinatorToNext === ">") {
+    idx -= 1;
+    anchor = anchor.parent;
+    if (
+      anchor === undefined ||
+      !matchesCompound(anchor, parts[idx]!.compound, allowDynamicPseudo)
+    ) {
+      return false;
     }
-    for (let idx = ancestorIndex; idx >= 0; idx -= 1) {
-      if (matchesCompound(element.ancestors[idx]!, part.compound)) {
-        if (matchAncestors(partIndex - 1, idx - 1)) return true;
+  }
+
+  while (idx > 0) {
+    const chainEnd = idx - 1;
+    let chainStart = chainEnd;
+    while (chainStart > 0 && parts[chainStart - 1]!.combinatorToNext === ">") {
+      chainStart -= 1;
+    }
+    let matchedTop: ParsedElement | undefined;
+    let hops = 0;
+    for (
+      let candidate = anchor.parent;
+      candidate !== undefined && hops < MAX_ANCESTOR_HOPS;
+      candidate = candidate.parent, hops += 1
+    ) {
+      let probe: ParsedElement | undefined = candidate;
+      let ok = true;
+      for (let k = chainEnd; k >= chainStart; k -= 1) {
+        if (
+          probe === undefined ||
+          !matchesCompound(probe, parts[k]!.compound, allowDynamicPseudo)
+        ) {
+          ok = false;
+          break;
+        }
+        if (k > chainStart) probe = probe.parent;
+      }
+      if (ok) {
+        matchedTop = probe;
+        break;
       }
     }
-    return false;
-  };
+    if (matchedTop === undefined) return false;
+    anchor = matchedTop;
+    idx = chainStart;
+  }
 
-  return matchAncestors(parts.length - 2, element.ancestors.length - 1);
+  return true;
+}
+
+interface CascadeCandidate {
+  readonly value: string;
+  readonly important: boolean;
+  readonly isInline: boolean;
+  readonly specificity: Specificity;
+  readonly order: number;
+}
+
+function compareCascadeCandidate(next: CascadeCandidate, current: CascadeCandidate): number {
+  if (next.important !== current.important) return next.important ? 1 : -1;
+  if (next.isInline !== current.isInline) return next.isInline ? 1 : -1;
+  const specDiff = compareSpecificity(next.specificity, current.specificity);
+  if (specDiff !== 0) return specDiff;
+  return next.order - current.order;
 }
 
 function computeEffectiveStyles(
@@ -886,18 +1146,50 @@ function computeEffectiveStyles(
   rules: ReadonlyArray<ParsedCssRule>,
   allowDynamicPseudo: boolean,
 ): Map<string, string> {
-  const styles = new Map<string, string>();
+  const winners = new Map<string, CascadeCandidate>();
+  const applyCandidate = (prop: string, candidate: CascadeCandidate) => {
+    const existing = winners.get(prop);
+    if (existing === undefined || compareCascadeCandidate(candidate, existing) >= 0) {
+      winners.set(prop, candidate);
+    }
+  };
+
   for (const rule of rules) {
-    if (rule.selectors.some((selector) => matchesSelector(element, selector, allowDynamicPseudo))) {
-      for (const [prop, value] of rule.declarations) {
-        styles.set(prop, value);
+    let bestSpec: Specificity | undefined;
+    for (const selector of rule.selectors) {
+      if (matchesParsedSelector(element, selector, allowDynamicPseudo)) {
+        if (bestSpec === undefined || compareSpecificity(selector.specificity, bestSpec) > 0) {
+          bestSpec = selector.specificity;
+        }
       }
     }
+    if (bestSpec === undefined) continue;
+    for (const [prop, decl] of rule.declarations) {
+      applyCandidate(prop, {
+        value: decl.value,
+        important: decl.important,
+        isInline: false,
+        specificity: bestSpec,
+        order: rule.order,
+      });
+    }
   }
-  for (const [prop, value] of element.inlineStyle) {
-    styles.set(prop, value);
+
+  for (const [prop, decl] of element.inlineStyle) {
+    applyCandidate(prop, {
+      value: decl.value,
+      important: decl.important,
+      isInline: true,
+      specificity: [0, 0, 0],
+      order: Number.MAX_SAFE_INTEGER,
+    });
   }
-  return styles;
+
+  const out = new Map<string, string>();
+  for (const [prop, winner] of winners) {
+    out.set(prop, winner.value);
+  }
+  return out;
 }
 
 function isSizeContainerStyle(styles: ReadonlyMap<string, string>): boolean {
@@ -948,12 +1240,46 @@ function hasOverflowHidden(styles: ReadonlyMap<string, string>): boolean {
   return false;
 }
 
+function hasMatchingAncestor(
+  element: ParsedElement,
+  predicate: (anc: ParsedElement) => boolean,
+): boolean {
+  let hops = 0;
+  for (
+    let cur = element.parent;
+    cur !== undefined && hops < MAX_ANCESTOR_HOPS;
+    cur = cur.parent, hops += 1
+  ) {
+    if (predicate(cur)) return true;
+  }
+  return false;
+}
+
 function hasFitLayerDescendant(element: ParsedElement): boolean {
-  for (const child of element.children) {
-    if (child.classes.has("f-fit") || child.attrs.has("data-fit-layer")) {
+  const stack: ParsedElement[] = [...element.children];
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    if (cur.classes.has("f-fit") || cur.attrs.has("data-fit-layer")) {
       return true;
     }
-    if (hasFitLayerDescendant(child)) return true;
+    for (const child of cur.children) {
+      stack.push(child);
+    }
+  }
+  return false;
+}
+
+function hasDeckSlotDescendant(element: ParsedElement): boolean {
+  const stack: ParsedElement[] = [...element.children];
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    for (const cls of cur.classes) {
+      if (DECK_SLOT_CLASSES.has(cls)) return true;
+    }
+    if (cur.attrs.has("data-fit-layer")) return true;
+    for (const child of cur.children) {
+      stack.push(child);
+    }
   }
   return false;
 }
@@ -986,45 +1312,91 @@ function isDeckFrameMarker(element: ParsedElement): boolean {
   return element.classes.has("deck-frame");
 }
 
-function isDeckElement(element: ParsedElement): boolean {
-  if (element.attrs.has("data-atum-deck") || element.attrs.has("data-slide")) {
+function detectHtmlDeckDocument(
+  parsed: ParsedHtmlDocument,
+  getRules: () => ReadonlyArray<ParsedCssRule>,
+): boolean {
+  let hasDeckContainer = false;
+  const slideElements: ParsedElement[] = [];
+
+  for (const element of parsed.elements) {
+    if (element.attrs.has("data-atum-deck") || element.attrs.has("data-slide")) {
+      return true;
+    }
+    if (isDeckFrameMarker(element)) {
+      return true;
+    }
+    if (element.classes.has("deck")) {
+      hasDeckContainer = true;
+    }
+    if (element.classes.has("slide")) {
+      slideElements.push(element);
+    }
+  }
+
+  if (slideElements.length === 0) {
+    return false;
+  }
+
+  if (hasDeckContainer) {
     return true;
   }
-  for (const cls of element.classes) {
-    if (DECK_ROOT_CLASSES.has(cls)) return true;
+
+  for (const slide of slideElements) {
+    if (
+      slide.classes.has("f-fit") ||
+      slide.attrs.has("data-fit-layer") ||
+      hasDeckSlotDescendant(slide) ||
+      slide.inlineStyle.has("container-type")
+    ) {
+      return true;
+    }
   }
+
+  const rules = getRules();
+  for (const slide of slideElements) {
+    const styles = computeEffectiveStyles(slide, rules, false);
+    if (styles.has("container-type")) {
+      return true;
+    }
+  }
+
   return false;
 }
 
 function collectSlideFrames(elements: ReadonlyArray<ParsedElement>): ReadonlyArray<ParsedElement> {
   const primarySlides = elements.filter(
     (element) =>
-      isPrimarySlideMarker(element) && !element.ancestors.some((anc) => isPrimarySlideMarker(anc)),
+      isPrimarySlideMarker(element) &&
+      !hasMatchingAncestor(element, (anc) => isPrimarySlideMarker(anc)),
   );
   if (primarySlides.length > 0) {
     return primarySlides;
   }
   return elements.filter(
     (element) =>
-      isDeckFrameMarker(element) && !element.ancestors.some((anc) => isDeckFrameMarker(anc)),
+      isDeckFrameMarker(element) && !hasMatchingAncestor(element, (anc) => isDeckFrameMarker(anc)),
   );
 }
 
-function collectDescendants(root: ParsedElement, out: ParsedElement[]): void {
-  for (const child of root.children) {
-    out.push(child);
-    collectDescendants(child, out);
+function collectSubtreeElementsPreorder(root: ParsedElement): ParsedElement[] {
+  const out: ParsedElement[] = [];
+  const stack: ParsedElement[] = [root];
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    out.push(cur);
+    for (let c = cur.children.length - 1; c >= 0; c -= 1) {
+      stack.push(cur.children[c]!);
+    }
   }
+  return out;
 }
 
-export function isHtmlDeckDocument(html: string): boolean {
-  const parsed = parseHtmlDocument(html);
-  return parsed.elements.some(isDeckElement);
-}
-
-export function analyseDeckLayout(html: string): DeckLayoutReport {
-  const parsed = parseHtmlDocument(html);
-  const isDeck = parsed.elements.some(isDeckElement);
+function analyseParsedDeck(
+  parsed: ParsedHtmlDocument,
+  isDeck: boolean,
+  rules: ReadonlyArray<ParsedCssRule>,
+): DeckLayoutReport {
   const slides = collectSlideFrames(parsed.elements);
   const slideCount = slides.length;
   const issues: DeckLayoutIssue[] = [];
@@ -1038,7 +1410,6 @@ export function analyseDeckLayout(html: string): DeckLayoutReport {
     return { isDeck, slideCount: 0, issues };
   }
 
-  const rules = parseStylesheets(parsed.styles);
   let hasAnyFitLayer = false;
 
   for (const [index, slide] of slides.entries()) {
@@ -1064,12 +1435,8 @@ export function analyseDeckLayout(html: string): DeckLayoutReport {
       });
     }
 
-    // 3. Every slide must contain an inner .f-fit / [data-fit-layer] wrapper.
-    const hasFitLayer =
-      slide.classes.has("f-fit") ||
-      slide.attrs.has("data-fit-layer") ||
-      hasFitLayerDescendant(slide);
-    if (hasFitLayer) {
+    // 3. Every slide must contain an inner .f-fit / [data-fit-layer] wrapper descendant.
+    if (hasFitLayerDescendant(slide)) {
       hasAnyFitLayer = true;
     } else {
       issues.push({
@@ -1080,9 +1447,8 @@ export function analyseDeckLayout(html: string): DeckLayoutReport {
       });
     }
 
-    // 5 & 6. Inspect slide descendants for headline truncation and clipped funnel/pill labels.
-    const slideElements: ParsedElement[] = [slide];
-    collectDescendants(slide, slideElements);
+    // 5 & 6. Inspect slide elements iteratively for headline truncation and clipped funnel/pill labels.
+    const slideElements = collectSubtreeElementsPreorder(slide);
 
     let slideHeadlineReported = false;
     let slideFunnelReported = false;
@@ -1140,4 +1506,43 @@ export function analyseDeckLayout(html: string): DeckLayoutReport {
   }
 
   return { isDeck, slideCount, issues };
+}
+
+export function isHtmlDeckDocument(html: string): boolean {
+  if (!DECK_MARKER_PREFILTER.test(html)) {
+    return false;
+  }
+  const parsed = parseHtmlDocument(html);
+  let cachedRules: ReadonlyArray<ParsedCssRule> | undefined;
+  return detectHtmlDeckDocument(parsed, () => {
+    cachedRules ??= parseStylesheets(parsed.styles);
+    return cachedRules;
+  });
+}
+
+export function analyseHtmlDeliverableIfDeck(html: string): DeckLayoutReport | undefined {
+  if (!DECK_MARKER_PREFILTER.test(html)) {
+    return undefined;
+  }
+  const parsed = parseHtmlDocument(html);
+  let cachedRules: ReadonlyArray<ParsedCssRule> | undefined;
+  const getRules = () => {
+    cachedRules ??= parseStylesheets(parsed.styles);
+    return cachedRules;
+  };
+  if (!detectHtmlDeckDocument(parsed, getRules)) {
+    return undefined;
+  }
+  return analyseParsedDeck(parsed, true, getRules());
+}
+
+export function analyseDeckLayout(html: string): DeckLayoutReport {
+  const parsed = parseHtmlDocument(html);
+  let cachedRules: ReadonlyArray<ParsedCssRule> | undefined;
+  const getRules = () => {
+    cachedRules ??= parseStylesheets(parsed.styles);
+    return cachedRules;
+  };
+  const isDeck = detectHtmlDeckDocument(parsed, getRules);
+  return analyseParsedDeck(parsed, isDeck, getRules());
 }

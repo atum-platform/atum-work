@@ -36,7 +36,7 @@ describe("deckLayoutQa", () => {
     });
   });
 
-  it("distinguishes HTML decks from ordinary non-deck pages and ignores HTML comments", () => {
+  it("distinguishes HTML decks from ordinary non-deck pages including generic slide/deck classes and ignores HTML comments", () => {
     expect(
       isHtmlDeckDocument(
         "<!doctype html><html><body><main class='report'><h1>Annual Flyer</h1><div class='slider'>Not a slide</div></main></body></html>",
@@ -47,13 +47,34 @@ describe("deckLayoutQa", () => {
         "<!doctype html><html><body><!-- <section class='slide'><div class='f-fit'></div></section> --><article><h1>One-pager</h1></article></body></html>",
       ),
     ).toBe(false);
+    expect(
+      isHtmlDeckDocument(
+        `<!doctype html><html><body><figure class="slide"><img src="item.jpg" alt="Product" /><figcaption>Product Item</figcaption></figure></body></html>`,
+      ),
+    ).toBe(false);
+    expect(
+      isHtmlDeckDocument(
+        `<!doctype html><html><body><section class="deck"><div class="card">KPI Summary</div></section></body></html>`,
+      ),
+    ).toBe(false);
 
     expect(isHtmlDeckDocument("<html data-atum-deck><body></body></html>")).toBe(true);
-    expect(isHtmlDeckDocument('<html><body><div class="deck"></div></body></html>')).toBe(true);
+    expect(
+      isHtmlDeckDocument(
+        '<html><body><main class="deck"><section class="slide"><h1>Q4</h1></section></main></body></html>',
+      ),
+    ).toBe(true);
+    expect(
+      isHtmlDeckDocument(
+        '<html><body><section class="slide"><div class="f-fit"><h1>Q4</h1></div></section></body></html>',
+      ),
+    ).toBe(true);
+    expect(
+      isHtmlDeckDocument(
+        '<html><body><section class="slide"><h1 class="s-mega">Headline</h1></section></body></html>',
+      ),
+    ).toBe(true);
     expect(isHtmlDeckDocument('<html><body><div class="deck-frame"></div></body></html>')).toBe(
-      true,
-    );
-    expect(isHtmlDeckDocument('<html><body><section class="slide"></section></body></html>')).toBe(
       true,
     );
     expect(isHtmlDeckDocument("<html><body><section data-slide='1'></section></body></html>")).toBe(
@@ -203,11 +224,75 @@ describe("deckLayoutQa", () => {
       </div></section>
       ${FIT_RUNTIME}
     </body></html>`;
-    const report = analyseDeckLayout(html);
-    expect(report.issues).toEqual([
+    expect(analyseDeckLayout(html).issues).toEqual([
       expect.objectContaining({ code: "funnel-label-clipped", severity: "error", slideIndex: 1 }),
       expect.objectContaining({ code: "funnel-label-clipped", severity: "error", slideIndex: 2 }),
       expect.objectContaining({ code: "funnel-label-clipped", severity: "error", slideIndex: 3 }),
     ]);
+  });
+
+  it("respects CSS specificity, !important, :not/:is/:where, and fails closed on unknown pseudo-classes", () => {
+    const html = `<!doctype html><html data-atum-deck><head><style>
+      #intro { container-type: size; }
+      section { container-type: normal; }
+      .forced { container-type: size !important; }
+      h1:not(.unclamped) { -webkit-line-clamp: 2; }
+      h1:where(.never-match) { -webkit-line-clamp: 3; }
+      .slide :is(h2).clamped { line-clamp: 2; }
+      h2:nth-child(2) { -webkit-line-clamp: 2; }
+    </style></head><body>
+      <section id="intro" class="slide"><div class="f-fit"><h1 class="s-mega unclamped">Safe</h1></div></section>
+      <section class="slide forced" style="container-type: normal"><div class="f-fit"><h1 class="s-mega">Clamped</h1></div></section>
+      <section class="slide" style="container-type: size"><div class="f-fit"><h2 class="s-title">Intro</h2><h2 class="s-title">Second Child</h2></div></section>
+      <section class="slide" style="container-type: size"><div class="f-fit"><h2 class="s-title clamped">Clamped IS</h2></div></section>
+      ${FIT_RUNTIME}
+    </body></html>`;
+    const report = analyseDeckLayout(html);
+    expect(report.slideCount).toBe(4);
+    expect(report.issues).toEqual([
+      expect.objectContaining({
+        code: "headline-truncation",
+        severity: "error",
+        slideIndex: 2,
+      }),
+      expect.objectContaining({
+        code: "headline-truncation",
+        severity: "error",
+        slideIndex: 4,
+      }),
+    ]);
+  });
+
+  it("requires .f-fit to be an inner descendant wrapper rather than on the slide frame itself", () => {
+    const html = `<!doctype html><html data-atum-deck><head><style>
+      .slide { container-type: size; }
+    </style></head><body>
+      <section class="slide f-fit"><h1>Self-fit frame</h1></section>
+      ${FIT_RUNTIME}
+    </body></html>`;
+    const report = analyseDeckLayout(html);
+    expect(report.isDeck).toBe(true);
+    expect(report.slideCount).toBe(1);
+    expect(report.issues).toEqual([
+      expect.objectContaining({
+        code: "fit-layer-missing",
+        severity: "error",
+        slideIndex: 1,
+      }),
+    ]);
+  });
+
+  it("handles deeply nested DOM and chained descendant selectors safely within bounded linear work", () => {
+    const open = "<div>".repeat(600);
+    const close = "</div>".repeat(600);
+    const html = `<!doctype html><html data-atum-deck><head><style>
+      .slide { container-type: size; }
+      div div div div div h1 { color: inherit; }
+    </style></head><body>
+      ${open}<section class="slide"><div class="f-fit"><h1 class="s-mega">Deep</h1></div></section>${close}
+      ${FIT_RUNTIME}
+    </body></html>`;
+    const report = analyseDeckLayout(html);
+    expect(report).toEqual({ isDeck: true, slideCount: 1, issues: [] });
   });
 });

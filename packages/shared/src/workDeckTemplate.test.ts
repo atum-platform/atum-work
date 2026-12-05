@@ -72,6 +72,12 @@ describe("workDeckTemplate", () => {
     expect(html).toContain(
       `&lt;/title&gt;&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;&amp;&#39;`,
     );
+
+    const untypedThemeHtml = buildWorkHtmlDeckScaffold({
+      theme: `dark" onload="alert(1)` as unknown as "light" | "dark",
+    });
+    expect(untypedThemeHtml).toContain(`data-theme="light"`);
+    expect(untypedThemeHtml).not.toContain(`onload=`);
   });
 
   it("validates incoming atum-deck-slide messages and clamps goto requests", () => {

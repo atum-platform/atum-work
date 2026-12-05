@@ -216,7 +216,7 @@ const DECK_RUNTIME_SCRIPT = `(function(){
 export function buildWorkHtmlDeckScaffold(options: WorkHtmlDeckScaffoldOptions = {}): string {
   const deckTitle = options.title?.trim() || DEFAULT_DECK_TITLE;
   const deckSubtitle = options.subtitle?.trim();
-  const theme = options.theme ?? "light";
+  const theme: "light" | "dark" = options.theme === "dark" ? "dark" : "light";
   const rawSlides =
     options.slides && options.slides.length > 0
       ? options.slides.slice(0, ATUM_DECK_MAX_SLIDES)

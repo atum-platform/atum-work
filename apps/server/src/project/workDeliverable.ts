@@ -16,7 +16,7 @@ import * as Schema from "effect/Schema";
 import { SaxesParser } from "saxes";
 import { resolveRelativePathWithinWorkspaceRoot } from "../workspace/WorkspacePaths.ts";
 import { openZipArchive } from "../zipArchive.ts";
-import { analyseDeckLayout, isHtmlDeckDocument } from "./deckLayoutQa.ts";
+import { analyseHtmlDeliverableIfDeck } from "./deckLayoutQa.ts";
 import { validateWorkDocx, WORK_DOCX_MAX_BYTES } from "./workDocx.ts";
 import { workDesignSkillPath } from "./workStarter.ts";
 
@@ -829,9 +829,9 @@ export const validateWorkDeliverableBytes = Effect.fn("Work.validateDeliverableB
           ],
         };
       }
-      if (isHtmlDeckDocument(decoded)) {
-        const report = analyseDeckLayout(decoded);
-        const findings: WorkDeliverableValidationFinding[] = report.issues.map((issue) => ({
+      const deckReport = analyseHtmlDeliverableIfDeck(decoded);
+      if (deckReport !== undefined) {
+        const findings: WorkDeliverableValidationFinding[] = deckReport.issues.map((issue) => ({
           severity: issue.severity,
           message: `[deck-layout/${issue.code}] ${issue.message}`,
         }));

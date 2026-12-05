@@ -892,22 +892,28 @@ it.effect(
       );
       try {
         const plainHtml = "<!doctype html><html><body><h1>Quarterly One-Pager</h1></body></html>";
+        const productGallery = `<!doctype html><html><body><section class="gallery"><figure class="slide"><img src="item.jpg" alt="Item" /><figcaption>Product A</figcaption></figure></section></body></html>`;
+        const dashboardDeck = `<!doctype html><html><body><section class="deck"><article class="card">KPI Summary</article></section></body></html>`;
         const validDeck = buildWorkHtmlDeckScaffold({ title: "Q4 Board Deck" });
         const staticDeck = `<!doctype html><html data-atum-deck><head><style>.slide { container-type: size; }</style></head><body><section class="slide"><div class="f-fit"><h1 class="s-mega">Static</h1></div></section></body></html>`;
         const brokenDeck = `<!doctype html><html data-atum-deck><head><style>.slide { aspect-ratio: 16 / 9; }</style></head><body><section class="slide"><h1 class="s-mega clamp-2">Truncated</h1></section></body></html>`;
 
         yield* Effect.promise(async () => {
           await NodeFSP.writeFile(NodePath.join(root, "flyer.html"), plainHtml);
+          await NodeFSP.writeFile(NodePath.join(root, "gallery.html"), productGallery);
+          await NodeFSP.writeFile(NodePath.join(root, "dashboard.html"), dashboardDeck);
           await NodeFSP.writeFile(NodePath.join(root, "good-deck.html"), validDeck);
           await NodeFSP.writeFile(NodePath.join(root, "static-deck.html"), staticDeck);
           await NodeFSP.writeFile(NodePath.join(root, "broken-deck.html"), brokenDeck);
         });
 
-        const plainResult = yield* validateWorkspaceDeliverable(root, "flyer.html");
-        expect(plainResult.ok).toBe(true);
-        if (plainResult.ok) {
-          expect(plainResult.result.valid).toBe(true);
-          expect(plainResult.result.findings).toEqual([]);
+        for (const nonDeckFile of ["flyer.html", "gallery.html", "dashboard.html"] as const) {
+          const nonDeckResult = yield* validateWorkspaceDeliverable(root, nonDeckFile);
+          expect(nonDeckResult.ok).toBe(true);
+          if (nonDeckResult.ok) {
+            expect(nonDeckResult.result.valid).toBe(true);
+            expect(nonDeckResult.result.findings).toEqual([]);
+          }
         }
 
         const goodResult = yield* validateWorkspaceDeliverable(root, "good-deck.html");
