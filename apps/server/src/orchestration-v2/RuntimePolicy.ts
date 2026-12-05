@@ -190,12 +190,20 @@ export const layerFromProjectStore: Layer.Layer<
               ),
             ),
           );
+        const isGitRepository =
+          workspace?.isGitRepository ??
+          (workspace !== undefined && workspace.folders.length > 0
+            ? workspace.folders.some((folder) => folder.isGitRepository)
+            : undefined);
         return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
           runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
           interactionMode: input.thread.interactionMode,
           cwd,
           ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
-          ...(workspace === undefined || workspace.folders.length === 0 ? {} : { workspace }),
+          ...(workspace === undefined || workspace.folders.length === 0
+            ? {}
+            : { workspace: { folders: workspace.folders, extraRoots: workspace.extraRoots } }),
+          ...(isGitRepository === undefined ? {} : { isGitRepository }),
         });
       }),
     });

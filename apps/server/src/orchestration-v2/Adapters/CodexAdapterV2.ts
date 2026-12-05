@@ -934,6 +934,7 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
               agentFeedback: input.agentFeedback ?? "off",
               agentInstructions: input.agentInstructions,
               workPresentation: input.workPresentation,
+              runtimePolicy: input.runtimePolicy,
             },
             {
               browser: input.browserToolsAvailable ?? true,
@@ -942,7 +943,9 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
           )
         : undefined;
     // Its own entry, so the folder list reaches the model without T3 Code's MCP tools too.
-    const workspaceInstructions = buildWorkspaceInstructions(input.runtimePolicy);
+    const workspaceInstructions = buildWorkspaceInstructions(input.runtimePolicy, {
+      workPresentation: input.workPresentation,
+    });
     const workspaceContext =
       workspaceInstructions === ""
         ? undefined

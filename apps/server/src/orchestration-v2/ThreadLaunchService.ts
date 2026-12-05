@@ -99,6 +99,7 @@ export interface ThreadLaunchInitialMessage {
   readonly text: string;
   readonly attachments: ReadonlyArray<ChatAttachment>;
   readonly context?: import("@t3tools/contracts").OrchestrationMessageContext | undefined;
+  readonly activePanelContext?: import("@t3tools/contracts").ActivePanelContext | undefined;
   /** Ask the first run for a result as data matching this JSON Schema. */
   readonly outputSchema?: Readonly<Record<string, Schema.Json>> | undefined;
 }
@@ -1530,6 +1531,9 @@ const make = Effect.gen(function* () {
                   : { senderThreadId: input.initialMessage.senderThreadId }),
                 attachments: input.initialMessage.attachments,
                 ...(input.initialMessage.context ? { context: input.initialMessage.context } : {}),
+                ...(input.initialMessage.activePanelContext === undefined
+                  ? {}
+                  : { activePanelContext: input.initialMessage.activePanelContext }),
                 ...(input.initialMessage.outputSchema === undefined
                   ? {}
                   : { outputSchema: input.initialMessage.outputSchema }),
@@ -1785,6 +1789,9 @@ const make = Effect.gen(function* () {
                 text: message.text,
                 attachments: message.attachments,
                 ...(message.context ? { context: message.context } : {}),
+                ...(message.activePanelContext === undefined
+                  ? {}
+                  : { activePanelContext: message.activePanelContext }),
                 ...(run.outputSchema === undefined ? {} : { outputSchema: run.outputSchema }),
               },
             }),

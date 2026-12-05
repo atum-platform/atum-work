@@ -3,7 +3,13 @@ import {
   scopedThreadKey,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
-import { EnvironmentId, RunId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  RunId,
+  ThreadId,
+  type ActivePanelContext,
+  type ScopedThreadRef,
+} from "@t3tools/contracts";
 import { msg } from "gt-react";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
@@ -164,8 +170,22 @@ export interface ThreadPanelVisibility {
   popoverOpen: boolean;
 }
 
+export interface PresentationSlideState {
+  /** 1-based active slide number. */
+  readonly slideIndex: number;
+  readonly slideCount: number;
+}
+
 interface RightPanelStoreState {
   byThreadKey: Record<string, ThreadRightPanelState>;
+  presentationSlideByFileKey: Record<string, PresentationSlideState>;
+  setPresentationSlide: (
+    ref: ScopedThreadRef,
+    relativePath: string,
+    slideIndex: number,
+    slideCount: number,
+  ) => void;
+  clearPresentationSlide: (ref: ScopedThreadRef, relativePath: string) => void;
   pendingMaximizeThreadKey: string | null;
   requestMaximize: (ref: ScopedThreadRef) => void;
   consumeMaximizeRequest: (ref: ScopedThreadRef) => boolean;
@@ -777,6 +797,41 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
   persist(
     (set, get) => ({
       byThreadKey: {},
+      presentationSlideByFileKey: {},
+      setPresentationSlide: (ref, relativePath, slideIndex, slideCount) => {
+        if (
+          !Number.isSafeInteger(slideIndex) ||
+          !Number.isSafeInteger(slideCount) ||
+          slideIndex < 1 ||
+          slideCount < 1
+        ) {
+          return;
+        }
+        const hostKey = scopedThreadKey(rightPanelHostRef(ref));
+        const key = `${hostKey}:${relativePath}`;
+        set((state) => {
+          const current = state.presentationSlideByFileKey[key];
+          if (current?.slideIndex === slideIndex && current.slideCount === slideCount) {
+            return state;
+          }
+          return {
+            presentationSlideByFileKey: {
+              ...state.presentationSlideByFileKey,
+              [key]: { slideIndex, slideCount },
+            },
+          };
+        });
+      },
+      clearPresentationSlide: (ref, relativePath) => {
+        const hostKey = scopedThreadKey(rightPanelHostRef(ref));
+        const key = `${hostKey}:${relativePath}`;
+        set((state) => {
+          if (!(key in state.presentationSlideByFileKey)) return state;
+          const { [key]: _removed, ...presentationSlideByFileKey } =
+            state.presentationSlideByFileKey;
+          return { presentationSlideByFileKey };
+        });
+      },
       pendingMaximizeThreadKey: null,
       requestMaximize: (ref) => set({ pendingMaximizeThreadKey: scopedThreadKey(ref) }),
       consumeMaximizeRequest: (ref) => {
@@ -1355,8 +1410,13 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
       removeThread: (ref) =>
         set((state) => {
           const threadKey = scopedThreadKey(ref);
+          const slidePrefix = `${threadKey}:`;
+          const hasSlides = Object.keys(state.presentationSlideByFileKey).some((key) =>
+            key.startsWith(slidePrefix),
+          );
           if (
             !(threadKey in state.byThreadKey) &&
+            !hasSlides &&
             !(threadKey in state.threadPanelVisibilityByThreadKey) &&
             !(threadKey in state.userActionRevisionByThreadKey) &&
             !(threadKey in state.closeRevisionByThreadKey)
@@ -1370,8 +1430,16 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             state.userActionRevisionByThreadKey;
           const { [threadKey]: _closeRevision, ...closeRevisionByThreadKey } =
             state.closeRevisionByThreadKey;
+          const presentationSlideByFileKey = hasSlides
+            ? Object.fromEntries(
+                Object.entries(state.presentationSlideByFileKey).filter(
+                  ([key]) => !key.startsWith(slidePrefix),
+                ),
+              )
+            : state.presentationSlideByFileKey;
           return {
             byThreadKey,
+            presentationSlideByFileKey,
             threadPanelVisibilityByThreadKey,
             userActionRevisionByThreadKey,
             closeRevisionByThreadKey,
@@ -1484,4 +1552,60 @@ export function selectSelectedRightPanelSurface(
 ): RightPanelSurface | null {
   const state = selectThreadRightPanelState(byThreadKey, ref);
   return state.surfaces.find((surface) => surface.id === state.activeSurfaceId) ?? null;
+}
+
+const ACTIVE_PANEL_MAX_OPEN_FILES = 32;
+
+export function readActivePanelContext(ref: ScopedThreadRef): ActivePanelContext | undefined {
+  const state = useRightPanelStore.getState();
+  const hostRef = rightPanelHostRef(ref);
+  const threadKey = scopedThreadKey(hostRef);
+  const panel = state.byThreadKey[threadKey];
+  if (!panel) return undefined;
+  const openFilePaths: string[] = [];
+  const seenPaths = new Set<string>();
+  for (const surface of panel.surfaces) {
+    if (surface.kind !== "file" || surface.id.startsWith("attachment:")) continue;
+    const relativePath = surface.relativePath.trim();
+    if (relativePath.length === 0 || relativePath.length > 1024 || seenPaths.has(relativePath)) {
+      continue;
+    }
+    seenPaths.add(relativePath);
+    openFilePaths.push(relativePath);
+    if (openFilePaths.length >= ACTIVE_PANEL_MAX_OPEN_FILES) break;
+  }
+  const activeSurface =
+    panel.surfaces.find((surface) => surface.id === panel.activeSurfaceId) ?? null;
+  const activeFilePath =
+    activeSurface?.kind === "file" && !activeSurface.id.startsWith("attachment:")
+      ? activeSurface.relativePath.trim()
+      : "";
+  const slide =
+    activeFilePath.length > 0
+      ? state.presentationSlideByFileKey[`${threadKey}:${activeFilePath}`]
+      : undefined;
+  const activeFile =
+    activeFilePath.length > 0 && activeFilePath.length <= 1024
+      ? {
+          relativePath: activeFilePath,
+          ...(slide !== undefined
+            ? { slideIndex: slide.slideIndex, slideCount: slide.slideCount }
+            : {}),
+        }
+      : undefined;
+  if (!panel.isOpen && openFilePaths.length === 0 && activeFile === undefined) {
+    return undefined;
+  }
+  const activeSurfaceId =
+    panel.activeSurfaceId !== null &&
+    panel.activeSurfaceId.trim().length > 0 &&
+    panel.activeSurfaceId.trim().length <= 1024
+      ? panel.activeSurfaceId.trim()
+      : null;
+  return {
+    isOpen: panel.isOpen,
+    activeSurfaceId,
+    ...(activeFile === undefined ? {} : { activeFile }),
+    openFilePaths,
+  };
 }

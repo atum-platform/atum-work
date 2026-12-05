@@ -12,19 +12,26 @@ import { createWorkerClient } from "./worker-rpc";
 import type { SlideMethods, SlideSummary } from "./slide-protocol";
 import { rasterize } from "./vector-pictures";
 import { m } from "~/i18n/messages";
+import { useStableCallback } from "~/hooks/useStableCallback";
 
 type Opened = { slides: readonly SlideSummary[]; paint: PaintPage };
 export default function Presentation(props: {
   bytes: ArrayBuffer;
   onDetails: (text: string) => void;
   onError: (cause: unknown) => void;
+  onSlideChange?: (slide: { readonly slideIndex: number; readonly slideCount: number }) => void;
 }) {
-  const { onError, bytes: source, onDetails } = props;
+  const { onError, bytes: source, onDetails, onSlideChange } = props;
   const gt = useGT();
   const [opened, setOpened] = useState<Opened>();
   const [page, setPage] = useState(0);
   const [failed, setFailed] = useState<Record<number, boolean>>({});
   const scroll = useRef<((index: number, y?: number) => void) | null>(null);
+  const reportSlideChange = useStableCallback(
+    (slide: { readonly slideIndex: number; readonly slideCount: number }) => {
+      onSlideChange?.(slide);
+    },
+  );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Open and paint slides through a worker whose requests and lifetime belong to this presentation.
   useEffect(() => {
     const controller = new AbortController();
@@ -82,6 +89,8 @@ export default function Presentation(props: {
         if (slides.length === 0 || slides.length > 500)
           throw new Error(m(msg("Preview limited to presentations with 1 to 500 slides.")));
         setOpened({ slides, paint });
+        setPage(0);
+        reportSlideChange({ slideIndex: 1, slideCount: slides.length });
         onDetails(
           m(
             msg("{count, plural, one {{count} slide} other {{count} slides}}", {
@@ -95,10 +104,14 @@ export default function Presentation(props: {
       controller.abort();
       engine.close();
     };
-  }, [source, onDetails, onError]);
+  }, [source, onDetails, onError, reportSlideChange]);
   if (!opened) return <FileSurfaceLoading />;
-  const select = (index: number) => {
+  const handlePageChange = (index: number) => {
     setPage(index);
+    reportSlideChange({ slideIndex: index + 1, slideCount: opened.slides.length });
+  };
+  const select = (index: number) => {
+    handlePageChange(index);
     scroll.current?.(index);
   };
   return (
@@ -130,7 +143,7 @@ export default function Presentation(props: {
         paint={opened.paint}
         kind="slide"
         scrollRef={scroll}
-        onPageChange={setPage}
+        onPageChange={handlePageChange}
         onError={onError}
         overlay={(index) => (
           <>

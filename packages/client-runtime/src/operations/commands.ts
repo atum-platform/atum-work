@@ -200,6 +200,7 @@ export interface StartThreadTurnInput extends ThreadCommandInput {
     readonly text: string;
     readonly attachments: ReadonlyArray<ChatAttachment | UploadChatAttachment>;
     readonly context?: import("@t3tools/contracts").OrchestrationMessageContext;
+    readonly activePanelContext?: import("@t3tools/contracts").ActivePanelContext;
     readonly idleCompaction?: import("@t3tools/contracts").OrchestrationV2IdleCompaction;
   };
   readonly modelSelection?: ModelSelection;
@@ -846,6 +847,9 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
         messageId: input.message.messageId,
         text: input.message.text,
         ...(context ? { context } : {}),
+        ...(input.message.activePanelContext === undefined
+          ? {}
+          : { activePanelContext: input.message.activePanelContext }),
         attachments,
       },
     });
@@ -872,6 +876,9 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
             ? MANUAL_CONTINUATION_FALLBACK_TEXT
             : input.message.text,
         ...(context ? { context } : {}),
+        ...(input.message.activePanelContext === undefined
+          ? {}
+          : { activePanelContext: input.message.activePanelContext }),
         ...(input.message.idleCompaction === undefined
           ? {}
           : { idleCompaction: input.message.idleCompaction }),
@@ -901,6 +908,9 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       messageId: input.message.messageId,
       text: input.message.text,
       ...(context ? { context } : {}),
+      ...(input.message.activePanelContext === undefined
+        ? {}
+        : { activePanelContext: input.message.activePanelContext }),
       ...(input.message.idleCompaction === undefined
         ? {}
         : { idleCompaction: input.message.idleCompaction }),

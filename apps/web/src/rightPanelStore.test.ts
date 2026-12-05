@@ -10,6 +10,7 @@ import {
   migratePersistedRightPanelState,
   pullRequestSurface,
   pullRequestSurfaceId,
+  readActivePanelContext,
   selectActiveRightPanel,
   selectActiveRightPanelSurface,
   selectThreadPanelVisibility,
@@ -24,6 +25,7 @@ beforeEach(() => {
   useClosedViewStore.setState({ entries: [] });
   useRightPanelStore.setState({
     byThreadKey: {},
+    presentationSlideByFileKey: {},
     threadPanelVisibilityByThreadKey: {},
     userActionRevisionByThreadKey: {},
     closeRevisionByThreadKey: {},
@@ -1392,5 +1394,38 @@ describe("rightPanelStore", () => {
     store.reconcileBrowserSurfaces(refA, ["tab-a", "tab-b"]);
     expect(surfaceIds()).toEqual(["browser:tab-a", "terminal:term-1", "diff", "browser:tab-b"]);
     expect(store.getUserActionRevision(refA)).toBe(revision);
+  });
+
+  it("reads active right-panel file context including presentation slide tracking", () => {
+    const store = useRightPanelStore.getState();
+    expect(readActivePanelContext(refA)).toBeUndefined();
+
+    store.openFile(refA, "decks/investor-pitch.pptx");
+    store.openFile(refA, "budget.xlsx");
+    store.activateSurface(refA, "file:decks/investor-pitch.pptx");
+    store.setPresentationSlide(refA, "decks/investor-pitch.pptx", 4, 15);
+
+    expect(readActivePanelContext(refA)).toEqual({
+      isOpen: true,
+      activeSurfaceId: "file:decks/investor-pitch.pptx",
+      activeFile: {
+        relativePath: "decks/investor-pitch.pptx",
+        slideIndex: 4,
+        slideCount: 15,
+      },
+      openFilePaths: ["decks/investor-pitch.pptx", "budget.xlsx"],
+    });
+
+    const unhost = hostRightPanel(refB, refA);
+    expect(readActivePanelContext(refB)).toEqual(readActivePanelContext(refA));
+    unhost();
+
+    store.clearPresentationSlide(refA, "decks/investor-pitch.pptx");
+    expect(readActivePanelContext(refA)?.activeFile).toEqual({
+      relativePath: "decks/investor-pitch.pptx",
+    });
+
+    store.removeThread(refA);
+    expect(readActivePanelContext(refA)).toBeUndefined();
   });
 });

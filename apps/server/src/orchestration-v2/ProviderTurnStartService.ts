@@ -2318,6 +2318,9 @@ export const layer: Layer.Layer<
         },
         modelSelection: run.modelSelection,
         runtimePolicy: resolvedRuntimePolicy,
+        ...(message.activePanelContext === undefined
+          ? {}
+          : { activePanelContext: message.activePanelContext }),
         workScratchRoot: path.join(baseDir, "scratch"),
       });
     });

@@ -58,6 +58,10 @@ export default function OfficeViewer(props: {
   readonly name: string;
   readonly kind: OfficePreviewKind;
   readonly sizeBytes?: number;
+  readonly onSlideChange?: (slide: {
+    readonly slideIndex: number;
+    readonly slideCount: number;
+  }) => void;
 }) {
   if (props.kind === "docx" || props.kind === "xlsx" || props.kind === "pptx")
     return (

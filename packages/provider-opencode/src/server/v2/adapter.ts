@@ -70,7 +70,10 @@ import { isOpenRouterFreeDailyLimit, openRouterFreeError } from "../openRouterFr
 import { readableProviderErrorMessage } from "../providerErrorMessage.ts";
 import { workInstructionText } from "@t3tools/shared/workToolNames";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildRuntimeInstructions,
+  isNonGitWorkWorkspace,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import { t3OrchestrationSystemPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { HTML_RENDER_TOOL_NAME } from "@t3tools/shared/htmlRender";
@@ -4482,6 +4485,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           mcpAvailable,
           mcpSession?.capabilities?.has("device") === true,
           mcpSession?.workPresentation,
+          !isNonGitWorkWorkspace(mcpSession?.workPresentation, turnInput.runtimePolicy),
         ),
         mcpAvailable
           ? (mcpSession?.workPresentation ? workInstructionText : (text: string) => text)(

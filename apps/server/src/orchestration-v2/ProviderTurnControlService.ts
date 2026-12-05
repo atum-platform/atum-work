@@ -20,6 +20,7 @@ import * as Stream from "effect/Stream";
 
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
+import { formatActivePanelAppContext } from "../project/workDeliverable.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
@@ -452,6 +453,14 @@ export const layer: Layer.Layer<
             mcpAppModelContext,
             input.threadId,
           );
+          const activePanelAppContext =
+            message.activePanelContext === undefined
+              ? undefined
+              : formatActivePanelAppContext(message.activePanelContext, null);
+          const steerAppContext = [
+            ...appContext,
+            ...(activePanelAppContext === undefined ? [] : [activePanelAppContext]),
+          ];
           yield* loaded.session.value
             .steerTurn({
               threadId: input.threadId,
@@ -461,7 +470,7 @@ export const layer: Layer.Layer<
               ...(input.modelSelection === undefined
                 ? {}
                 : { modelSelection: input.modelSelection }),
-              ...(appContext.length === 0 ? {} : { appContext }),
+              ...(steerAppContext.length === 0 ? {} : { appContext: steerAppContext }),
               message: {
                 messageId: message.id,
                 text: withMessageSenderNote(

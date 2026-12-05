@@ -1003,6 +1003,108 @@ it.effect("passes the thread's MCP app context to the provider under a safe key"
   ),
 );
 
+it.effect(
+  "RunExecutionService injects active side-panel and deliverable authoring context for non-Claude drivers",
+  () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<ProviderAdapter.ProviderAdapterV2TurnInput>();
+      const threadId = ThreadId.make("thread:run-execution-work-panel");
+      const runId = RunId.make("run:run-execution-work-panel");
+      const attemptId = RunAttemptId.make("attempt:run-execution-work-panel");
+      const driver = ProviderDriverKind.make("codex");
+      const providerInstanceId = ProviderInstanceId.make("codex");
+      const service = yield* RunExecutionService.RunExecutionServiceV2;
+
+      yield* service.startRootRun({
+        commandId: CommandId.make("command:run-execution-work-panel"),
+        appThread: {
+          id: threadId,
+          worktreePath: null,
+          lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+        } as OrchestrationV2AppThread,
+        providerSessionId: ProviderSessionId.make("provider-session:run-execution-work-panel"),
+        session: {
+          driver,
+          events: Stream.empty,
+          startTurn: (input: ProviderAdapter.ProviderAdapterV2TurnInput) =>
+            Deferred.succeed(started, input).pipe(Effect.asVoid),
+        } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime,
+        run: {
+          id: runId,
+          threadId,
+          ordinal: 1,
+          providerInstanceId,
+        } as OrchestrationV2Run,
+        rootNode: {
+          id: NodeId.make("node:run-execution-work-panel"),
+        } as OrchestrationV2ExecutionNode,
+        checkpointScope: {
+          id: CheckpointScopeId.make("checkpoint-scope:run-execution-work-panel"),
+          cwd: "/work/deck-folder",
+        } as OrchestrationV2CheckpointScope,
+        providerThread: {
+          id: ProviderThreadId.make("provider-thread:run-execution-work-panel"),
+          driver,
+        } as OrchestrationV2ProviderThread,
+        attempt: { id: attemptId, providerTurnId: null } as OrchestrationV2RunAttempt,
+        attemptId,
+        providerTurnOrdinal: 1,
+        message: {
+          messageId: MessageId.make("message:run-execution-work-panel"),
+          text: "Tighten the title on this slide",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+        },
+        activePanelContext: {
+          isOpen: true,
+          activeSurfaceId: "file:pitch.pptx",
+          activeFile: { relativePath: "pitch.pptx", slideIndex: 2, slideCount: 9 },
+          openFilePaths: ["pitch.pptx", "notes.md"],
+        },
+        modelSelection: { instanceId: providerInstanceId, model: "gpt-5.4" },
+        runtimePolicy: {
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: "/work/deck-folder",
+        },
+      });
+
+      const input = yield* Deferred.await(started);
+      assert.deepEqual(
+        input.appContext?.map((entry) => entry.key),
+        ["work_active_panel", "work_authoring_runtime"],
+      );
+      assert.include(input.appContext?.[0]?.text ?? "", "Current slide: 2 / 9");
+      assert.include(input.appContext?.[0]?.text ?? "", "/work/deck-folder/pitch.pptx");
+      assert.include(input.appContext?.[1]?.text ?? "", "detected: pptx");
+    }).pipe(
+      Effect.provide(
+        RunExecutionService.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              PreviewAgentActivity.layer,
+              Layer.mock(McpAppModelContext.McpAppModelContext)({
+                forThread: () => Effect.succeed([]),
+              }),
+              Layer.mock(CheckpointService.CheckpointServiceV2)({
+                captureBaseline: () => Effect.void,
+              }),
+              layerTurnItemPositionsTest,
+              mockEventSink({}),
+              IdAllocator.layer,
+              ThreadCommandExecutor.layer,
+              Layer.mock(ProviderEventIngestor.ProviderEventIngestorV2)({
+                ingestNormalized: () => Effect.succeed([]),
+              }),
+              ServerSettings.layerTest(),
+            ),
+          ),
+        ),
+      ),
+    ),
+);
+
 it.effect("fails the run when its ownership check cannot be read before calling the provider", () =>
   Effect.gen(function* () {
     const guardCalls = yield* Ref.make(0);

@@ -1,12 +1,17 @@
 import { workInstructionText } from "@t3tools/shared/workToolNames";
 import type { AgentFeedbackMode } from "@t3tools/contracts";
 import type { V2TurnStartParams__AdditionalContextEntry } from "effect-codex-app-server/schema";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import type { ProviderAdapterV2RuntimePolicy } from "@t3tools/provider-core/server/ProviderAdapter";
+import {
+  buildRuntimeInstructions,
+  isNonGitWorkWorkspace,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 
 import {
   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
   T3_CODE_ORCHESTRATION_SECTIONS,
+  workOrchestrationSections,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
 
 /** Codex silently truncates additionalContext values over 1,000 tokens, counted as UTF-8 bytes / 4. */
@@ -40,6 +45,9 @@ export interface CodexRuntimeInfo {
   readonly agentInstructions?: string | undefined;
   readonly modelName?: string | undefined;
   readonly reasoningEffort?: string | undefined;
+  readonly runtimePolicy?:
+    | Pick<ProviderAdapterV2RuntimePolicy, "workspace" | "isGitRepository">
+    | undefined;
 }
 
 /** Keep this outside collaboration mode; model-catalog mode text overrides client developer_instructions. */
@@ -50,12 +58,16 @@ export function buildCodexAdditionalContext(
   const present = (text: string) => (runtime.workPresentation ? workInstructionText(text) : text);
   const tools = present(toolInstructions(toolsAvailable));
   const prefix = runtime.workPresentation ? "atum_work" : "t3_code";
+  const isGitWorkspace = !isNonGitWorkWorkspace(runtime.workPresentation, runtime.runtimePolicy);
+  const orchestrationSections = runtime.workPresentation
+    ? workOrchestrationSections({ isGitWorkspace })
+    : T3_CODE_ORCHESTRATION_SECTIONS;
   // Split values to fit per-entry caps; number keys because Codex emits them in key order.
   return {
     ...Object.fromEntries(
-      T3_CODE_ORCHESTRATION_SECTIONS.map((section, index) => [
+      orchestrationSections.map((section, index) => [
         `${prefix}_orchestration_${String(index + 1).padStart(2, "0")}`,
-        { kind: "application" as const, value: present(section) },
+        { kind: "application" as const, value: section },
       ]),
     ),
     ...(runtime.agentInstructions
@@ -74,6 +86,7 @@ export function buildCodexAdditionalContext(
         model: runtime.model,
         modelName: runtime.modelName,
         reasoningEffort: runtime.reasoningEffort,
+        pullRequestLinking: isGitWorkspace,
       }),
     },
     ...(tools ? { [`${prefix}_tools`]: { kind: "application", value: tools } } : {}),

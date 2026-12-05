@@ -12,7 +12,9 @@ import {
   TrimmedNonEmptyString,
 } from "./index.ts";
 import {
+  ActivePanelContext,
   latestProviderTurnForAttempt,
+  OrchestrationV2Command,
   OrchestrationV2CheckpointFileSummary,
   repositoryRewindCheckpoint,
   OrchestrationV2ProviderCapabilities,
@@ -25,6 +27,7 @@ import {
   OrchestrationV2ThreadHistoryPage,
   OrchestrationV2TurnItem,
   OrchestrationV2TurnItemJson,
+  WorkDeliverableFormat,
   withMessageSenderNote,
 } from "./orchestrationV2.ts";
 
@@ -743,5 +746,47 @@ describe("withMessageSenderNote", () => {
     [{ createdBy: "agent", creationSource: "server" }, "Hi", "Hi"],
   ] as const)("labels %j's message %j for the provider", (message, text, expected) => {
     expect(withMessageSenderNote(message, text)).toBe(expected);
+  });
+});
+
+describe("Work deliverable and active panel contracts", () => {
+  it("accepts all WorkDeliverableFormat values including pptx and xlsx", () => {
+    const decodeFormat = Schema.decodeUnknownSync(WorkDeliverableFormat);
+    for (const format of ["docx", "pptx", "xlsx", "html", "svg"] as const) {
+      expect(decodeFormat(format)).toBe(format);
+    }
+    expect(() => decodeFormat("pdf")).toThrow();
+  });
+
+  it("keeps activePanelContext optional on message.dispatch and validates slide tracking", () => {
+    const decodeCommand = Schema.decodeUnknownSync(OrchestrationV2Command);
+    const decodePanel = Schema.decodeUnknownSync(ActivePanelContext);
+    const base = {
+      type: "message.dispatch",
+      commandId: "cmd-1",
+      threadId: "thread-1",
+      messageId: "msg-1",
+      text: "Update slide 3",
+      attachments: [],
+      createdBy: "user",
+      creationSource: "web",
+      dispatchMode: { type: "start_immediately" },
+    } as const;
+
+    const withoutPanel = decodeCommand(base);
+    expect(withoutPanel.type === "message.dispatch" && withoutPanel.activePanelContext).toBe(
+      undefined,
+    );
+
+    const panel = decodePanel({
+      isOpen: true,
+      activeSurfaceId: "file:decks/q4.pptx",
+      activeFile: { relativePath: "decks/q4.pptx", slideIndex: 3, slideCount: 12 },
+      openFilePaths: ["decks/q4.pptx", "notes.md"],
+    });
+    const withPanel = decodeCommand({ ...base, activePanelContext: panel });
+    expect(
+      withPanel.type === "message.dispatch" ? withPanel.activePanelContext : undefined,
+    ).toEqual(panel);
   });
 });
