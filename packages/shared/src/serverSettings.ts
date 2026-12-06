@@ -84,6 +84,8 @@ export function fallbackTextGenerationModelSelection(
      * become a second round of candidates after every driver default.
      */
     readonly listedModels?: (instanceId: ProviderInstanceId) => ReadonlyArray<string> | undefined;
+    /** Optional alias-aware catalog membership predicate for round-one and preferred candidates. */
+    readonly isModelListed?: (instanceId: ProviderInstanceId, model: string) => boolean;
     /** Selections to try on their instance, ahead of its listed models, in the second round. */
     readonly preferredModelSelections?: ReadonlyArray<ModelSelection | null | undefined>;
   },
@@ -115,7 +117,9 @@ export function fallbackTextGenerationModelSelection(
     return models === undefined || models.length === 0 ? undefined : models;
   };
   const isListed = (instanceId: ProviderInstanceId, model: string) =>
-    listed(instanceId)?.includes(model) ?? true;
+    options?.isModelListed
+      ? options.isModelListed(instanceId, model)
+      : (listed(instanceId)?.includes(model) ?? true);
   for (const [instanceId, driver] of candidates) {
     for (const selection of selectionsFor(instanceId, driver)) {
       if (isListed(instanceId, selection.model) && isEnabled(instanceId, driver, selection.model)) {

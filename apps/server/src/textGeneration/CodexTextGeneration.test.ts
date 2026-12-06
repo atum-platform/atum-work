@@ -1250,3 +1250,107 @@ it.effect(
       expect(calls).toEqual([]);
     }),
 );
+
+it.effect("keeps an advertised catalog alias instead of falling back to another provider", () =>
+  Effect.gen(function* () {
+    const claude = ProviderInstanceId.make("claudeAgent");
+    const claudeDriver = ProviderDriverKind.make("claudeAgent");
+    const codex = ProviderInstanceId.make("codex");
+    const codexDriver = ProviderDriverKind.make("codex");
+    const calls: ModelSelection[] = [];
+    const makeInstance = (
+      instanceId: ProviderInstanceId,
+      driver: ProviderDriverKind,
+      models: ServerProvider["models"],
+    ) =>
+      ({
+        instanceId,
+        driverKind: driver,
+        continuationIdentity: { driverKind: driver, continuationKey: instanceId },
+        displayName: undefined,
+        enabled: true,
+        snapshot: {
+          getSnapshot: Effect.succeed<ServerProvider>({
+            instanceId,
+            driver,
+            enabled: true,
+            installed: true,
+            status: "ready",
+            auth: { status: "authenticated" },
+            version: null,
+            checkedAt: "1970-01-01T00:00:00Z",
+            models,
+            slashCommands: [],
+            skills: [],
+          }),
+        } as ProviderInstance["snapshot"],
+        orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+        textGeneration: TextGeneration.TextGeneration.of({
+          generateCommitMessage: () => Effect.die("unused"),
+          generatePrContent: () => Effect.die("unused"),
+          generateBranchName: () => Effect.die("unused"),
+          generateReviewGuide: () => Effect.die("unused"),
+          generateTranscriptionPostProcessing: () => Effect.die("unused"),
+          generateThreadTitle: (input) =>
+            Effect.sync(() => {
+              calls.push(input.modelSelection);
+              return { title: "Generated title" };
+            }),
+        }),
+      }) satisfies ProviderInstance;
+    const claudeInstance = makeInstance(claude, claudeDriver, [
+      {
+        slug: "claude-sonnet-5-5",
+        name: "Claude Sonnet 5.5",
+        aliases: ["sonnet", "sonnet-5.5", "claude-sonnet-5.5"],
+        isCustom: false,
+        capabilities: null,
+      },
+    ]);
+    const codexInstance = makeInstance(codex, codexDriver, [
+      {
+        slug: "gpt-6-luna",
+        name: "GPT-6 Luna",
+        isCustom: false,
+        capabilities: null,
+      },
+    ]);
+    const instances = [claudeInstance, codexInstance];
+    const settingsLayer = ServerSettings.layerTest({
+      textGenerationModelSelection: { instanceId: claude, model: "sonnet" },
+    });
+    const resolvedSelection = yield* Effect.flatMap(
+      ServerSettings.ServerSettingsService,
+      (settings) => settings.getSettings,
+    ).pipe(
+      Effect.map((settings) => settings.textGenerationModelSelection),
+      Effect.provide(settingsLayer),
+    );
+    expect(resolvedSelection).toMatchObject({ instanceId: claude, model: "sonnet" });
+    const service = yield* TextGeneration.make.pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+            listInstances: Effect.succeed(instances),
+            getInstance: (id) =>
+              Effect.succeed(instances.find((candidate) => candidate.instanceId === id)),
+          }),
+          settingsLayer,
+          Layer.mock(TextGenerators.TextGenerators)({ runner: () => Effect.undefined }),
+          Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
+            resolveLink: () => Effect.die("unused"),
+          }),
+          ProviderInstallationGate.layer,
+        ),
+      ),
+    );
+    const generated = yield* service.generateThreadTitle({
+      cwd: "/tmp",
+      message: "Draft a launch plan",
+      linkedContext: "",
+      modelSelection: resolvedSelection,
+    });
+    expect(generated).toEqual({ title: "Generated title" });
+    expect(calls).toEqual([resolvedSelection]);
+  }),
+);
