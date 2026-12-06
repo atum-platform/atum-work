@@ -17,9 +17,11 @@ import {
   type ServerProvider,
   T3_PROJECT_FILE_NAME,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -48,6 +50,7 @@ import {
 import { resolveProjectScripts } from "@t3tools/shared/projectScripts";
 import { parseT3ProjectFile } from "@t3tools/shared/t3ProjectFile";
 import { resolveRuntimeMode } from "../../delegatedTaskModes.ts";
+import { sameLinkOrigin } from "../../linkOrigin.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as ThreadMcpServers from "../../ThreadMcpServers.ts";
@@ -422,7 +425,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             mcpServers: input.mcpServers ?? null,
             delegatedFrom: input.delegatedFrom ?? null,
             workflowRun: input.workflowRun ?? null,
-            linkOrigin: linkOrigin ?? null,
+            linkOriginSessionId: linkOrigin?.sessionId ?? null,
           });
           const nowMs = yield* Clock.currentTimeMillis;
           // Use a fresh random command/thread id on new claims so an expired receipt never replays via deterministic ID collision.
@@ -521,13 +524,12 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             code: "invalid_request",
             message: "A launch retry must use the original project.",
           });
-        if (
-          storedReceipt !== undefined &&
-          launched !== null &&
-          replaying &&
-          !isLearning &&
-          (linkOrigin === undefined || launched.linkOrigin === linkOrigin)
-        ) {
+        if (launched !== null && replaying && !sameLinkOrigin(launched.linkOrigin, linkOrigin))
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "A launch retry must use the original link origin.",
+          });
+        if (storedReceipt !== undefined && launched !== null && replaying && !isLearning) {
           const existingRecords = yield* context.threads
             .getThreadRecords(threadId, ["runs"])
             .pipe(Effect.mapError(unavailable));
@@ -536,6 +538,20 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
               ? existingRecords.runs.find((candidate) => candidate.id === storedReceipt.runId)
               : undefined) ??
             existingRecords.runs.find((candidate) => candidate.userMessageId === messageId);
+          if (
+            storedReceipt.runId === null &&
+            existingRun !== undefined &&
+            launchReceipts !== undefined
+          ) {
+            yield* launchReceipts
+              .recordRun({
+                principalScope: storedReceipt.principalScope,
+                clientRequestId: storedReceipt.clientRequestId,
+                commandId: storedReceipt.commandId,
+                runId: existingRun.id,
+              })
+              .pipe(Effect.ignore);
+          }
           return {
             threadId: launched.id,
             link: McpInvocationContext.threadLinkFor(scope, launched.id, launched.title),
@@ -545,6 +561,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             status: existingRun?.status ?? null,
           };
         }
+        let launchCommitted = false;
         return yield* Effect.gen(function* () {
           const project =
             replaying && input.workspaceStrategy?.type !== "existing_worktree"
@@ -780,18 +797,40 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
               return unavailable();
             }),
           );
-          const result = yield* ThreadMcpServers.aroundDispatch(
-            {
-              scope,
-              commandId,
-              threadId,
-              launch: true,
-              servers: input.mcpServers,
-              unattendedAgentTools: input.unattendedAgentTools,
-              ...(isLearning ? { assistantLearning: true } : {}),
-              cloudBrowserRelay: input.cloudBrowserRelay,
-            },
-            launch,
+          const result = yield* Effect.uninterruptibleMask((restore) =>
+            restore(
+              ThreadMcpServers.aroundDispatch(
+                {
+                  scope,
+                  commandId,
+                  threadId,
+                  launch: true,
+                  servers: input.mcpServers,
+                  unattendedAgentTools: input.unattendedAgentTools,
+                  ...(isLearning ? { assistantLearning: true } : {}),
+                  cloudBrowserRelay: input.cloudBrowserRelay,
+                },
+                launch,
+              ),
+            ).pipe(
+              Effect.tap((launchedResult) => {
+                launchCommitted = true;
+                if (claimedReceipt === undefined || launchReceipts === undefined) {
+                  return Effect.void;
+                }
+                const committedRun = launchedResult.projection.runs.find(
+                  (candidate) => candidate.userMessageId === messageId,
+                );
+                return launchReceipts
+                  .recordRun({
+                    principalScope: claimedReceipt.principalScope,
+                    clientRequestId: claimedReceipt.clientRequestId,
+                    commandId: claimedReceipt.commandId,
+                    runId: committedRun?.id ?? null,
+                  })
+                  .pipe(Effect.ignore);
+              }),
+            ),
           );
           const thread = result.projection.thread;
           if (input.unattended && thread.unattended !== true)
@@ -800,16 +839,6 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
               message: "The launch receipt did not confirm unattended isolation.",
             });
           const run = result.projection.runs.find((run) => run.userMessageId === messageId);
-          if (claimedReceipt !== undefined && launchReceipts !== undefined) {
-            yield* launchReceipts
-              .recordRun({
-                principalScope: claimedReceipt.principalScope,
-                clientRequestId: claimedReceipt.clientRequestId,
-                commandId: claimedReceipt.commandId,
-                runId: run?.id ?? null,
-              })
-              .pipe(Effect.mapError(unavailable));
-          }
           return {
             threadId: thread.id,
             link: McpInvocationContext.threadLinkFor(scope, thread.id, thread.title),
@@ -819,11 +848,24 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             status: run?.status ?? null,
           };
         }).pipe(
-          Effect.onError(() =>
-            claimedReceipt !== undefined && launchReceipts !== undefined
-              ? launchReceipts.release(claimedReceipt).pipe(Effect.ignore)
-              : Effect.void,
-          ),
+          Effect.onExit((exit) => {
+            // Never release a claimed receipt on interruption or after native commit so retries reconcile instead of duplicating.
+            if (
+              claimedReceipt === undefined ||
+              launchReceipts === undefined ||
+              launchCommitted ||
+              !Exit.isFailure(exit) ||
+              Cause.hasInterruptsOnly(exit.cause)
+            ) {
+              return Effect.void;
+            }
+            return context.threads.getThreadShell(threadId).pipe(
+              Effect.flatMap((existing) =>
+                existing === null ? launchReceipts.release(claimedReceipt) : Effect.void,
+              ),
+              Effect.ignore,
+            );
+          }),
         );
       }),
     // The launched thread carries the caller's link, if it has one.

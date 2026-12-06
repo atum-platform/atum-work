@@ -29,6 +29,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -196,8 +197,13 @@ describe("Slice 4 fast-path MCP relay", () => {
         const forceMismatchedRunModelRef = yield* Ref.make<ModelSelection | undefined>(undefined);
         const dispatchedCommands = yield* Ref.make<Array<string>>([]);
         const sentDispatches = yield* Ref.make<
-          Array<{ readonly text: string; readonly modelSelection: ModelSelection | undefined }>
+          Array<{
+            readonly text: string;
+            readonly mode: string;
+            readonly modelSelection: ModelSelection | undefined;
+          }>
         >([]);
+        const activeRunRef = yield* Ref.make<OrchestrationV2Run | null>(null);
 
         const providers: ReadonlyArray<ServerProvider> = [
           makeProvider(codexInstanceId, "codex", [
@@ -251,24 +257,38 @@ describe("Slice 4 fast-path MCP relay", () => {
           Layer.provide(
             Layer.mock(ThreadManagementService.ThreadManagementService)({
               getProjectThreadRecords: () =>
-                Effect.map(
-                  Ref.get(currentModelRef),
-                  (modelSelection) =>
-                    ({
-                      thread: makeShell(modelSelection),
-                      runs: [],
-                    }) as unknown as OrchestrationV2ThreadProjection,
-                ),
+                Effect.gen(function* () {
+                  const modelSelection = yield* Ref.get(currentModelRef);
+                  const activeRun = yield* Ref.get(activeRunRef);
+                  return {
+                    thread: {
+                      ...makeShell(modelSelection),
+                      activeRunId: activeRun?.id ?? null,
+                    },
+                    runs: activeRun === null ? [] : [activeRun],
+                  } as unknown as OrchestrationV2ThreadProjection;
+                }),
               getThreadRecords: () =>
-                Effect.map(
-                  Ref.get(currentModelRef),
-                  (modelSelection) =>
-                    ({
-                      thread: makeShell(modelSelection),
-                      runs: [],
-                    }) as unknown as OrchestrationV2ThreadProjection,
-                ),
-              getThreadShell: () => Effect.map(Ref.get(currentModelRef), makeShell),
+                Effect.gen(function* () {
+                  const modelSelection = yield* Ref.get(currentModelRef);
+                  const activeRun = yield* Ref.get(activeRunRef);
+                  return {
+                    thread: {
+                      ...makeShell(modelSelection),
+                      activeRunId: activeRun?.id ?? null,
+                    },
+                    runs: activeRun === null ? [] : [activeRun],
+                  } as unknown as OrchestrationV2ThreadProjection;
+                }),
+              getThreadShell: () =>
+                Effect.gen(function* () {
+                  const modelSelection = yield* Ref.get(currentModelRef);
+                  const activeRun = yield* Ref.get(activeRunRef);
+                  return {
+                    ...makeShell(modelSelection),
+                    activeRunId: activeRun?.id ?? null,
+                  } as unknown as OrchestrationV2ThreadShell;
+                }),
               dispatch: (command) =>
                 Effect.gen(function* () {
                   yield* Ref.update(dispatchedCommands, (list) => [...list, command.type]);
@@ -278,19 +298,31 @@ describe("Slice 4 fast-path MCP relay", () => {
                 Effect.gen(function* () {
                   yield* Ref.update(sentDispatches, (list) => [
                     ...list,
-                    { text: input.text, modelSelection: input.modelSelection },
+                    { text: input.text, mode: input.mode, modelSelection: input.modelSelection },
                   ]);
+                  const activeRun = yield* Ref.get(activeRunRef);
+                  // Mirror real Orchestrator steering: mode === "auto" | "steer" against an active run keeps the active run's model!
+                  if (activeRun !== null && (input.mode === "auto" || input.mode === "steer")) {
+                    return {
+                      delivery: "steered",
+                      run: activeRun,
+                    } as unknown as ThreadManagementService.ThreadManagementSendResult;
+                  }
                   const forcedMismatch = yield* Ref.get(forceMismatchedRunModelRef);
                   const committedModel =
                     forcedMismatch ?? input.modelSelection ?? (yield* Ref.get(currentModelRef));
-                  if (forcedMismatch === undefined && input.modelSelection !== undefined) {
+                  if (
+                    activeRun === null &&
+                    forcedMismatch === undefined &&
+                    input.modelSelection !== undefined
+                  ) {
                     yield* Ref.set(currentModelRef, input.modelSelection);
                   }
                   return {
-                    delivery: "started",
+                    delivery: activeRun === null ? "started" : "queued",
                     run: {
-                      id: RunId.make("run:fastpath-1"),
-                      status: "running",
+                      id: RunId.make(activeRun === null ? "run:fastpath-1" : "run:fastpath-queued"),
+                      status: activeRun === null ? "running" : "queued",
                       modelSelection: committedModel,
                     },
                   } as unknown as ThreadManagementService.ThreadManagementSendResult;
@@ -348,8 +380,42 @@ describe("Slice 4 fast-path MCP relay", () => {
         expect(switched.nextPosition).toBe(4);
         expect(yield* Ref.get(dispatchedCommands)).toEqual([]);
         expect(yield* Ref.get(sentDispatches)).toEqual([
-          { text: "Run on Claude Opus", modelSelection: requestedClaude },
+          { text: "Run on Claude Opus", mode: "queue", modelSelection: requestedClaude },
         ]);
+
+        // 1b. R2 P1-4: With an active running turn on a different model, default mode ("auto") NEVER steers into the wrong model; it queues with exact requested model
+        yield* Ref.set(activeRunRef, {
+          id: RunId.make("run:active-codex"),
+          status: "running",
+          modelSelection: { instanceId: codexInstanceId, model: "gpt-5.4" },
+        } as unknown as OrchestrationV2Run);
+        const queuedOnActive = yield* service.sendToThread(scope, {
+          threadId,
+          message: "Queue on Claude while Codex runs",
+          ensureModelSelection: requestedClaude,
+        });
+        expect(queuedOnActive.delivery).toBe("queued");
+        expect(queuedOnActive.status).toBe("queued");
+        expect(queuedOnActive.modelSelection).toEqual(requestedClaude);
+        expect((yield* Ref.get(sentDispatches)).at(-1)).toEqual({
+          text: "Queue on Claude while Codex runs",
+          mode: "queue",
+          modelSelection: requestedClaude,
+        });
+
+        // 1c. R2 P1-4: Explicit mode: "steer" with ensureModelSelection fails closed BEFORE dispatch (zero steering delivery)
+        const dispatchesBeforeSteer = (yield* Ref.get(sentDispatches)).length;
+        const steerRefused = yield* service
+          .sendToThread(scope, {
+            threadId,
+            message: "Must never steer",
+            mode: "steer",
+            ensureModelSelection: requestedClaude,
+          })
+          .pipe(Effect.flip);
+        expect(steerRefused.code).toBe("invalid_request");
+        expect(yield* Ref.get(sentDispatches)).toHaveLength(dispatchesBeforeSteer);
+        yield* Ref.set(activeRunRef, null);
 
         // 2. Fails closed on unadvertised model (no send dispatch)
         const unadvertised = yield* service
@@ -363,7 +429,7 @@ describe("Slice 4 fast-path MCP relay", () => {
           })
           .pipe(Effect.flip);
         expect(unadvertised.code).toBe("model_unavailable");
-        expect(yield* Ref.get(sentDispatches)).toHaveLength(1);
+        expect(yield* Ref.get(sentDispatches)).toHaveLength(dispatchesBeforeSteer);
 
         // 3. Fails closed on unknown provider instance
         const missingProvider = yield* service
@@ -377,7 +443,7 @@ describe("Slice 4 fast-path MCP relay", () => {
           })
           .pipe(Effect.flip);
         expect(missingProvider.code).toBe("model_unavailable");
-        expect(yield* Ref.get(sentDispatches)).toHaveLength(1);
+        expect(yield* Ref.get(sentDispatches)).toHaveLength(dispatchesBeforeSteer);
 
         // 4. P1-4: Fails closed when the dispatched run commits a different model than requested (never reports a lie)
         yield* Ref.set(forceMismatchedRunModelRef, {
@@ -652,6 +718,36 @@ describe("Slice 4 fast-path MCP relay", () => {
         expect(peerLaunchA.threadId).not.toBe(peerLaunchB.threadId);
         expect(launchCalls).toHaveLength(6);
 
+        // R2 P1-2: Retrying on the same peer link with a freshly constructed linkOrigin object replays without re-launching
+        const peerAFresh: McpInvocationContext.McpInvocationScope = {
+          ...peerA,
+          client: peerA.client === undefined ? undefined : { ...peerA.client },
+        };
+        const peerRetryA = yield* callLaunch(peerAFresh, { clientRequestId: "shared-peer-key" });
+        expect(peerRetryA.threadId).toBe(peerLaunchA.threadId);
+        expect(peerRetryA.runId).toBe(peerLaunchA.runId);
+        expect(launchCalls).toHaveLength(6);
+
+        // R2 P1-2: Mismatched linkOrigin on the target thread fails closed and NEVER falls through to launch processing
+        const originalPeerShell = createdShells.get(peerLaunchA.threadId)!;
+        createdShells.set(peerLaunchA.threadId, {
+          ...originalPeerShell,
+          linkOrigin: {
+            sessionId: "peer-session-mismatch",
+            label: "Other Mac",
+            access: "full-access",
+          },
+        } as unknown as OrchestrationV2ThreadShell);
+        const mismatchedOriginReplay = yield* callLaunch(peerAFresh, {
+          clientRequestId: "shared-peer-key",
+        });
+        expect(mismatchedOriginReplay).toMatchObject({
+          code: "invalid_request",
+          message: "A launch retry must use the original link origin.",
+        });
+        expect(launchCalls).toHaveLength(6);
+        createdShells.set(peerLaunchA.threadId, originalPeerShell);
+
         // P2: Amortized cleanup does NOT run a global expired-row DELETE on every write within the prune interval
         const baseNowMs = yield* Clock.currentTimeMillis;
         yield* receipts.claim({
@@ -698,6 +794,192 @@ describe("Slice 4 fast-path MCP relay", () => {
         expect(afterExpiry.threadId).not.toBe(first.threadId);
         expect(afterExpiry.runId).not.toBe(first.runId);
         expect(launchCalls).toHaveLength(7);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "interruption right after native launch commit preserves receipt, persists runId uninterruptibly, and replays with zero duplicate runs",
+    () =>
+      Effect.gen(function* () {
+        const launchCalls: Array<ThreadLaunchService.ThreadLaunchInput> = [];
+        const createdShells = new Map<ThreadId, OrchestrationV2ThreadShell>();
+        const createdRuns = new Map<ThreadId, Array<OrchestrationV2Run>>();
+
+        const sqliteRuntime = yield* Layer.build(
+          McpLaunchReceipts.layer.pipe(
+            Layer.provideMerge(SqlitePersistence.layerMemory),
+            Layer.provideMerge(NodeServices.layer),
+          ),
+        );
+        const realReceipts = Context.get(sqliteRuntime, McpLaunchReceipts.McpLaunchReceipts);
+
+        const recordEnteredA = yield* Deferred.make<void>();
+        const allowRecordFinishA = yield* Deferred.make<void>();
+        const committedBeforeInterruptB = yield* Deferred.make<void>();
+        const pauseInLaunchB = yield* Ref.make(false);
+        const interceptRecordA = yield* Ref.make(true);
+
+        const wrappedReceipts: McpLaunchReceipts.McpLaunchReceipts["Service"] = {
+          ...realReceipts,
+          recordRun: (input) =>
+            Effect.gen(function* () {
+              if (yield* Ref.get(interceptRecordA)) {
+                yield* Deferred.succeed(recordEnteredA, undefined);
+                yield* Deferred.await(allowRecordFinishA);
+              }
+              yield* realReceipts.recordRun(input);
+            }),
+        };
+
+        const grant = makeForwardGrant({
+          owner: "owner-interrupt",
+          agent: "agent-1",
+          mac: "mac-1",
+        });
+        const principalScope = `native:${JSON.stringify([grant.audience, grant.binding.owner, grant.binding.agent, grant.binding.mac, grant.clientId])}`;
+        const makeDeps = (sessionId: string) =>
+          Layer.mergeAll(
+            Layer.succeed(
+              McpInvocationContext.McpInvocationContext,
+              clientScope(sessionId, { nativeConsent: grant }),
+            ),
+            Layer.succeed(McpLaunchReceipts.McpLaunchReceipts, wrappedReceipts),
+            ServerConfig.layerTest(process.cwd(), { prefix: "t3-fastpath-interrupt-test-" }),
+            ServerSettings.layerTest(),
+            Layer.mock(ProviderRegistry.ProviderRegistry)({
+              getProviders: Effect.succeed([
+                makeProvider(codexInstanceId, "codex", [{ slug: "gpt-5.4", name: "GPT-5.4" }]),
+              ]),
+              refreshWorkspaceSnapshot: () => Effect.succeed([]),
+            }),
+            Layer.mock(ProjectService.ProjectService)({
+              getById: () => Effect.succeedSome(makeProject()),
+            }),
+            Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({}),
+            Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+              namedProjectsRoot: "/tmp/named-projects",
+            }),
+            Layer.mock(PeerForwarding.PeerForwarding)({}),
+            Layer.mock(Repositories.SourceControlRepositoryService)({}),
+            Layer.mock(GitVcsDriver.GitVcsDriver)({}),
+            Layer.mock(DocumentText.DocumentText)({}),
+            Layer.mock(ThreadManagementService.ThreadManagementService)({
+              getThreadShell: (id) => Effect.succeed(createdShells.get(id) ?? null),
+              getThreadRecords: (id) =>
+                Effect.succeed({
+                  runs: createdRuns.get(id) ?? [],
+                } as unknown as OrchestrationV2ThreadProjection),
+            }),
+            Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+              checkWorktreeBase: () => Effect.void,
+              launch: (input) =>
+                Effect.gen(function* () {
+                  launchCalls.push(input);
+                  const runId = RunId.make(`run:interrupt-${launchCalls.length}`);
+                  const shell = {
+                    id: input.threadId!,
+                    projectId: input.projectId,
+                    title: input.title,
+                    providerInstanceId: input.modelSelection.instanceId,
+                    modelSelection: input.modelSelection,
+                    runtimeMode: input.runtimeMode,
+                    interactionMode: input.interactionMode,
+                    deletedAt: null,
+                  } as unknown as OrchestrationV2ThreadShell;
+                  const run = {
+                    id: runId,
+                    ordinal: 1,
+                    status: "running" as const,
+                    userMessageId: input.initialMessage?.messageId ?? null,
+                  } as unknown as OrchestrationV2Run;
+                  createdShells.set(input.threadId!, shell);
+                  createdRuns.set(input.threadId!, [run]);
+                  if (yield* Ref.get(pauseInLaunchB)) {
+                    yield* Deferred.succeed(committedBeforeInterruptB, undefined);
+                    return yield* Effect.never;
+                  }
+                  return {
+                    projection: { thread: shell, runs: [run] },
+                    sequence: 1,
+                    storedEvents: [],
+                  } as unknown as ThreadLaunchService.ThreadLaunchResult;
+                }),
+            }),
+            NodeCrypto.layer,
+          ).pipe(Layer.provideMerge(NodeServices.layer));
+
+        const runLaunch = (sessionId: string, clientRequestId: string) =>
+          Effect.gen(function* () {
+            const deps = makeDeps(sessionId);
+            const toolkit = yield* ProjectToolkit.pipe(
+              Effect.provide(
+                McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(deps)),
+              ),
+            );
+            const output = yield* toolkit
+              .handle("t3_thread_launch", {
+                projectId,
+                title: "Interrupt resilience test",
+                message: "Run exactly once",
+                modelSelection: { instanceId: codexInstanceId, model: "gpt-5.4" },
+                clientRequestId,
+              })
+              .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(deps));
+            return output.at(-1)?.result as {
+              readonly threadId: ThreadId;
+              readonly runId: RunId | null;
+              readonly status: string | null;
+            };
+          });
+
+        // Subcase A: Caller disconnects right after native commit while recordRun is executing -> recordRun finishes uninterruptibly!
+        const fiberA = yield* runLaunch("oauth-int-a1", "req-interrupt-a").pipe(Effect.forkChild);
+        yield* Deferred.await(recordEnteredA);
+        const interruptFiberA = yield* Fiber.interrupt(fiberA).pipe(Effect.forkChild);
+        yield* Deferred.succeed(allowRecordFinishA, undefined);
+        yield* Fiber.join(interruptFiberA);
+
+        const persistedA = yield* realReceipts.get({
+          principalScope,
+          clientRequestId: "req-interrupt-a",
+          nowMs: yield* Clock.currentTimeMillis,
+        });
+        expect(Option.isSome(persistedA)).toBe(true);
+        expect(Option.getOrThrow(persistedA).runId).toBe(RunId.make("run:interrupt-1"));
+
+        yield* Ref.set(interceptRecordA, false);
+        const retryA = yield* runLaunch("oauth-int-a2", "req-interrupt-a");
+        expect(retryA.threadId).toBe(Option.getOrThrow(persistedA).threadId);
+        expect(retryA.runId).toBe(RunId.make("run:interrupt-1"));
+        expect(launchCalls).toHaveLength(1);
+
+        // Subcase B: Caller disconnects after native commit before launch even returns (receipt still has run_id = NULL) -> receipt is kept and retry reconciles with 0 duplicate runs!
+        yield* Ref.set(pauseInLaunchB, true);
+        const fiberB = yield* runLaunch("oauth-int-b1", "req-interrupt-b").pipe(Effect.forkChild);
+        yield* Deferred.await(committedBeforeInterruptB);
+        yield* Fiber.interrupt(fiberB);
+
+        const persistedBeforeRetryB = yield* realReceipts.get({
+          principalScope,
+          clientRequestId: "req-interrupt-b",
+          nowMs: yield* Clock.currentTimeMillis,
+        });
+        expect(Option.isSome(persistedBeforeRetryB)).toBe(true);
+        expect(Option.getOrThrow(persistedBeforeRetryB).runId).toBeNull();
+
+        yield* Ref.set(pauseInLaunchB, false);
+        const retryB = yield* runLaunch("oauth-int-b2", "req-interrupt-b");
+        expect(retryB.threadId).toBe(Option.getOrThrow(persistedBeforeRetryB).threadId);
+        expect(retryB.runId).toBe(RunId.make("run:interrupt-2"));
+        expect(launchCalls).toHaveLength(2);
+
+        // Verify replay backfilled run_id on the SQLite receipt
+        const persistedAfterRetryB = yield* realReceipts.get({
+          principalScope,
+          clientRequestId: "req-interrupt-b",
+          nowMs: yield* Clock.currentTimeMillis,
+        });
+        expect(Option.getOrThrow(persistedAfterRetryB).runId).toBe(RunId.make("run:interrupt-2"));
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 

@@ -3731,6 +3731,14 @@ const make = Effect.gen(function* () {
       const mode = input.mode ?? "auto";
       const key = yield* requestKey(input.clientRequestId);
       const requestedSelection = input.ensureModelSelection;
+      if (requestedSelection !== undefined && mode === "steer") {
+        return yield* failure(
+          "invalid_request",
+          "ensureModelSelection cannot steer an active turn; omit mode or use queue.",
+        );
+      }
+      // Mirror freshContext/outputSchema: ensureModelSelection never steers an active turn on another model.
+      const effectiveMode = requestedSelection !== undefined ? "queue" : mode;
       if (requestedSelection !== undefined) {
         const project = yield* projects
           .getById(target.thread.projectId)
@@ -3824,7 +3832,7 @@ const make = Effect.gen(function* () {
           messageId,
           text: input.message,
           attachments,
-          mode,
+          mode: effectiveMode,
           ...(requestedSelection === undefined ? {} : { modelSelection: requestedSelection }),
           ...(input.freshContext ? { freshContext: true } : {}),
           ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
@@ -3847,7 +3855,11 @@ const make = Effect.gen(function* () {
               .pipe(Effect.mapError(threadManagementFailure));
             if (shell === null)
               return yield* failure("thread_not_found", `Thread ${input.threadId} was not found.`);
-            if (shell.activeRunId !== null || mode === "steer" || mode === "restart")
+            if (
+              shell.activeRunId !== null ||
+              effectiveMode === "steer" ||
+              effectiveMode === "restart"
+            )
               return yield* failure(
                 "thread_mcp_update_busy",
                 "Update thread MCP servers between turns.",
