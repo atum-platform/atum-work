@@ -686,7 +686,7 @@ export const layer = Layer.effect(
           return next;
         });
       }
-      const providers = yield* upsertProviders([provider], options);
+      const providers = yield* upsertProviders([{ ...provider, freshness: "live" }], options);
       yield* refreshCompatibility;
       return providers;
     });

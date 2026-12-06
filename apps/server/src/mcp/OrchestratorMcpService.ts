@@ -49,6 +49,7 @@ import {
   type OrchestratorMcpThreadSendInput,
   type OrchestratorMcpThreadSendResult,
   type OrchestratorMcpThreadTimelineItem,
+  type OrchestratorMcpThreadWaitFinalMessage,
   type OrchestratorMcpThreadWaitInput,
   type OrchestratorMcpThreadWaitResult,
   type ProviderInteractionMode,
@@ -67,7 +68,12 @@ import {
   resolveProjectProviderInstanceEnabled,
   SECRET_REQUEST_UNSAVED_NOTE,
 } from "@t3tools/contracts";
-import { getProviderOptionCurrentValue, withLegacyUltracodeEffort } from "@t3tools/shared/model";
+import {
+  getProviderOptionCurrentValue,
+  modelSelectionCommandType,
+  modelSelectionsEqual,
+  withLegacyUltracodeEffort,
+} from "@t3tools/shared/model";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -167,6 +173,8 @@ const THREAD_PULL_REQUEST_PREVIEW_LIMIT = 5;
 // Claude Code saves MCP results over ~25k tokens to a file instead of showing them. Bytes, not
 // chars: CJK text runs near one token per char, which a char budget lets through at 30k tokens.
 const THREAD_READ_RESULT_MAX_BYTES = 30_000;
+const MAX_INLINE_FINAL_MESSAGE_BYTES = 65_536;
+const MAX_WAIT_INLINE_INTERIMS = 16;
 
 interface ResolvedTarget {
   readonly modelSelection: ModelSelection;
@@ -1278,6 +1286,30 @@ function longestFitting(low: number, high: number, fits: (length: number) => boo
     }
   }
   return best;
+}
+
+/** Surrogate-safe UTF-8 byte truncation for inline wait replies (up to 64 KB). */
+function truncateTextToUtf8Bytes(
+  text: string,
+  maxBytes: number,
+): { readonly text: string; readonly truncated: boolean; readonly nextOffset: number | null } {
+  if (Buffer.byteLength(text, "utf8") <= maxBytes) {
+    return { text, truncated: false, nextOffset: null };
+  }
+  const end = longestFitting(0, text.length, (chars) => {
+    const safeEnd = chars === 0 ? 0 : textPageEnd(text, 0, chars);
+    return Buffer.byteLength(text.slice(0, safeEnd), "utf8") <= maxBytes;
+  });
+  const safeEnd = end <= 0 ? 0 : textPageEnd(text, 0, end);
+  const finalEnd =
+    Buffer.byteLength(text.slice(0, safeEnd), "utf8") <= maxBytes
+      ? safeEnd
+      : Math.max(0, safeEnd - 1);
+  return {
+    text: text.slice(0, finalEnd),
+    truncated: true,
+    nextOffset: finalEnd,
+  };
 }
 
 /** The item with its text cut, and an oversized title too, until its JSON fits `maxBytes`. */
@@ -2866,6 +2898,10 @@ const make = Effect.gen(function* () {
           threadManagement: true,
           incrementalThreadRead: true,
           nativeOwnerAttachmentSend: true,
+          atomicSendEnsureModel: true,
+          inlineWaitResponse: true,
+          crossSessionLaunchIdempotency: true,
+          loopbackBootstrapAuth: true,
           scheduledTasks: true,
           maxBatchThreads: 20,
         },
@@ -3693,6 +3729,83 @@ const make = Effect.gen(function* () {
         return yield* ThreadMcpServers.cloudBrowserRelayRequired();
       const mode = input.mode ?? "auto";
       const key = yield* requestKey(input.clientRequestId);
+      let confirmedModelSelection: ModelSelection | undefined;
+      if (input.ensureModelSelection !== undefined) {
+        const requestedSelection = input.ensureModelSelection;
+        const project = yield* projects
+          .getById(target.thread.projectId)
+          .pipe(Effect.orElseSucceed(() => Option.none()));
+        const workspaceRoot =
+          target.thread.worktreePath ?? Option.getOrUndefined(project)?.workspaceRoot;
+        const providers = withWorkspaceModels(yield* providerRegistry.getProviders, workspaceRoot);
+        const provider = providers.find(
+          (candidate) => candidate.instanceId === requestedSelection.instanceId,
+        );
+        if (provider === undefined) {
+          return yield* failure(
+            "model_unavailable",
+            `Provider instance ${requestedSelection.instanceId} is not available.`,
+          );
+        }
+        if (!provider.enabled || !isProviderAvailable(provider)) {
+          return yield* failure(
+            "model_unavailable",
+            provider.unavailableReason ??
+              `Provider instance ${requestedSelection.instanceId} is not enabled or available.`,
+          );
+        }
+        yield* requireAdvertisedModel(provider, requestedSelection.model);
+        const modelEntry = advertisedModel(provider, requestedSelection.model);
+        const optionProblems =
+          requestedSelection.options === undefined
+            ? []
+            : invalidOptionSelections(
+                requestedSelection.options,
+                modelEntry?.capabilities?.optionDescriptors,
+              );
+        if (optionProblems.length > 0) {
+          return yield* failure("invalid_request", optionProblems.join(" "));
+        }
+        if (modelSelectionsEqual(target.thread.modelSelection, requestedSelection)) {
+          confirmedModelSelection = target.thread.modelSelection;
+        } else {
+          const configureCommandId = stableCommandId({
+            scope,
+            requestKey: key,
+            operation: "thread-send-configure",
+          });
+          yield* threadManagement
+            .dispatch({
+              type: modelSelectionCommandType(target.thread.providerInstanceId, requestedSelection),
+              threadId: input.threadId,
+              commandId: configureCommandId,
+              modelSelection: requestedSelection,
+            })
+            .pipe(
+              Effect.mapError((error) =>
+                isThreadManagementError(error)
+                  ? threadManagementFailure(error)
+                  : failure(
+                      "model_unavailable",
+                      `Unable to configure thread ${input.threadId} for ${requestedSelection.instanceId}/${requestedSelection.model}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
+                    ),
+              ),
+            );
+          const afterConfigure = yield* threadManagement
+            .getThreadShell(input.threadId)
+            .pipe(Effect.mapError(threadManagementFailure));
+          if (
+            afterConfigure === null ||
+            !modelSelectionsEqual(afterConfigure.modelSelection, requestedSelection)
+          ) {
+            return yield* failure(
+              "model_unavailable",
+              `Thread ${input.threadId} did not satisfy requested model selection ${requestedSelection.instanceId}/${requestedSelection.model}.`,
+            );
+          }
+          confirmedModelSelection = afterConfigure.modelSelection;
+        }
+      }
       // Desktop can continue locally after a lost relay receipt. Both paths
       // dispatch the same native command, so only one user turn can commit.
       const learningId =
@@ -3789,6 +3902,16 @@ const make = Effect.gen(function* () {
             }
           }),
       );
+      const nextPosition =
+        input.returnNextPosition === true
+          ? ((yield* threadManagement
+              .getTimelinePage(input.threadId, {
+                beforePosition: Number.POSITIVE_INFINITY,
+                limit: 1,
+                view: "activity",
+              })
+              .pipe(Effect.mapError(threadManagementFailure))).items.at(-1)?.position ?? null)
+          : undefined;
       return {
         threadId: input.threadId,
         link: threadLinkFor(scope, input.threadId, target.thread.title),
@@ -3797,6 +3920,10 @@ const make = Effect.gen(function* () {
         ...(result.run.delegatedTaskId === undefined ? {} : { taskId: result.run.delegatedTaskId }),
         status: result.run.status,
         delivery: result.delivery,
+        ...(confirmedModelSelection === undefined
+          ? {}
+          : { modelSelection: confirmedModelSelection }),
+        ...(nextPosition === undefined ? {} : { nextPosition }),
       } satisfies OrchestratorMcpThreadSendResult;
     }),
     waitForThread: Effect.fn("OrchestratorMcpService.waitForThread")(function* (scope, input) {
@@ -3812,6 +3939,9 @@ const make = Effect.gen(function* () {
           ),
           ...(input.untilDelegatedWorkSettled === true ? { untilDelegatedWorkSettled: true } : {}),
           ...(input.untilOutput === true ? { untilOutput: true } : {}),
+          ...(input.wakeOnInterimAfterPosition === undefined
+            ? {}
+            : { wakeOnInterimAfterPosition: input.wakeOnInterimAfterPosition }),
         })
         .pipe(Effect.mapError(threadManagementFailure));
       const status = result.run === null ? "idle" : runOutcome(result.run);
@@ -3845,6 +3975,130 @@ const make = Effect.gen(function* () {
         !childRequests.some(
           (request) => request.status === "pending" && request.responseCapability.type === "live",
         );
+
+      const shouldReadInterims = input.includeInterims === true || result.wokeOnInterim === true;
+      let interims: ReadonlyArray<OrchestratorMcpThreadTimelineItem> | undefined;
+      let nextPosition: number | null | undefined;
+      if (shouldReadInterims) {
+        const timeline = yield* threadManagement
+          .getTimelinePage(
+            input.threadId,
+            input.wakeOnInterimAfterPosition !== undefined
+              ? {
+                  afterPosition: input.wakeOnInterimAfterPosition,
+                  limit: MAX_WAIT_INLINE_INTERIMS,
+                  view: "activity",
+                }
+              : {
+                  beforePosition: Number.POSITIVE_INFINITY,
+                  limit: MAX_WAIT_INLINE_INTERIMS,
+                  view: "activity",
+                },
+          )
+          .pipe(Effect.mapError(threadManagementFailure));
+        const relevantRows = timeline.items.filter((row) => {
+          if (row.item.type === "user_message") return false;
+          if (result.run !== null && row.item.runId !== null && row.item.runId !== result.run.id) {
+            return false;
+          }
+          return true;
+        });
+        const messageIdsByThread = new Map<ThreadId, Array<MessageId>>();
+        for (const row of relevantRows) {
+          if (row.item.type !== "assistant_message") continue;
+          const ids = messageIdsByThread.get(row.sourceThreadId) ?? [];
+          ids.push(row.item.messageId);
+          messageIdsByThread.set(row.sourceThreadId, ids);
+        }
+        const sourceMessages = yield* Effect.forEach(
+          [...messageIdsByThread],
+          ([threadId, messageIds]) =>
+            threadManagement.getThreadRecords(threadId, ["messages"], { messageIds }).pipe(
+              Effect.map((records) => [threadId, records.messages] as const),
+              Effect.mapError(threadManagementFailure),
+            ),
+          { concurrency: 1 },
+        );
+        const messagesByThreadId = new Map(sourceMessages);
+        interims = relevantRows.map((row) =>
+          timelineItem({
+            row,
+            maxChars: DEFAULT_THREAD_ITEM_MAX_CHARS,
+            messagesByThreadId,
+          }),
+        );
+        const lastTimelinePosition = timeline.items.at(-1)?.position;
+        nextPosition =
+          lastTimelinePosition ??
+          (input.wakeOnInterimAfterPosition !== undefined && input.wakeOnInterimAfterPosition >= 0
+            ? input.wakeOnInterimAfterPosition
+            : null);
+      }
+
+      let finalMessage: OrchestratorMcpThreadWaitFinalMessage | null | undefined;
+      const isTerminal =
+        !result.timedOut &&
+        result.wokeOnInterim !== true &&
+        result.run !== null &&
+        ThreadManagementService.isTerminalRunStatus(result.run.status);
+      if (input.includeFinalMessage === true && isTerminal) {
+        const finalRun = result.resultRun ?? result.run;
+        const messagePage = yield* threadManagement
+          .getTimelinePage(input.threadId, {
+            beforePosition: Number.POSITIVE_INFINITY,
+            limit: 32,
+            view: "messages",
+          })
+          .pipe(Effect.mapError(threadManagementFailure));
+        const finalRow =
+          [...messagePage.items]
+            .reverse()
+            .find(
+              (row) => row.item.type === "assistant_message" && row.item.runId === finalRun.id,
+            ) ??
+          [...messagePage.items].reverse().find((row) => row.item.type === "assistant_message");
+        if (finalRow !== undefined && finalRow.item.type === "assistant_message") {
+          const truncated = truncateTextToUtf8Bytes(
+            turnItemText(finalRow.item) ?? "",
+            MAX_INLINE_FINAL_MESSAGE_BYTES,
+          );
+          finalMessage = {
+            itemId: finalRow.sourceItemId,
+            messageId: finalRow.item.messageId,
+            runId: finalRow.item.runId,
+            position: finalRow.position,
+            text: truncated.text,
+            textTruncated: truncated.truncated,
+            nextTextOffset: truncated.nextOffset,
+            updatedAt: DateTime.formatIso(finalRow.item.updatedAt),
+          };
+        } else {
+          finalMessage = null;
+        }
+        if (nextPosition === undefined) {
+          const latestActivity = yield* threadManagement
+            .getTimelinePage(input.threadId, {
+              beforePosition: Number.POSITIVE_INFINITY,
+              limit: 1,
+              view: "activity",
+            })
+            .pipe(Effect.mapError(threadManagementFailure));
+          nextPosition = latestActivity.items.at(-1)?.position ?? null;
+        }
+      } else if (
+        nextPosition === undefined &&
+        (input.wakeOnInterimAfterPosition !== undefined || input.includeFinalMessage === true)
+      ) {
+        const latestActivity = yield* threadManagement
+          .getTimelinePage(input.threadId, {
+            beforePosition: Number.POSITIVE_INFINITY,
+            limit: 1,
+            view: "activity",
+          })
+          .pipe(Effect.mapError(threadManagementFailure));
+        nextPosition = latestActivity.items.at(-1)?.position ?? null;
+      }
+
       return {
         threadId: input.threadId,
         runId: result.run?.id ?? null,
@@ -3857,6 +4111,10 @@ const make = Effect.gen(function* () {
               resultRun: { runId: result.resultRun.id, status: runOutcome(result.resultRun) },
             }),
         ...(result.run?.output === undefined ? {} : { output: result.run.output.value }),
+        ...(result.wokeOnInterim === true ? { wokeOnInterim: true } : {}),
+        ...(interims === undefined ? {} : { interims }),
+        ...(nextPosition === undefined ? {} : { nextPosition }),
+        ...(finalMessage === undefined ? {} : { finalMessage }),
       } satisfies OrchestratorMcpThreadWaitResult;
     }),
     interruptThread: Effect.fn("OrchestratorMcpService.interruptThread")(function* (scope, input) {

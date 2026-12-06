@@ -198,12 +198,16 @@ export interface ThreadManagementWaitInput {
    * its agent waits to be woken, and submit it from a later turn.
    */
   readonly untilOutput?: boolean;
+  /** Wake early when a non-user activity/commentary item appears past this timeline position. */
+  readonly wakeOnInterimAfterPosition?: number;
 }
 
 export interface ThreadManagementWaitResult {
   readonly threadId: ThreadId;
   readonly run: OrchestrationV2Run | null;
   readonly timedOut: boolean;
+  /** True when the wait woke early because an interim update arrived while the run is still active. */
+  readonly wokeOnInterim?: boolean;
   /** With `untilDelegatedWorkSettled`, once settled: the run with the thread's final answer. */
   readonly resultRun?: OrchestrationV2Run;
 }
@@ -1150,6 +1154,26 @@ const make = Effect.gen(function* () {
       return { run, pending, settled: isTerminalRunStatus(run.status) && !pending && !owesOutput };
     });
     const untilDelegatedWorkSettled = input.untilDelegatedWorkSettled === true;
+    const wakeAfterPosition = input.wakeOnInterimAfterPosition;
+    // Runs per matching event and is already covered by the waitForThread span.
+    const hasInterimActivity = Effect.fnUntraced(function* (runId: RunId) {
+      if (wakeAfterPosition === undefined) return false;
+      const page = yield* orchestrator
+        .getTimelinePage(input.threadId, {
+          afterPosition: wakeAfterPosition,
+          limit: 16,
+          view: "activity",
+        })
+        .pipe(Effect.mapError(loadError));
+      return page.items.some(({ item }) => {
+        if (item.type === "user_message") return false;
+        if (item.runId !== null && item.runId !== runId) return false;
+        if (item.type === "assistant_message") {
+          return item.text.trim().length > 0 || item.status === "completed";
+        }
+        return true;
+      });
+    });
     const delegatedWorkResult = Effect.gen(function* () {
       const records = yield* getProjectThreadRecords(
         input,
@@ -1174,20 +1198,32 @@ const make = Effect.gen(function* () {
       runs: ReadonlyArray<OrchestrationV2Run>,
     ) {
       const current = yield* outcome(runs);
-      if (!current.settled || !untilDelegatedWorkSettled) {
-        return { ...current, resultRun: undefined };
+      if (current.settled) {
+        if (!untilDelegatedWorkSettled) {
+          return { ...current, wokeOnInterim: false, resultRun: undefined };
+        }
+        const resultRun = yield* delegatedWorkResult;
+        return {
+          ...current,
+          settled: resultRun !== undefined,
+          wokeOnInterim: false,
+          resultRun,
+        };
       }
-      const resultRun = yield* delegatedWorkResult;
-      return { ...current, settled: resultRun !== undefined, resultRun };
+      if (wakeAfterPosition !== undefined && (yield* hasInterimActivity(current.run.id))) {
+        return { ...current, wokeOnInterim: true, resultRun: undefined };
+      }
+      return { ...current, wokeOnInterim: false, resultRun: undefined };
     });
     const settledResult = (current: Effect.Success<ReturnType<typeof evaluate>>) => ({
       threadId: input.threadId,
       run: current.run,
-      timedOut: !current.settled,
+      timedOut: !current.settled && !current.wokeOnInterim,
+      ...(current.wokeOnInterim ? { wokeOnInterim: true } : {}),
       ...(current.resultRun === undefined ? {} : { resultRun: current.resultRun }),
     });
     const initial = yield* evaluate(target.runs);
-    if (initial.settled) return settledResult(initial);
+    if (initial.settled || initial.wokeOnInterim) return settledResult(initial);
 
     // A declined continuation records no event, so its effect settling wakes
     // the wait too.
@@ -1198,6 +1234,9 @@ const make = Effect.gen(function* () {
             "run.updated",
             "thread.deleted",
             ...(input.untilOutput === true ? (["run.output-submitted"] as const) : []),
+            ...(wakeAfterPosition !== undefined
+              ? (["turn-item.updated", "message.updated"] as const)
+              : []),
             // What delegated work reads besides runs: tasks and their
             // deliveries, and a provider thread's background tasks.
             ...(untilDelegatedWorkSettled
@@ -1231,7 +1270,7 @@ const make = Effect.gen(function* () {
           Effect.flatMap((current) => evaluate(current.runs)),
         ),
       ),
-      Stream.filter((current) => current.settled),
+      Stream.filter((current) => current.settled || current.wokeOnInterim),
       Stream.runHead,
       Effect.timeoutOption(Duration.millis(Math.max(1, input.timeoutMs))),
     );

@@ -3,6 +3,7 @@ import {
   learningOwnerKey,
   forwardGrantsFile,
   ForwardAdmissionError,
+  type ForwardGrant,
 } from "../atum/forwardAdmission.ts";
 import {
   CommandId,
@@ -16,6 +17,7 @@ import {
   type ServerProvider,
   T3_PROJECT_FILE_NAME,
 } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
@@ -36,6 +38,7 @@ import * as Repositories from "../../../sourceControl/SourceControlRepositorySer
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
+import * as McpLaunchReceipts from "../../../persistence/McpLaunchReceipts.ts";
 import * as DateTime from "effect/DateTime";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import {
@@ -178,6 +181,22 @@ const defaultWorktreeStrategy = Effect.fn("mcp.defaultWorktreeStrategy")(functio
   return { type: "worktree" as const, baseRef: branch };
 });
 
+/** Stable principal scope for cross-session launch idempotency (survives OAuth session renewals). */
+const launchPrincipalScope = (
+  scope: McpInvocationContext.McpInvocationScope,
+  learningConsent: ForwardGrant | undefined,
+): string => {
+  if (learningConsent !== undefined) return `learning:${learningOwnerKey(learningConsent)}`;
+  if (scope.thread !== undefined) return `thread:${scope.thread.threadId}`;
+  if (scope.client?.nativeConsent !== undefined) {
+    return `account:${scope.client.nativeConsent.binding.owner}`;
+  }
+  if (scope.client?.accountId !== undefined) return `account:${scope.client.accountId}`;
+  if (scope.client?.linked === true) return `peer:${scope.client.label}`;
+  if (scope.client !== undefined) return `account:${scope.environmentId}`;
+  return scope.requestNamespace;
+};
+
 /** A fixed-length id, so a long key fits in the scratch folder name derived from it. */
 const launchCommandId = Effect.fn("mcp.launchCommandId")(function* (
   namespace: string,
@@ -250,18 +269,48 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           });
         const context = yield* readCaller();
         const { caller } = context;
-        // Native learning launch keys survive OAuth renewal for the same enrolled owner.
+        const launchReceipts = Option.getOrUndefined(
+          yield* Effect.serviceOption(McpLaunchReceipts.McpLaunchReceipts),
+        );
+        const nowMs =
+          key !== undefined && launchReceipts !== undefined
+            ? yield* Clock.currentTimeMillis
+            : undefined;
+        const receiptPrincipalScope =
+          key !== undefined && launchReceipts !== undefined
+            ? launchPrincipalScope(scope, learningConsent)
+            : undefined;
+        const storedReceipt =
+          key !== undefined &&
+          launchReceipts !== undefined &&
+          receiptPrincipalScope !== undefined &&
+          nowMs !== undefined
+            ? Option.getOrUndefined(
+                yield* launchReceipts
+                  .get({ principalScope: receiptPrincipalScope, clientRequestId: key, nowMs })
+                  .pipe(Effect.mapError(unavailable)),
+              )
+            : undefined;
+        // Native learning launch keys and SQLite-backed principal scopes survive OAuth renewal.
         const namespace = learningConsent
           ? learningOwnerKey(learningConsent)
-          : scope.requestNamespace;
+          : (receiptPrincipalScope ?? scope.requestNamespace);
         const commandId =
-          key === undefined ? yield* newCommandId() : yield* launchCommandId(namespace, key);
-        const threadId = ThreadId.make(
-          learningConsent
-            ? "work-learning-" + learningConsent.binding.agent + "-" + learningSession
-            : commandId,
-        );
-        const messageId = MessageId.make(commandId);
+          storedReceipt !== undefined
+            ? storedReceipt.commandId
+            : key === undefined
+              ? yield* newCommandId()
+              : yield* launchCommandId(namespace, key);
+        const threadId =
+          storedReceipt !== undefined
+            ? storedReceipt.threadId
+            : ThreadId.make(
+                learningConsent
+                  ? "work-learning-" + learningConsent.binding.agent + "-" + learningSession
+                  : commandId,
+              );
+        const messageId =
+          storedReceipt !== undefined ? storedReceipt.messageId : MessageId.make(commandId);
         if (input.cloudBrowserRelay && (input.scratch !== true || input.hidden !== true))
           return yield* new OrchestratorMcpFailure({
             code: "invalid_request",
@@ -391,6 +440,24 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             code: "invalid_request",
             message: "A launch retry must use the original project.",
           });
+        if (storedReceipt !== undefined && launched !== null && replaying && !isLearning) {
+          const existingRecords = yield* context.threads
+            .getThreadRecords(threadId, ["runs"])
+            .pipe(Effect.mapError(unavailable));
+          const existingRun =
+            (storedReceipt.runId !== null
+              ? existingRecords.runs.find((candidate) => candidate.id === storedReceipt.runId)
+              : undefined) ??
+            existingRecords.runs.find((candidate) => candidate.userMessageId === messageId);
+          return {
+            threadId: launched.id,
+            link: McpInvocationContext.threadLinkFor(scope, launched.id, launched.title),
+            projectId: launched.projectId,
+            modelSelection: launched.modelSelection,
+            runId: existingRun?.id ?? storedReceipt.runId,
+            status: existingRun?.status ?? null,
+          };
+        }
         const project =
           replaying && input.workspaceStrategy?.type !== "existing_worktree"
             ? undefined
@@ -640,6 +707,24 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             message: "The launch receipt did not confirm unattended isolation.",
           });
         const run = result.projection.runs.find((run) => run.userMessageId === messageId);
+        if (
+          key !== undefined &&
+          launchReceipts !== undefined &&
+          receiptPrincipalScope !== undefined
+        ) {
+          yield* launchReceipts
+            .record({
+              principalScope: receiptPrincipalScope,
+              clientRequestId: key,
+              commandId,
+              threadId: thread.id,
+              messageId,
+              projectId: thread.projectId,
+              runId: run?.id ?? null,
+              nowMs: nowMs ?? (yield* Clock.currentTimeMillis),
+            })
+            .pipe(Effect.mapError(unavailable));
+        }
         return {
           threadId: thread.id,
           link: McpInvocationContext.threadLinkFor(scope, thread.id, thread.title),

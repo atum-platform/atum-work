@@ -3824,7 +3824,10 @@ export const layer = Layer.unwrap(
           ),
         );
         // Desktop bootstrap sessions connect to their own backend, including same-machine WSL.
-        if (session.subject === "desktop-bootstrap") {
+        if (
+          session.subject === "desktop-bootstrap" ||
+          session.subject === EnvironmentAuth.DESKTOP_BOOTSTRAP_LOOPBACK_SUBJECT
+        ) {
           delete NodeHttpServerRequest.toIncomingMessage(request).headers[
             "sec-websocket-extensions"
           ];
@@ -3838,21 +3841,25 @@ export const layer = Layer.unwrap(
             Effect.provideService(RpcServer.Protocol, withOutputWindow(protocol)),
             Effect.provide(
               Layer.merge(
-                RpcAuthorization.layer(session.scopes, (method, payload) => {
-                  // Anonymous product signal: the feature and its enum variant,
-                  // credited to the connecting client's surface only.
-                  const usage = featureUsage(method, payload);
-                  return usage === undefined
-                    ? Effect.void
-                    : analytics
-                        .record("feature.used", {
-                          ...usage,
-                          ...(clientAnalyticsProps.surface === undefined
-                            ? {}
-                            : { surface: clientAnalyticsProps.surface }),
-                        })
-                        .pipe(Effect.ignore);
-                }),
+                RpcAuthorization.layer(
+                  session.scopes,
+                  (method, payload) => {
+                    // Anonymous product signal: the feature and its enum variant,
+                    // credited to the connecting client's surface only.
+                    const usage = featureUsage(method, payload);
+                    return usage === undefined
+                      ? Effect.void
+                      : analytics
+                          .record("feature.used", {
+                            ...usage,
+                            ...(clientAnalyticsProps.surface === undefined
+                              ? {}
+                              : { surface: clientAnalyticsProps.surface }),
+                          })
+                          .pipe(Effect.ignore);
+                  },
+                  { subject: session.subject },
+                ),
                 rpcInstrumentationLayer,
               ),
             ),
@@ -3931,6 +3938,9 @@ export const layer = Layer.unwrap(
             }),
           ),
         );
+        if (session.subject === EnvironmentAuth.DESKTOP_BOOTSTRAP_LOOPBACK_SUBJECT) {
+          return yield* framedRpcWebSocketHttpEffect;
+        }
         return yield* Effect.acquireUseRelease(
           sessions.markConnected(session.sessionId),
           () =>

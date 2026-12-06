@@ -1631,6 +1631,14 @@ const layerVerifyPackagedBrand = Layer.effectDiscard(
   }).pipe(Effect.orDie),
 );
 
+export const WORK_FASTPATH_EXTENSION_ID = "com.atum.work/fastpath";
+export const WORK_FASTPATH_CAPABILITIES = {
+  atomicSendEnsureModel: true,
+  inlineWaitResponse: true,
+  crossSessionLaunchIdempotency: true,
+  loopbackBootstrapAuth: true,
+} as const;
+
 export const layerMcpTransport = <RA, RE, RR>(
   registrations: Layer.Layer<RA, RE, RR>,
   workPresentation = false,
@@ -1640,6 +1648,9 @@ export const layerMcpTransport = <RA, RE, RR>(
     version: packageJson.version,
     path: workPresentation ? WORK_AGENT_MCP_PATH : MCP_HTTP_PATH,
     protocols: mcpProtocols,
+    extensions: {
+      [WORK_FASTPATH_EXTENSION_ID]: WORK_FASTPATH_CAPABILITIES,
+    },
     allowSessionTermination: true,
     registrations: workPresentation
       ? layerVerifyPackagedBrand.pipe(

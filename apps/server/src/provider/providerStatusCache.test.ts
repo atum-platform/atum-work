@@ -84,6 +84,7 @@ it.layer(NodeServices.layer)("providerStatusCache", (it) => {
         installed: cachedCodex.installed,
         version: cachedCodex.version,
         status: cachedCodex.status,
+        freshness: "cached",
         auth: cachedCodex.auth,
         checkedAt: cachedCodex.checkedAt,
         slashCommands: cachedCodex.slashCommands,
