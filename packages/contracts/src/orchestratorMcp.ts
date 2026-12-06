@@ -45,6 +45,7 @@ import {
   OrchestrationV2TurnItemStatus,
 } from "./orchestrationV2.ts";
 import { ProviderOptionSelection, ProviderOptionSelectionValue } from "./model.ts";
+import { ModelSelection } from "./modelSelection.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 
 const OrchestratorMcpPrompt = TrimmedNonEmptyString.check(Schema.isMaxLength(120_000));
@@ -584,12 +585,12 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
   mode: Schema.optional(Schema.Literals(["auto", "queue", "steer", "restart"])),
   freshContext: Schema.optional(
     Schema.Boolean.annotate({
-      description: "Start a provider session without earlier context, like /clear. Never steers.",
+      description: "New session without prior context (/clear). Never steers.",
     }),
   ),
   outputSchema: Schema.optional(
     Schema.Record(Schema.String, Schema.Json).annotate({
-      description: "JSON Schema for `output` returned by `t3_thread_wait`. Never steers.",
+      description: "JSON Schema for wait `output`. Never steers.",
     }),
   ),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
@@ -603,6 +604,10 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
   ),
   mcpServers: Schema.optional(OrchestratorMcpThreadServers),
   cloudBrowserRelay: Schema.optional(Schema.Literal(true)),
+  ensureModelSelection: Schema.optional(
+    Schema.Record(Schema.String, Schema.Unknown).pipe(Schema.decodeTo(ModelSelection)),
+  ),
+  returnNextPosition: Schema.optional(Schema.Boolean),
 });
 export type OrchestratorMcpThreadSendInput = typeof OrchestratorMcpThreadSendInput.Type;
 
@@ -614,8 +619,23 @@ export const OrchestratorMcpThreadSendResult = Schema.Struct({
   taskId: Schema.optional(NodeId),
   status: OrchestrationV2RunStatus,
   delivery: Schema.Literals(["started", "queued", "steered", "restarted"]),
+  modelSelection: Schema.optional(ModelSelection),
+  nextPosition: Schema.optional(Schema.NullOr(NonNegativeInt)),
 });
 export type OrchestratorMcpThreadSendResult = typeof OrchestratorMcpThreadSendResult.Type;
+
+export const OrchestratorMcpThreadWaitFinalMessage = Schema.Struct({
+  itemId: TurnItemId,
+  messageId: Schema.NullOr(MessageId),
+  runId: Schema.NullOr(RunId),
+  position: NonNegativeInt,
+  text: Schema.String,
+  textTruncated: Schema.Boolean,
+  nextTextOffset: Schema.NullOr(NonNegativeInt),
+  updatedAt: IsoDateTime,
+});
+export type OrchestratorMcpThreadWaitFinalMessage =
+  typeof OrchestratorMcpThreadWaitFinalMessage.Type;
 
 export const OrchestratorMcpThreadWaitInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
@@ -624,16 +644,17 @@ export const OrchestratorMcpThreadWaitInput = Schema.Struct({
   timeoutMs: Schema.optional(Schema.Finite),
   untilDelegatedWorkSettled: Schema.optional(
     Schema.Boolean.annotate({
-      description:
-        "Also wait for its delegated and background tasks and their completions to settle. `resultRun` then names the run with its final answer.",
+      description: "Wait for delegated/background tasks to settle; `resultRun` is final.",
     }),
   ),
   untilOutput: Schema.optional(
     Schema.Boolean.annotate({
-      description:
-        "Also wait for the `output` the run was asked for, which a later turn may submit.",
+      description: "Wait for requested `output`; a later turn may submit.",
     }),
   ),
+  wakeOnInterimAfterPosition: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(-1))),
+  includeInterims: Schema.optional(Schema.Boolean),
+  includeFinalMessage: Schema.optional(Schema.Boolean),
 });
 export type OrchestratorMcpThreadWaitInput = typeof OrchestratorMcpThreadWaitInput.Type;
 
@@ -647,6 +668,10 @@ export const OrchestratorMcpThreadWaitResult = Schema.Struct({
   resultRun: Schema.optional(Schema.Struct({ runId: RunId, status: OrchestrationV2RunStatus })),
   /** What the run returned against the `outputSchema` it was sent with. Absent until submitted. */
   output: Schema.optional(Schema.Json),
+  wokeOnInterim: Schema.optional(Schema.Boolean),
+  interims: Schema.optional(Schema.Array(OrchestratorMcpThreadTimelineItem)),
+  nextPosition: Schema.optional(Schema.NullOr(NonNegativeInt)),
+  finalMessage: Schema.optional(Schema.NullOr(OrchestratorMcpThreadWaitFinalMessage)),
 });
 export type OrchestratorMcpThreadWaitResult = typeof OrchestratorMcpThreadWaitResult.Type;
 
@@ -751,6 +776,10 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
     threadManagement: Schema.Boolean,
     incrementalThreadRead: Schema.Boolean,
     nativeOwnerAttachmentSend: Schema.optional(Schema.Boolean),
+    atomicSendEnsureModel: Schema.optional(Schema.Boolean),
+    inlineWaitResponse: Schema.optional(Schema.Boolean),
+    crossSessionLaunchIdempotency: Schema.optional(Schema.Boolean),
+    loopbackBootstrapAuth: Schema.optional(Schema.Boolean),
     scheduledTasks: Schema.Boolean,
     maxBatchThreads: Schema.Number,
   }),

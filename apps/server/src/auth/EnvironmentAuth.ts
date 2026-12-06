@@ -1,8 +1,11 @@
 import {
+  AuthAccessReadScope,
   AuthAccessTokenType,
   AuthAccessWriteScope,
   AuthMcpClientAccess,
   AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  AuthRelayReadScope,
   AuthAdministrativeClientScopes,
   AuthStandardClientScopes,
   type AuthAccessTokenResult,
@@ -14,7 +17,7 @@ import {
   type AuthEnvironmentScope,
   type AuthPairingLink,
   type AuthPairingCredentialResult,
-  type AuthSessionId,
+  AuthSessionId,
   type AuthSessionState,
   authScopeResponse,
   type ServerAuthDescriptor,
@@ -25,10 +28,13 @@ import {
   type DpopFailureReason as DpopFailureReasonType,
   mcpClientScopes,
 } from "@t3tools/contracts";
+import { isValidDesktopBootstrapToken } from "@t3tools/shared/desktopBootstrapToken";
 import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
 import { encodeOAuthScope } from "@t3tools/shared/oauthScope";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
+import * as Mac from "effect/crypto/Mac";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -56,11 +62,20 @@ import {
   PEER_LINK_PAIRING_SUBJECT_PREFIX,
 } from "../persistence/AuthPairingLinks.ts";
 import { requestUrl } from "../requestUrl.ts";
+import { isDirectLoopbackRequest } from "./utils.ts";
 
 const DEFAULT_SESSION_SUBJECT = "cli-issued-session";
 export const INTERNAL_ADMINISTRATIVE_BOOTSTRAP_SUBJECT = "administrative-bootstrap";
 /** Sessions and pairing links T3 Connect minted for a device signed in to the linked account. */
 export const CLOUD_CONNECT_SUBJECT = "cloud-connect";
+/** Direct loopback Desktop Main principal authenticated via desktopBootstrapToken/Secret. */
+export const DESKTOP_BOOTSTRAP_LOOPBACK_SUBJECT = "desktop-bootstrap-loopback";
+const DESKTOP_BOOTSTRAP_LOOPBACK_SESSION_ID = AuthSessionId.make("desktop-bootstrap-loopback");
+const DESKTOP_BOOTSTRAP_LOOPBACK_SCOPES: ReadonlyArray<AuthEnvironmentScope> = [
+  AuthOrchestrationReadScope,
+  AuthRelayReadScope,
+  AuthAccessReadScope,
+];
 
 export interface IssuedPairingLink {
   readonly id: string;
@@ -812,10 +827,38 @@ export const make = Effect.gen(function* () {
   const sessions = yield* SessionStore.SessionStore;
   const secretStore = yield* ServerSecretStore.ServerSecretStore;
   const digest = yield* Digest.Digest;
+  const mac = yield* Mac.Mac;
   const descriptor = yield* policy.getDescriptor();
   const config = yield* ServerConfig.ServerConfig;
   const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
   const devAuth = resolveReusableDevAuth(config);
+
+  const utf8Encoder = new TextEncoder();
+  const isValidLoopbackDesktopBootstrap = (
+    request: HttpServerRequest.HttpServerRequest,
+    presentedToken: string,
+  ): Effect.Effect<boolean> => {
+    if (!isDirectLoopbackRequest(request) || presentedToken.length === 0) {
+      return Effect.succeed(false);
+    }
+    const secret = config.desktopBootstrapSecret;
+    if (secret !== undefined) {
+      return Clock.currentTimeMillis.pipe(
+        Effect.flatMap((nowMs) =>
+          isValidDesktopBootstrapToken(secret, presentedToken, nowMs).pipe(
+            Effect.provideService(Mac.Mac, mac),
+          ),
+        ),
+      );
+    }
+    const staticToken = config.desktopBootstrapToken;
+    if (staticToken === undefined || staticToken.length === 0) {
+      return Effect.succeed(false);
+    }
+    return Effect.succeed(
+      Mac.timingSafeEqual(utf8Encoder.encode(staticToken), utf8Encoder.encode(presentedToken)),
+    );
+  };
 
   const authenticateToken = (
     token: string,
@@ -868,9 +911,23 @@ export const make = Effect.gen(function* () {
     ...config.devAllowedOrigins,
   ]);
 
+  const isLoopbackDesktopBootstrapAllowedHttpRoute = (
+    request: HttpServerRequest.HttpServerRequest,
+  ): boolean => {
+    if (request.method !== "GET") return false;
+    const url = requestUrl(request);
+    if (Option.isNone(url)) return false;
+    return (
+      url.value.pathname === "/api/connect/link-state" ||
+      url.value.pathname === "/api/auth/sessions"
+    );
+  };
+
   const authenticateRequest = (
     request: HttpServerRequest.HttpServerRequest,
+    options?: { readonly allowLoopbackBootstrap?: boolean },
   ): Effect.Effect<AuthenticatedSession, ServerAuthCredentialError | ServerAuthInternalError> => {
+    const allowLoopbackBootstrap = options?.allowLoopbackBootstrap === true;
     const dpopToken = parseDpopToken(request);
     const credential = resolveRequestCredential(request);
     if (!credential?.token) {
@@ -887,6 +944,23 @@ export const make = Effect.gen(function* () {
       );
     }
     return authenticateToken(credential.token).pipe(
+      Effect.catchTags({
+        ServerAuthInvalidCredentialError: (error) =>
+          allowLoopbackBootstrap && credential.source === "bearer" && dpopToken === null
+            ? isValidLoopbackDesktopBootstrap(request, credential.token).pipe(
+                Effect.flatMap((matched) =>
+                  matched
+                    ? Effect.succeed<AuthenticatedSession>({
+                        sessionId: DESKTOP_BOOTSTRAP_LOOPBACK_SESSION_ID,
+                        subject: DESKTOP_BOOTSTRAP_LOOPBACK_SUBJECT,
+                        method: "bearer-access-token",
+                        scopes: DESKTOP_BOOTSTRAP_LOOPBACK_SCOPES,
+                      })
+                    : Effect.fail(error),
+                ),
+              )
+            : Effect.fail(error),
+      }),
       Effect.flatMap((session) => {
         if (session.proofKeyThumbprint) {
           if (!dpopToken || dpopToken !== credential.token) {
@@ -1531,7 +1605,9 @@ export const make = Effect.gen(function* () {
   const authenticateHttpRequest: EnvironmentAuth["Service"]["authenticateHttpRequest"] = (
     request,
   ) =>
-    authenticateRequest(request).pipe(Effect.withSpan("EnvironmentAuth.authenticateHttpRequest"));
+    authenticateRequest(request, {
+      allowLoopbackBootstrap: isLoopbackDesktopBootstrapAllowedHttpRoute(request),
+    }).pipe(Effect.withSpan("EnvironmentAuth.authenticateHttpRequest"));
 
   const authenticateWebSocketUpgrade: EnvironmentAuth["Service"]["authenticateWebSocketUpgrade"] =
     Effect.fn("EnvironmentAuth.authenticateWebSocketUpgrade")(function* (request, use) {
@@ -1584,7 +1660,7 @@ export const make = Effect.gen(function* () {
         }
       }
 
-      return yield* authenticateRequest(request);
+      return yield* authenticateRequest(request, { allowLoopbackBootstrap: use === "rpc" });
     });
 
   /** The expiry of a verified peer link session, moved out when this use finds it a step short. */
@@ -1626,7 +1702,9 @@ export const make = Effect.gen(function* () {
           const client = {
             sessionId: session.sessionId,
             label: session.client.label ?? "MCP client",
-            ...(session.client.nativeForwardConsent ? { nativeForwardConsent: session.client.nativeForwardConsent } : {}),
+            ...(session.client.nativeForwardConsent
+              ? { nativeForwardConsent: session.client.nativeForwardConsent }
+              : {}),
             access: session.scopes.includes(AuthOrchestrationOperateScope)
               ? (session.runtimeModeCeiling ?? "approval-required")
               : "read-only",

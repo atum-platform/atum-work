@@ -7,10 +7,12 @@ import type * as HttpServerRequest from "effect/http/HttpServerRequest";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect's Digest is effectful; the cookie name stays a plain function.
 import * as NodeCrypto from "node:crypto";
 import * as NodeNet from "node:net";
-import { normalizeHostname } from "@t3tools/shared/hostClassification";
+import { isLocalLoopbackHost, normalizeHostname } from "@t3tools/shared/hostClassification";
 import * as Mac from "effect/crypto/Mac";
 import * as Base64Url from "effect/encoding/Base64Url";
+import * as Option from "effect/Option";
 import * as Result from "effect/Result";
+import { requestUrl } from "../requestUrl.ts";
 
 const SESSION_COOKIE_NAME = "t3_session";
 
@@ -168,6 +170,47 @@ function readRemoteAddressFromSource(source: unknown): string | undefined {
 
 const isLoopbackIpAddress = (address: string): boolean =>
   (NodeNet.isIPv4(address) && address.startsWith("127.")) || address === "::1";
+
+const FORWARDED_PROXY_HEADERS = [
+  "x-forwarded-for",
+  "x-forwarded-host",
+  "x-forwarded-proto",
+  "forwarded",
+  "cf-connecting-ip",
+  "cf-ray",
+  "true-client-ip",
+] as const;
+
+function stripHostPort(hostHeader: string): string | undefined {
+  const trimmed = hostHeader.trim();
+  if (trimmed.length === 0) return undefined;
+  try {
+    return new URL(`http://${trimmed}`).hostname;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Strictly true only for direct local-loopback non-browser requests (never proxied/tunneled).
+ */
+export function isDirectLoopbackRequest(request: HttpServerRequest.HttpServerRequest): boolean {
+  if (request.headers.origin !== undefined) return false;
+  for (const header of FORWARDED_PROXY_HEADERS) {
+    if (request.headers[header] !== undefined) return false;
+  }
+  const peer = readRemoteAddressFromSource(request.source);
+  if (!peer || !isLoopbackIpAddress(peer)) return false;
+  const hostHeader = request.headers.host;
+  if (hostHeader === undefined) return false;
+  const hostname = stripHostPort(hostHeader);
+  if (!hostname || !isLocalLoopbackHost(hostname)) return false;
+  const url = requestUrl(request);
+  if (Option.isNone(url) || !isLocalLoopbackHost(url.value.hostname)) {
+    return false;
+  }
+  return true;
+}
 
 // A loopback peer is a local reverse proxy (Tailscale Serve); trust only the entry it appended.
 function resolveClientIpAddress(request: HttpServerRequest.HttpServerRequest): string | undefined {

@@ -26,6 +26,12 @@ export const callerLinkOrigin = (
       }
     : undefined);
 
+/** Compares two link origins by stable session identity rather than object reference. */
+export const sameLinkOrigin = (
+  left: OrchestrationV2LinkOrigin | undefined,
+  right: OrchestrationV2LinkOrigin | undefined,
+): boolean => left?.sessionId === right?.sessionId;
+
 /** The link that fences a caller, if any: one paired below full access. */
 export const fencingLinkOrigin = (caller: Pick<Caller, "scope" | "caller">) => {
   const origin = callerLinkOrigin(caller);

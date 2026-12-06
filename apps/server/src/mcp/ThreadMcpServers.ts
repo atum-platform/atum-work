@@ -10,8 +10,10 @@ import {
 } from "@t3tools/contracts";
 import type { ManagedMcpServer } from "@t3tools/provider-core/server/mcpSession";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
@@ -52,9 +54,23 @@ interface ThreadRegistration {
   readonly assistantConsent?: NonNullable<
     NonNullable<McpInvocationScope["client"]>["nativeConsent"]
   >;
+  readonly nativeConsent?: NonNullable<NonNullable<McpInvocationScope["client"]>["nativeConsent"]>;
   readonly servers: ReadonlyArray<Registration>;
   readonly accepted: Set<CommandId>;
 }
+
+const sameNativeConsentPrincipal = (
+  left: ThreadRegistration["nativeConsent"],
+  right: ThreadRegistration["nativeConsent"],
+): boolean =>
+  left !== undefined &&
+  right !== undefined &&
+  left.audience === right.audience &&
+  left.clientId === right.clientId &&
+  left.binding.owner === right.binding.owner &&
+  left.binding.agent === right.binding.agent &&
+  left.binding.generation === right.binding.generation &&
+  left.binding.mac === right.binding.mac;
 
 interface Attachment {
   readonly scope: McpInvocationScope;
@@ -289,7 +305,9 @@ export const layer = (origins: ReadonlySet<string>) =>
                 if (
                   previous === undefined
                     ? !input.launch
-                    : previous.ownerSessionId !== client.sessionId && assistantConsent === undefined
+                    : previous.ownerSessionId !== client.sessionId &&
+                      assistantConsent === undefined &&
+                      !sameNativeConsentPrincipal(previous.nativeConsent, consent)
                 )
                   return input.servers === undefined && !input.cloudBrowserRelay
                     ? yield* dispatch
@@ -346,6 +364,7 @@ export const layer = (origins: ReadonlySet<string>) =>
                 const next = {
                   ownerSessionId: client.sessionId,
                   ...(assistantConsent === undefined ? {} : { assistantConsent }),
+                  ...(consent === undefined ? {} : { nativeConsent: consent }),
                   servers: input.servers === undefined ? (previous?.servers ?? []) : entries,
                   accepted: previous?.accepted ?? new Set<CommandId>(),
                 };
@@ -357,13 +376,23 @@ export const layer = (origins: ReadonlySet<string>) =>
                   );
                 }
                 replace(input.threadId, next);
-                return yield* dispatch.pipe(
-                  Effect.tap(() =>
-                    Effect.sync(() => {
-                      next.accepted.add(input.commandId);
-                    }),
+                return yield* Effect.uninterruptibleMask((restore) =>
+                  restore(dispatch).pipe(
+                    Effect.tap(() =>
+                      Effect.sync(() => {
+                        next.accepted.add(input.commandId);
+                      }),
+                    ),
+                    Effect.onExit((exit) =>
+                      Exit.isFailure(exit) &&
+                      !(
+                        input.launch === true &&
+                        (next.accepted.has(input.commandId) || Cause.hasInterruptsOnly(exit.cause))
+                      )
+                        ? Effect.sync(() => replace(input.threadId, previous))
+                        : Effect.void,
+                    ),
                   ),
-                  Effect.onError(() => Effect.sync(() => replace(input.threadId, previous))),
                 );
               }),
             );

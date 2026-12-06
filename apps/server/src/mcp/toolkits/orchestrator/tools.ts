@@ -295,7 +295,7 @@ const ThreadUpdateTool = Tool.make("t3_thread_update", {
 
 const ThreadSendTool = Tool.make("t3_thread_send", {
   description:
-    "Message a thread within your mode limits. `auto`: start if idle, steer or queue if active. `queue`: new turn. `steer`: update active turn. `restart`: interrupt and restart. A finished child returns a new `taskId`. Cite its exact `link`.",
+    "Send to a thread within mode limits. `auto`: start/steer/queue. `queue`: new turn. `steer`: update active. `restart`: interrupt & restart. Finished child returns `taskId`. Cite `link`.",
   parameters: OrchestratorMcpThreadSendInput,
   success: OrchestratorMcpThreadSendResult,
   failure: OrchestratorMcpFailure,
@@ -308,7 +308,7 @@ const ThreadSendTool = Tool.make("t3_thread_send", {
 
 const ThreadWaitTool = Tool.make("t3_thread_wait", {
   description:
-    "Wait for a thread's run to finish. No `runId`: latest. Idle: at once. On timeout, with `next` end your turn; without, call again.",
+    "Wait for run to finish. No `runId`: latest. Idle: now. Timeout: with `next`, end turn; else retry.",
   parameters: OrchestratorMcpThreadWaitInput,
   success: OrchestratorMcpThreadWaitResult,
   failure: OrchestratorMcpFailure,
