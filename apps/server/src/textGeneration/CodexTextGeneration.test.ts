@@ -741,6 +741,15 @@ it.effect.each(PREFLIGHT_PRIMARY_STATES)("text generation preflight: %s", (prima
                   supportsTextGeneration: false,
                   capabilities: null,
                 },
+                // A listed catalog must serve the driver default for it to be the fallback.
+                {
+                  slug: DEFAULT_TEXT_GENERATION_MODEL_BY_PROVIDER[
+                    ProviderDriverKind.make("claudeAgent")
+                  ]!,
+                  name: "Claude Haiku",
+                  isCustom: false,
+                  capabilities: null,
+                },
               ],
             }
           : {}),
@@ -931,5 +940,95 @@ it.effect(
       expect(failure.detail).toMatch(
         /^Review guides need a coding agent that can read the checkout/,
       );
+    }),
+);
+
+it.effect.each([
+  { name: "no thread model", threadModel: undefined, expected: "atum/fast-model" },
+  { name: "the thread model", threadModel: "atum/lead-model", expected: "atum/lead-model" },
+])(
+  "titles with an Atum model when OpenCode lists no Big Pickle and Codex is unregistered ($name)",
+  ({ threadModel, expected }) =>
+    Effect.gen(function* () {
+      const opencode = ProviderInstanceId.make("opencode");
+      const driver = ProviderDriverKind.make("opencode");
+      const calls: ModelSelection[] = [];
+      const instance = {
+        instanceId: opencode,
+        driverKind: driver,
+        continuationIdentity: { driverKind: driver, continuationKey: opencode },
+        displayName: undefined,
+        enabled: true,
+        snapshot: {
+          getSnapshot: Effect.succeed<ServerProvider>({
+            instanceId: opencode,
+            driver,
+            enabled: true,
+            installed: true,
+            status: "ready",
+            auth: { status: "authenticated" },
+            version: null,
+            checkedAt: "1970-01-01T00:00:00Z",
+            // Atum's catalog: no "opencode/big-pickle", and one model that cannot write text.
+            models: [
+              {
+                slug: "atum/image-model",
+                name: "Image",
+                isCustom: false,
+                supportsTextGeneration: false,
+                capabilities: null,
+              },
+              { slug: "atum/fast-model", name: "Fast", isCustom: false, capabilities: null },
+              { slug: "atum/lead-model", name: "Lead", isCustom: false, capabilities: null },
+            ],
+            slashCommands: [],
+            skills: [],
+          }),
+        } as ProviderInstance["snapshot"],
+        orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+        textGeneration: TextGeneration.TextGeneration.of({
+          generateCommitMessage: () => Effect.die("unused"),
+          generatePrContent: () => Effect.die("unused"),
+          generateBranchName: () => Effect.die("unused"),
+          generateReviewGuide: () => Effect.die("unused"),
+          generateTranscriptionPostProcessing: () => Effect.die("unused"),
+          generateThreadTitle: (input) =>
+            Effect.sync(() => {
+              calls.push(input.modelSelection);
+              return { title: "Generated title" };
+            }),
+        }),
+      } satisfies ProviderInstance;
+      const service = yield* TextGeneration.make.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+              listInstances: Effect.succeed([instance]),
+              getInstance: (id) => Effect.succeed(id === opencode ? instance : undefined),
+            }),
+            // Atum builds configure the OpenCode instance that serves their models.
+            ServerSettings.layerTest({
+              providerInstances: { [opencode]: { driver, enabled: true } },
+            }),
+            Layer.mock(TextGenerators.TextGenerators)({ runner: () => Effect.undefined }),
+            Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
+              resolveLink: () => Effect.die("unused"),
+            }),
+            ProviderInstallationGate.layer,
+          ),
+        ),
+      );
+      const generated = yield* service.generateThreadTitle({
+        cwd: "/tmp",
+        message: "Draft a launch plan",
+        linkedContext: "",
+        // The default title model: a Codex model in a build that registers no Codex instance.
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6-luna" },
+        ...(threadModel === undefined
+          ? {}
+          : { threadModelSelection: { instanceId: opencode, model: threadModel } }),
+      });
+      expect(generated).toEqual({ title: "Generated title" });
+      expect(calls).toEqual([{ instanceId: opencode, model: expected }]);
     }),
 );

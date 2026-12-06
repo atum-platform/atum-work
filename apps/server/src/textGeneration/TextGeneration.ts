@@ -81,6 +81,7 @@ export const make = Effect.gen(function* () {
     operation: TextGenerationOp,
     selection: ModelSelection,
     projectId: ProjectId | null | undefined,
+    preferredFallback: ModelSelection | undefined,
     invoke: (
       service: ProviderTextGeneration,
       modelSelection: ModelSelection,
@@ -106,8 +107,10 @@ export const make = Effect.gen(function* () {
     const selected = snapshots.find((provider) => provider.instanceId === selection.instanceId);
     const selectedDisabled = selected?.enabled === false;
     // Only a failed probe counts: a pending one is also not installed yet.
+    // An unregistered instance (a build that ships without that provider) cannot run either.
     const unusable =
       textGeneratorCannotRun ||
+      selected === undefined ||
       selectedDisabled ||
       (selected?.enabled === true &&
         (!isProviderTextGenerationCapable(selected) ||
@@ -147,7 +150,16 @@ export const make = Effect.gen(function* () {
               !exhaustedUsageWindow(provider, now, model)
             );
           },
-          { defaultModelSelection: settings.defaultModelSelection },
+          {
+            defaultModelSelection: settings.defaultModelSelection,
+            // A driver default the catalog does not serve (Big Pickle on a provider that only
+            // lists Atum models) cannot run, so the thread's own model or a listed one is used.
+            listedModels: (instanceId) =>
+              snapshots
+                .find((candidate) => candidate.instanceId === instanceId)
+                ?.models.map((model) => model.slug),
+            preferredModelSelections: [preferredFallback, settings.defaultModelSelection],
+          },
         );
       // Another instance first; the rejected instance's other models only when none qualifies.
       selection = fallbackWhere(false) ?? fallbackWhere(true) ?? selection;
@@ -179,6 +191,7 @@ export const make = Effect.gen(function* () {
         "generateCommitMessage",
         input.modelSelection,
         input.projectId,
+        undefined,
         (service, modelSelection) => service.generateCommitMessage({ ...input, modelSelection }),
       );
     }),
@@ -187,6 +200,7 @@ export const make = Effect.gen(function* () {
         "generatePrContent",
         input.modelSelection,
         input.projectId,
+        undefined,
         (service, modelSelection) => service.generatePrContent({ ...input, modelSelection }),
       );
     }),
@@ -195,6 +209,7 @@ export const make = Effect.gen(function* () {
         "generateBranchName",
         input.modelSelection,
         input.projectId,
+        undefined,
         (service, modelSelection) => service.generateBranchName({ ...input, modelSelection }),
       );
     }),
@@ -203,6 +218,7 @@ export const make = Effect.gen(function* () {
         "generateReviewGuide",
         input.modelSelection,
         input.projectId,
+        undefined,
         (service, modelSelection) => service.generateReviewGuide({ ...input, modelSelection }),
       );
     }),
@@ -213,6 +229,7 @@ export const make = Effect.gen(function* () {
         "generateTranscriptionPostProcessing",
         input.modelSelection,
         null,
+        undefined,
         (service, modelSelection) =>
           service.generateTranscriptionPostProcessing({ ...input, modelSelection }),
       );
@@ -222,6 +239,7 @@ export const make = Effect.gen(function* () {
         "generateThreadTitle",
         input.modelSelection,
         input.projectId,
+        input.threadModelSelection,
         (textGeneration, modelSelection) =>
           Effect.gen(function* () {
             const linkedContext =
@@ -232,8 +250,9 @@ export const make = Effect.gen(function* () {
                   sourceControl,
                 ),
               ));
+            const { threadModelSelection: _threadModelSelection, ...request } = input;
             return yield* textGeneration.generateThreadTitle({
-              ...input,
+              ...request,
               linkedContext,
               modelSelection,
             });

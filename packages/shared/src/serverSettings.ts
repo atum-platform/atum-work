@@ -76,7 +76,17 @@ const TEXT_GENERATION_FALLBACK_DRIVERS = [
 export function fallbackTextGenerationModelSelection(
   providerInstances: ServerSettings["providerInstances"],
   isEnabled: (instanceId: ProviderInstanceId, driver: ProviderDriverKind, model: string) => boolean,
-  options?: { readonly defaultModelSelection?: ModelSelection | null },
+  options?: {
+    readonly defaultModelSelection?: ModelSelection | null;
+    /**
+     * Models a provider reports. A driver default that a catalog does not list (for example
+     * Big Pickle on a provider that only serves Atum models) is skipped, and the listed models
+     * become a second round of candidates after every driver default.
+     */
+    readonly listedModels?: (instanceId: ProviderInstanceId) => ReadonlyArray<string> | undefined;
+    /** Selections to try on their instance, ahead of its listed models, in the second round. */
+    readonly preferredModelSelections?: ReadonlyArray<ModelSelection | null | undefined>;
+  },
 ): ModelSelection | null {
   const threadDefault = options?.defaultModelSelection;
   // The thread default's custom model wins on its instance; the driver default still serves when that model is unusable.
@@ -100,8 +110,31 @@ export function fallbackTextGenerationModelSelection(
         : [],
     ),
   ];
+  const listed = (instanceId: ProviderInstanceId) => {
+    const models = options?.listedModels?.(instanceId);
+    return models === undefined || models.length === 0 ? undefined : models;
+  };
+  const isListed = (instanceId: ProviderInstanceId, model: string) =>
+    listed(instanceId)?.includes(model) ?? true;
   for (const [instanceId, driver] of candidates) {
     for (const selection of selectionsFor(instanceId, driver)) {
+      if (isListed(instanceId, selection.model) && isEnabled(instanceId, driver, selection.model)) {
+        return selection;
+      }
+    }
+  }
+  // No driver default qualifies: try the preferred selections, then whatever each catalog lists.
+  for (const [instanceId, driver] of candidates) {
+    const preferred = (options?.preferredModelSelections ?? []).flatMap((selection) =>
+      selection?.instanceId === instanceId && isListed(instanceId, selection.model)
+        ? [{ instanceId, model: selection.model }]
+        : [],
+    );
+    const models = [
+      ...preferred,
+      ...(listed(instanceId) ?? []).map((model) => ({ instanceId, model })),
+    ];
+    for (const selection of models) {
       if (isEnabled(instanceId, driver, selection.model)) return selection;
     }
   }

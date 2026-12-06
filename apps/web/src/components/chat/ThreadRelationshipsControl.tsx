@@ -684,14 +684,12 @@ export function ThreadRelationshipsPanel(props: {
     (projection?.subagents.filter(
       (agent) => agent.childThreadId === null && agent.status === "running",
     ).length ?? 0) + active.filter(({ edge }) => edge.status === "running").length;
-  const hasHelperRows =
-    active.length + previous.length + remoteActive.length + remotePrevious.length + runningCount >
-    0;
   const leadProvider = providers?.find(
     (entry) => entry.instanceId === currentThread?.providerInstanceId,
   );
+  // Work's summary always names the model running the chat, helpers or not.
   const leadModelLabel =
-    isWork && hasHelperRows && currentThread?.modelSelection?.model?.trim()
+    isWork && currentThread?.modelSelection?.model?.trim()
       ? resolveSubagentMetadata(
           { model: null, modelSelection: currentThread.modelSelection, provider: leadProvider },
           m,
@@ -703,7 +701,8 @@ export function ThreadRelationshipsPanel(props: {
 
   const lineageVisible =
     props.showLineage &&
-    (related.length > 0 ||
+    (leadModelLabel !== null ||
+      related.length > 0 ||
       active.length > 0 ||
       previous.length > 0 ||
       runningCount > 0 ||

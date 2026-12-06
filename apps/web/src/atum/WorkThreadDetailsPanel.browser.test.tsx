@@ -28,11 +28,6 @@ function subscribeState(listener: () => void) {
   };
 }
 
-function notifyState() {
-  state.version += 1;
-  for (const listener of state.listeners) listener();
-}
-
 vi.mock(import("../state/query"), async (original) => ({
   ...(await original()),
   useEnvironmentQuery: (() => ({
@@ -84,14 +79,24 @@ vi.mock(import("../lib/archivedThreadsState"), () => ({
   useArchivedThreadSnapshots: (() => ({ snapshots: [] })) as never,
 }));
 
+vi.mock(import("../remoteOpen"), async (original) => ({
+  ...(await original()),
+  useRemoteOpenState: () => ({ mode: "local-exec" }) as never,
+  useRemoteOpenResolution: () => ({ state: { mode: "local-exec" }, isResolved: true }) as never,
+}));
+
 vi.mock(import("../state/use-atom-command"), () => ({
   useAtomCommand: (() => async () => AsyncResult.failure(Cause.fail(new Error("unused")))) as never,
 }));
 
-import { act, render } from "../../test/render";
+import { render } from "../../test/render";
 import { ChatCanvasContext } from "../components/chat/ChatCanvasContext";
 import { resolveChatCanvasLayout } from "../components/chat/chatCanvasLayout";
-import { RESET_THREAD_DETAILS_ITEMS } from "../components/chat/threadDetailsItems";
+import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
+import {
+  RESET_THREAD_DETAILS_ITEMS,
+  WORK_THREAD_DETAILS_ITEMS,
+} from "../components/chat/threadDetailsItems";
 import { PopoverCreateHandle } from "../components/ui/popover";
 import { updateClientSettings } from "../hooks/useSettings";
 import { useRightPanelStore } from "../rightPanelStore";
@@ -208,9 +213,11 @@ function setup(options: { withRunningSubagent?: boolean; canDetach?: boolean } =
 function Panel({
   fixture,
   inline = true,
+  openInCwd = null,
 }: {
   fixture: ReturnType<typeof setup>;
   inline?: boolean;
+  openInCwd?: string | null;
 }) {
   return (
     <ChatCanvasContext
@@ -238,6 +245,11 @@ function Panel({
           sources: [],
           contextWindow: null,
         }}
+        keybindings={DEFAULT_RESOLVED_KEYBINDINGS}
+        availableEditors={["file-manager"]}
+        showOpenInPicker={openInCwd !== null}
+        openInShortcutEnabled={false}
+        openInCwd={openInCwd}
       />
     </ChatCanvasContext>
   );
@@ -256,73 +268,23 @@ it("shows Models & helpers with Lead and helper model labels, and omits Code/git
   expect(document.getElementById("thread-details-workspace-heading")).toBeNull();
   expect(document.getElementById("thread-details-version-control-heading")).toBeNull();
   await expect.element(page.getByText("Open in")).not.toBeInTheDocument();
-  await expect.element(page.getByText("Choose what to show")).not.toBeInTheDocument();
+  // The refill control stays mounted, hidden while any section has content.
+  await expect.element(page.getByText("Choose what to show")).not.toBeVisible();
   await expect
     .element(page.getByRole("button", { name: "More thread actions" }))
     .not.toBeInTheDocument();
 });
 
-it("stays hidden with 0 height when empty and appears when a helper spawns", async () => {
+it("stays on screen for a single-model chat, naming its Lead model", async () => {
   using fixture = setup({ withRunningSubagent: false });
   await using _screen = await render(<Panel fixture={fixture} />);
 
   const inlineAside = () =>
     document.querySelector<HTMLElement>('[data-thread-details-panel="inline"]');
-  await vi.waitFor(() => {
-    expect(inlineAside()?.getAttribute("data-empty")).toBe("true");
-    expect(fixture.measureDetailsCard).toHaveBeenLastCalledWith(
-      expect.objectContaining({ fullContentHeight: 0 }),
-    );
-  });
-  await expect.element(inlineAside()).not.toBeVisible();
-
-  await act(() => {
-    state.relatedShells = [
-      {
-        ...fixture.projection.thread,
-        id: fixture.childId,
-        title: "Research helper",
-        providerInstanceId: claudeProviderId,
-        modelSelection: { instanceId: claudeProviderId, model: "claude-opus-4-7" },
-        lineage: {
-          rootThreadId: fixture.projection.thread.id,
-          parentThreadId: fixture.projection.thread.id,
-          relationshipToParent: "subagent",
-        },
-        activityRunStatus: "running",
-        status: "running",
-      },
-    ];
-    state.projection = {
-      ...fixture.projection,
-      subagents: [
-        {
-          id: NodeId.make("agent-1"),
-          threadId: fixture.projection.thread.id,
-          runId: null,
-          parentNodeId: NodeId.make("parent"),
-          origin: "app_owned",
-          createdBy: "agent",
-          driver: "claudeAgent",
-          providerInstanceId: claudeProviderId,
-          providerThreadId: null,
-          childThreadId: fixture.childId,
-          nativeTaskRef: null,
-          prompt: "Research options",
-          title: "Research helper",
-          model: "claude-opus-4-7",
-          modelSelection: { instanceId: claudeProviderId, model: "claude-opus-4-7" },
-          status: "running",
-          result: null,
-          startedAt: fixture.projection.thread.updatedAt,
-          completedAt: null,
-          updatedAt: fixture.projection.thread.updatedAt,
-        },
-      ],
-    };
-    notifyState();
-  });
-
+  await expect.element(page.getByText("Models & helpers", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("GPT-5.4", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("Lead", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("Earlier helpers")).not.toBeInTheDocument();
   await expect.element(inlineAside()).toBeVisible();
   await vi.waitFor(() => {
     expect(inlineAside()?.getAttribute("data-empty")).toBeNull();
@@ -333,7 +295,35 @@ it("stays hidden with 0 height when empty and appears when a helper spawns", asy
   });
 });
 
-it("right-click context menu offers only Usage limits and Context window", async () => {
+it("shows the thread folder's Open in control without Code's workspace or Git sections", async () => {
+  using fixture = setup({ withRunningSubagent: false });
+  await using _screen = await render(<Panel fixture={fixture} openInCwd="/scratch/folder-1" />);
+
+  await expect.element(page.getByRole("button", { name: /^Open in/ }).first()).toBeVisible();
+  expect(document.getElementById("work-thread-details-workspace-heading")).not.toBeNull();
+  expect(document.getElementById("thread-details-version-control-heading")).toBeNull();
+  await expect.element(page.getByText("Project scripts")).not.toBeInTheDocument();
+});
+
+it("offers Choose what to show once every section is hidden", async () => {
+  using fixture = setup({ withRunningSubagent: false });
+  updateClientSettings({
+    threadDetailsItems: Object.fromEntries(
+      WORK_THREAD_DETAILS_ITEMS.map((item) => [item.id, false]),
+    ),
+  });
+  await using _screen = await render(<Panel fixture={fixture} />);
+
+  const choose = page.getByRole("button", { name: "Choose what to show" });
+  await expect.element(choose).toBeVisible();
+  await expect.element(page.getByText("Lead", { exact: true })).not.toBeInTheDocument();
+  await userEvent.click(choose);
+  await expect
+    .element(page.getByRole("menuitemcheckbox", { name: "Models & helpers" }))
+    .toBeVisible();
+});
+
+it("right-click context menu offers every Work section and no Code-only item", async () => {
   using fixture = setup({ withRunningSubagent: true });
   await using _screen = await render(<Panel fixture={fixture} />);
 
@@ -341,9 +331,17 @@ it("right-click context menu offers only Usage limits and Context window", async
   await expect.element(heading).toBeVisible();
   await userEvent.click(heading, { button: "right" });
 
-  await expect.element(page.getByRole("menuitemcheckbox", { name: "Usage limits" })).toBeVisible();
-  await expect
-    .element(page.getByRole("menuitemcheckbox", { name: "Context window" }))
-    .toBeVisible();
-  expect(document.querySelectorAll('[role="menuitemcheckbox"]')).toHaveLength(2);
+  for (const name of [
+    "Open in editor",
+    "Automations",
+    "Models & helpers",
+    "Side chats",
+    "Usage limits",
+    "Context window",
+  ]) {
+    await expect.element(page.getByRole("menuitemcheckbox", { name })).toBeVisible();
+  }
+  expect(
+    [...document.querySelectorAll('[role="menuitemcheckbox"]')].map((item) => item.textContent),
+  ).toHaveLength(6);
 });

@@ -70,6 +70,8 @@ export interface ThreadTitleGenerationInput {
   attachments?: ReadonlyArray<ChatAttachment> | undefined;
   instructions?: string | undefined;
   modelSelection: ModelSelection;
+  /** The thread's own model, tried when the title model and the driver defaults cannot run. */
+  threadModelSelection?: ModelSelection | undefined;
   projectId?: ProjectId | null | undefined;
 }
 

@@ -353,6 +353,10 @@ describe("ThreadTitleRegenerationService", () => {
             false,
           ],
           ["placeholder", placeholderThreadTitle("Parent", 0), false, false, seed, true],
+          // Work document starters opened as "Untitled" before they launched as "New thread".
+          ["work starter", "Untitled", false, false, seed, true],
+          ["new thread", "New thread", false, false, seed, true],
+          ["renamed Untitled", "Untitled", true, false, undefined, false],
           ["named like a placeholder", "Release thread 2", true, false, undefined, false],
           ["named, then compacted", "Release notes", true, true, undefined, false],
           ["draft titled by its /compact", "/compact", false, true, seed, true],
@@ -412,6 +416,103 @@ describe("ThreadTitleRegenerationService", () => {
             generates,
             key,
           );
+        }
+      }).pipe(Effect.provide(harness.layer));
+    }),
+  );
+
+  it.effect("titles a Work starter thread left as Untitled on its next message", () =>
+    Effect.gen(function* () {
+      const harness = makeHarness();
+      yield* Effect.gen(function* () {
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const titleRegeneration = yield* ThreadTitleRegeneration.ThreadTitleRegenerationService;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const generates = (requestId: CommandId) =>
+          outbox
+            .listByCommandId(requestId)
+            .pipe(
+              Effect.map((effects) =>
+                effects.flatMap((effect) =>
+                  effect.request.type === "thread-title.generate" ? [effect.request.kind] : [],
+                ),
+              ),
+            );
+        for (const [key, titleRenamed] of [
+          ["legacy", false],
+          ["renamed", true],
+        ] as const) {
+          const prefix = `thread:title:legacy-untitled:${key}`;
+          const threadId = ThreadId.make(prefix);
+          yield* threads.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make(`${prefix}:create`),
+            threadId,
+            projectId,
+            title: "Untitled",
+            ...(titleRenamed ? { titleRenamed } : {}),
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            createdBy: "user",
+            creationSource: "web",
+          });
+          // Its first exchange happened before starters launched with a replaceable name.
+          yield* recordRun({
+            threadId,
+            runId: RunId.make(`${prefix}:run:1`),
+            ordinal: 1,
+            user: "Draft a launch plan for the spring catalogue",
+            assistant: "Here is a first draft.",
+          });
+          const requestId = CommandId.make(`${prefix}:message`);
+          yield* threads.dispatch({
+            type: "message.dispatch",
+            commandId: requestId,
+            threadId,
+            messageId: MessageId.make(`${prefix}:message:message`),
+            text: "Add a budget section",
+            titleSeed: "Add a budget section",
+            attachments: [],
+            modelSelection,
+            dispatchMode: { type: "defer_start" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          const armed = yield* threads.getThreadProjection(threadId);
+          assert.equal(armed.thread.title, "Untitled", key);
+          if (titleRenamed) {
+            assert.deepEqual(yield* generates(requestId), [], key);
+            assert.isUndefined(armed.thread.titleRegeneration ?? undefined, key);
+            continue;
+          }
+          assert.deepEqual(yield* generates(requestId), [{ type: "regenerate" }], key);
+          assert.equal(armed.thread.titleRegeneration?.requestId, requestId, key);
+          yield* titleRegeneration.execute({ threadId, requestId, kind: { type: "regenerate" } });
+          const titled = yield* threads.getThreadProjection(threadId);
+          assert.equal(titled.thread.title, "Generated title", key);
+          // The thread model is offered for fallback when the title model cannot run.
+          assert.deepEqual(
+            harness.generateThreadTitle.mock.calls.at(-1)?.[0]?.threadModelSelection,
+            modelSelection,
+          );
+
+          const laterRequest = CommandId.make(`${prefix}:later`);
+          yield* threads.dispatch({
+            type: "message.dispatch",
+            commandId: laterRequest,
+            threadId,
+            messageId: MessageId.make(`${prefix}:later:message`),
+            text: "Thanks",
+            attachments: [],
+            modelSelection,
+            dispatchMode: { type: "defer_start" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          assert.deepEqual(yield* generates(laterRequest), [], key);
         }
       }).pipe(Effect.provide(harness.layer));
     }),

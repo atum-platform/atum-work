@@ -144,7 +144,7 @@ it.each(["light", "dark"] as const)(
   },
 );
 
-it("Work's list groups and filters sessions by project and offers New session", async () => {
+it("Work's list is T3's panel, filters sessions by project and offers New session", async () => {
   const viewport = { width: window.innerWidth, height: window.innerHeight };
   await page.viewport(1440, 900);
   await using _viewport = {
@@ -152,10 +152,10 @@ it("Work's list groups and filters sessions by project and offers New session", 
   };
   await using _app = await openWorkDraft("light", "work-list");
 
-  await expect.element(page.getByText(`Thread ${EARLIER}`)).toBeVisible();
-  // The session sits under its project's folder header, which opens and closes the group.
-  const folder = page.getByTestId("sidebar-project-folder").filter({ hasText: "render" });
-  await expect.element(folder.getByRole("button", { expanded: true }).first()).toBeVisible();
+  // T3's own panel (owner 2026-12-06): no forced project folders unless Labs turns them on.
+  const session = page.getByText(`Thread ${EARLIER}`);
+  await expect.element(session).toBeVisible();
+  await expect.element(page.getByTestId("sidebar-project-folder")).not.toBeInTheDocument();
 
   // The unsent draft is a session in the header too.
   await expect.element(page.getByText("New session", { exact: true }).first()).toBeVisible();
@@ -174,7 +174,7 @@ it("Work's list groups and filters sessions by project and offers New session", 
   );
   await allProjects.click();
   await page.getByRole("option", { name: "Q4 planning", exact: true }).click();
-  await expect.element(folder).not.toBeInTheDocument();
+  await expect.element(session).not.toBeInTheDocument();
 
   const scopedProjects = page.getByRole("combobox", { name: "Projects: Q4 planning" });
   await expect.element(scopedProjects).toBeVisible();
@@ -184,7 +184,7 @@ it("Work's list groups and filters sessions by project and offers New session", 
   );
   await scopedProjects.click();
   await page.getByRole("option", { name: "All projects", exact: true }).click();
-  await expect.element(folder).toBeVisible();
+  await expect.element(session).toBeVisible();
 
   if (evidence) await page.screenshot({ path: `${evidence}/work-list-filter.png` });
 });

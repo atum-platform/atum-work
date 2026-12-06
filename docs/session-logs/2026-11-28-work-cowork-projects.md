@@ -18,6 +18,8 @@ projects too - see if we can pick up from Hermes". Mockups: atum-desktop
 - **Sessions grouped by project.** T3 already ships project folders (Labs "boringSidebar",
   `groupSidebarThreadsByProject`, `SidebarProjectFolderHeader`). `useWorkProjectFolders` turns it on in
   Work mode; no new grouping code.
+  _Superseded 2026-12-06: Work uses T3's own panel and the Labs toggle again
+  (`docs/work-titles-sidebar-summary-1206.md`)._
 - **Language.** Work says "session": the plus menu (New session; the worktree item is gone), the folder
   header's hover button, the unsent draft's title ("New session"), the empty list ("No sessions yet").
 

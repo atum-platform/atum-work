@@ -74,6 +74,7 @@ import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import { prepareWorkStarter, workStarterFile } from "../project/workStarter.ts";
+import { UNTITLED_THREAD_TITLE } from "./placeholderThreadTitle.ts";
 
 // The agent waits for its branch name; a rate-limited provider would hold it for minutes.
 const BRANCH_NAME_TIMEOUT = "20 seconds";
@@ -1568,7 +1569,9 @@ const make = Effect.gen(function* () {
                 commandId: input.commandId,
                 threadId: candidateThreadId,
                 projectId: input.projectId,
-                title: input.title,
+                // A Work document starter opens empty; its first message names it, whatever
+                // placeholder (often localized) the client showed.
+                title: input.workFormat === undefined ? input.title : UNTITLED_THREAD_TITLE,
                 ...(input.hidden === true ? { hidden: true } : {}),
                 ...(input.unattended ? { unattended: true } : {}),
                 ...(input.cloudBrowserRelay ? { cloudBrowserRelay: true } : {}),

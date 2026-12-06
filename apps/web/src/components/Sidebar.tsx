@@ -120,7 +120,7 @@ import {
   getSidebarProjectSettingsKey,
   type SidebarProjectSnapshot,
 } from "../sidebarProjectGrouping";
-import { useWorkLanguage, useWorkProjectFolders } from "../atum/workProjects";
+import { useWorkLanguage } from "../atum/workProjects";
 import { resolveProjectExpanded, useUiStateStore } from "../uiStateStore";
 import {
   getThreadKeysToDeselectAfterDelete,
@@ -1002,10 +1002,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       );
     },
   });
-  // Work mode groups sessions by project (owner 2026-11-28); Code mode keeps the Labs toggle.
-  const boringSidebarEnabled = useWorkProjectFolders(
-    useClientSettings((settings) => settings.boringSidebarEnabled),
-  );
+  // Work mode uses T3's own panel, and its Labs folder toggle, like Code (owner 2026-12-06).
+  const boringSidebarEnabled = useClientSettings((settings) => settings.boringSidebarEnabled);
   const workLanguage = useWorkLanguage();
   const folderRowsMultiline = useClientSettings((settings) => settings.boringSidebarMultilineRows);
   const newThreadContext = useHandleNewThread();
