@@ -838,7 +838,7 @@ describe("Slice 4 fast-path MCP relay", () => {
           agent: "agent-1",
           mac: "mac-1",
         });
-        const principalScope = `native:${JSON.stringify([grant.audience, grant.binding.owner, grant.binding.agent, grant.binding.mac, grant.clientId])}`;
+        const principalScope = `native:${JSON.stringify([grant.audience, grant.binding.owner, grant.binding.agent, grant.binding.generation, grant.binding.mac, grant.clientId])}`;
         const makeDeps = (sessionId: string) =>
           Layer.mergeAll(
             Layer.succeed(
@@ -1014,19 +1014,21 @@ describe("Slice 4 fast-path MCP relay", () => {
         });
         const makeCloudBrowserScope = (
           sessionId: string,
+          overrideGrant: ForwardGrant = grant,
         ): McpInvocationContext.McpInvocationScope => ({
-          ...clientScope(sessionId, { nativeConsent: grant }),
+          ...clientScope(sessionId, { nativeConsent: overrideGrant }),
           threadMcpAuthorization: new Map([["ref-s2", Redacted.make("Bearer s2-token")]]),
         });
 
         const makeDeps = (
           sessionId: string,
           threadMcp: ThreadMcpServers.ThreadMcpServers["Service"],
+          overrideGrant: ForwardGrant = grant,
         ) =>
           Layer.mergeAll(
             Layer.succeed(
               McpInvocationContext.McpInvocationContext,
-              makeCloudBrowserScope(sessionId),
+              makeCloudBrowserScope(sessionId, overrideGrant),
             ),
             Layer.succeed(McpLaunchReceipts.McpLaunchReceipts, realReceipts),
             Layer.succeed(ThreadMcpServers.ThreadMcpServers, threadMcp),
@@ -1102,9 +1104,10 @@ describe("Slice 4 fast-path MCP relay", () => {
         const launchCloudBrowser = (
           sessionId: string,
           threadMcp: ThreadMcpServers.ThreadMcpServers["Service"],
+          overrideGrant: ForwardGrant = grant,
         ) =>
           Effect.gen(function* () {
-            const deps = makeDeps(sessionId, threadMcp);
+            const deps = makeDeps(sessionId, threadMcp, overrideGrant);
             const toolkit = yield* ProjectToolkit.pipe(
               Effect.provide(
                 McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(deps)),
@@ -1174,6 +1177,42 @@ describe("Slice 4 fast-path MCP relay", () => {
         expect(reattached).toHaveLength(1);
         expect(reattached[0]?.name).toBe(ThreadMcpServers.ATUM_AGENT_TOOLS_NAME);
         expect(reattached[0]?.cloudBrowserRelay).toBe(true);
+
+        // 4. R4 P1: A renewed OAuth session with a bumped binding.generation MUST NOT update an existing gen-1 registration or replay gen-1's receipt after restart
+        const bumpedGenGrant: ForwardGrant = {
+          ...grant,
+          binding: { ...grant.binding, generation: "gen-2" },
+        };
+        const liveUpdateDenied = yield* realThreadMcp1
+          .around(
+            {
+              scope: makeCloudBrowserScope("oauth-cb-gen2-live", bumpedGenGrant),
+              threadId: committedThreadId,
+              commandId: CommandId.make("cmd:gen2-update"),
+              cloudBrowserRelay: true,
+              servers: [
+                {
+                  name: ThreadMcpServers.ATUM_AGENT_TOOLS_NAME,
+                  url: `${relayOrigin}/a/agent-cb/mcp`,
+                  headersRef: "ref-s2",
+                },
+              ],
+            },
+            Effect.succeed("should-not-run"),
+          )
+          .pipe(Effect.flip);
+        expect(liveUpdateDenied.code).toBe("thread_mcp_attachment_denied");
+
+        const relayRuntime3 = yield* Layer.build(ThreadMcpServers.layer(new Set([relayOrigin])));
+        const restartThreadMcp = Context.get(relayRuntime3, ThreadMcpServers.ThreadMcpServers);
+        const bumpedGenLaunch = yield* launchCloudBrowser(
+          "oauth-cb-gen2-restart",
+          restartThreadMcp,
+          bumpedGenGrant,
+        );
+        // Must NEVER replay or attach to gen-1's thread; gets its own isolated thread instead
+        expect(bumpedGenLaunch.threadId).not.toBe(committedThreadId);
+        expect(yield* restartThreadMcp.read(committedThreadId)).toHaveLength(0);
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 

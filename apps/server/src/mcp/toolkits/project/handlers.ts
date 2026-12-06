@@ -3,6 +3,7 @@ import {
   learningOwnerKey,
   forwardGrantsFile,
   ForwardAdmissionError,
+  nativeThreadGrant,
   type ForwardGrant,
 } from "../atum/forwardAdmission.ts";
 import {
@@ -193,7 +194,7 @@ const launchPrincipalScope = (
   if (scope.thread !== undefined) return `thread:${scope.thread.threadId}`;
   if (scope.client?.nativeConsent !== undefined) {
     const { audience, clientId, binding } = scope.client.nativeConsent;
-    return `native:${JSON.stringify([audience, binding.owner, binding.agent, binding.mac, clientId])}`;
+    return `native:${JSON.stringify([audience, binding.owner, binding.agent, binding.generation, binding.mac, clientId])}`;
   }
   if (scope.client !== undefined) return `client:${scope.client.sessionId}`;
   return scope.requestNamespace;
@@ -530,6 +531,37 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             message: "A launch retry must use the original link origin.",
           });
         if (storedReceipt !== undefined && launched !== null && replaying && !isLearning) {
+          if (forwardGrantsFile && scope.client?.nativeConsent) {
+            const grant = scope.client.nativeConsent;
+            const persistedGrant = yield* Effect.tryPromise({
+              try: () => nativeThreadGrant(forwardGrantsFile!, threadId),
+              catch: () =>
+                new ForwardAdmissionError({ message: "Native thread binding unavailable" }),
+            }).pipe(
+              Effect.mapError(
+                () =>
+                  new OrchestratorMcpFailure({
+                    code: "thread_mcp_attachment_denied",
+                    message: "Native thread binding is missing or changed.",
+                  }),
+              ),
+            );
+            if (
+              persistedGrant === undefined ||
+              persistedGrant.audience !== grant.audience ||
+              persistedGrant.clientId !== grant.clientId ||
+              persistedGrant.binding.owner !== grant.binding.owner ||
+              persistedGrant.binding.agent !== grant.binding.agent ||
+              persistedGrant.binding.generation !== grant.binding.generation ||
+              persistedGrant.binding.mac !== grant.binding.mac ||
+              grant.binding.consent_revision < persistedGrant.binding.consent_revision
+            ) {
+              return yield* new OrchestratorMcpFailure({
+                code: "thread_mcp_attachment_denied",
+                message: "Native thread binding is missing or changed.",
+              });
+            }
+          }
           return yield* ThreadMcpServers.aroundDispatch(
             {
               scope,

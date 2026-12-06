@@ -69,6 +69,7 @@ const sameNativeConsentPrincipal = (
   left.clientId === right.clientId &&
   left.binding.owner === right.binding.owner &&
   left.binding.agent === right.binding.agent &&
+  left.binding.generation === right.binding.generation &&
   left.binding.mac === right.binding.mac;
 
 interface Attachment {
