@@ -585,12 +585,12 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
   mode: Schema.optional(Schema.Literals(["auto", "queue", "steer", "restart"])),
   freshContext: Schema.optional(
     Schema.Boolean.annotate({
-      description: "Start a provider session without earlier context, like /clear. Never steers.",
+      description: "New session without prior context (/clear). Never steers.",
     }),
   ),
   outputSchema: Schema.optional(
     Schema.Record(Schema.String, Schema.Json).annotate({
-      description: "JSON Schema for `output` returned by `t3_thread_wait`. Never steers.",
+      description: "JSON Schema for wait `output`. Never steers.",
     }),
   ),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
@@ -604,7 +604,9 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
   ),
   mcpServers: Schema.optional(OrchestratorMcpThreadServers),
   cloudBrowserRelay: Schema.optional(Schema.Literal(true)),
-  ensureModelSelection: Schema.optional(ModelSelection),
+  ensureModelSelection: Schema.optional(
+    Schema.Record(Schema.String, Schema.Unknown).pipe(Schema.decodeTo(ModelSelection)),
+  ),
   returnNextPosition: Schema.optional(Schema.Boolean),
 });
 export type OrchestratorMcpThreadSendInput = typeof OrchestratorMcpThreadSendInput.Type;
@@ -642,14 +644,12 @@ export const OrchestratorMcpThreadWaitInput = Schema.Struct({
   timeoutMs: Schema.optional(Schema.Finite),
   untilDelegatedWorkSettled: Schema.optional(
     Schema.Boolean.annotate({
-      description:
-        "Also wait for its delegated and background tasks and their completions to settle. `resultRun` then names the run with its final answer.",
+      description: "Wait for delegated/background tasks to settle; `resultRun` is final.",
     }),
   ),
   untilOutput: Schema.optional(
     Schema.Boolean.annotate({
-      description:
-        "Also wait for the `output` the run was asked for, which a later turn may submit.",
+      description: "Wait for requested `output`; a later turn may submit.",
     }),
   ),
   wakeOnInterimAfterPosition: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(-1))),
