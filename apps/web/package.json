@@ -3,6 +3,12 @@
   "version": "0.1.11",
   "private": true,
   "type": "module",
+  "imports": {
+    "#atum-pet-kit": {
+      "types": "./src/atum/pet-kit/index.d.ts",
+      "default": "./src/atum/pet-kit/pet/index.ts"
+    }
+  },
   "scripts": {
     "build:ghostty-wasm": "bash scripts/build-libghostty-wasm.sh",
     "dev": "vp dev",

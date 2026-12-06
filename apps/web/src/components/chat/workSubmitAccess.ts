@@ -49,8 +49,20 @@ export interface WorkSubmitAccessBridge {
     rightPanel?: "open" | "closed";
     thread: import("../../atum/openThread").AtumOpenThread | null;
   }): Promise<void>;
-  /** Threads asking for the person and threads finished unseen, for the host's rail badge. */
-  reportAttention?(snapshot: { waiting: number; finished: number }): Promise<void>;
+  /** Threads asking for the person, actively working, and finished unseen, for the host's rail badge and pop-out pet. */
+  reportAttention?(snapshot: {
+    waiting: number;
+    finished: number;
+    working?: number;
+  }): Promise<void>;
+  /** Owner-level Work pet read/write and navigation hooks; absent on older hosts or plain web. */
+  readonly getPet?: () => Promise<import("../../atum/workPet.logic").WorkPetHostState | null>;
+  readonly writePet?: (patch: {
+    readonly enabled: boolean;
+    readonly expectedRevision?: number;
+  }) => Promise<import("../../atum/workPet.logic").WorkPetHostState | null>;
+  readonly openPetStore?: () => Promise<void> | void;
+  readonly openPetOverlay?: () => Promise<void> | void;
   readonly readModelAccess: () => Promise<WorkAccessState>;
   /** Opens the existing Protons top-up page; older preloads do not expose it. */
   readonly openProtons?: () => Promise<boolean>;
