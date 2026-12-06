@@ -6,18 +6,22 @@ import {
   ProjectId,
   RunId,
   ThreadId,
+  type OrchestrationV2Run,
   type OrchestrationV2ThreadShell,
   type Project,
   type RepositoryIdentity,
 } from "@t3tools/contracts";
+import { officeStarters } from "@t3tools/shared/workOfficeStarters";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as TestClock from "effect/testing/TestClock";
+import { vi } from "vite-plus/test";
 
 import * as ProcessRunner from "../processRunner.ts";
 import * as ProjectEnrichment from "../project/ProjectEnrichmentService.ts";
@@ -467,3 +471,117 @@ it.effect("returns from the post-turn refresh while the identity resolver is sti
     assert.strictEqual(change.enrichment.repositoryIdentity?.canonicalKey, identity.canonicalKey);
   }).pipe(Effect.scoped, Effect.provide(layerIdentityRefresh(workspaceRoot, resolver)));
 });
+
+it.effect.each([
+  {
+    format: "pptx" as const,
+    filename: "Deck.pptx",
+    bytes: () => Buffer.from(officeStarters.pptx, "base64"),
+  },
+  {
+    format: "xlsx" as const,
+    filename: "Workbook.xlsx",
+    bytes: () => Buffer.from(officeStarters.xlsx, "base64"),
+  },
+])(
+  "settles completed $format work deliverables during run finalization",
+  ({ format, filename, bytes }) =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const workspace = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: `run-finalization-${format}-`,
+      });
+      const threadId = ThreadId.make(`thread-finalize-${format}`);
+      const runId = RunId.make(`run-finalize-${format}`);
+      const scopeId = CheckpointScopeId.make(`scope-finalize-${format}`);
+      const artifactId = `00000000-0000-4000-8000-00000000000${format === "pptx" ? "1" : "2"}`;
+      const outputRoot = path.join(workspace, `.work-output-${artifactId}`);
+      const processFields = ["connected", "send"] as const;
+      const originals = processFields.map((key) => Object.getOwnPropertyDescriptor(process, key));
+      const originalSend = process.send?.bind(process);
+      const send = vi.fn((message: unknown, cb?: (error: Error | null) => void) => {
+        if (
+          message !== null &&
+          typeof message === "object" &&
+          "type" in message &&
+          message.type === "work-deliverable-settled"
+        ) {
+          cb?.(null);
+          return true;
+        }
+        if (originalSend) {
+          return (
+            originalSend as (msg: unknown, callback?: (err: Error | null) => void) => boolean
+          )(message, cb);
+        }
+        cb?.(null);
+        return true;
+      });
+      const layer = RunFinalization.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.mock(CheckpointCapture.CheckpointCaptureServiceV2)({
+              execute: () => Effect.void,
+            }),
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getRun: () =>
+                Effect.succeed({
+                  id: runId,
+                  threadId,
+                  status: "completed",
+                  workDeliverableId: artifactId,
+                  workDeliverableFormat: format,
+                } as OrchestrationV2Run),
+              getCheckpointContext: () =>
+                Effect.succeed({
+                  runs: [],
+                  checkpointScopes: [
+                    { id: scopeId, runId, kind: "root_run" as const, cwd: workspace },
+                  ],
+                  checkpoints: [],
+                }),
+            }),
+            Layer.succeed(RunFinalization.RunFinalizationObserver, {
+              refresh: () => Effect.void,
+              refreshAfterTurn: () => Effect.void,
+              refreshRepositories: () => Effect.void,
+            }),
+          ),
+        ),
+      );
+      try {
+        yield* fileSystem.makeDirectory(outputRoot, { mode: 0o700 });
+        yield* fileSystem.writeFile(path.join(outputRoot, filename), bytes());
+        Object.defineProperty(process, "connected", { configurable: true, value: true });
+        Object.defineProperty(process, "send", { configurable: true, value: send });
+        yield* Effect.gen(function* () {
+          const service = yield* RunFinalization.RunFinalizationService;
+          yield* service.finalize({ threadId, runId, scopeId });
+        }).pipe(Effect.provide(layer));
+        const settledCalls = send.mock.calls
+          .map(([msg]) => msg)
+          .filter(
+            (msg) =>
+              msg !== null &&
+              typeof msg === "object" &&
+              "type" in msg &&
+              msg.type === "work-deliverable-settled",
+          );
+        assert.strictEqual(settledCalls.length, 1);
+        assert.deepEqual(settledCalls[0], {
+          type: "work-deliverable-settled",
+          threadId,
+          runId,
+          artifactId,
+          result: { path: filename, format, preview: null },
+        });
+      } finally {
+        for (const [index, key] of processFields.entries()) {
+          const original = originals[index];
+          if (original) Object.defineProperty(process, key, original);
+          else Reflect.deleteProperty(process, key);
+        }
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);

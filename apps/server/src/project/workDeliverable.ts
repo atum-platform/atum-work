@@ -14,13 +14,20 @@ import type {
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { SaxesParser } from "saxes";
+import * as Yauzl from "yauzl";
 import { resolveRelativePathWithinWorkspaceRoot } from "../workspace/WorkspacePaths.ts";
 import { openZipArchive } from "../zipArchive.ts";
 import { analyseHtmlDeliverableIfDeck } from "./deckLayoutQa.ts";
 import { validateWorkDocx, WORK_DOCX_MAX_BYTES } from "./workDocx.ts";
 import { workDesignSkillPath } from "./workStarter.ts";
 
-const filenames = { docx: "Memo.docx", html: "Design.html", svg: "Design.svg" } as const;
+const filenames = {
+  docx: "Memo.docx",
+  pptx: "Deck.pptx",
+  xlsx: "Workbook.xlsx",
+  html: "Design.html",
+  svg: "Design.svg",
+} as const satisfies Record<WorkDeliverableFormat, string>;
 type SettledWorkDeliverableFormat = keyof typeof filenames;
 const isSettledWorkDeliverableFormat = (
   format: WorkDeliverableFormat,
@@ -32,6 +39,11 @@ const WORK_OFFICE_MAX_ZIP_ENTRIES = 512;
 const WORK_OFFICE_MAX_TOTAL_UNCOMPRESSED_BYTES = 64 * 1024 * 1024;
 const WORK_OFFICE_MAX_ENTRY_UNCOMPRESSED_BYTES = 32 * 1024 * 1024;
 const WORK_OFFICE_MAX_XML_PART_BYTES = 8 * 1024 * 1024;
+const WORK_OFFICE_MAX_PRINTER_SETTINGS_BYTES = 256 * 1024;
+const WORK_OFFICE_CHUNK_BYTES = 64 * 1024;
+const ZIP_LOCAL_FILE_HEADER_SIGNATURE = 0x04034b50;
+// Bit 0: encrypted, Bit 5: compressed patched data, Bit 6: strong encryption (matches Desktop).
+const ZIP_DISALLOWED_FLAG_BITS = 0x61;
 const MAX_TRACKED_RUN_DELIVERABLES = 512;
 const MAX_SETTLED_ARTIFACT_IDS = 1_024;
 const folderName = (artifactId: string) => `.work-output-${artifactId}`;
@@ -327,7 +339,11 @@ export const prepareWorkDeliverable = Effect.fn("Work.prepareDeliverable")(funct
     ? { kind: "design" as const }
     : memo !== undefined && (yield* hasStarterSkill("work-document"))
       ? { kind: "memo" as const, ...memo }
-      : undefined;
+      : (yield* hasStarterSkill("work-slides"))
+        ? { kind: "slides" as const }
+        : (yield* hasStarterSkill("work-spreadsheet"))
+          ? { kind: "spreadsheet" as const }
+          : undefined;
   if (runtime === undefined) return undefined;
   const identity = {
     threadId: input.threadId,
@@ -354,6 +370,26 @@ export const prepareWorkDeliverable = Effect.fn("Work.prepareDeliverable")(funct
       },
     };
   }
+  if (runtime.kind === "slides") {
+    return {
+      artifactId: identity.artifactId,
+      formats: ["pptx"] as const,
+      context: {
+        key: "work_slides_output" as const,
+        text: `When asked to create or revise a presentation, write the finished PowerPoint deck to ${NodePath.join(outputRoot, filenames.pptx)} or call work_deliverable_save on your workspace .pptx file. Preserve earlier copies.`,
+      },
+    };
+  }
+  if (runtime.kind === "spreadsheet") {
+    return {
+      artifactId: identity.artifactId,
+      formats: ["xlsx"] as const,
+      context: {
+        key: "work_spreadsheet_output" as const,
+        text: `When asked to create or revise a spreadsheet, write the finished Excel workbook to ${NodePath.join(outputRoot, filenames.xlsx)} or call work_deliverable_save on your workspace .xlsx file. Preserve earlier copies.`,
+      },
+    };
+  }
   const { python, helper } = runtime;
   const content = NodePath.join(outputRoot, "memo.json");
   return {
@@ -376,7 +412,7 @@ async function readOutput(workspace: string, artifactId: string, format: WorkDel
   const directory = NodePath.join(await NodeFSP.realpath(workspace), folderName(artifactId));
   if ((await NodeFSP.realpath(directory)) !== directory) return undefined;
   const filePath = NodePath.join(directory, filenames[format]);
-  const maxBytes = format === "docx" ? WORK_DOCX_MAX_BYTES : designMaxBytes;
+  const maxBytes = maxBytesForWorkDeliverableFormat(format);
   const candidate = await NodeFSP.lstat(filePath);
   if (!candidate.isFile() || candidate.nlink !== 1) return undefined;
   const file = await NodeFSP.open(
@@ -423,8 +459,12 @@ const hasValidWorkDeliverable = Effect.fn("Work.hasValidDeliverable")(function* 
     catch: () => undefined,
   }).pipe(Effect.orElseSucceed(() => undefined));
   if (bytes === undefined) return false;
+  if (format === "docx") return yield* validateWorkDocx(bytes);
+  if (format === "pptx" || format === "xlsx") {
+    return (yield* validateOpenXmlArchive(bytes, format)).valid;
+  }
   // Desktop validates design markup on the same pinned snapshot it renders and places.
-  return format === "docx" ? yield* validateWorkDocx(bytes) : true;
+  return true;
 });
 
 export const selectWorkDeliverable = Effect.fn("Work.selectDeliverable")(function* (
@@ -540,7 +580,7 @@ export function consumeRunWorkDeliverable(
 export function inferWorkDeliverableFormat(
   relativePath: string,
 ): WorkDeliverableFormat | undefined {
-  const ext = NodePath.extname(relativePath).toLowerCase().replace(/^\./, "");
+  const ext = NodePath.extname(relativePath.normalize("NFC")).toLowerCase().replace(/^\./, "");
   if (ext === "docx" || ext === "pptx" || ext === "xlsx" || ext === "svg") return ext;
   if (ext === "html" || ext === "htm") return "html";
   return undefined;
@@ -581,10 +621,174 @@ class InvalidOfficeZip extends Schema.TaggedError<InvalidOfficeZip>()("InvalidOf
   message: Schema.String,
 }) {}
 
+const OOXML_CONTENT_TYPES_NS = "http://schemas.openxmlformats.org/package/2006/content-types";
+const OOXML_RELS_NS = "http://schemas.openxmlformats.org/package/2006/relationships";
+const OOXML_OFFICE_DOCUMENT_REL_TYPE =
+  "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument";
+const OOXML_PPTX_NS = "http://schemas.openxmlformats.org/presentationml/2006/main";
+const OOXML_XLSX_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+const PPTX_MAIN_CONTENT_TYPE =
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml";
+const XLSX_MAIN_CONTENT_TYPE =
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml";
+const PPTX_PRINTER_SETTINGS_ENTRY_PATTERN = /^ppt\/printerSettings\/printerSettings\d+\.bin$/u;
+const XLSX_PRINTER_SETTINGS_ENTRY_PATTERN = /^xl\/printerSettings\/printerSettings\d+\.bin$/u;
+const PPTX_PRINTER_SETTINGS_CONTENT_TYPE =
+  "application/vnd.openxmlformats-officedocument.presentationml.printerSettings";
+const XLSX_PRINTER_SETTINGS_CONTENT_TYPE =
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.printerSettings";
+const DISALLOWED_OOXML_ENTRY_PATTERN =
+  /(?:^|\/)(?:vbaProject[^/]*|vbaData[^/]*|activeX|embeddings|macrosheets|dialogsheets|externalLinks|connections[^/]*|queryTables|webPublishItems|webPublishObjects|oleObject[^/]*)(?:\/|$|\.)/iu;
+const DISALLOWED_OOXML_CONTENT_TYPE_PATTERN =
+  /(?:macroEnabled|vbaProject|vbaData|activeX|oleObject|externalLink|queryTable|webPublishItem|webPublishObject|[./]connections(?:\+|$))/iu;
+const DISALLOWED_OOXML_REL_TYPE_PATTERN =
+  /(?:vbaProject|oleObject|control|attachedTemplate|externalLink|externalLinkPath|connections|queryTable|webPublishItem|webPublishObject|frame|subDocument)/iu;
+const DISALLOWED_OOXML_ELEMENTS = new Set([
+  "oleObj",
+  "oleObject",
+  "oleLink",
+  "control",
+  "controls",
+  "externalReferences",
+  "externalReference",
+  "externalLink",
+  "externalBook",
+  "ddeLink",
+  "altChunk",
+  "connections",
+  "connection",
+  "dbPr",
+  "olapPr",
+  "webPr",
+  "textPr",
+  "queryTable",
+  "queryTableParts",
+  "queryTablePart",
+  "queryTableRefresh",
+  "queryTableFields",
+  "queryTableField",
+  "webPublishItems",
+  "webPublishItem",
+  "webPublishObjects",
+  "webPublishObject",
+]);
+
+function isAllowedPrinterSettingsPart(name: string, kind: "pptx" | "xlsx"): boolean {
+  return kind === "pptx"
+    ? PPTX_PRINTER_SETTINGS_ENTRY_PATTERN.test(name)
+    : XLSX_PRINTER_SETTINGS_ENTRY_PATTERN.test(name);
+}
+
+function expectedPrinterSettingsContentType(kind: "pptx" | "xlsx"): string {
+  return kind === "pptx" ? PPTX_PRINTER_SETTINGS_CONTENT_TYPE : XLSX_PRINTER_SETTINGS_CONTENT_TYPE;
+}
+
+interface OpenXmlContentTypes {
+  defaultBinContentType: string | undefined;
+  readonly overrideContentTypes: Map<string, string>;
+}
+
+function isSafeStagedFileName(name: string): boolean {
+  return (
+    name.length > 0 &&
+    name === name.normalize("NFC") &&
+    !name.startsWith(".") &&
+    !name.startsWith("~$") &&
+    utf8ByteLength(name) <= 200 &&
+    !/[\u0000-\u001f\u007f/\\:]/u.test(name)
+  );
+}
+
+function resolveStagedDeliverableFileName(
+  relativePath: string,
+  format: SettledWorkDeliverableFormat,
+): string {
+  // Normalize Unicode basename to NFC before checking UTF-8 byte limits and extension rules
+  // so macOS NFD-decomposed names match Desktop's NFC settlement contract.
+  const normalizedBase = NodePath.basename(relativePath).normalize("NFC");
+  if (isSafeStagedFileName(normalizedBase) && normalizedBase.toLowerCase().endsWith(`.${format}`)) {
+    return normalizedBase;
+  }
+  if (format === "html" && /\.htm$/iu.test(normalizedBase) && normalizedBase.length > 4) {
+    const htmlCandidate = `${normalizedBase.slice(0, -4)}.html`;
+    if (isSafeStagedFileName(htmlCandidate)) {
+      return htmlCandidate;
+    }
+  }
+  return filenames[format];
+}
+
+function isUnsafeZipEntryPath(name: string): boolean {
+  if (
+    name.length === 0 ||
+    name.startsWith("/") ||
+    name.includes("\\") ||
+    name.includes("\0") ||
+    /[\u0000-\u001f\u007f]/u.test(name) ||
+    /^[a-zA-Z]:/u.test(name)
+  ) {
+    return true;
+  }
+  const withoutTrailingSlash = name.endsWith("/") ? name.slice(0, -1) : name;
+  if (withoutTrailingSlash.length === 0) return true;
+  const segments = withoutTrailingSlash.split("/");
+  return segments.some((segment) => segment.length === 0 || segment === "." || segment === "..");
+}
+
+function isUnixSymlinkZipEntry(entry: {
+  readonly versionMadeBy: number;
+  readonly externalFileAttributes: number;
+}): boolean {
+  const hostOs = entry.versionMadeBy >>> 8;
+  const unixMode = (entry.externalFileAttributes >>> 16) & 0o170000;
+  return hostOs === 3 && unixMode === 0o120000;
+}
+
+function relsOwnerDirectory(relsEntryName: string): string {
+  if (relsEntryName.toLowerCase() === "_rels/.rels") return "";
+  const match = /^(.*)\/_rels\/[^/]+\.rels$/iu.exec(relsEntryName);
+  if (match?.[1] !== undefined) return match[1];
+  const dir = NodePath.posix.dirname(relsEntryName);
+  return dir === "." ? "" : dir;
+}
+
+function resolveSafeInternalRelsTarget(relsEntryName: string, target: string): string | undefined {
+  if (
+    target.length === 0 ||
+    /[:\\%?#\u0000-\u001f\u007f]/u.test(target) ||
+    target.startsWith("//")
+  ) {
+    return undefined;
+  }
+  const baseDir = relsOwnerDirectory(relsEntryName);
+  const combined = target.startsWith("/")
+    ? target.slice(1)
+    : baseDir.length > 0
+      ? `${baseDir}/${target}`
+      : target;
+  const normalized = NodePath.posix.normalize(combined);
+  if (
+    normalized.length === 0 ||
+    normalized === "." ||
+    normalized === ".." ||
+    normalized.startsWith("../") ||
+    normalized.startsWith("/")
+  ) {
+    return undefined;
+  }
+  return normalized;
+}
+
 function validateXmlWellFormed(bytes: Buffer, requireRootLocal?: string): string | undefined {
   let rootLocal: string | undefined;
   try {
     const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    if (text.includes("\0")) {
+      return "XML contains NUL bytes.";
+    }
+    if (/<!(?:DOCTYPE|ENTITY)\b/iu.test(text)) {
+      return "XML DTD and entity declarations are not allowed.";
+    }
     const parser = new SaxesParser({ xmlns: true });
     parser.on("doctype", () => {
       throw new Error("XML DTD declarations are not allowed.");
@@ -600,6 +804,452 @@ function validateXmlWellFormed(bytes: Buffer, requireRootLocal?: string): string
   }
   if (requireRootLocal !== undefined && rootLocal !== requireRootLocal) {
     return `Expected root element <${requireRootLocal}>, found <${rootLocal ?? "none"}>.`;
+  }
+  return undefined;
+}
+
+function checkZipExtraFieldNoNul(extra: Buffer): string | undefined {
+  let pos = 0;
+  const end = extra.length;
+  while (pos + 4 <= end) {
+    const headerId = extra.readUInt16LE(pos);
+    const dataLen = extra.readUInt16LE(pos + 2);
+    pos += 4;
+    if (pos + dataLen > end) {
+      return "Malformed ZIP extra field length.";
+    }
+    if (headerId === 0x7075) {
+      if (dataLen < 5) {
+        return "Malformed Info-ZIP Unicode Path extra field.";
+      }
+      const unicodeName = extra.subarray(pos + 5, pos + dataLen);
+      if (unicodeName.includes(0) || unicodeName.includes(0x5c)) {
+        return "Unsafe characters in Info-ZIP Unicode Path extra field.";
+      }
+    }
+    pos += dataLen;
+  }
+  return undefined;
+}
+
+function decodeZipRawFileName(rawName: Buffer, flags: number): string | undefined {
+  if (rawName.includes(0) || rawName.includes(0x5c)) {
+    return undefined;
+  }
+  if ((flags & 0x800) !== 0) {
+    try {
+      return new TextDecoder("utf-8", { fatal: true }).decode(rawName);
+    } catch {
+      return undefined;
+    }
+  }
+  return Yauzl.getFileNameLowLevel(0, rawName, [], true);
+}
+
+function inspectRawZipEntryHeader(
+  bytes: Buffer,
+  entry: Yauzl.Entry,
+):
+  | { readonly ok: true; readonly payloadOffset: number }
+  | { readonly ok: false; readonly reason: string } {
+  const name = entry.fileName;
+  if ((entry.generalPurposeBitFlag & ZIP_DISALLOWED_FLAG_BITS) !== 0) {
+    return {
+      ok: false,
+      reason: `Encrypted or patched archive entry is not permitted: ${name}`,
+    };
+  }
+  if (entry.compressionMethod !== 0 && entry.compressionMethod !== 8) {
+    return {
+      ok: false,
+      reason: `Unsupported archive compression method (${entry.compressionMethod}) for ${name}.`,
+    };
+  }
+  if (
+    !Number.isSafeInteger(entry.relativeOffsetOfLocalHeader) ||
+    entry.relativeOffsetOfLocalHeader < 0 ||
+    !Number.isSafeInteger(entry.compressedSize) ||
+    entry.compressedSize < 0 ||
+    !Number.isSafeInteger(entry.uncompressedSize) ||
+    entry.uncompressedSize < 0
+  ) {
+    return {
+      ok: false,
+      reason: `Invalid archive entry size or header offset metadata for ${name}.`,
+    };
+  }
+  const centralName = decodeZipRawFileName(entry.fileNameRaw, entry.generalPurposeBitFlag);
+  if (centralName === undefined || centralName !== name) {
+    return {
+      ok: false,
+      reason: `Archive central directory filename mismatch or unsafe bytes for ${name}.`,
+    };
+  }
+  const centralExtraError = checkZipExtraFieldNoNul(entry.extraFieldRaw);
+  if (centralExtraError !== undefined) {
+    return {
+      ok: false,
+      reason: `Invalid central directory extra field for ${name}: ${centralExtraError}`,
+    };
+  }
+  const offset = entry.relativeOffsetOfLocalHeader;
+  if (offset + 30 > bytes.length) {
+    return { ok: false, reason: `Truncated local file header for ${name}.` };
+  }
+  const signature = bytes.readUInt32LE(offset);
+  if (signature !== ZIP_LOCAL_FILE_HEADER_SIGNATURE) {
+    return { ok: false, reason: `Invalid local file header signature for ${name}.` };
+  }
+  const localFlags = bytes.readUInt16LE(offset + 6);
+  if ((localFlags & ZIP_DISALLOWED_FLAG_BITS) !== 0) {
+    return {
+      ok: false,
+      reason: `Encrypted or patched local file header is not permitted: ${name}`,
+    };
+  }
+  const localMethod = bytes.readUInt16LE(offset + 8);
+  if (localMethod !== entry.compressionMethod) {
+    return {
+      ok: false,
+      reason: `Local file header compression method (${localMethod}) does not match central directory (${entry.compressionMethod}) for ${name}.`,
+    };
+  }
+  const localFileNameLength = bytes.readUInt16LE(offset + 26);
+  const localExtraFieldLength = bytes.readUInt16LE(offset + 28);
+  const fileNameStart = offset + 30;
+  const extraStart = fileNameStart + localFileNameLength;
+  const payloadOffset = extraStart + localExtraFieldLength;
+  if (payloadOffset > bytes.length || payloadOffset + entry.compressedSize > bytes.length) {
+    return { ok: false, reason: `Archive entry payload overflows archive bounds for ${name}.` };
+  }
+  const rawLocalName = bytes.subarray(fileNameStart, extraStart);
+  const decodedLocalName = decodeZipRawFileName(rawLocalName, localFlags);
+  if (decodedLocalName === undefined || decodedLocalName !== name) {
+    return {
+      ok: false,
+      reason: `Local file header filename mismatch or unsafe bytes for ${name}.`,
+    };
+  }
+  const localExtra = bytes.subarray(extraStart, payloadOffset);
+  const localExtraError = checkZipExtraFieldNoNul(localExtra);
+  if (localExtraError !== undefined) {
+    return {
+      ok: false,
+      reason: `Invalid local file header extra field for ${name}: ${localExtraError}`,
+    };
+  }
+  return { ok: true, payloadOffset };
+}
+
+async function readBoundedZipEntryPayload(
+  bytes: Buffer,
+  entry: Yauzl.Entry,
+  payloadOffset: number,
+  maxBytes: number,
+  collect: boolean,
+): Promise<{
+  readonly bytes: Buffer | undefined;
+  readonly entryBytes: number;
+  readonly crc: number;
+}> {
+  const name = entry.fileName;
+  if (maxBytes < 0 || entry.uncompressedSize > maxBytes) {
+    throw new Error(`Expanded archive entry ${name} exceeds uncompressed safety limit.`);
+  }
+  const compressedSlice = bytes.subarray(payloadOffset, payloadOffset + entry.compressedSize);
+  if (compressedSlice.length !== entry.compressedSize) {
+    throw new Error(`Archive entry ${name} compressed payload is truncated.`);
+  }
+  if (entry.compressionMethod === 0) {
+    if (entry.compressedSize !== entry.uncompressedSize) {
+      throw new Error(
+        `Stored archive entry ${name} has mismatched compressed and uncompressed sizes.`,
+      );
+    }
+    const crc = NodeZlib.crc32(compressedSlice);
+    return {
+      bytes: collect ? compressedSlice : undefined,
+      entryBytes: compressedSlice.length,
+      crc,
+    };
+  }
+
+  return await new Promise((resolve, reject) => {
+    const inflater = NodeZlib.createInflateRaw({ chunkSize: WORK_OFFICE_CHUNK_BYTES });
+    const chunks: Buffer[] = [];
+    let entryBytes = 0;
+    let crc = 0;
+    let settled = false;
+
+    const fail = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      inflater.destroy();
+      reject(error);
+    };
+
+    inflater.on("data", (rawChunk: Buffer | Uint8Array | string) => {
+      if (settled) return;
+      const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+      entryBytes += chunk.length;
+      if (entryBytes > maxBytes || entryBytes > entry.uncompressedSize) {
+        fail(new Error(`Expanded archive entry ${name} exceeds uncompressed safety limit.`));
+        return;
+      }
+      crc = NodeZlib.crc32(chunk, crc);
+      if (collect) {
+        chunks.push(chunk);
+      }
+    });
+
+    inflater.on("error", (cause) => {
+      fail(
+        cause instanceof Error && cause.message
+          ? cause
+          : new Error(`Could not decompress archive entry ${name}.`),
+      );
+    });
+
+    inflater.on("end", () => {
+      if (settled) return;
+      if (inflater.bytesWritten !== entry.compressedSize) {
+        fail(
+          new Error(
+            `Archive entry ${name} did not consume its entire compressed payload (${inflater.bytesWritten} of ${entry.compressedSize} bytes consumed).`,
+          ),
+        );
+        return;
+      }
+      if (entryBytes !== entry.uncompressedSize) {
+        fail(new Error(`Archive entry ${name} decompressed size mismatch.`));
+        return;
+      }
+      settled = true;
+      resolve({
+        bytes: collect ? Buffer.concat(chunks, entryBytes) : undefined,
+        entryBytes,
+        crc,
+      });
+    });
+
+    void (async () => {
+      try {
+        for (
+          let offset = 0;
+          offset < compressedSlice.length && !settled && !inflater.destroyed;
+          offset += WORK_OFFICE_CHUNK_BYTES
+        ) {
+          const slice = compressedSlice.subarray(
+            offset,
+            Math.min(compressedSlice.length, offset + WORK_OFFICE_CHUNK_BYTES),
+          );
+          if (!inflater.write(slice)) {
+            await new Promise<void>((resumeWrite) => {
+              const done = () => {
+                inflater.off("drain", done);
+                inflater.off("close", done);
+                inflater.off("end", done);
+                inflater.off("error", done);
+                resumeWrite();
+              };
+              inflater.once("drain", done);
+              inflater.once("close", done);
+              inflater.once("end", done);
+              inflater.once("error", done);
+            });
+          }
+        }
+        if (!settled && !inflater.destroyed) {
+          inflater.end();
+        }
+      } catch (cause) {
+        fail(
+          cause instanceof Error && cause.message
+            ? cause
+            : new Error(`Could not read archive entry ${name}.`),
+        );
+      }
+    })();
+  });
+}
+
+function validateOpenXmlPart(
+  name: string,
+  bytes: Buffer,
+  kind: "pptx" | "xlsx",
+  contentTypes: OpenXmlContentTypes,
+): string | undefined {
+  let rootLocal: string | undefined;
+  let rootUri: string | undefined;
+  let hasMainContentType = false;
+  const rootOfficeDocTargets: string[] = [];
+  const mainPartName = kind === "pptx" ? "ppt/presentation.xml" : "xl/workbook.xml";
+  const expectedMainContentType = kind === "pptx" ? PPTX_MAIN_CONTENT_TYPE : XLSX_MAIN_CONTENT_TYPE;
+  const expectedPrinterContentType = expectedPrinterSettingsContentType(kind);
+  const isRels = name.toLowerCase().endsWith(".rels");
+  const isRootRels = name === "_rels/.rels";
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    if (text.includes("\0")) {
+      return "XML contains NUL bytes.";
+    }
+    if (/<!(?:DOCTYPE|ENTITY)\b/iu.test(text)) {
+      return "XML DTD and entity declarations are not allowed.";
+    }
+    const parser = new SaxesParser({ xmlns: true });
+    let depth = 0;
+    parser.on("doctype", () => {
+      throw new Error("XML DTD declarations are not allowed.");
+    });
+    parser.on("opentag", (tag) => {
+      depth += 1;
+      if (rootLocal === undefined) {
+        rootLocal = tag.local;
+        rootUri = tag.uri;
+      }
+      if (name === "[Content_Types].xml") {
+        if (depth === 1) {
+          if (tag.uri !== OOXML_CONTENT_TYPES_NS || tag.local !== "Types") {
+            throw new Error(
+              `Expected root element <Types> in ${OOXML_CONTENT_TYPES_NS}, found <${tag.local}> in ${tag.uri || "no namespace"}.`,
+            );
+          }
+          return;
+        }
+        if (depth > 2) {
+          throw new Error(`Unexpected nested element <${tag.local}> inside [Content_Types].xml.`);
+        }
+        if (
+          tag.uri !== OOXML_CONTENT_TYPES_NS ||
+          (tag.local !== "Override" && tag.local !== "Default")
+        ) {
+          throw new Error(
+            `Unexpected element <${tag.local}> in namespace ${tag.uri || "none"} inside [Content_Types].xml.`,
+          );
+        }
+        const contentType = (tag.attributes["ContentType"]?.value ?? "").trim();
+        if (contentType.length === 0) {
+          throw new Error("Content type declaration is missing ContentType.");
+        }
+        if (DISALLOWED_OOXML_CONTENT_TYPE_PATTERN.test(contentType)) {
+          throw new Error(`Disallowed OOXML content type: ${contentType}`);
+        }
+        if (tag.local === "Default") {
+          const extension = (tag.attributes["Extension"]?.value ?? "").trim().toLowerCase();
+          if (extension === "bin") {
+            if (contentType !== expectedPrinterContentType) {
+              throw new Error(`Disallowed default content type for .bin extension: ${contentType}`);
+            }
+            contentTypes.defaultBinContentType = contentType;
+          }
+        } else {
+          const partName = (tag.attributes["PartName"]?.value ?? "").trim();
+          if (partName.toLowerCase().endsWith(".bin")) {
+            if (
+              !partName.startsWith("/") ||
+              !isAllowedPrinterSettingsPart(partName.slice(1), kind) ||
+              contentType !== expectedPrinterContentType
+            ) {
+              throw new Error(
+                `Disallowed .bin override content type declaration for ${partName || "<empty>"}.`,
+              );
+            }
+            contentTypes.overrideContentTypes.set(partName.slice(1), contentType);
+          }
+          if (partName === `/${mainPartName}` && contentType === expectedMainContentType) {
+            hasMainContentType = true;
+          }
+        }
+        return;
+      }
+      if (isRels) {
+        if (depth === 1 && (tag.uri !== OOXML_RELS_NS || tag.local !== "Relationships")) {
+          throw new Error(`Invalid relationships root element <${tag.local}>.`);
+        }
+        if (depth === 2) {
+          if (tag.uri !== OOXML_RELS_NS || tag.local !== "Relationship") {
+            throw new Error(`Unexpected element <${tag.local}> inside relationships part.`);
+          }
+          const targetMode = tag.attributes["TargetMode"]?.value ?? "Internal";
+          if (targetMode !== "Internal") {
+            throw new Error(`External relationship TargetMode is not allowed (${targetMode}).`);
+          }
+          const target = tag.attributes["Target"]?.value ?? "";
+          const resolvedTarget = resolveSafeInternalRelsTarget(name, target);
+          if (resolvedTarget === undefined) {
+            throw new Error(`Disallowed external or unsafe relationship target: ${target}`);
+          }
+          if (DISALLOWED_OOXML_ENTRY_PATTERN.test(resolvedTarget)) {
+            throw new Error(`Disallowed relationship target part: ${target}`);
+          }
+          if (
+            /\.bin$/iu.test(resolvedTarget) &&
+            !isAllowedPrinterSettingsPart(resolvedTarget, kind)
+          ) {
+            throw new Error(`Disallowed binary relationship target: ${target}`);
+          }
+          const relType = (tag.attributes["Type"]?.value ?? "").trim();
+          if (relType.length === 0) {
+            throw new Error("Relationship is missing Type attribute.");
+          }
+          if (DISALLOWED_OOXML_REL_TYPE_PATTERN.test(relType)) {
+            throw new Error(`Disallowed relationship type: ${relType}`);
+          }
+          if (isRootRels && relType === OOXML_OFFICE_DOCUMENT_REL_TYPE) {
+            rootOfficeDocTargets.push(resolvedTarget);
+          }
+        }
+        if (depth > 2) {
+          throw new Error(`Unexpected nested element <${tag.local}> inside relationships part.`);
+        }
+        return;
+      }
+      if (DISALLOWED_OOXML_ELEMENTS.has(tag.local)) {
+        throw new Error(`Disallowed embedded or external XML element <${tag.local}>.`);
+      }
+      if (
+        tag.local === "cacheSource" &&
+        (tag.attributes["type"]?.value === "external" ||
+          tag.attributes["connectionId"] !== undefined)
+      ) {
+        throw new Error("Disallowed external pivot cache data source <cacheSource>.");
+      }
+    });
+    parser.on("closetag", () => {
+      depth -= 1;
+    });
+    parser.write(text).close();
+  } catch (error) {
+    return error instanceof Error ? error.message : "Malformed XML.";
+  }
+  if (name === "[Content_Types].xml" && !hasMainContentType) {
+    return `Missing main part content type override for /${mainPartName}.`;
+  }
+  if (isRootRels) {
+    if (rootOfficeDocTargets.length !== 1 || rootOfficeDocTargets[0] !== mainPartName) {
+      return `Package relationships _rels/.rels must declare exactly one officeDocument relationship targeting ${mainPartName}.`;
+    }
+  }
+  const expectedRoot =
+    name === "[Content_Types].xml"
+      ? { local: "Types", uri: OOXML_CONTENT_TYPES_NS }
+      : isRels
+        ? { local: "Relationships", uri: OOXML_RELS_NS }
+        : kind === "pptx" && name === "ppt/presentation.xml"
+          ? { local: "presentation", uri: OOXML_PPTX_NS }
+          : kind === "xlsx" && name === "xl/workbook.xml"
+            ? { local: "workbook", uri: OOXML_XLSX_NS }
+            : kind === "pptx" && /^ppt\/slides\/slide\d+\.xml$/u.test(name)
+              ? { local: "sld", uri: undefined }
+              : kind === "xlsx" && /^xl\/worksheets\/sheet\d+\.xml$/u.test(name)
+                ? { local: "worksheet", uri: undefined }
+                : undefined;
+  if (
+    expectedRoot !== undefined &&
+    (rootLocal !== expectedRoot.local ||
+      (expectedRoot.uri !== undefined && rootUri !== expectedRoot.uri))
+  ) {
+    return `Expected root element <${expectedRoot.local}>${expectedRoot.uri ? ` in ${expectedRoot.uri}` : ""}, found <${rootLocal ?? "none"}>${rootUri ? ` in ${rootUri}` : ""}.`;
   }
   return undefined;
 }
@@ -621,10 +1271,16 @@ const validateOpenXmlArchive = Effect.fn("Work.validateOpenXmlArchive")(function
         return false;
       }
       const names = new Set<string>();
+      const printerSettingsEntries: string[] = [];
+      const contentTypes: OpenXmlContentTypes = {
+        defaultBinContentType: undefined,
+        overrideContentTypes: new Map(),
+      };
       let entryCount = 0;
       let totalDeclaredBytes = 0;
       let totalActualBytes = 0;
       let hasContentTypes = false;
+      let hasRootRels = false;
       let hasMainPart = false;
       let contentPartCount = 0;
       const mainPartName = kind === "pptx" ? "ppt/presentation.xml" : "xl/workbook.xml";
@@ -641,33 +1297,72 @@ const validateOpenXmlArchive = Effect.fn("Work.validateOpenXmlArchive")(function
           return false;
         }
         const name = entry.fileName;
-        if (names.has(name)) {
+        if (isUnsafeZipEntryPath(name)) {
+          findings.push({ severity: "error", message: `Unsafe archive entry path: ${name}` });
+          return false;
+        }
+        if (isUnixSymlinkZipEntry(entry)) {
+          findings.push({
+            severity: "error",
+            message: `Symbolic link archive entry is not permitted: ${name}`,
+          });
+          return false;
+        }
+        const lowerName = name.toLowerCase();
+        if (names.has(lowerName)) {
           findings.push({ severity: "error", message: `Duplicate archive entry: ${name}` });
           return false;
         }
-        names.add(name);
-        if (entry.generalPurposeBitFlag & 1) {
+        names.add(lowerName);
+        const inspectedHeader = inspectRawZipEntryHeader(bytes, entry);
+        if (!inspectedHeader.ok) {
+          findings.push({ severity: "error", message: inspectedHeader.reason });
+          return false;
+        }
+        if (name.endsWith("/") && (entry.compressedSize !== 0 || entry.uncompressedSize !== 0)) {
           findings.push({
             severity: "error",
-            message: `Encrypted archive entry is not permitted: ${name}`,
+            message: `Directory archive entry must not contain file data: ${name}`,
           });
           return false;
         }
-        if (/(?:vbaProject|activeX|embeddings)\b/iu.test(name)) {
+        if (entry.compressionMethod === 0 && entry.compressedSize !== entry.uncompressedSize) {
           findings.push({
             severity: "error",
-            message: `Disallowed embedded or macro archive entry: ${name}`,
+            message: `Stored archive entry ${name} has mismatched compressed and uncompressed sizes.`,
           });
           return false;
+        }
+        if (DISALLOWED_OOXML_ENTRY_PATTERN.test(name)) {
+          findings.push({
+            severity: "error",
+            message: `Disallowed embedded, external, or macro archive entry: ${name}`,
+          });
+          return false;
+        }
+        const isBinEntry = lowerName.endsWith(".bin");
+        const isPrinterSettings = isBinEntry && isAllowedPrinterSettingsPart(name, kind);
+        if (isBinEntry && !isPrinterSettings) {
+          findings.push({
+            severity: "error",
+            message: `Disallowed binary archive entry: ${name}`,
+          });
+          return false;
+        }
+        if (isPrinterSettings) {
+          printerSettingsEntries.push(name);
         }
         if (name === "[Content_Types].xml") hasContentTypes = true;
+        if (name === "_rels/.rels") hasRootRels = true;
         if (name === mainPartName) hasMainPart = true;
         if (contentPartPattern.test(name)) contentPartCount += 1;
 
-        const isXmlOrRels = name.endsWith(".xml") || name.endsWith(".rels");
-        const maxEntryBytes = isXmlOrRels
-          ? WORK_OFFICE_MAX_XML_PART_BYTES
-          : WORK_OFFICE_MAX_ENTRY_UNCOMPRESSED_BYTES;
+        const isXmlOrRels = lowerName.endsWith(".xml") || lowerName.endsWith(".rels");
+        const maxEntryBytes = isPrinterSettings
+          ? WORK_OFFICE_MAX_PRINTER_SETTINGS_BYTES
+          : isXmlOrRels
+            ? WORK_OFFICE_MAX_XML_PART_BYTES
+            : WORK_OFFICE_MAX_ENTRY_UNCOMPRESSED_BYTES;
         if (entry.uncompressedSize > maxEntryBytes) {
           findings.push({
             severity: "error",
@@ -684,57 +1379,38 @@ const validateOpenXmlArchive = Effect.fn("Work.validateOpenXmlArchive")(function
           return false;
         }
 
-        const streamed = yield* Effect.scoped(
-          Effect.gen(function* () {
-            const stream = yield* archive.streamEntry(entry);
-            return yield* Effect.tryPromise({
-              try: async () => {
-                const chunks: Buffer[] = [];
-                let entryBytes = 0;
-                let crc = 0;
-                for await (const rawChunk of stream) {
-                  const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
-                  entryBytes += chunk.length;
-                  if (
-                    entryBytes > entry.uncompressedSize ||
-                    entryBytes > maxEntryBytes ||
-                    totalActualBytes + entryBytes > WORK_OFFICE_MAX_TOTAL_UNCOMPRESSED_BYTES
-                  ) {
-                    stream.destroy();
-                    throw new Error(
-                      `Expanded archive entry ${name} exceeds uncompressed safety limit.`,
-                    );
-                  }
-                  crc = NodeZlib.crc32(chunk, crc);
-                  if (isXmlOrRels) {
-                    chunks.push(chunk);
-                  }
-                }
-                if (entryBytes !== entry.uncompressedSize) {
-                  throw new Error(`Archive entry ${name} decompressed size mismatch.`);
-                }
-                return {
-                  bytes: isXmlOrRels ? Buffer.concat(chunks, entryBytes) : undefined,
-                  entryBytes,
-                  crc,
-                };
-              },
-              catch: (cause) =>
-                makeError(
-                  cause instanceof Error && cause.message
-                    ? cause.message
-                    : `Could not read archive entry ${name}.`,
-                ),
-            });
-          }),
-        );
+        const remainingTotalBytes = WORK_OFFICE_MAX_TOTAL_UNCOMPRESSED_BYTES - totalActualBytes;
+        const allowedEntryBytes = Math.min(maxEntryBytes, remainingTotalBytes);
+        const streamed = yield* Effect.tryPromise({
+          try: () =>
+            readBoundedZipEntryPayload(
+              bytes,
+              entry,
+              inspectedHeader.payloadOffset,
+              allowedEntryBytes,
+              isXmlOrRels,
+            ),
+          catch: (cause) =>
+            makeError(
+              cause instanceof Error && cause.message
+                ? cause.message
+                : `Could not read archive entry ${name}.`,
+            ),
+        });
         totalActualBytes += streamed.entryBytes;
+        if (totalActualBytes > WORK_OFFICE_MAX_TOTAL_UNCOMPRESSED_BYTES) {
+          findings.push({
+            severity: "error",
+            message: `Expanded archive content exceeds ${WORK_OFFICE_MAX_TOTAL_UNCOMPRESSED_BYTES} byte safety limit.`,
+          });
+          return false;
+        }
         if (streamed.crc !== entry.crc32) {
           findings.push({ severity: "error", message: `CRC32 mismatch on archive entry: ${name}` });
           return false;
         }
         if (isXmlOrRels && streamed.bytes !== undefined) {
-          const xmlError = validateXmlWellFormed(streamed.bytes);
+          const xmlError = validateOpenXmlPart(name, streamed.bytes, kind, contentTypes);
           if (xmlError !== undefined) {
             findings.push({ severity: "error", message: `Invalid XML in ${name}: ${xmlError}` });
             return false;
@@ -743,6 +1419,12 @@ const validateOpenXmlArchive = Effect.fn("Work.validateOpenXmlArchive")(function
       }
       if (!hasContentTypes) {
         findings.push({ severity: "error", message: "Missing [Content_Types].xml." });
+      }
+      if (!hasRootRels) {
+        findings.push({
+          severity: "error",
+          message: "Missing required package relationships _rels/.rels.",
+        });
       }
       if (!hasMainPart) {
         findings.push({ severity: "error", message: `Missing required part ${mainPartName}.` });
@@ -755,6 +1437,17 @@ const validateOpenXmlArchive = Effect.fn("Work.validateOpenXmlArchive")(function
               ? "Presentation contains no slides."
               : "Workbook contains no worksheets.",
         });
+      }
+      const expectedPrinterContentType = expectedPrinterSettingsContentType(kind);
+      for (const printerPart of printerSettingsEntries) {
+        const effectiveType =
+          contentTypes.overrideContentTypes.get(printerPart) ?? contentTypes.defaultBinContentType;
+        if (effectiveType !== expectedPrinterContentType) {
+          findings.push({
+            severity: "error",
+            message: `Printer settings part ${printerPart} must declare content type ${expectedPrinterContentType}.`,
+          });
+        }
       }
       return findings.every((finding) => finding.severity !== "error");
     }),
@@ -1042,25 +1735,12 @@ export const saveWorkDeliverable = Effect.fn("Work.saveDeliverable")(function* (
   let hostSyncReason: string | undefined;
 
   if (!isSettledWorkDeliverableFormat(format)) {
-    hostSyncReason = `Desktop host deliverable sync supports docx, html, and svg; validated ${format} locally in workspace.`;
+    hostSyncReason = `Desktop host deliverable sync supports docx, pptx, xlsx, html, and svg; validated ${format} locally in workspace.`;
   } else if (!privateChannelAvailable()) {
     hostSyncReason = "Desktop host IPC channel is not connected.";
   } else {
     const outputRoot = NodePath.join(checked.canonicalRoot, folderName(artifactId));
-    const rawBase = NodePath.basename(checked.result.relativePath);
-    const stagedFileName =
-      rawBase.length > 0 &&
-      !rawBase.startsWith(".") &&
-      !rawBase.includes("/") &&
-      !rawBase.includes("\\") &&
-      rawBase.toLowerCase().endsWith(`.${format}`)
-        ? rawBase
-        : format === "html" &&
-            !rawBase.startsWith(".") &&
-            /\.htm$/iu.test(rawBase) &&
-            rawBase.length > 4
-          ? `${rawBase.slice(0, -4)}.html`
-          : filenames[format];
+    const stagedFileName = resolveStagedDeliverableFileName(checked.result.relativePath, format);
     const stagedPath = NodePath.join(outputRoot, stagedFileName);
     const cleanupStaging = () =>
       NodeFSP.rm(outputRoot, { recursive: true, force: true }).catch(() => undefined);
@@ -1092,10 +1772,13 @@ export const saveWorkDeliverable = Effect.fn("Work.saveDeliverable")(function* (
           await handle.close();
         }
         const fileStat = await NodeFSP.lstat(stagedPath);
+        const realStagedPath = await NodeFSP.realpath(stagedPath);
         if (
           !fileStat.isFile() ||
           fileStat.isSymbolicLink() ||
-          (await NodeFSP.realpath(stagedPath)) !== stagedPath
+          (realStagedPath !== stagedPath &&
+            (NodePath.dirname(realStagedPath) !== outputRoot ||
+              NodePath.basename(realStagedPath).normalize("NFC") !== stagedFileName))
         ) {
           throw new Error("Staged deliverable failed path verification.");
         }
@@ -1492,7 +2175,12 @@ export const prepareWorkAuthoringContext = Effect.fn("Work.prepareAuthoringConte
     readonly messageText: string;
     readonly attachmentNames?: ReadonlyArray<string>;
     readonly activePanelContext?: ActivePanelContext | undefined;
-    readonly existingOutputKey?: "work_document_output" | "work_design_output" | undefined;
+    readonly existingOutputKey?:
+      | "work_document_output"
+      | "work_design_output"
+      | "work_slides_output"
+      | "work_spreadsheet_output"
+      | undefined;
   }) {
     const env = readWorkAuthoringRuntimeEnv();
     const detected = new Set<WorkAuthoringKind>();

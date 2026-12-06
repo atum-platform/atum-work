@@ -75,3 +75,29 @@ it("shows a single status line when Desktop rejects a deliverable", async () => 
     vi.unstubAllGlobals();
   }
 });
+
+it.each(["Deck.pptx", "Workbook.xlsx"] as const)(
+  "shows syncing, saved, and Open in Drive for %s deliverables",
+  async (name) => {
+    const identity = { threadId: "thread", runId: `run-${name}`, artifactId: `artifact-${name}` };
+    const getDeliverable = vi.fn(async () => ({ state: "saved", name }));
+    getDeliverable.mockResolvedValueOnce({ state: "syncing", name });
+    const openDeliverable = vi.fn(async () => true);
+    vi.stubGlobal("atumWork", { getDeliverable, openDeliverable });
+    using _clock = fakeTimers();
+    try {
+      await using screen = await render(<WorkDeliverableReceipt identity={identity} />, {
+        router: false,
+      });
+      expect(screen.container.textContent).toContain(`Syncing to Atum Drive · ${name}`);
+      expect(screen.container.querySelector("button")).toBeNull();
+
+      await act(() => vi.advanceTimersByTimeAsync(2_000));
+      expect(screen.container.textContent).toContain(`Saved to Atum Drive · ${name}`);
+      await act(() => screen.container.querySelector("button")?.click());
+      expect(openDeliverable).toHaveBeenCalledWith(identity);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);
