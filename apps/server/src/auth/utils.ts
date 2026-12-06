@@ -199,40 +199,15 @@ export function isDirectLoopbackRequest(request: HttpServerRequest.HttpServerReq
   for (const header of FORWARDED_PROXY_HEADERS) {
     if (request.headers[header] !== undefined) return false;
   }
-  const source = request.source;
-  const peer = readRemoteAddressFromSource(source);
-  if (typeof source === "object" && source !== null && "socket" in source) {
-    if (!peer || !isLoopbackIpAddress(peer)) return false;
-    const hostHeader = request.headers.host;
-    if (hostHeader === undefined) return false;
-    const hostname = stripHostPort(hostHeader);
-    if (!hostname || !isLocalLoopbackHost(hostname)) return false;
-  } else {
-    if (peer !== undefined && !isLoopbackIpAddress(peer)) return false;
-    if (
-      typeof source === "object" &&
-      source !== null &&
-      "url" in source &&
-      typeof (source as { readonly url?: unknown }).url === "string"
-    ) {
-      const sourceUrl = (source as { readonly url: string }).url;
-      if (/^https?:\/\//i.test(sourceUrl)) {
-        try {
-          if (!isLocalLoopbackHost(new URL(sourceUrl).hostname)) return false;
-        } catch {
-          return false;
-        }
-      }
-    }
-  }
+  const peer = readRemoteAddressFromSource(request.source);
+  if (!peer || !isLoopbackIpAddress(peer)) return false;
+  const hostHeader = request.headers.host;
+  if (hostHeader === undefined) return false;
+  const hostname = stripHostPort(hostHeader);
+  if (!hostname || !isLocalLoopbackHost(hostname)) return false;
   const url = requestUrl(request);
   if (Option.isNone(url) || !isLocalLoopbackHost(url.value.hostname)) {
     return false;
-  }
-  const hostHeader = request.headers.host;
-  if (hostHeader !== undefined) {
-    const hostname = stripHostPort(hostHeader);
-    if (!hostname || !isLocalLoopbackHost(hostname)) return false;
   }
   return true;
 }

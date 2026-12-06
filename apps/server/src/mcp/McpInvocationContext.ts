@@ -42,8 +42,6 @@ export interface McpThreadCaller {
 export interface McpClientCaller {
   readonly nativeForwardConsent?: string;
   readonly nativeConsent?: ForwardGrant;
-  /** Stable owner account id across OAuth session renewals when known. */
-  readonly accountId?: string | undefined;
   readonly sessionId: string;
   readonly label: string;
   readonly access: AuthMcpClientAccess;

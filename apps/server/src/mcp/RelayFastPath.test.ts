@@ -3,6 +3,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import {
+  CommandId,
   EnvironmentId,
   MessageId,
   ProjectId,
@@ -21,22 +22,30 @@ import {
 } from "@t3tools/contracts";
 import { createModelCapabilities } from "@t3tools/shared/model";
 import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import { HttpBody, HttpClient, HttpClientRequest, HttpRouter } from "effect/http";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import { Tool, Toolkit } from "effect/ai";
 
+import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import * as McpOAuth from "../auth/McpOAuth.ts";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpLaunchReceipts from "../persistence/McpLaunchReceipts.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
@@ -60,6 +69,7 @@ import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
+import { serializeForwardGrant, type ForwardGrant } from "./toolkits/atum/forwardAdmission.ts";
 import * as ProjectHandlers from "./toolkits/project/handlers.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
 
@@ -123,6 +133,27 @@ const clientScope = (
   issuedAt: 1,
 });
 
+const makeForwardGrant = (overrides: {
+  readonly owner: string;
+  readonly agent?: string;
+  readonly mac?: string;
+  readonly clientId?: string;
+  readonly audience?: "owner_dm" | "owner_schedule";
+}): ForwardGrant => ({
+  clientId: overrides.clientId ?? "atum-dcr-client-1",
+  binding: {
+    owner: overrides.owner,
+    agent: overrides.agent ?? "agent-1",
+    generation: "gen-1",
+    mac: overrides.mac ?? "mac-1",
+    consent_revision: 1,
+  },
+  actor: overrides.owner,
+  audience: overrides.audience ?? "owner_dm",
+  expiresAt: Date.UTC(2027, 0, 1),
+  enabled: true,
+});
+
 const makeProject = (): ProjectRecord =>
   ({
     id: projectId,
@@ -146,7 +177,7 @@ interface SyntheticTimelineRow {
     readonly messageId: MessageId;
     readonly runId: RunId;
     readonly status: "streaming" | "completed";
-    readonly phase?: "commentary" | "final_answer";
+    readonly phase?: "commentary" | "partial_answer" | "final_answer";
     readonly title: string | null;
     readonly text: string;
     readonly updatedAt: DateTime.Utc;
@@ -155,16 +186,18 @@ interface SyntheticTimelineRow {
 
 describe("Slice 4 fast-path MCP relay", () => {
   it.effect(
-    "atomic t3_thread_send(ensureModelSelection) configures & guards atomically and fails closed on mismatch",
+    "atomic t3_thread_send(ensureModelSelection) passes modelSelection in the send dispatch without TOCTOU and fails closed on mismatch",
     () =>
       Effect.gen(function* () {
         const currentModelRef = yield* Ref.make<ModelSelection>({
           instanceId: codexInstanceId,
           model: "gpt-5.4",
         });
-        const coerceModelRef = yield* Ref.make(false);
+        const forceMismatchedRunModelRef = yield* Ref.make<ModelSelection | undefined>(undefined);
         const dispatchedCommands = yield* Ref.make<Array<string>>([]);
-        const sentMessages = yield* Ref.make<Array<string>>([]);
+        const sentDispatches = yield* Ref.make<
+          Array<{ readonly text: string; readonly modelSelection: ModelSelection | undefined }>
+        >([]);
 
         const providers: ReadonlyArray<ServerProvider> = [
           makeProvider(codexInstanceId, "codex", [
@@ -239,25 +272,26 @@ describe("Slice 4 fast-path MCP relay", () => {
               dispatch: (command) =>
                 Effect.gen(function* () {
                   yield* Ref.update(dispatchedCommands, (list) => [...list, command.type]);
-                  if (
-                    command.type === "thread.model-selection.set" ||
-                    command.type === "provider.switch"
-                  ) {
-                    const coerce = yield* Ref.get(coerceModelRef);
-                    if (!coerce) {
-                      yield* Ref.set(currentModelRef, command.modelSelection);
-                    }
-                  }
                   return { sequence: 1, storedEvents: [] };
                 }),
               sendToThread: (input) =>
                 Effect.gen(function* () {
-                  yield* Ref.update(sentMessages, (list) => [...list, input.text]);
+                  yield* Ref.update(sentDispatches, (list) => [
+                    ...list,
+                    { text: input.text, modelSelection: input.modelSelection },
+                  ]);
+                  const forcedMismatch = yield* Ref.get(forceMismatchedRunModelRef);
+                  const committedModel =
+                    forcedMismatch ?? input.modelSelection ?? (yield* Ref.get(currentModelRef));
+                  if (forcedMismatch === undefined && input.modelSelection !== undefined) {
+                    yield* Ref.set(currentModelRef, input.modelSelection);
+                  }
                   return {
                     delivery: "started",
                     run: {
                       id: RunId.make("run:fastpath-1"),
                       status: "running",
+                      modelSelection: committedModel,
                     },
                   } as unknown as ThreadManagementService.ThreadManagementSendResult;
                 }),
@@ -298,27 +332,26 @@ describe("Slice 4 fast-path MCP relay", () => {
         );
         const scope = clientScope("oauth-1");
 
-        // 1. Atomic provider switch + send returns confirmed modelSelection and nextPosition
-        const switched = yield* service.sendToThread(scope, {
-          threadId,
-          message: "Run on Claude Opus",
-          ensureModelSelection: {
-            instanceId: claudeInstanceId,
-            model: "claude-opus-4-6",
-            options: [{ id: "reasoningEffort", value: "high" }],
-          },
-          returnNextPosition: true,
-        });
-        expect(switched.modelSelection).toEqual({
+        // 1. P1-4: Atomic provider switch + send passes modelSelection directly in sendToThread (0 separate configure dispatch, no TOCTOU)
+        const requestedClaude: ModelSelection = {
           instanceId: claudeInstanceId,
           model: "claude-opus-4-6",
           options: [{ id: "reasoningEffort", value: "high" }],
+        };
+        const switched = yield* service.sendToThread(scope, {
+          threadId,
+          message: "Run on Claude Opus",
+          ensureModelSelection: requestedClaude,
+          returnNextPosition: true,
         });
+        expect(switched.modelSelection).toEqual(requestedClaude);
         expect(switched.nextPosition).toBe(4);
-        expect(yield* Ref.get(dispatchedCommands)).toEqual(["provider.switch"]);
-        expect(yield* Ref.get(sentMessages)).toEqual(["Run on Claude Opus"]);
+        expect(yield* Ref.get(dispatchedCommands)).toEqual([]);
+        expect(yield* Ref.get(sentDispatches)).toEqual([
+          { text: "Run on Claude Opus", modelSelection: requestedClaude },
+        ]);
 
-        // 2. Fails closed on unadvertised model (no dispatch, no send)
+        // 2. Fails closed on unadvertised model (no send dispatch)
         const unadvertised = yield* service
           .sendToThread(scope, {
             threadId,
@@ -330,7 +363,7 @@ describe("Slice 4 fast-path MCP relay", () => {
           })
           .pipe(Effect.flip);
         expect(unadvertised.code).toBe("model_unavailable");
-        expect(yield* Ref.get(sentMessages)).toHaveLength(1);
+        expect(yield* Ref.get(sentDispatches)).toHaveLength(1);
 
         // 3. Fails closed on unknown provider instance
         const missingProvider = yield* service
@@ -344,14 +377,17 @@ describe("Slice 4 fast-path MCP relay", () => {
           })
           .pipe(Effect.flip);
         expect(missingProvider.code).toBe("model_unavailable");
-        expect(yield* Ref.get(sentMessages)).toHaveLength(1);
+        expect(yield* Ref.get(sentDispatches)).toHaveLength(1);
 
-        // 4. Fails closed when post-configure shell does not match requested model (no silent downgrade)
-        yield* Ref.set(coerceModelRef, true);
+        // 4. P1-4: Fails closed when the dispatched run commits a different model than requested (never reports a lie)
+        yield* Ref.set(forceMismatchedRunModelRef, {
+          instanceId: codexInstanceId,
+          model: "gpt-5.4",
+        });
         const mismatch = yield* service
           .sendToThread(scope, {
             threadId,
-            message: "Should never downgrade",
+            message: "Should fail if run diverged",
             ensureModelSelection: {
               instanceId: codexInstanceId,
               model: "gpt-5.3-codex",
@@ -359,7 +395,6 @@ describe("Slice 4 fast-path MCP relay", () => {
           })
           .pipe(Effect.flip);
         expect(mismatch.code).toBe("model_unavailable");
-        expect(yield* Ref.get(sentMessages)).toHaveLength(1);
 
         // 5. Advertises fast-path capabilities on orchestrator_capabilities
         const caps = yield* service.capabilities(scope, {});
@@ -373,34 +408,88 @@ describe("Slice 4 fast-path MCP relay", () => {
   );
 
   it.effect(
-    "duplicate t3_thread_launch clientRequestId across two distinct OAuth sessions returns exact same (threadId, runId) with 0 duplicate runs",
+    "t3_thread_launch enforces real OAuth principal isolation, request fingerprint conflicts, post-expiry non-collision, and amortized cleanup",
     () =>
       Effect.gen(function* () {
         const launchCalls: Array<ThreadLaunchService.ThreadLaunchInput> = [];
         const createdShells = new Map<ThreadId, OrchestrationV2ThreadShell>();
         const createdRuns = new Map<ThreadId, Array<OrchestrationV2Run>>();
 
-        const sqliteLayer = McpLaunchReceipts.layer.pipe(
+        const authAndReceiptsLayer = Layer.mergeAll(
+          McpOAuth.layerMcpClientAuthenticator,
+          McpLaunchReceipts.layer,
+        ).pipe(
+          Layer.provideMerge(EnvironmentAuth.layer),
           Layer.provideMerge(SqlitePersistence.layerMemory),
-          Layer.provideMerge(NodeServices.layer),
+          Layer.provideMerge(ServerSecretStore.layer),
+          Layer.provide(ManagedPolicy.layerTest()),
+          Layer.provide(ServerEnvironment.layerIdentity),
+          Layer.provide(
+            Layer.mock(ServerEnvironment.ServerEnvironment)({
+              getEnvironmentId: Effect.succeed(environmentId),
+            }),
+          ),
+          Layer.provide(
+            ServerConfig.layerTest(process.cwd(), { prefix: "t3-fastpath-oauth-test-" }),
+          ),
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
         );
-        const receiptsRuntime = yield* Layer.build(sqliteLayer);
-        const receipts = receiptsRuntime.mapUnsafe.get(
-          McpLaunchReceipts.McpLaunchReceipts.key,
-        ) as McpLaunchReceipts.McpLaunchReceipts["Service"];
+        const runtime = yield* Layer.build(authAndReceiptsLayer);
+        const envAuth = Context.get(runtime, EnvironmentAuth.EnvironmentAuth);
+        const mcpAuth = Context.get(runtime, McpHttpServer.McpClientAuthenticator);
+        const receipts = Context.get(runtime, McpLaunchReceipts.McpLaunchReceipts);
 
-        const makeLaunchDependencies = (sessionId: string, accountId: string) =>
+        const authenticateOAuthScope = (input: {
+          readonly label: string;
+          readonly peerLink?: boolean;
+          readonly nativeGrant?: ForwardGrant;
+        }) =>
+          Effect.gen(function* () {
+            const issued = yield* envAuth.issueMcpClientSession({
+              label: input.label,
+              access: "full-access",
+              peerLink: input.peerLink === true,
+              client: {
+                deviceType: "bot",
+                ...(input.nativeGrant === undefined
+                  ? {}
+                  : { nativeForwardConsent: serializeForwardGrant(input.nativeGrant) }),
+              },
+            });
+            const authenticated = yield* mcpAuth.authenticate(
+              HttpServerRequest.fromWeb(
+                new Request("http://127.0.0.1:3773/mcp", {
+                  headers: { authorization: `Bearer ${issued.token}` },
+                }),
+              ),
+            );
+            expect(authenticated).toBeDefined();
+            const scope = authenticated!;
+            // Mirrors McpHttpServer's forward-consent admission of nativeForwardConsent -> nativeConsent.
+            if (scope.client?.nativeForwardConsent !== undefined) {
+              return {
+                ...scope,
+                client: {
+                  ...scope.client,
+                  nativeConsent: JSON.parse(scope.client.nativeForwardConsent) as ForwardGrant,
+                },
+              } satisfies McpInvocationContext.McpInvocationScope;
+            }
+            return scope;
+          });
+
+        const makeLaunchDependencies = (scope: McpInvocationContext.McpInvocationScope) =>
           Layer.mergeAll(
-            Layer.succeed(
-              McpInvocationContext.McpInvocationContext,
-              clientScope(sessionId, { accountId }),
-            ),
+            Layer.succeed(McpInvocationContext.McpInvocationContext, scope),
             Layer.succeed(McpLaunchReceipts.McpLaunchReceipts, receipts),
             ServerConfig.layerTest(process.cwd(), { prefix: "t3-fastpath-launch-test-" }),
             ServerSettings.layerTest(),
             Layer.mock(ProviderRegistry.ProviderRegistry)({
               getProviders: Effect.succeed([
-                makeProvider(codexInstanceId, "codex", [{ slug: "gpt-5.4", name: "GPT-5.4" }]),
+                makeProvider(codexInstanceId, "codex", [
+                  { slug: "gpt-5.4", name: "GPT-5.4" },
+                  { slug: "gpt-5.3-codex", name: "GPT-5.3 Codex" },
+                ]),
               ]),
               refreshWorkspaceSnapshot: () => Effect.succeed([]),
             }),
@@ -437,6 +526,7 @@ describe("Slice 4 fast-path MCP relay", () => {
                     runtimeMode: input.runtimeMode,
                     interactionMode: input.interactionMode,
                     deletedAt: null,
+                    linkOrigin: input.linkOrigin,
                   } as unknown as OrchestrationV2ThreadShell;
                   const run = {
                     id: runId,
@@ -459,9 +549,17 @@ describe("Slice 4 fast-path MCP relay", () => {
             NodeCrypto.layer,
           ).pipe(Layer.provideMerge(NodeServices.layer));
 
-        const callLaunch = (sessionId: string, accountId: string, clientRequestId: string) =>
+        const callLaunch = (
+          scope: McpInvocationContext.McpInvocationScope,
+          overrides: {
+            readonly clientRequestId: string;
+            readonly message?: string;
+            readonly model?: string;
+            readonly title?: string;
+          },
+        ) =>
           Effect.gen(function* () {
-            const deps = makeLaunchDependencies(sessionId, accountId);
+            const deps = makeLaunchDependencies(scope);
             const toolkit = yield* ProjectToolkit.pipe(
               Effect.provide(
                 McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(deps)),
@@ -470,10 +568,13 @@ describe("Slice 4 fast-path MCP relay", () => {
             const output = yield* toolkit
               .handle("t3_thread_launch", {
                 projectId,
-                title: "Cross-session test",
-                message: "Start work once",
-                modelSelection: { instanceId: codexInstanceId, model: "gpt-5.4" },
-                clientRequestId,
+                title: overrides.title ?? "Cross-session test",
+                message: overrides.message ?? "Start work once",
+                modelSelection: {
+                  instanceId: codexInstanceId,
+                  model: overrides.model ?? "gpt-5.4",
+                },
+                clientRequestId: overrides.clientRequestId,
               })
               .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(deps));
             return output.at(-1)?.result as {
@@ -483,72 +584,198 @@ describe("Slice 4 fast-path MCP relay", () => {
             };
           });
 
-        const first = yield* callLaunch("oauth-session-1", "acct-owner-1", "req-launch-42");
-        // Replay across a completely new OAuth session after tunnel drop / token renewal
-        const replay = yield* callLaunch("oauth-session-2", "acct-owner-1", "req-launch-42");
+        // P1-2: Two distinct real OAuth sessions for the same verified native forward grant share launch idempotency
+        const owner1Grant = makeForwardGrant({ owner: "owner-1", agent: "agent-1", mac: "mac-1" });
+        const owner1SessionA = yield* authenticateOAuthScope({
+          label: "Atum Relay",
+          nativeGrant: owner1Grant,
+        });
+        const owner1SessionB = yield* authenticateOAuthScope({
+          label: "Atum Relay",
+          nativeGrant: owner1Grant,
+        });
+        expect(owner1SessionA.client?.sessionId).not.toBe(owner1SessionB.client?.sessionId);
 
+        const first = yield* callLaunch(owner1SessionA, { clientRequestId: "req-launch-42" });
+        const replay = yield* callLaunch(owner1SessionB, { clientRequestId: "req-launch-42" });
         expect(replay.threadId).toBe(first.threadId);
         expect(replay.runId).toBe(first.runId);
         expect(launchCalls).toHaveLength(1);
 
-        // Distinct owner account using the same clientRequestId stays isolated
-        const otherAccount = yield* callLaunch("oauth-session-3", "acct-owner-2", "req-launch-42");
-        expect(otherAccount.threadId).not.toBe(first.threadId);
+        // P1-3: While receipt is live, changing prompt OR model fails closed with explicit conflict error
+        const promptConflict = yield* callLaunch(owner1SessionB, {
+          clientRequestId: "req-launch-42",
+          message: "Changed prompt text",
+        });
+        expect(promptConflict).toMatchObject({
+          code: "invalid_request",
+          message: expect.stringContaining("different launch parameters"),
+        });
+        expect(launchCalls).toHaveLength(1);
+
+        const modelConflict = yield* callLaunch(owner1SessionB, {
+          clientRequestId: "req-launch-42",
+          model: "gpt-5.3-codex",
+        });
+        expect(modelConflict).toMatchObject({
+          code: "invalid_request",
+          message: expect.stringContaining("different launch parameters"),
+        });
+        expect(launchCalls).toHaveLength(1);
+
+        // P1-2: Different native owner (or agent) is strictly isolated
+        const owner2Session = yield* authenticateOAuthScope({
+          label: "Atum Relay",
+          nativeGrant: makeForwardGrant({ owner: "owner-2", agent: "agent-1", mac: "mac-1" }),
+        });
+        const owner2Launch = yield* callLaunch(owner2Session, { clientRequestId: "req-launch-42" });
+        expect(owner2Launch.threadId).not.toBe(first.threadId);
         expect(launchCalls).toHaveLength(2);
 
-        // Verify 24h TTL expiration directly against SQLite receipt store
-        const nowMs = yield* Clock.currentTimeMillis;
-        const stillValid = yield* receipts.get({
-          principalScope: "account:acct-owner-1",
-          clientRequestId: "req-launch-42",
-          nowMs: nowMs + McpLaunchReceipts.MCP_LAUNCH_RECEIPT_TTL_MS - 60_000,
+        // P1-2: Two distinct ordinary OAuth clients (no nativeConsent) NEVER share environmentId
+        const ordinaryA = yield* authenticateOAuthScope({ label: "Ordinary Client" });
+        const ordinaryB = yield* authenticateOAuthScope({ label: "Ordinary Client" });
+        const ordinaryLaunchA = yield* callLaunch(ordinaryA, {
+          clientRequestId: "shared-ordinary-key",
         });
-        expect(Option.isSome(stillValid)).toBe(true);
-        const expired = yield* receipts.get({
-          principalScope: "account:acct-owner-1",
-          clientRequestId: "req-launch-42",
-          nowMs: nowMs + McpLaunchReceipts.MCP_LAUNCH_RECEIPT_TTL_MS + 60_000,
+        const ordinaryLaunchB = yield* callLaunch(ordinaryB, {
+          clientRequestId: "shared-ordinary-key",
         });
-        expect(Option.isNone(expired)).toBe(true);
+        expect(ordinaryLaunchA.threadId).not.toBe(ordinaryLaunchB.threadId);
+        expect(launchCalls).toHaveLength(4);
+
+        // P1-2: Two distinct peer links sharing the exact same display label NEVER share receipts
+        const peerA = yield* authenticateOAuthScope({ label: "MacBook Pro", peerLink: true });
+        const peerB = yield* authenticateOAuthScope({ label: "MacBook Pro", peerLink: true });
+        const peerLaunchA = yield* callLaunch(peerA, { clientRequestId: "shared-peer-key" });
+        const peerLaunchB = yield* callLaunch(peerB, { clientRequestId: "shared-peer-key" });
+        expect(peerLaunchA.threadId).not.toBe(peerLaunchB.threadId);
+        expect(launchCalls).toHaveLength(6);
+
+        // P2: Amortized cleanup does NOT run a global expired-row DELETE on every write within the prune interval
+        const baseNowMs = yield* Clock.currentTimeMillis;
+        yield* receipts.claim({
+          principalScope: "p2-stale-principal",
+          clientRequestId: "p2-stale-key",
+          requestFingerprint: "fp-stale",
+          commandId: CommandId.make("cmd:p2-stale"),
+          threadId: ThreadId.make("thread:p2-stale"),
+          messageId: MessageId.make("msg:p2-stale"),
+          projectId,
+          nowMs: baseNowMs,
+          ttlMs: 1_000,
+        });
+        // 5 seconds later (< 15 min throttle interval), another principal claims a receipt
+        yield* receipts.claim({
+          principalScope: "p2-other-principal",
+          clientRequestId: "p2-other-key",
+          requestFingerprint: "fp-other",
+          commandId: CommandId.make("cmd:p2-other"),
+          threadId: ThreadId.make("thread:p2-other"),
+          messageId: MessageId.make("msg:p2-other"),
+          projectId,
+          nowMs: baseNowMs + 5_000,
+        });
+        // Re-claiming the specific expired PK row evicts only that PK row and succeeds cleanly
+        const reclaimed = yield* receipts.claim({
+          principalScope: "p2-stale-principal",
+          clientRequestId: "p2-stale-key",
+          requestFingerprint: "fp-fresh",
+          commandId: CommandId.make("cmd:p2-fresh"),
+          threadId: ThreadId.make("thread:p2-fresh"),
+          messageId: MessageId.make("msg:p2-fresh"),
+          projectId,
+          nowMs: baseNowMs + 5_000,
+        });
+        expect(reclaimed.claimed).toBe(true);
+        expect(reclaimed.receipt.threadId).toBe(ThreadId.make("thread:p2-fresh"));
+
+        // P1-3: After 24h TTL expires, re-using the same clientRequestId MUST NOT replay the expired thread
+        yield* TestClock.adjust(Duration.hours(25));
+        const afterExpiry = yield* callLaunch(owner1SessionB, {
+          clientRequestId: "req-launch-42",
+        });
+        expect(afterExpiry.threadId).not.toBe(first.threadId);
+        expect(afterExpiry.runId).not.toBe(first.runId);
+        expect(launchCalls).toHaveLength(7);
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect(
-    "t3_thread_wait wakes immediately on interim update without waiting on timeout and returns inline interims & final message (up to 64 KB)",
+    "t3_thread_wait enforces inline timeout budget, scans past >16 non-matching rows, isolates multi-run final replies, and distinguishes commentary vs final_answer",
     () =>
       Effect.gen(function* () {
-        const runId = RunId.make("run:wait-fastpath");
+        const oldRunId = RunId.make("run:wait-old-1");
+        const activeRunId = RunId.make("run:wait-active-2");
         const turnItemEvents = yield* Queue.unbounded<OrchestrationV2StoredEvent>();
         const runEvents = yield* Queue.unbounded<OrchestrationV2StoredEvent>();
-        const runStateRef = yield* Ref.make<OrchestrationV2Run>({
-          id: runId,
-          ordinal: 1,
-          status: "running",
-          providerInstanceId: codexInstanceId,
-          model: "gpt-5.4",
-          requestedAt: DateTime.makeUnsafe("2026-12-06T00:00:00.000Z"),
-          startedAt: DateTime.makeUnsafe("2026-12-06T00:00:00.000Z"),
-          completedAt: null,
-        } as unknown as OrchestrationV2Run);
+        const seenWaitTimeouts = yield* Ref.make<Array<number>>([]);
 
-        const timelineRef = yield* Ref.make<ReadonlyArray<SyntheticTimelineRow>>([
+        const runsRef = yield* Ref.make<ReadonlyArray<OrchestrationV2Run>>([
+          {
+            id: oldRunId,
+            ordinal: 1,
+            status: "completed",
+            providerInstanceId: codexInstanceId,
+            model: "gpt-5.4",
+            requestedAt: DateTime.makeUnsafe("2026-12-06T00:00:00.000Z"),
+            startedAt: DateTime.makeUnsafe("2026-12-06T00:00:00.000Z"),
+            completedAt: DateTime.makeUnsafe("2026-12-06T00:00:01.000Z"),
+          } as unknown as OrchestrationV2Run,
+          {
+            id: activeRunId,
+            ordinal: 2,
+            status: "running",
+            providerInstanceId: codexInstanceId,
+            model: "gpt-5.4",
+            requestedAt: DateTime.makeUnsafe("2026-12-06T00:00:02.000Z"),
+            startedAt: DateTime.makeUnsafe("2026-12-06T00:00:02.000Z"),
+            completedAt: null,
+          } as unknown as OrchestrationV2Run,
+        ]);
+
+        // Seed 1 old-run final answer + 20 non-matching rows (positions 1..20) to prove >16 cursor pagination
+        const initialRows: Array<SyntheticTimelineRow> = [
           {
             position: 0,
             visibility: "local",
             sourceThreadId: threadId,
-            sourceItemId: TurnItemId.make("item:user-0"),
+            sourceItemId: TurnItemId.make("item:old-final-0"),
             item: {
-              id: TurnItemId.make("item:user-0"),
-              type: "user_message",
-              messageId: MessageId.make("msg:user-0"),
-              runId,
+              id: TurnItemId.make("item:old-final-0"),
+              type: "assistant_message",
+              messageId: MessageId.make("msg:old-final-0"),
+              runId: oldRunId,
               status: "completed",
+              phase: "final_answer",
               title: null,
-              text: "Solve this",
-              updatedAt: DateTime.makeUnsafe("2026-12-06T00:00:00.000Z"),
+              text: "Old answer from run 1 (must never leak into run 2)",
+              updatedAt: DateTime.makeUnsafe("2026-12-06T00:00:01.000Z"),
             },
           },
-        ]);
+          ...Array.from({ length: 20 }, (_, idx): SyntheticTimelineRow => {
+            const pos = idx + 1;
+            const isOldRunItem = idx % 2 === 0;
+            return {
+              position: pos,
+              visibility: "local",
+              sourceThreadId: threadId,
+              sourceItemId: TurnItemId.make(`item:noise-${pos}`),
+              item: {
+                id: TurnItemId.make(`item:noise-${pos}`),
+                type: isOldRunItem ? "assistant_message" : "user_message",
+                messageId: MessageId.make(`msg:noise-${pos}`),
+                runId: isOldRunItem ? oldRunId : activeRunId,
+                status: "completed",
+                ...(isOldRunItem ? { phase: "commentary" as const } : {}),
+                title: null,
+                text: `Noise row ${pos}`,
+                updatedAt: DateTime.makeUnsafe("2026-12-06T00:00:02.000Z"),
+              },
+            };
+          }),
+        ];
+        const timelineRef = yield* Ref.make<ReadonlyArray<SyntheticTimelineRow>>(initialRows);
 
         const shell = {
           id: threadId,
@@ -568,11 +795,11 @@ describe("Slice 4 fast-path MCP relay", () => {
           getThreadEventSequence: () => Effect.succeed(0),
           getThreadRecords: () =>
             Effect.map(
-              Ref.get(runStateRef),
-              (run) =>
+              Ref.get(runsRef),
+              (runs) =>
                 ({
                   thread: shell,
-                  runs: [run],
+                  runs,
                   messages: [],
                   runtimeRequests: [],
                 }) as unknown as OrchestrationV2ThreadProjection,
@@ -580,15 +807,27 @@ describe("Slice 4 fast-path MCP relay", () => {
           restartContinuationPending: () => Effect.succeed(false),
           getTimelinePage: (_id, options) =>
             Effect.map(Ref.get(timelineRef), (items) => {
-              const filtered =
-                options.afterPosition !== undefined
-                  ? items.filter((row) => row.position > options.afterPosition!)
-                  : items;
+              const limit = options.limit ?? 64;
+              if (options.afterPosition !== undefined) {
+                const after = items.filter((row) => row.position > options.afterPosition!);
+                const slice = after.slice(0, limit);
+                return {
+                  items: slice,
+                  totalItems: items.length,
+                  hasMore: after.length > slice.length,
+                  hasEarlier: items.some((row) => row.position <= options.afterPosition!),
+                } as unknown as Effect.Success<
+                  ReturnType<Orchestrator.OrchestratorV2["Service"]["getTimelinePage"]>
+                >;
+              }
+              const beforePos = options.beforePosition ?? Number.POSITIVE_INFINITY;
+              const before = items.filter((row) => row.position < beforePos);
+              const slice = before.slice(-limit);
               return {
-                items: filtered,
+                items: slice,
                 totalItems: items.length,
-                hasMore: false,
-                hasEarlier: false,
+                hasMore: items.some((row) => row.position >= beforePos),
+                hasEarlier: before.length > slice.length,
               } as unknown as Effect.Success<
                 ReturnType<Orchestrator.OrchestratorV2["Service"]["getTimelinePage"]>
               >;
@@ -608,7 +847,7 @@ describe("Slice 4 fast-path MCP relay", () => {
           },
         });
 
-        const threadManagementLayer = ThreadManagementService.layer.pipe(
+        const baseThreadManagementLayer = ThreadManagementService.layer.pipe(
           Layer.provide(orchestratorLayer),
           Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
           Layer.provide(
@@ -619,9 +858,22 @@ describe("Slice 4 fast-path MCP relay", () => {
           ),
           Layer.provide(ServerSettings.layerTest()),
         );
+        const spyThreadManagementLayer = Layer.effect(
+          ThreadManagementService.ThreadManagementService,
+          Effect.gen(function* () {
+            const inner = yield* ThreadManagementService.ThreadManagementService;
+            return {
+              ...inner,
+              waitForThread: (input) =>
+                Ref.update(seenWaitTimeouts, (list) => [...list, input.timeoutMs]).pipe(
+                  Effect.andThen(inner.waitForThread(input)),
+                ),
+            };
+          }),
+        ).pipe(Layer.provide(baseThreadManagementLayer));
 
         const mcpLayer = OrchestratorMcpService.layer.pipe(
-          Layer.provide(threadManagementLayer),
+          Layer.provide(spyThreadManagementLayer),
           Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
           Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
           Layer.provide(ServerSettings.layerTest()),
@@ -644,12 +896,12 @@ describe("Slice 4 fast-path MCP relay", () => {
         );
         const scope = clientScope("oauth-wait");
 
-        // Start a 25s long-poll waiting for interims past position 0
+        // P1-5a: Over-budget timeoutMs (45_000) is clamped to 25_000 for inline wait; wait scans past 20 non-matching rows!
         const waitInterimFiber = yield* service
           .waitForThread(scope, {
             threadId,
-            runId,
-            timeoutMs: 25_000,
+            runId: activeRunId,
+            timeoutMs: 45_000,
             wakeOnInterimAfterPosition: 0,
             includeInterims: true,
             includeFinalMessage: true,
@@ -658,95 +910,114 @@ describe("Slice 4 fast-path MCP relay", () => {
 
         yield* Deferred.await(yield* Ref.get(subscribedRef));
 
-        // Emit interim commentary item and verify event-driven wakeup (0 ms TestClock advance)
         const emitAt = yield* Clock.currentTimeMillis;
         yield* Ref.update(timelineRef, (items) => [
           ...items,
           {
-            position: 1,
+            position: 21,
             visibility: "local" as const,
             sourceThreadId: threadId,
-            sourceItemId: TurnItemId.make("item:commentary-1"),
+            sourceItemId: TurnItemId.make("item:commentary-21"),
             item: {
-              id: TurnItemId.make("item:commentary-1"),
+              id: TurnItemId.make("item:commentary-21"),
               type: "assistant_message" as const,
-              messageId: MessageId.make("msg:commentary-1"),
-              runId,
+              messageId: MessageId.make("msg:commentary-21"),
+              runId: activeRunId,
               status: "completed" as const,
               phase: "commentary" as const,
               title: null,
-              text: "Checking repository files...",
-              updatedAt: DateTime.makeUnsafe("2026-12-06T00:00:01.000Z"),
+              text: "Found qualifying update past 20 non-matching rows",
+              updatedAt: DateTime.makeUnsafe("2026-12-06T00:00:03.000Z"),
             },
           },
         ]);
         yield* Queue.offer(turnItemEvents, {
           sequence: 1,
-          event: { type: "turn-item.updated", payload: { id: "item:commentary-1" } },
+          event: { type: "turn-item.updated", payload: { id: "item:commentary-21" } },
         } as unknown as OrchestrationV2StoredEvent);
 
         const interimResult = yield* Fiber.join(waitInterimFiber);
         expect((yield* Clock.currentTimeMillis) - emitAt).toBe(0);
+        expect((yield* Ref.get(seenWaitTimeouts))[0]).toBe(25_000);
         expect(interimResult.timedOut).toBe(false);
         expect(interimResult.wokeOnInterim).toBe(true);
         expect(interimResult.status).toBe("running");
-        expect(interimResult.nextPosition).toBe(1);
+        expect(interimResult.nextPosition).toBe(21);
         expect(interimResult.interims).toHaveLength(1);
-        expect(interimResult.interims?.[0]?.text).toBe("Checking repository files...");
+        expect(interimResult.interims?.[0]?.text).toBe(
+          "Found qualifying update past 20 non-matching rows",
+        );
         expect(interimResult.finalMessage).toBeUndefined();
 
-        // Now wait again past position 1 and emit oversized (> 64 KB) final reply + completion
-        const subscribedFinal = yield* Deferred.make<void>();
-        yield* Ref.set(subscribedRef, subscribedFinal);
-        const waitFinalFiber = yield* service
-          .waitForThread(scope, {
-            threadId,
-            runId,
-            timeoutMs: 25_000,
-            wakeOnInterimAfterPosition: 1,
-            includeInterims: true,
-            includeFinalMessage: true,
-          })
-          .pipe(Effect.forkChild);
+        // P1-5b: If run-2 finishes with ONLY commentary (no final_answer), finalMessage MUST be null (never commentary and never run-1's answer!)
+        yield* Ref.update(runsRef, (runs) =>
+          runs.map((run) =>
+            run.id === activeRunId
+              ? {
+                  ...run,
+                  status: "completed" as const,
+                  completedAt: DateTime.makeUnsafe("2026-12-06T00:00:04.000Z"),
+                }
+              : run,
+          ),
+        );
+        const commentaryOnlyResult = yield* service.waitForThread(scope, {
+          threadId,
+          runId: activeRunId,
+          includeFinalMessage: true,
+        });
+        expect((yield* Ref.get(seenWaitTimeouts))[1]).toBe(20_000);
+        expect(commentaryOnlyResult.status).toBe("completed");
+        expect(commentaryOnlyResult.finalMessage).toBeNull();
 
-        yield* Deferred.await(subscribedFinal);
+        // P1-5c: Once run-2 has a final_answer (even followed by a later commentary item), finalMessage returns run-2's final_answer (truncated to <= 64 KB UTF-8)
         const oversizedReply = "A".repeat(70_000);
         yield* Ref.update(timelineRef, (items) => [
           ...items,
           {
-            position: 2,
+            position: 22,
             visibility: "local" as const,
             sourceThreadId: threadId,
-            sourceItemId: TurnItemId.make("item:final-2"),
+            sourceItemId: TurnItemId.make("item:final-22"),
             item: {
-              id: TurnItemId.make("item:final-2"),
+              id: TurnItemId.make("item:final-22"),
               type: "assistant_message" as const,
-              messageId: MessageId.make("msg:final-2"),
-              runId,
+              messageId: MessageId.make("msg:final-22"),
+              runId: activeRunId,
               status: "completed" as const,
               phase: "final_answer" as const,
               title: null,
               text: oversizedReply,
-              updatedAt: DateTime.makeUnsafe("2026-12-06T00:00:02.000Z"),
+              updatedAt: DateTime.makeUnsafe("2026-12-06T00:00:05.000Z"),
+            },
+          },
+          {
+            position: 23,
+            visibility: "local" as const,
+            sourceThreadId: threadId,
+            sourceItemId: TurnItemId.make("item:trailing-commentary-23"),
+            item: {
+              id: TurnItemId.make("item:trailing-commentary-23"),
+              type: "assistant_message" as const,
+              messageId: MessageId.make("msg:trailing-commentary-23"),
+              runId: activeRunId,
+              status: "completed" as const,
+              phase: "commentary" as const,
+              title: null,
+              text: "Trailing commentary should not shadow final_answer",
+              updatedAt: DateTime.makeUnsafe("2026-12-06T00:00:06.000Z"),
             },
           },
         ]);
-        yield* Ref.update(runStateRef, (run) => ({
-          ...run,
-          status: "completed" as const,
-          completedAt: DateTime.makeUnsafe("2026-12-06T00:00:02.000Z"),
-        }));
-        yield* Queue.offer(runEvents, {
-          sequence: 2,
-          event: { type: "run.updated", payload: { id: runId } },
-        } as unknown as OrchestrationV2StoredEvent);
-
-        const finalResult = yield* Fiber.join(waitFinalFiber);
+        const finalResult = yield* service.waitForThread(scope, {
+          threadId,
+          runId: activeRunId,
+          includeFinalMessage: true,
+        });
         expect(finalResult.timedOut).toBe(false);
-        expect(finalResult.wokeOnInterim).toBeUndefined();
         expect(finalResult.status).toBe("completed");
-        expect(finalResult.nextPosition).toBe(2);
-        expect(finalResult.finalMessage).toBeDefined();
+        expect(finalResult.finalMessage?.runId).toBe(activeRunId);
+        expect(finalResult.finalMessage?.position).toBe(22);
         expect(finalResult.finalMessage?.textTruncated).toBe(true);
         expect(Buffer.byteLength(finalResult.finalMessage!.text, "utf8")).toBeLessThanOrEqual(
           65_536,

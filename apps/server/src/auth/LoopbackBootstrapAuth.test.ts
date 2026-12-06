@@ -1,4 +1,5 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import {
@@ -10,13 +11,15 @@ import {
 } from "@t3tools/contracts";
 import { currentDesktopBootstrapToken } from "@t3tools/shared/desktopBootstrapToken";
 import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
-import { HttpClient, HttpServer } from "effect/http";
+import { HttpBody, HttpClient, HttpClientRequest, HttpServer } from "effect/http";
 import * as Etag from "effect/http/Etag";
 import * as HttpPlatform from "effect/http/HttpPlatform";
 import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as NetAddress from "effect/net/NetAddress";
@@ -37,18 +40,18 @@ import * as EnvironmentAuth from "./EnvironmentAuth.ts";
 import * as AuthHttp from "./http.ts";
 import * as RpcAuthorization from "./RpcAuthorization.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
+import { isDirectLoopbackRequest } from "./utils.ts";
 
 const STATIC_BOOTSTRAP_TOKEN = "desktop-loopback-bootstrap-secret-token";
 const ROTATING_BOOTSTRAP_SECRET = "desktop-loopback-hmac-secret";
 const LOOPBACK_ORIGIN = "http://127.0.0.1:3773";
-const NON_LOOPBACK_ORIGIN = "http://192.168.1.44:3773";
 
 class LoopbackAuthTestApi extends HttpApi.make("environment").add(
   EnvironmentHttpApi.groups.auth,
   EnvironmentHttpApi.groups.connect,
 ) {}
 
-const makeRoutesLayer = (overrides: {
+const makeBaseAuthDependencies = (overrides: {
   readonly desktopBootstrapToken?: string;
   readonly desktopBootstrapSecret?: string;
 }) => {
@@ -71,7 +74,12 @@ const makeRoutesLayer = (overrides: {
     Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-loopback-auth-test-" })),
   );
 
-  return HttpApiBuilder.layer(LoopbackAuthTestApi).pipe(
+  const secretStoreLayer = ServerSecretStore.layer.pipe(
+    Layer.provide(layerConfig),
+    Layer.provide(NodeServices.layer),
+  );
+
+  const routesLayer = HttpApiBuilder.layer(LoopbackAuthTestApi).pipe(
     Layer.provide([AuthHttp.layer, ConnectHttp.layer]),
     Layer.provide(AuthHttp.layerAuthenticatedAuth),
     Layer.provide(CloudLink.layer),
@@ -99,72 +107,96 @@ const makeRoutesLayer = (overrides: {
       }),
       Layer.mock(CliTokenManager.CloudCliTokenManager)({}),
       Layer.mock(AgentAwarenessRelay.AgentAwarenessRelay)({}),
-      Layer.mock(HttpServer.HttpServer)({
-        address: NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", 3773),
-      }),
       Layer.succeed(
         HttpClient.HttpClient,
         HttpClient.make(() => Effect.die("Unexpected external HTTP call")),
       ),
     ]),
-    Layer.provideMerge(ServerSecretStore.layer),
+    Layer.provideMerge(secretStoreLayer),
     Layer.provide(layerConfig),
     Layer.provideMerge(HttpPlatform.layer.pipe(Layer.provideMerge(Etag.layerWeak))),
     Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
+
+  return { routesLayer, secretStoreLayer };
 };
 
+const makeRealLoopbackServer = (overrides: {
+  readonly desktopBootstrapToken?: string;
+  readonly desktopBootstrapSecret?: string;
+}) =>
+  Effect.gen(function* () {
+    const { routesLayer, secretStoreLayer } = makeBaseAuthDependencies(overrides);
+    const services = yield* Layer.build(
+      HttpRouter.serve(routesLayer, { disableListenLog: true, disableLogger: true }).pipe(
+        Layer.provideMerge(NodeHttpServer.layerTest),
+        Layer.provide(secretStoreLayer),
+        Layer.provide(NodeCrypto.layer),
+      ),
+    );
+    const httpClient = Context.get(services, HttpClient.HttpClient);
+    const auth = Context.get(services, EnvironmentAuth.EnvironmentAuth);
+    return { httpClient, auth };
+  });
+
+const makeLoopbackHttpRequest = (input: {
+  readonly method?: "GET" | "POST";
+  readonly url: string;
+  readonly token: string;
+  readonly host?: string;
+  readonly remoteAddress?: string;
+  readonly extraHeaders?: Record<string, string>;
+}): HttpServerRequest.HttpServerRequest =>
+  ({
+    url: input.url,
+    originalUrl: input.url,
+    protocol: "http",
+    method: input.method ?? "GET",
+    cookies: {},
+    headers: {
+      host: input.host ?? "127.0.0.1:3773",
+      authorization: `Bearer ${input.token}`,
+      ...input.extraHeaders,
+    },
+    source:
+      input.remoteAddress === undefined ? {} : { socket: { remoteAddress: input.remoteAddress } },
+  }) as unknown as HttpServerRequest.HttpServerRequest;
+
 describe("Loopback desktopBootstrapToken auth for Desktop Main", () => {
-  it.effect(
-    "authorizes loopback /api/connect/link-state and /api/auth/sessions while rejecting non-loopback, proxied, bad tokens, and non-allowlisted routes",
+  it.live(
+    "authorizes direct loopback /api/connect/link-state and /api/auth/sessions while rejecting proxied, bad tokens, non-allowlisted HTTP routes, preview media, and socketless requests",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
-          const routes = makeRoutesLayer({ desktopBootstrapToken: STATIC_BOOTSTRAP_TOKEN });
-          const web = yield* Effect.acquireRelease(
-            Effect.sync(() => HttpRouter.toWebHandler(routes, { disableLogger: true })),
-            (handle) => Effect.promise(() => handle.dispose()),
-          );
+          const { httpClient, auth } = yield* makeRealLoopbackServer({
+            desktopBootstrapToken: STATIC_BOOTSTRAP_TOKEN,
+          });
 
-          // Direct loopback GET /api/connect/link-state succeeds without a browser cookie
-          const linkStateOk = yield* Effect.promise(() =>
-            web.handler(
-              new Request(`${LOOPBACK_ORIGIN}/api/connect/link-state`, {
-                headers: { authorization: `Bearer ${STATIC_BOOTSTRAP_TOKEN}` },
-              }),
+          // Direct loopback TCP GET /api/connect/link-state succeeds without a browser cookie
+          const linkStateOk = yield* httpClient.execute(
+            HttpClientRequest.get("/api/connect/link-state").pipe(
+              HttpClientRequest.bearerToken(STATIC_BOOTSTRAP_TOKEN),
             ),
           );
           expect(linkStateOk.status).toBe(200);
-          const linkStateBody = (yield* Effect.promise(() => linkStateOk.json())) as {
+          const linkStateBody = (yield* linkStateOk.json) as {
             linked: boolean;
             linkableHere?: boolean;
           };
           expect(linkStateBody.linked).toBe(false);
           expect(linkStateBody.linkableHere).toBe(false);
 
-          // Direct loopback GET /api/auth/sessions succeeds without a browser cookie
-          const sessionsOk = yield* Effect.promise(() =>
-            web.handler(
-              new Request(`${LOOPBACK_ORIGIN}/api/auth/sessions`, {
-                headers: { authorization: `Bearer ${STATIC_BOOTSTRAP_TOKEN}` },
-              }),
+          // Direct loopback TCP GET /api/auth/sessions succeeds without a browser cookie
+          const sessionsOk = yield* httpClient.execute(
+            HttpClientRequest.get("/api/auth/sessions").pipe(
+              HttpClientRequest.bearerToken(STATIC_BOOTSTRAP_TOKEN),
             ),
           );
           expect(sessionsOk.status).toBe(200);
-          const sessionsBody = (yield* Effect.promise(() => sessionsOk.json())) as {
+          const sessionsBody = (yield* sessionsOk.json) as {
             sessions: ReadonlyArray<unknown>;
           };
           expect(Array.isArray(sessionsBody.sessions)).toBe(true);
-
-          // Rejects non-loopback host
-          const nonLoopback = yield* Effect.promise(() =>
-            web.handler(
-              new Request(`${NON_LOOPBACK_ORIGIN}/api/connect/link-state`, {
-                headers: { authorization: `Bearer ${STATIC_BOOTSTRAP_TOKEN}` },
-              }),
-            ),
-          );
-          expect(nonLoopback.status).toBe(401);
 
           // Rejects proxied/tunneled loopback requests (x-forwarded-for / cf-connecting-ip / Origin)
           for (const extraHeaders of [
@@ -172,43 +204,117 @@ describe("Loopback desktopBootstrapToken auth for Desktop Main", () => {
             { "cf-connecting-ip": "203.0.113.9" },
             { origin: "http://127.0.0.1:5173" },
           ]) {
-            const proxied = yield* Effect.promise(() =>
-              web.handler(
-                new Request(`${LOOPBACK_ORIGIN}/api/connect/link-state`, {
-                  headers: {
-                    authorization: `Bearer ${STATIC_BOOTSTRAP_TOKEN}`,
-                    ...extraHeaders,
-                  },
-                }),
+            const proxied = yield* httpClient.execute(
+              HttpClientRequest.get("/api/connect/link-state").pipe(
+                HttpClientRequest.bearerToken(STATIC_BOOTSTRAP_TOKEN),
+                HttpClientRequest.setHeaders(extraHeaders),
               ),
             );
             expect(proxied.status).toBe(401);
           }
 
-          // Rejects bad/wrong token
-          const wrongToken = yield* Effect.promise(() =>
-            web.handler(
-              new Request(`${LOOPBACK_ORIGIN}/api/connect/link-state`, {
-                headers: { authorization: "Bearer wrong-desktop-bootstrap-token" },
-              }),
+          // Rejects wrong token
+          const wrongToken = yield* httpClient.execute(
+            HttpClientRequest.get("/api/connect/link-state").pipe(
+              HttpClientRequest.bearerToken("wrong-desktop-bootstrap-token"),
             ),
           );
           expect(wrongToken.status).toBe(401);
 
-          // Rejects non-allowlisted HTTP routes (e.g. pairing credential creation / unlink)
-          const pairingDenied = yield* Effect.promise(() =>
-            web.handler(
-              new Request(`${LOOPBACK_ORIGIN}/api/auth/pairing-token`, {
-                method: "POST",
-                headers: {
-                  authorization: `Bearer ${STATIC_BOOTSTRAP_TOKEN}`,
-                  "content-type": "application/json",
-                },
-                body: JSON.stringify({ scopes: ["orchestration:read"] }),
-              }),
+          // Rejects non-allowlisted HTTP routes (pairing token creation, session state)
+          const pairingDenied = yield* httpClient.execute(
+            HttpClientRequest.post("/api/auth/pairing-token").pipe(
+              HttpClientRequest.bearerToken(STATIC_BOOTSTRAP_TOKEN),
+              HttpClientRequest.setBody(HttpBody.jsonUnsafe({ scopes: ["orchestration:read"] })),
             ),
           );
           expect(pairingDenied.status).toBe(401);
+
+          const sessionState = yield* httpClient.execute(
+            HttpClientRequest.get("/api/auth/session").pipe(
+              HttpClientRequest.bearerToken(STATIC_BOOTSTRAP_TOKEN),
+            ),
+          );
+          expect(sessionState.status).toBe(200);
+          const sessionBody = (yield* sessionState.json) as {
+            authenticated: boolean;
+          };
+          expect(sessionBody.authenticated).toBe(false);
+
+          // P1-1: Preview media stream/download auth ("media" use) MUST reject desktopBootstrapToken
+          const loopbackMediaReq = makeLoopbackHttpRequest({
+            url: "/api/preview-stream/download?threadId=t1&tabId=tab1&id=dl1",
+            token: STATIC_BOOTSTRAP_TOKEN,
+            remoteAddress: "127.0.0.1",
+          });
+          const mediaUpgradeExit = yield* Effect.exit(
+            auth.authenticateWebSocketUpgrade(loopbackMediaReq, "media"),
+          );
+          expect(Exit.isFailure(mediaUpgradeExit)).toBe(true);
+
+          // Direct loopback RPC WebSocket upgrade ("rpc" use) succeeds
+          const loopbackRpcReq = makeLoopbackHttpRequest({
+            url: "/ws?orchestrationProtocol=2",
+            token: STATIC_BOOTSTRAP_TOKEN,
+            remoteAddress: "127.0.0.1",
+          });
+          const rpcSession = yield* auth.authenticateWebSocketUpgrade(loopbackRpcReq, "rpc");
+          expect(rpcSession.subject).toBe(EnvironmentAuth.DESKTOP_BOOTSTRAP_LOOPBACK_SUBJECT);
+
+          // P1-1: Non-allowlisted raw HTTP routes (preview download, attachments, POST) fail at authenticateHttpRequest
+          for (const deniedReq of [
+            makeLoopbackHttpRequest({
+              url: "/api/preview-stream/download?threadId=t1&tabId=tab1&id=dl1",
+              token: STATIC_BOOTSTRAP_TOKEN,
+              remoteAddress: "127.0.0.1",
+            }),
+            makeLoopbackHttpRequest({
+              url: "/attachments/some-file.png",
+              token: STATIC_BOOTSTRAP_TOKEN,
+              remoteAddress: "127.0.0.1",
+            }),
+            makeLoopbackHttpRequest({
+              method: "POST",
+              url: "/api/connect/link-state",
+              token: STATIC_BOOTSTRAP_TOKEN,
+              remoteAddress: "127.0.0.1",
+            }),
+          ]) {
+            const exit = yield* Effect.exit(auth.authenticateHttpRequest(deniedReq));
+            expect(Exit.isFailure(exit)).toBe(true);
+          }
+
+          // P1-1: Socketless requests without positive loopback peer evidence MUST fail closed
+          const socketlessWebReq = HttpServerRequest.fromWeb(
+            new Request(`${LOOPBACK_ORIGIN}/api/connect/link-state`, {
+              headers: {
+                host: "127.0.0.1:3773",
+                authorization: `Bearer ${STATIC_BOOTSTRAP_TOKEN}`,
+              },
+            }),
+          );
+          expect(isDirectLoopbackRequest(socketlessWebReq)).toBe(false);
+          const socketlessHttpExit = yield* Effect.exit(
+            auth.authenticateHttpRequest(socketlessWebReq),
+          );
+          expect(Exit.isFailure(socketlessHttpExit)).toBe(true);
+          const socketlessRpcExit = yield* Effect.exit(
+            auth.authenticateWebSocketUpgrade(socketlessWebReq, "rpc"),
+          );
+          expect(Exit.isFailure(socketlessRpcExit)).toBe(true);
+
+          // Non-loopback TCP peer socket is strictly rejected even with valid token & loopback Host
+          const remoteSocketExit = yield* Effect.exit(
+            auth.authenticateHttpRequest(
+              makeLoopbackHttpRequest({
+                url: "/api/connect/link-state",
+                token: STATIC_BOOTSTRAP_TOKEN,
+                host: "127.0.0.1:3773",
+                remoteAddress: "192.168.1.99",
+              }),
+            ),
+          );
+          expect(Exit.isFailure(remoteSocketExit)).toBe(true);
         }),
       ),
   );
@@ -216,80 +322,62 @@ describe("Loopback desktopBootstrapToken auth for Desktop Main", () => {
   it.live("accepts rotating desktopBootstrapSecret HMAC tokens on direct loopback only", () =>
     Effect.scoped(
       Effect.gen(function* () {
-        const routes = makeRoutesLayer({
+        const { httpClient } = yield* makeRealLoopbackServer({
           desktopBootstrapToken: STATIC_BOOTSTRAP_TOKEN,
           desktopBootstrapSecret: ROTATING_BOOTSTRAP_SECRET,
         });
-        const web = yield* Effect.acquireRelease(
-          Effect.sync(() => HttpRouter.toWebHandler(routes, { disableLogger: true })),
-          (handle) => Effect.promise(() => handle.dispose()),
-        );
         const nowMs = yield* Clock.currentTimeMillis;
         const rotatingToken = yield* currentDesktopBootstrapToken(
           ROTATING_BOOTSTRAP_SECRET,
           nowMs,
         ).pipe(Effect.provide(NodeCrypto.layer));
 
-        const ok = yield* Effect.promise(() =>
-          web.handler(
-            new Request(`${LOOPBACK_ORIGIN}/api/connect/link-state`, {
-              headers: { authorization: `Bearer ${rotatingToken}` },
-            }),
+        const ok = yield* httpClient.execute(
+          HttpClientRequest.get("/api/connect/link-state").pipe(
+            HttpClientRequest.bearerToken(rotatingToken),
           ),
         );
         expect(ok.status).toBe(200);
 
         // Static token is rejected when rotating secret is configured
-        const staticRejected = yield* Effect.promise(() =>
-          web.handler(
-            new Request(`${LOOPBACK_ORIGIN}/api/connect/link-state`, {
-              headers: { authorization: `Bearer ${STATIC_BOOTSTRAP_TOKEN}` },
-            }),
+        const staticRejected = yield* httpClient.execute(
+          HttpClientRequest.get("/api/connect/link-state").pipe(
+            HttpClientRequest.bearerToken(STATIC_BOOTSTRAP_TOKEN),
           ),
         );
         expect(staticRejected.status).toBe(401);
 
-        // Non-loopback TCP peer socket is strictly rejected even with a valid token & loopback Host
-        const auth = yield* EnvironmentAuth.EnvironmentAuth.pipe(
-          Effect.provide(
-            EnvironmentAuth.layer.pipe(
-              Layer.provide(ManagedPolicy.layerTest()),
-              Layer.provide(SqlitePersistence.layerMemory),
-              Layer.provide(ServerSecretStore.layer),
-              Layer.provide(ServerEnvironment.layerIdentity),
-              Layer.provide(
-                Layer.effect(
-                  ServerConfig.ServerConfig,
-                  Effect.map(ServerConfig.ServerConfig, (config) => ({
-                    ...config,
-                    mode: "desktop" as const,
-                    desktopBootstrapToken: STATIC_BOOTSTRAP_TOKEN,
-                  })),
-                ).pipe(
-                  Layer.provide(
-                    ServerConfig.layerTest(process.cwd(), { prefix: "t3-loopback-socket-test-" }),
-                  ),
+        // Socketless WebHandler (no TCP peer address) fails closed even with a valid rotating token
+        const { routesLayer } = makeBaseAuthDependencies({
+          desktopBootstrapToken: STATIC_BOOTSTRAP_TOKEN,
+          desktopBootstrapSecret: ROTATING_BOOTSTRAP_SECRET,
+        });
+        const web = yield* Effect.acquireRelease(
+          Effect.sync(() =>
+            HttpRouter.toWebHandler(
+              routesLayer.pipe(
+                Layer.provide(
+                  Layer.mock(HttpServer.HttpServer)({
+                    address: NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", 3773),
+                  }),
                 ),
               ),
-              Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+              { disableLogger: true },
             ),
           ),
+          (handle) => Effect.promise(() => handle.dispose()),
         );
-        const remoteSocketExit = yield* Effect.exit(
-          auth.authenticateHttpRequest({
-            url: "/api/connect/link-state",
-            originalUrl: "/api/connect/link-state",
-            protocol: "http",
-            method: "GET",
-            cookies: {},
-            headers: {
-              host: "127.0.0.1:3773",
-              authorization: `Bearer ${STATIC_BOOTSTRAP_TOKEN}`,
-            },
-            source: { socket: { remoteAddress: "192.168.1.99" } },
-          } as never),
+        const socketlessResponse = yield* Effect.promise(() =>
+          web.handler(
+            new Request(`${LOOPBACK_ORIGIN}/api/connect/link-state`, {
+              headers: {
+                host: "127.0.0.1:3773",
+                authorization: `Bearer ${rotatingToken}`,
+              },
+            }),
+          ),
         );
-        expect(Exit.isFailure(remoteSocketExit)).toBe(true);
+        expect(socketlessResponse.status).toBe(401);
       }),
     ),
   );

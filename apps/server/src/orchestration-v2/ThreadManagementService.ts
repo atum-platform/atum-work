@@ -1155,24 +1155,45 @@ const make = Effect.gen(function* () {
     });
     const untilDelegatedWorkSettled = input.untilDelegatedWorkSettled === true;
     const wakeAfterPosition = input.wakeOnInterimAfterPosition;
+    let interimCursor = wakeAfterPosition;
     // Runs per matching event and is already covered by the waitForThread span.
     const hasInterimActivity = Effect.fnUntraced(function* (runId: RunId) {
-      if (wakeAfterPosition === undefined) return false;
-      const page = yield* orchestrator
-        .getTimelinePage(input.threadId, {
-          afterPosition: wakeAfterPosition,
-          limit: 16,
-          view: "activity",
-        })
-        .pipe(Effect.mapError(loadError));
-      return page.items.some(({ item }) => {
-        if (item.type === "user_message") return false;
-        if (item.runId !== null && item.runId !== runId) return false;
-        if (item.type === "assistant_message") {
-          return item.text.trim().length > 0 || item.status === "completed";
+      if (interimCursor === undefined) return false;
+      let scanAfter = interimCursor;
+      let sawPotentialUpdate = false;
+      for (let pageIndex = 0; pageIndex < 128; pageIndex++) {
+        const page = yield* orchestrator
+          .getTimelinePage(input.threadId, {
+            afterPosition: scanAfter,
+            limit: 64,
+            view: "activity",
+          })
+          .pipe(Effect.mapError(loadError));
+        if (page.items.length === 0) return false;
+        for (const row of page.items) {
+          const { item } = row;
+          const permanentlyNonQualifying =
+            item.type === "user_message" || (item.runId !== null && item.runId !== runId);
+          if (permanentlyNonQualifying) {
+            if (!sawPotentialUpdate) {
+              interimCursor = row.position;
+            }
+            continue;
+          }
+          if (item.type === "assistant_message") {
+            if (item.text.trim().length > 0 || item.status === "completed") {
+              return true;
+            }
+            sawPotentialUpdate = true;
+            continue;
+          }
+          return true;
         }
-        return true;
-      });
+        const lastPos = page.items.at(-1)!.position;
+        if (!page.hasMore || lastPos <= scanAfter) return false;
+        scanAfter = lastPos;
+      }
+      return false;
     });
     const delegatedWorkResult = Effect.gen(function* () {
       const records = yield* getProjectThreadRecords(

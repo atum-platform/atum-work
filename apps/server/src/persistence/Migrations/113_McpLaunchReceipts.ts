@@ -7,6 +7,7 @@ export default Effect.gen(function* () {
     CREATE TABLE IF NOT EXISTS mcp_launch_receipts (
       principal_scope TEXT NOT NULL,
       client_request_id TEXT NOT NULL,
+      request_fingerprint TEXT NOT NULL,
       command_id TEXT NOT NULL,
       thread_id TEXT NOT NULL,
       message_id TEXT NOT NULL,

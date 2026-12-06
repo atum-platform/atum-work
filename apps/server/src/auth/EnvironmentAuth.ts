@@ -911,9 +911,23 @@ export const make = Effect.gen(function* () {
     ...config.devAllowedOrigins,
   ]);
 
+  const isLoopbackDesktopBootstrapAllowedHttpRoute = (
+    request: HttpServerRequest.HttpServerRequest,
+  ): boolean => {
+    if (request.method !== "GET") return false;
+    const url = requestUrl(request);
+    if (Option.isNone(url)) return false;
+    return (
+      url.value.pathname === "/api/connect/link-state" ||
+      url.value.pathname === "/api/auth/sessions"
+    );
+  };
+
   const authenticateRequest = (
     request: HttpServerRequest.HttpServerRequest,
+    options?: { readonly allowLoopbackBootstrap?: boolean },
   ): Effect.Effect<AuthenticatedSession, ServerAuthCredentialError | ServerAuthInternalError> => {
+    const allowLoopbackBootstrap = options?.allowLoopbackBootstrap === true;
     const dpopToken = parseDpopToken(request);
     const credential = resolveRequestCredential(request);
     if (!credential?.token) {
@@ -932,7 +946,7 @@ export const make = Effect.gen(function* () {
     return authenticateToken(credential.token).pipe(
       Effect.catchTags({
         ServerAuthInvalidCredentialError: (error) =>
-          credential.source === "bearer" && dpopToken === null
+          allowLoopbackBootstrap && credential.source === "bearer" && dpopToken === null
             ? isValidLoopbackDesktopBootstrap(request, credential.token).pipe(
                 Effect.flatMap((matched) =>
                   matched
@@ -1591,7 +1605,9 @@ export const make = Effect.gen(function* () {
   const authenticateHttpRequest: EnvironmentAuth["Service"]["authenticateHttpRequest"] = (
     request,
   ) =>
-    authenticateRequest(request).pipe(Effect.withSpan("EnvironmentAuth.authenticateHttpRequest"));
+    authenticateRequest(request, {
+      allowLoopbackBootstrap: isLoopbackDesktopBootstrapAllowedHttpRoute(request),
+    }).pipe(Effect.withSpan("EnvironmentAuth.authenticateHttpRequest"));
 
   const authenticateWebSocketUpgrade: EnvironmentAuth["Service"]["authenticateWebSocketUpgrade"] =
     Effect.fn("EnvironmentAuth.authenticateWebSocketUpgrade")(function* (request, use) {
@@ -1644,7 +1660,7 @@ export const make = Effect.gen(function* () {
         }
       }
 
-      return yield* authenticateRequest(request);
+      return yield* authenticateRequest(request, { allowLoopbackBootstrap: use === "rpc" });
     });
 
   /** The expiry of a verified peer link session, moved out when this use finds it a step short. */
