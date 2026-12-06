@@ -823,10 +823,12 @@ it.effect(
         const nfcPptxName = nfdPptxName.normalize("NFC");
         const nfdXlsxName = "Ba\u0301o ca\u0301o.xlsx";
         const nfcXlsxName = nfdXlsxName.normalize("NFC");
-        // 95 decomposed "a\u0301" chars + ".pptx" = 290 UTF-8 bytes in NFD (> 200), but 195 UTF-8 bytes in NFC (<= 200).
-        const nfdBoundaryName = `${"a\u0301".repeat(95)}.pptx`;
+        // 75 decomposed "a\u0301" chars + ".pptx" = 230 UTF-8 bytes in NFD (> 200, <= 255 for Linux ext4),
+        // but 155 UTF-8 bytes in NFC (<= 200).
+        const nfdBoundaryName = `${"a\u0301".repeat(75)}.pptx`;
         const nfcBoundaryName = nfdBoundaryName.normalize("NFC");
         expect(Buffer.byteLength(nfdBoundaryName, "utf8")).toBeGreaterThan(200);
+        expect(Buffer.byteLength(nfdBoundaryName, "utf8")).toBeLessThanOrEqual(255);
         expect(Buffer.byteLength(nfcBoundaryName, "utf8")).toBeLessThanOrEqual(200);
         yield* Effect.promise(async () => {
           await NodeFSP.writeFile(
