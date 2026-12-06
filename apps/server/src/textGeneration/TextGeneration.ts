@@ -1,14 +1,8 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import type {
-  ModelSelection,
-  ProjectId,
-  ProviderInstanceId,
-  ServerProvider,
-} from "@t3tools/contracts";
+import type { ModelSelection, ProjectId, ProviderInstanceId } from "@t3tools/contracts";
 import {
-  MODEL_SLUG_ALIASES_BY_PROVIDER,
   isProviderAvailable,
   isProviderTextGenerationCapable,
   resolveProjectProviderInstanceEnabled,
@@ -76,20 +70,6 @@ const resolveInstance = (
 // Review guides investigate the checkout read-only; the other drivers reject that request.
 const INVESTIGATING_DRIVERS = new Set(["codex", "claudeAgent"]);
 
-function findProviderModel(provider: ServerProvider | undefined, modelSlug: string) {
-  if (provider === undefined) return undefined;
-  const trimmed = modelSlug.trim();
-  const mappedAlias = MODEL_SLUG_ALIASES_BY_PROVIDER[provider.driver]?.[trimmed];
-  const lower = trimmed.toLowerCase();
-  return (
-    provider.models.find((model) => model.slug === trimmed) ??
-    (mappedAlias !== undefined
-      ? provider.models.find((model) => model.slug === mappedAlias)
-      : undefined) ??
-    provider.models.find((model) => model.aliases?.some((alias) => alias.toLowerCase() === lower))
-  );
-}
-
 /** @public */
 export const make = Effect.gen(function* () {
   const registry = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
@@ -126,12 +106,17 @@ export const make = Effect.gen(function* () {
     const now = DateTime.toEpochMillis(yield* DateTime.now);
     const selected = snapshots.find((provider) => provider.instanceId === selection.instanceId);
     const selectedDisabled = selected?.enabled === false;
-    const selectedModel = findProviderModel(selected, selection.model);
+    const selectedModel = selected?.models.find((model) => model.slug === selection.model);
+    // OpenCode dispatches providerID/modelID verbatim without adapter-side family/alias resolution,
+    // so a populated OpenCode catalog missing the selected slug (e.g. opencode/big-pickle on Atum)
+    // must fall back to a served model. Other drivers (Codex, Claude) resolve aliases/families themselves.
     const selectedModelMissing =
-      selected !== undefined && selected.models.length > 0 && selectedModel === undefined;
+      selected !== undefined &&
+      selected.driver === "opencode" &&
+      selected.models.length > 0 &&
+      selectedModel === undefined;
     // Only a failed probe counts: a pending one is also not installed yet.
     // An unregistered instance (a build that ships without that provider) cannot run either.
-    // A populated catalog that does not list the selected model or one of its aliases cannot serve it either.
     const unusable =
       textGeneratorCannotRun ||
       selected === undefined ||
@@ -168,23 +153,30 @@ export const make = Effect.gen(function* () {
               provider.status !== "error" &&
               isProviderAvailable(provider) &&
               isProviderTextGenerationCapable(provider) &&
-              findProviderModel(provider, model)?.supportsTextGeneration !== false &&
+              provider.models.find((candidate) => candidate.slug === model)
+                ?.supportsTextGeneration !== false &&
               (operation !== "generateReviewGuide" || INVESTIGATING_DRIVERS.has(provider.driver)) &&
               !exhaustedUsageWindow(provider, now, model)
             );
           },
           {
             defaultModelSelection: settings.defaultModelSelection,
-            // A driver default the catalog does not serve (Big Pickle on a provider that only
-            // lists Atum models) cannot run, so the thread's own model or a listed one is used.
+            // A driver default OpenCode's catalog does not serve (Big Pickle on a provider that
+            // only lists Atum models) cannot run, so the thread's own model or a listed one is used.
             listedModels: (instanceId) =>
               snapshots
                 .find((candidate) => candidate.instanceId === instanceId)
                 ?.models.map((model) => model.slug),
             isModelListed: (instanceId, model) => {
               const provider = snapshots.find((candidate) => candidate.instanceId === instanceId);
-              if (provider === undefined || provider.models.length === 0) return true;
-              return findProviderModel(provider, model) !== undefined;
+              if (
+                provider === undefined ||
+                provider.driver !== "opencode" ||
+                provider.models.length === 0
+              ) {
+                return true;
+              }
+              return provider.models.some((candidate) => candidate.slug === model);
             },
             preferredModelSelections: [preferredFallback, settings.defaultModelSelection],
           },
