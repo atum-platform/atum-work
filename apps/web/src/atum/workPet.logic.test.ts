@@ -516,6 +516,8 @@ describe("normalizeWorkPetHostState (P1-4 strict validation) & conflict detectio
       // Unsafe MIME or invalid base64 or unknown unbundled slug without sheet
       { enabled: true, sprite: { ...validSprite, mime: "image/svg+xml" } },
       { enabled: true, sprite: { ...validSprite, spritesheetBase64: "javascript:alert(1)" } },
+      { enabled: true, sprite: { ...validSprite, spritesheetBase64: "A===" } },
+      { enabled: true, sprite: { ...validSprite, spritesheetBase64: "abc" } },
       { enabled: true, sprite: { enabled: true, slug: "unknown-custom-pet" } },
       // Malformed frame maps or non-object sprite / bad revision
       { enabled: true, sprite: { ...validSprite, framesByState: { idle: -3 } } },

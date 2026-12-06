@@ -615,6 +615,45 @@ describe("WorkPet", () => {
     expect(loungeBtn?.disabled).toBe(false);
     await act(() => loungeBtn?.click());
     expect(pose()).toBe("lounging");
+
+    // R2 P1-3: If Work returns to idle while the pet menu is open, hold the queued celebration until the menu closes.
+    await act(() => {
+      registry.set(testState.threadsAtom, [
+        makeThread("t-busy-2", {
+          runtime: { status: "running", activeRunId: RunId.make("r-busy-2") },
+        }),
+      ]);
+    });
+    expect(pose()).toBe("run");
+
+    // Open menu while busy, then complete while menu stays open.
+    await act(() => {
+      hitBox?.dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 120,
+          clientY: 120,
+        }),
+      );
+    });
+    await act(() => {
+      registry.set(testState.threadsAtom, [
+        makeThread("t-busy-2", {
+          runtime: { status: "idle", activeRunId: null },
+          latestRun: {
+            runId: RunId.make("r-done-menu"),
+            status: "completed",
+            completedAt: "2026-12-06T12:05:00.000Z",
+          },
+        }),
+      ]);
+    });
+    // Closing the menu drains the held wave and plays it instead of dropping it while frozen.
+    await act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
+    expect(pose()).toBe("wave");
   });
 
   it("hides the pet when writePet succeeds and resolves bundled spritesheets when spritesheetBase64 is omitted", async () => {

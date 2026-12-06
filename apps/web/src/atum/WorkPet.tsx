@@ -297,6 +297,7 @@ function WorkPetHosted({
 
   const [hostView, setHostView] = useState<HostPetView>({ kind: "loading" });
   const [writePending, setWritePending] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [reducedMotion, setReducedMotion] = useState(readReducedMotion);
   const [windowFocused, setWindowFocused] = useState(readWindowFocused);
   const [scheduledDeadline, setScheduledDeadline] = useState<number | null>(null);
@@ -423,9 +424,10 @@ function WorkPetHosted({
     return handle.store.listen(syncPosition);
   }, [showYourTurnBubble]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- advances session completion streak and drains queued wave/jump once Work is idle
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- advances session completion streak and drains queued wave/jump once Work is idle and the menu is closed
   useEffect(() => {
-    const canPlay = isReady && presentationRef.current !== null && signal.work === "idle" && !still;
+    const canPlay =
+      isReady && presentationRef.current !== null && signal.work === "idle" && !still && !menuOpen;
     const step = nextWorkPetReaction(getSessionTracker(bridge), signal, canPlay);
     sessionTrackers.set(bridge, step.tracker);
     if (!step.command || !canPlay) return;
@@ -437,7 +439,7 @@ function WorkPetHosted({
       commands: [step.command],
       lastActiveAt: performance.now(),
     });
-  }, [bridge, isReady, signal, still]);
+  }, [bridge, isReady, menuOpen, signal, still]);
 
   if (hostView.kind !== "ready") {
     return null;
@@ -520,11 +522,12 @@ function WorkPetHosted({
     }
   };
 
-  const handleMenuOpenChange = (menuOpen: boolean) => {
+  const handleMenuOpenChange = (nextMenuOpen: boolean) => {
+    setMenuOpen(nextMenuOpen);
     const handle = presentationRef.current;
     if (!handle) return;
     const current = handle.store.get();
-    handle.store.set({ ...current, menuOpen });
+    handle.store.set({ ...current, menuOpen: nextMenuOpen });
   };
 
   // Kit's decide.ts owns the standing pose whenever Work is busy, so disable local gestures while busy.

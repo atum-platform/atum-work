@@ -19,9 +19,14 @@ import { hasUnseenCompletion, resolveThreadLastVisitedAt } from "../components/S
 export const WORK_PET_FAILED_MS = 30_000;
 
 const SAFE_IMAGE_MIME = /^image\/(?:webp|png|jpeg|gif)$/iu;
-const SAFE_BASE64 = /^[A-Za-z0-9+/=\r\n]+$/u;
+const SAFE_BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u;
 const MAX_BASE64_LENGTH = 10_000_000;
 const BUNDLED_SLUGS = new Set(["bailey", "cookie", "gigi", "mochi"]);
+
+function isValidBase64(value: string): boolean {
+  const compact = value.replace(/[\r\n]/gu, "");
+  return compact.length > 0 && compact.length % 4 === 0 && SAFE_BASE64.test(compact);
+}
 
 export interface WorkPetHostState {
   readonly enabled: boolean;
@@ -439,7 +444,7 @@ function validateAndBuildSprite(raw: Record<string, unknown>, enabled: boolean):
       typeof raw.spritesheetBase64 !== "string" ||
       raw.spritesheetBase64.length === 0 ||
       raw.spritesheetBase64.length > MAX_BASE64_LENGTH ||
-      !SAFE_BASE64.test(raw.spritesheetBase64)
+      !isValidBase64(raw.spritesheetBase64)
     ) {
       return null;
     }
