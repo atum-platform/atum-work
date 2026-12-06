@@ -530,36 +530,49 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             message: "A launch retry must use the original link origin.",
           });
         if (storedReceipt !== undefined && launched !== null && replaying && !isLearning) {
-          const existingRecords = yield* context.threads
-            .getThreadRecords(threadId, ["runs"])
-            .pipe(Effect.mapError(unavailable));
-          const existingRun =
-            (storedReceipt.runId !== null
-              ? existingRecords.runs.find((candidate) => candidate.id === storedReceipt.runId)
-              : undefined) ??
-            existingRecords.runs.find((candidate) => candidate.userMessageId === messageId);
-          if (
-            storedReceipt.runId === null &&
-            existingRun !== undefined &&
-            launchReceipts !== undefined
-          ) {
-            yield* launchReceipts
-              .recordRun({
-                principalScope: storedReceipt.principalScope,
-                clientRequestId: storedReceipt.clientRequestId,
-                commandId: storedReceipt.commandId,
-                runId: existingRun.id,
-              })
-              .pipe(Effect.ignore);
-          }
-          return {
-            threadId: launched.id,
-            link: McpInvocationContext.threadLinkFor(scope, launched.id, launched.title),
-            projectId: launched.projectId,
-            modelSelection: launched.modelSelection,
-            runId: existingRun?.id ?? storedReceipt.runId,
-            status: existingRun?.status ?? null,
-          };
+          return yield* ThreadMcpServers.aroundDispatch(
+            {
+              scope,
+              commandId,
+              threadId,
+              launch: true,
+              servers: input.mcpServers,
+              unattendedAgentTools: input.unattendedAgentTools,
+              cloudBrowserRelay: input.cloudBrowserRelay,
+            },
+            Effect.gen(function* () {
+              const existingRecords = yield* context.threads
+                .getThreadRecords(threadId, ["runs"])
+                .pipe(Effect.mapError(unavailable));
+              const existingRun =
+                (storedReceipt.runId !== null
+                  ? existingRecords.runs.find((candidate) => candidate.id === storedReceipt.runId)
+                  : undefined) ??
+                existingRecords.runs.find((candidate) => candidate.userMessageId === messageId);
+              if (
+                storedReceipt.runId === null &&
+                existingRun !== undefined &&
+                launchReceipts !== undefined
+              ) {
+                yield* launchReceipts
+                  .recordRun({
+                    principalScope: storedReceipt.principalScope,
+                    clientRequestId: storedReceipt.clientRequestId,
+                    commandId: storedReceipt.commandId,
+                    runId: existingRun.id,
+                  })
+                  .pipe(Effect.ignore);
+              }
+              return {
+                threadId: launched.id,
+                link: McpInvocationContext.threadLinkFor(scope, launched.id, launched.title),
+                projectId: launched.projectId,
+                modelSelection: launched.modelSelection,
+                runId: existingRun?.id ?? storedReceipt.runId,
+                status: existingRun?.status ?? null,
+              };
+            }),
+          );
         }
         let launchCommitted = false;
         return yield* Effect.gen(function* () {

@@ -31,6 +31,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
+import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -70,6 +71,7 @@ import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
+import * as ThreadMcpServers from "./ThreadMcpServers.ts";
 import { serializeForwardGrant, type ForwardGrant } from "./toolkits/atum/forwardAdmission.ts";
 import * as ProjectHandlers from "./toolkits/project/handlers.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
@@ -980,6 +982,198 @@ describe("Slice 4 fast-path MCP relay", () => {
           nowMs: yield* Clock.currentTimeMillis,
         });
         expect(Option.getOrThrow(persistedAfterRetryB).runId).toBe(RunId.make("run:interrupt-2"));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "cancelled cloud-browser launch preserves and re-registers atum-agent-tools through real ThreadMcpServers on retry with zero duplicate runs",
+    () =>
+      Effect.gen(function* () {
+        const launchCalls: Array<ThreadLaunchService.ThreadLaunchInput> = [];
+        const createdShells = new Map<ThreadId, OrchestrationV2ThreadShell>();
+        const createdRuns = new Map<ThreadId, Array<OrchestrationV2Run>>();
+        const committedGate = yield* Deferred.make<void>();
+        const pauseInLaunch = yield* Ref.make(true);
+
+        const sqliteRuntime = yield* Layer.build(
+          McpLaunchReceipts.layer.pipe(
+            Layer.provideMerge(SqlitePersistence.layerMemory),
+            Layer.provideMerge(NodeServices.layer),
+          ),
+        );
+        const realReceipts = Context.get(sqliteRuntime, McpLaunchReceipts.McpLaunchReceipts);
+
+        const relayOrigin = "https://relay.example";
+        const relayRuntime1 = yield* Layer.build(ThreadMcpServers.layer(new Set([relayOrigin])));
+        const realThreadMcp1 = Context.get(relayRuntime1, ThreadMcpServers.ThreadMcpServers);
+
+        const grant = makeForwardGrant({
+          owner: "owner-cloud-browser",
+          agent: "agent-cb",
+          mac: "mac-cb",
+        });
+        const makeCloudBrowserScope = (
+          sessionId: string,
+        ): McpInvocationContext.McpInvocationScope => ({
+          ...clientScope(sessionId, { nativeConsent: grant }),
+          threadMcpAuthorization: new Map([["ref-s2", Redacted.make("Bearer s2-token")]]),
+        });
+
+        const makeDeps = (
+          sessionId: string,
+          threadMcp: ThreadMcpServers.ThreadMcpServers["Service"],
+        ) =>
+          Layer.mergeAll(
+            Layer.succeed(
+              McpInvocationContext.McpInvocationContext,
+              makeCloudBrowserScope(sessionId),
+            ),
+            Layer.succeed(McpLaunchReceipts.McpLaunchReceipts, realReceipts),
+            Layer.succeed(ThreadMcpServers.ThreadMcpServers, threadMcp),
+            ServerConfig.layerTest(process.cwd(), { prefix: "t3-fastpath-cb-test-" }),
+            ServerSettings.layerTest(),
+            Layer.mock(ProviderRegistry.ProviderRegistry)({
+              getProviders: Effect.succeed([
+                makeProvider(codexInstanceId, "codex", [{ slug: "gpt-5.4", name: "GPT-5.4" }]),
+              ]),
+              refreshWorkspaceSnapshot: () => Effect.succeed([]),
+            }),
+            Layer.mock(ProjectService.ProjectService)({
+              getById: () => Effect.succeedSome(makeProject()),
+            }),
+            Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({}),
+            Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+              namedProjectsRoot: "/tmp/named-projects",
+              ensureScratchProject: Effect.succeed({
+                projectId,
+                workspaceRoot: "/tmp/scratch-cb",
+              }),
+            }),
+            Layer.mock(PeerForwarding.PeerForwarding)({}),
+            Layer.mock(Repositories.SourceControlRepositoryService)({}),
+            Layer.mock(GitVcsDriver.GitVcsDriver)({}),
+            Layer.mock(DocumentText.DocumentText)({}),
+            Layer.mock(ThreadManagementService.ThreadManagementService)({
+              getThreadShell: (id) => Effect.succeed(createdShells.get(id) ?? null),
+              getThreadRecords: (id) =>
+                Effect.succeed({
+                  runs: createdRuns.get(id) ?? [],
+                } as unknown as OrchestrationV2ThreadProjection),
+            }),
+            Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+              checkWorktreeBase: () => Effect.void,
+              launch: (input) =>
+                Effect.gen(function* () {
+                  launchCalls.push(input);
+                  const runId = RunId.make(`run:cb-${launchCalls.length}`);
+                  const shell = {
+                    id: input.threadId!,
+                    projectId: input.projectId,
+                    title: input.title,
+                    providerInstanceId: input.modelSelection.instanceId,
+                    modelSelection: input.modelSelection,
+                    runtimeMode: input.runtimeMode,
+                    interactionMode: input.interactionMode,
+                    cloudBrowserRelay: input.cloudBrowserRelay,
+                    deletedAt: null,
+                  } as unknown as OrchestrationV2ThreadShell;
+                  const run = {
+                    id: runId,
+                    ordinal: 1,
+                    status: "running" as const,
+                    userMessageId: input.initialMessage?.messageId ?? null,
+                  } as unknown as OrchestrationV2Run;
+                  createdShells.set(input.threadId!, shell);
+                  createdRuns.set(input.threadId!, [run]);
+                  if (yield* Ref.get(pauseInLaunch)) {
+                    yield* Deferred.succeed(committedGate, undefined);
+                    return yield* Effect.never;
+                  }
+                  return {
+                    projection: { thread: shell, runs: [run] },
+                    sequence: 1,
+                    storedEvents: [],
+                  } as unknown as ThreadLaunchService.ThreadLaunchResult;
+                }),
+            }),
+            NodeCrypto.layer,
+          ).pipe(Layer.provideMerge(NodeServices.layer));
+
+        const launchCloudBrowser = (
+          sessionId: string,
+          threadMcp: ThreadMcpServers.ThreadMcpServers["Service"],
+        ) =>
+          Effect.gen(function* () {
+            const deps = makeDeps(sessionId, threadMcp);
+            const toolkit = yield* ProjectToolkit.pipe(
+              Effect.provide(
+                McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(deps)),
+              ),
+            );
+            const output = yield* toolkit
+              .handle("t3_thread_launch", {
+                scratch: true,
+                hidden: true,
+                cloudBrowserRelay: true,
+                title: "Cloud browser task",
+                message: "Open page",
+                modelSelection: { instanceId: codexInstanceId, model: "gpt-5.4" },
+                mcpServers: [
+                  {
+                    name: ThreadMcpServers.ATUM_AGENT_TOOLS_NAME,
+                    url: `${relayOrigin}/a/agent-cb/mcp`,
+                    headersRef: "ref-s2",
+                  },
+                ],
+                clientRequestId: "req-cb-cancel-1",
+              })
+              .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(deps));
+            return output.at(-1)?.result as {
+              readonly threadId: ThreadId;
+              readonly runId: RunId | null;
+              readonly status: string | null;
+            };
+          });
+
+        // 1. Start cloud-browser launch, then cancel/interrupt right after native launch commits
+        const firstFiber = yield* launchCloudBrowser("oauth-cb-1", realThreadMcp1).pipe(
+          Effect.forkChild,
+        );
+        yield* Deferred.await(committedGate);
+        yield* Fiber.interrupt(firstFiber);
+
+        expect(launchCalls).toHaveLength(1);
+        const committedThreadId = launchCalls[0]!.threadId!;
+        // aroundDispatch must NOT roll back atum-agent-tools on interruption after commit
+        const attachedAfterCancel = yield* realThreadMcp1.read(committedThreadId);
+        expect(attachedAfterCancel).toHaveLength(1);
+        expect(attachedAfterCancel[0]?.name).toBe(ThreadMcpServers.ATUM_AGENT_TOOLS_NAME);
+        expect(attachedAfterCancel[0]?.cloudBrowserRelay).toBe(true);
+
+        // 2. Retry on a renewed OAuth session returns exact original (threadId, runId) with atum-agent-tools intact and 0 duplicate runs
+        yield* Ref.set(pauseInLaunch, false);
+        const replayed = yield* launchCloudBrowser("oauth-cb-2", realThreadMcp1);
+        expect(replayed.threadId).toBe(committedThreadId);
+        expect(replayed.runId).toBe(RunId.make("run:cb-1"));
+        expect(launchCalls).toHaveLength(1);
+        const attachedAfterReplay = yield* realThreadMcp1.read(committedThreadId);
+        expect(attachedAfterReplay).toHaveLength(1);
+        expect(attachedAfterReplay[0]?.name).toBe(ThreadMcpServers.ATUM_AGENT_TOOLS_NAME);
+        expect(attachedAfterReplay[0]?.cloudBrowserRelay).toBe(true);
+
+        // 3. Even against a fresh ThreadMcpServers instance (simulating cold restart / cleared attachment map), replay re-registers atum-agent-tools before returning
+        const relayRuntime2 = yield* Layer.build(ThreadMcpServers.layer(new Set([relayOrigin])));
+        const freshThreadMcp = Context.get(relayRuntime2, ThreadMcpServers.ThreadMcpServers);
+        expect(yield* freshThreadMcp.read(committedThreadId)).toHaveLength(0);
+
+        const replayedAfterRestart = yield* launchCloudBrowser("oauth-cb-3", freshThreadMcp);
+        expect(replayedAfterRestart.threadId).toBe(committedThreadId);
+        expect(replayedAfterRestart.runId).toBe(RunId.make("run:cb-1"));
+        expect(launchCalls).toHaveLength(1);
+        const reattached = yield* freshThreadMcp.read(committedThreadId);
+        expect(reattached).toHaveLength(1);
+        expect(reattached[0]?.name).toBe(ThreadMcpServers.ATUM_AGENT_TOOLS_NAME);
+        expect(reattached[0]?.cloudBrowserRelay).toBe(true);
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
