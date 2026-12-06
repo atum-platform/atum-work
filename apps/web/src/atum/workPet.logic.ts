@@ -19,7 +19,7 @@ import { hasUnseenCompletion, resolveThreadLastVisitedAt } from "../components/S
 export const WORK_PET_FAILED_MS = 30_000;
 
 const SAFE_IMAGE_MIME = /^image\/(?:webp|png|jpeg|gif)$/iu;
-const SAFE_BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u;
+const SAFE_BASE64 = /^[A-Za-z0-9+/]+={0,2}$/u;
 const MAX_BASE64_LENGTH = 10_000_000;
 const BUNDLED_SLUGS = new Set(["bailey", "cookie", "gigi", "mochi"]);
 

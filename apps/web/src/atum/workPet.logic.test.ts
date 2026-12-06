@@ -532,6 +532,15 @@ describe("normalizeWorkPetHostState (P1-4 strict validation) & conflict detectio
         kind: "unavailable",
       });
     }
+
+    // Large valid Base64 (below MAX_BASE64_LENGTH) must validate without V8 regex stack overflow.
+    const largeSheet = `${"A".repeat(7_400_002)}==`;
+    expect(
+      normalizeWorkPetHostState({
+        enabled: true,
+        sprite: { ...validSprite, spritesheetBase64: largeSheet },
+      }).kind,
+    ).toBe("ready");
   });
 
   it("detects HTTP 409 and conflict errors", () => {
