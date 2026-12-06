@@ -14,6 +14,7 @@ import * as TestClock from "effect/testing/TestClock";
 import { expect, vi } from "vite-plus/test";
 import { assertWorkBrandText } from "@t3tools/shared/workBrandCheck";
 import { buildWorkHtmlDeckScaffold } from "@t3tools/shared/workDeckTemplate";
+import { officeStarters } from "@t3tools/shared/workOfficeStarters";
 import {
   consumeRunWorkDeliverable,
   formatActivePanelAppContext,
@@ -24,7 +25,9 @@ import {
   saveWorkDeliverable,
   selectWorkDeliverable,
   settleWorkDeliverable,
+  validateWorkDeliverableBytes,
   validateWorkspaceDeliverable,
+  WORK_OFFICE_MAX_BYTES,
 } from "./workDeliverable.ts";
 import { validateWorkDocx, WORK_DOCX_MAX_BYTES } from "./workDocx.ts";
 import { prepareWorkStarter } from "./workStarter.ts";
@@ -502,7 +505,7 @@ it.effect(
         expect(Buffer.byteLength(deckAndSheet!.text, "utf8")).toBeLessThan(4000);
         assertWorkBrandText("work_authoring_runtime", deckAndSheet!.text);
 
-        // IPC settlement stays safely guarded for formats Desktop hasn't opted into.
+        // Empty output slot stays unselected until a validated deliverable file is written.
         expect(
           yield* selectWorkDeliverable(root, {
             artifactId: "artifact-1",
@@ -535,6 +538,12 @@ function makeZipEntries(
     readonly path: string;
     readonly data: Buffer;
     readonly deflate?: boolean;
+    readonly compressionMethod?: number;
+    readonly rawCompressed?: Buffer;
+    readonly declaredCompressedSize?: number;
+    readonly declaredUncompressedSize?: number;
+    readonly versionMadeBy?: number;
+    readonly externalFileAttributes?: number;
   }>,
 ) {
   const files: Buffer[] = [];
@@ -542,19 +551,28 @@ function makeZipEntries(
   let offset = 0;
   for (const entry of entries) {
     const name = Buffer.from(entry.path);
-    const compressed = entry.deflate ? NodeZlib.deflateRawSync(entry.data) : entry.data;
-    const method = entry.deflate ? 8 : 0;
+    const compressed =
+      entry.rawCompressed ?? (entry.deflate ? NodeZlib.deflateRawSync(entry.data) : entry.data);
+    const method = entry.compressionMethod ?? (entry.deflate ? 8 : 0);
+    const compressedSize = entry.declaredCompressedSize ?? compressed.length;
+    const uncompressedSize = entry.declaredUncompressedSize ?? entry.data.length;
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0);
     local.writeUInt16LE(20, 4);
     local.writeUInt16LE(method, 8);
     local.writeUInt32LE(NodeZlib.crc32(entry.data), 14);
-    local.writeUInt32LE(compressed.length, 18);
-    local.writeUInt32LE(entry.data.length, 22);
+    local.writeUInt32LE(compressedSize, 18);
+    local.writeUInt32LE(uncompressedSize, 22);
     local.writeUInt16LE(name.length, 26);
     const central = Buffer.alloc(46);
     central.writeUInt32LE(0x02014b50, 0);
+    if (entry.versionMadeBy !== undefined) {
+      central.writeUInt16LE(entry.versionMadeBy, 4);
+    }
     local.copy(central, 6, 4, 28);
+    if (entry.externalFileAttributes !== undefined) {
+      central.writeUInt32LE(entry.externalFileAttributes, 38);
+    }
     central.writeUInt32LE(offset, 42);
     files.push(local, name, compressed);
     directory.push(central, name);
@@ -571,7 +589,7 @@ function makeZipEntries(
 }
 
 it.effect(
-  "saveWorkDeliverable enforces Desktop IPC contract: docx/html/svg require accepted pin and valid ack, pptx/xlsx skip IPC, and symlink escapes fail",
+  "saveWorkDeliverable enforces Desktop IPC contract across docx/pptx/xlsx/html/svg and blocks symlink escapes",
   () =>
     Effect.gen(function* () {
       const root = yield* Effect.promise(() =>
@@ -684,31 +702,11 @@ it.effect(
         });
         expect(escaped.ok).toBe(false);
 
-        // 1. pptx and xlsx MUST report hostSynced: false without sending any Desktop IPC.
-        for (const [file, format] of [
-          ["deck.pptx", "pptx"],
-          ["budget.xlsx", "xlsx"],
-        ] as const) {
-          send.mockClear();
-          const res = yield* saveWorkDeliverable({
-            threadId,
-            runId,
-            workspace,
-            relativePath: file,
-          });
-          expect(res.ok, file).toBe(true);
-          if (!res.ok) continue;
-          expect(res.saved.format).toBe(format);
-          expect(res.saved.hostSynced).toBe(false);
-          expect(res.saved.settled).toBe(false);
-          expect(res.saved.hostSyncReason).toContain(format);
-          expect(send).not.toHaveBeenCalled();
-          expect(consumeRunWorkDeliverable(threadId, runId)).toBeUndefined();
-        }
-
-        // 2. docx, html, svg with accepted: true + valid ack -> hostSynced: true, preview: null.
+        // 1. docx, pptx, xlsx, html, svg with accepted: true + valid ack -> hostSynced: true, preview: null.
         for (const [file, format] of [
           ["memo.docx", "docx"],
+          ["deck.pptx", "pptx"],
+          ["budget.xlsx", "xlsx"],
           ["flyer.html", "html"],
           ["diagram.svg", "svg"],
         ] as const) {
@@ -729,12 +727,19 @@ it.effect(
           expect(res.saved.settled).toBe(true);
           expect(res.saved.hostSyncReason).toBeUndefined();
           expect(send).toHaveBeenCalledTimes(2);
-          expect(send.mock.calls[0]?.[0]).toMatchObject({
+          const pinCall = send.mock.calls[0]?.[0];
+          expect(pinCall).toMatchObject({
             type: "work-deliverable-pin",
             threadId,
             runId,
             artifactId: res.saved.artifactId,
           });
+          const stagedFile = NodePath.join(pinCall!.outputRoot!, file);
+          const stagedBytes = yield* Effect.promise(() => NodeFSP.readFile(stagedFile));
+          const sourceBytes = yield* Effect.promise(() =>
+            NodeFSP.readFile(NodePath.join(workspace, file)),
+          );
+          expect(stagedBytes.equals(sourceBytes)).toBe(true);
           expect(send.mock.calls[1]?.[0]).toEqual({
             type: "work-deliverable-settled",
             threadId,
@@ -750,14 +755,57 @@ it.effect(
           });
         }
 
-        // 3. Pin rejected (accepted: false) -> cleans up staging dir, never sends settled, hostSynced: false.
+        // 1b. Nested paths preserve safe basename and leading-dot names fall back to Deck.pptx / Workbook.xlsx.
+        yield* Effect.promise(async () => {
+          await NodeFSP.mkdir(NodePath.join(workspace, "decks"), { recursive: true });
+          await NodeFSP.writeFile(
+            NodePath.join(workspace, "decks", "q4-review.pptx"),
+            Buffer.from(officeStarters.pptx, "base64"),
+          );
+          await NodeFSP.writeFile(
+            NodePath.join(workspace, ".draft.xlsx"),
+            Buffer.from(officeStarters.xlsx, "base64"),
+          );
+        });
+        for (const [relativePath, expectedPath, format] of [
+          ["decks/q4-review.pptx", "q4-review.pptx", "pptx"],
+          [".draft.xlsx", "Workbook.xlsx", "xlsx"],
+        ] as const) {
+          send.mockClear();
+          nextPinAccepted = true;
+          nextAckState = "saved";
+          const res = yield* saveWorkDeliverable({
+            threadId,
+            runId,
+            workspace,
+            relativePath,
+          });
+          expect(res.ok, relativePath).toBe(true);
+          if (!res.ok) continue;
+          expect(res.saved.hostSynced).toBe(true);
+          expect(send.mock.calls[1]?.[0]).toEqual({
+            type: "work-deliverable-settled",
+            threadId,
+            runId,
+            artifactId: res.saved.artifactId,
+            result: { path: expectedPath, format, preview: null },
+          });
+          expect(consumeRunWorkDeliverable(threadId, runId)).toEqual({
+            artifactId: res.saved.artifactId,
+            format,
+            relativePath,
+            hostSynced: true,
+          });
+        }
+
+        // 2. Pin rejected (accepted: false) -> cleans up staging dir, never sends settled, hostSynced: false.
         send.mockClear();
         nextPinAccepted = false;
         const rejectedPin = yield* saveWorkDeliverable({
           threadId,
           runId,
           workspace,
-          relativePath: "memo.docx",
+          relativePath: "deck.pptx",
         });
         expect(rejectedPin.ok).toBe(true);
         if (rejectedPin.ok) {
@@ -779,7 +827,7 @@ it.effect(
           expect(consumeRunWorkDeliverable(threadId, runId)).toBeUndefined();
         }
 
-        // 4. Ack returns invalid -> hostSynced: false, cleans up staging dir, does not record run deliverable.
+        // 3. Ack returns invalid -> hostSynced: false, cleans up staging dir, does not record run deliverable.
         send.mockClear();
         nextPinAccepted = true;
         nextAckState = "invalid";
@@ -787,7 +835,7 @@ it.effect(
           threadId,
           runId,
           workspace,
-          relativePath: "flyer.html",
+          relativePath: "budget.xlsx",
         });
         expect(invalidAck.ok).toBe(true);
         if (invalidAck.ok) {
@@ -805,7 +853,7 @@ it.effect(
           expect(consumeRunWorkDeliverable(threadId, runId)).toBeUndefined();
         }
 
-        // 5. Missing ack (settlement timeout) -> hostSynced: false, cleans up staging dir, does not record run deliverable.
+        // 4. Missing ack (settlement timeout) -> hostSynced: false, cleans up staging dir, does not record run deliverable.
         send.mockClear();
         nextPinAccepted = true;
         nextAckState = "omit";
@@ -855,20 +903,569 @@ it.effect(
     }),
 );
 
+it.effect.each([
+  {
+    format: "pptx" as const,
+    skill: "work-slides",
+    filename: "Deck.pptx",
+    contextKey: "work_slides_output" as const,
+    validBytes: () => Buffer.from(officeStarters.pptx, "base64"),
+    invalidBytes: () =>
+      makeZipEntries([
+        { path: "[Content_Types].xml", data: Buffer.from("<Types/>") },
+        { path: "ppt/presentation.xml", data: Buffer.from("<presentation/>") },
+      ]),
+  },
+  {
+    format: "xlsx" as const,
+    skill: "work-spreadsheet",
+    filename: "Workbook.xlsx",
+    contextKey: "work_spreadsheet_output" as const,
+    validBytes: () => Buffer.from(officeStarters.xlsx, "base64"),
+    invalidBytes: () =>
+      makeZipEntries([
+        { path: "[Content_Types].xml", data: Buffer.from("<Types/>") },
+        { path: "xl/workbook.xml", data: Buffer.from("<workbook/>") },
+      ]),
+  },
+])(
+  "pins Scratch $format starter output and settles a validated $filename via work-deliverable-settled",
+  ({ format, skill, filename, contextKey, validBytes, invalidBytes }) =>
+    Effect.gen(function* () {
+      const platform = yield* HostProcess.Platform;
+      const root = yield* Effect.promise(() =>
+        NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), `work-${format}-`)),
+      );
+      const scratchRoot = NodePath.join(root, "scratch");
+      const workspace = NodePath.join(scratchRoot, format);
+      const skillDir = NodePath.join(workspace, ".claude", "skills", skill);
+      const run = { threadId: ThreadId.make(`thread-${format}`), runId: RunId.make("run-1") };
+      const processFields = ["connected", "send"] as const;
+      const originals = processFields.map((key) => Object.getOwnPropertyDescriptor(process, key));
+      const send = vi.fn(
+        (message: { type: string; artifactId: string }, cb: (error: null) => void) => {
+          if (message.type === "work-deliverable-pin") {
+            process.emit(
+              "message",
+              { type: "work-deliverable-pinned", artifactId: message.artifactId, accepted: true },
+              undefined,
+            );
+          }
+          cb(null);
+          return true;
+        },
+      );
+      try {
+        Object.defineProperty(process, "connected", { configurable: true, value: true });
+        Object.defineProperty(process, "send", { configurable: true, value: send });
+        yield* Effect.promise(async () => {
+          await NodeFSP.mkdir(skillDir, { recursive: true });
+          await NodeFSP.writeFile(NodePath.join(skillDir, "SKILL.md"), `Author ${format} files.`);
+        });
+
+        const pinned = yield* prepareWorkDeliverable({
+          ...run,
+          workspace,
+          scratchRoot,
+          allowMemo: false,
+        });
+        expect(pinned).toBeDefined();
+        if (!pinned) throw new Error(`Expected pinned output slot for ${format}`);
+        expect(pinned.formats).toEqual([format]);
+        expect(pinned.context.key).toBe(contextKey);
+        const identity = { ...run, artifactId: pinned.artifactId };
+        const canonicalWorkspace = yield* Effect.promise(() => NodeFSP.realpath(workspace));
+        const outputRoot = NodePath.join(canonicalWorkspace, `.work-output-${pinned.artifactId}`);
+        const target = NodePath.join(outputRoot, filename);
+        assertWorkBrandText(contextKey, pinned.context.text.replaceAll(outputRoot, "/work/slot"));
+        expect(pinned.context.text).toContain(target);
+        expect(send).toHaveBeenLastCalledWith(
+          { type: "work-deliverable-pin", ...identity, outputRoot },
+          expect.any(Function),
+        );
+        if (platform !== "win32") {
+          const stat = yield* Effect.promise(() => NodeFSP.lstat(outputRoot));
+          expect(stat.mode & 0o777).toBe(0o700);
+        }
+
+        // Unpinned workspace file, symlink, invalid archive, and oversized file are all refused.
+        yield* Effect.promise(() =>
+          NodeFSP.writeFile(NodePath.join(workspace, filename), validBytes()),
+        );
+        expect(yield* selectWorkDeliverable(workspace, pinned)).toBeUndefined();
+        yield* settleWorkDeliverable(identity, workspace, format);
+        if (platform !== "win32") {
+          yield* Effect.promise(() => NodeFSP.symlink(NodePath.join(workspace, filename), target));
+          expect(yield* selectWorkDeliverable(workspace, pinned)).toBeUndefined();
+          yield* settleWorkDeliverable(identity, workspace, format);
+          yield* Effect.promise(() => NodeFSP.unlink(target));
+        }
+        yield* Effect.promise(() => NodeFSP.writeFile(target, invalidBytes()));
+        expect(yield* selectWorkDeliverable(workspace, pinned)).toBeUndefined();
+        yield* settleWorkDeliverable(identity, workspace, format);
+        yield* Effect.promise(() => NodeFSP.truncate(target, WORK_OFFICE_MAX_BYTES + 1));
+        expect(yield* selectWorkDeliverable(workspace, pinned)).toBeUndefined();
+        yield* settleWorkDeliverable(identity, workspace, format);
+        expect(send).toHaveBeenCalledTimes(1);
+
+        // Valid OOXML archive selects and emits work-deliverable-settled once.
+        yield* Effect.promise(() => NodeFSP.writeFile(target, validBytes()));
+        expect(yield* selectWorkDeliverable(workspace, pinned)).toBe(format);
+        yield* settleWorkDeliverable(identity, workspace, format);
+        expect(send).toHaveBeenCalledTimes(2);
+        expect(send.mock.calls.at(-1)?.[0]).toEqual({
+          type: "work-deliverable-settled",
+          ...identity,
+          result: { path: filename, format, preview: null },
+        });
+
+        // Second settlement call is idempotent.
+        yield* settleWorkDeliverable(identity, workspace, format);
+        expect(send).toHaveBeenCalledTimes(2);
+      } finally {
+        for (const [index, key] of processFields.entries()) {
+          const original = originals[index];
+          if (original) Object.defineProperty(process, key, original);
+          else Reflect.deleteProperty(process, key);
+        }
+        yield* Effect.promise(() => NodeFSP.rm(root, { recursive: true, force: true }));
+      }
+    }),
+);
+
 it.effect(
-  "validateWorkspaceDeliverable bounds full ZIP expansion including non-XML media entries",
+  "OOXML validation rejects macros/VBA, external links/targets, XXE/DTD, and unsafe ZIP paths for pptx and xlsx without emitting IPC",
+  () =>
+    Effect.gen(function* () {
+      const root = yield* Effect.promise(() =>
+        NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "work-ooxml-security-")),
+      );
+      const makeZip = (parts: Readonly<Record<string, string>>) =>
+        makeZipEntries(
+          Object.entries(parts).map(([entryPath, xml]) => ({
+            path: entryPath,
+            data: Buffer.from(xml),
+          })),
+        );
+      const basePptx: Record<string, string> = {
+        "[Content_Types].xml":
+          '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/></Types>',
+        "ppt/presentation.xml":
+          '<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>',
+        "ppt/slides/slide1.xml":
+          '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>',
+      };
+      const baseXlsx: Record<string, string> = {
+        "[Content_Types].xml":
+          '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>',
+        "xl/workbook.xml":
+          '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>',
+        "xl/worksheets/sheet1.xml":
+          '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>',
+      };
+
+      const processFields = ["connected", "send"] as const;
+      const originals = processFields.map((key) => Object.getOwnPropertyDescriptor(process, key));
+      const send = vi.fn((_message: unknown, cb: (error: null) => void) => {
+        cb(null);
+        return true;
+      });
+      try {
+        Object.defineProperty(process, "connected", { configurable: true, value: true });
+        Object.defineProperty(process, "send", { configurable: true, value: send });
+
+        // Bundled OOXML starters must pass cleanly.
+        expect(
+          (yield* validateWorkDeliverableBytes(Buffer.from(officeStarters.pptx, "base64"), "pptx"))
+            .valid,
+        ).toBe(true);
+        expect(
+          (yield* validateWorkDeliverableBytes(Buffer.from(officeStarters.xlsx, "base64"), "xlsx"))
+            .valid,
+        ).toBe(true);
+
+        const rejectedCases: ReadonlyArray<{
+          readonly name: string;
+          readonly format: "pptx" | "xlsx";
+          readonly bytes: Buffer;
+        }> = [
+          {
+            name: "pptx-vba-macro.pptx",
+            format: "pptx",
+            bytes: makeZip({ ...basePptx, "ppt/vbaProject.bin": "macro-bytes" }),
+          },
+          {
+            name: "xlsx-vba-data.xlsx",
+            format: "xlsx",
+            bytes: makeZip({ ...baseXlsx, "xl/vbaData.xml": "<vbaData/>" }),
+          },
+          {
+            name: "xlsx-macrosheet.xlsx",
+            format: "xlsx",
+            bytes: makeZip({ ...baseXlsx, "xl/macrosheets/sheet1.xml": "<macrosheet/>" }),
+          },
+          {
+            name: "pptx-macro-content-type.pptx",
+            format: "pptx",
+            bytes: makeZip({
+              ...basePptx,
+              "[Content_Types].xml":
+                '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml"/></Types>',
+            }),
+          },
+          {
+            name: "pptx-external-rels.pptx",
+            format: "pptx",
+            bytes: makeZip({
+              ...basePptx,
+              "ppt/slides/_rels/slide1.xml.rels":
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://evil.example/leak" TargetMode="External"/></Relationships>',
+            }),
+          },
+          {
+            name: "xlsx-external-link-part.xlsx",
+            format: "xlsx",
+            bytes: makeZip({
+              ...baseXlsx,
+              "xl/externalLinks/externalLink1.xml": "<externalLink/>",
+            }),
+          },
+          {
+            name: "xlsx-rels-traversal.xlsx",
+            format: "xlsx",
+            bytes: makeZip({
+              ...baseXlsx,
+              "xl/worksheets/_rels/sheet1.xml.rels":
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../../../etc/passwd"/></Relationships>',
+            }),
+          },
+          {
+            name: "xlsx-dde-element.xlsx",
+            format: "xlsx",
+            bytes: makeZip({
+              ...baseXlsx,
+              "xl/workbook.xml":
+                '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><externalReferences/><ddeLink/></workbook>',
+            }),
+          },
+          {
+            name: "pptx-xxe-doctype.pptx",
+            format: "pptx",
+            bytes: makeZip({
+              ...basePptx,
+              "ppt/slides/slide1.xml":
+                '<?xml version="1.0"?><!DOCTYPE sld [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>',
+            }),
+          },
+          {
+            name: "pptx-unsafe-zip-traversal.pptx",
+            format: "pptx",
+            bytes: makeZipEntries([
+              { path: "[Content_Types].xml", data: Buffer.from(basePptx["[Content_Types].xml"]!) },
+              {
+                path: "ppt/presentation.xml",
+                data: Buffer.from(basePptx["ppt/presentation.xml"]!),
+              },
+              {
+                path: "ppt/slides/slide1.xml",
+                data: Buffer.from(basePptx["ppt/slides/slide1.xml"]!),
+              },
+              { path: "../escape.xml", data: Buffer.from("<evil/>") },
+            ]),
+          },
+          {
+            name: "xlsx-unix-symlink-entry.xlsx",
+            format: "xlsx",
+            bytes: makeZipEntries([
+              { path: "[Content_Types].xml", data: Buffer.from(baseXlsx["[Content_Types].xml"]!) },
+              { path: "xl/workbook.xml", data: Buffer.from(baseXlsx["xl/workbook.xml"]!) },
+              {
+                path: "xl/worksheets/sheet1.xml",
+                data: Buffer.from(baseXlsx["xl/worksheets/sheet1.xml"]!),
+              },
+              {
+                path: "xl/link.txt",
+                data: Buffer.from("/etc/passwd"),
+                versionMadeBy: 3 << 8,
+                externalFileAttributes: (0o120777 << 16) >>> 0,
+              },
+            ]),
+          },
+          {
+            name: "pptx-arbitrary-bin-part.pptx",
+            format: "pptx",
+            bytes: makeZip({
+              ...basePptx,
+              "ppt/custom.bin": "opaque-binary",
+            }),
+          },
+          {
+            name: "pptx-activex-bin-part.pptx",
+            format: "pptx",
+            bytes: makeZip({
+              ...basePptx,
+              "ppt/activeX/activeX1.bin": "activex-binary",
+            }),
+          },
+          {
+            name: "pptx-ole-bin-part.pptx",
+            format: "pptx",
+            bytes: makeZip({
+              ...basePptx,
+              "ppt/embeddings/oleObject1.bin": "ole-binary",
+            }),
+          },
+          {
+            name: "pptx-cross-format-printer-settings.pptx",
+            format: "pptx",
+            bytes: makeZip({
+              ...basePptx,
+              "[Content_Types].xml":
+                '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="bin" ContentType="application/vnd.openxmlformats-officedocument.presentationml.printerSettings"/><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/></Types>',
+              "xl/printerSettings/printerSettings1.bin": "printer-bytes",
+            }),
+          },
+          {
+            name: "pptx-printer-settings-missing-content-type.pptx",
+            format: "pptx",
+            bytes: makeZip({
+              ...basePptx,
+              "ppt/printerSettings/printerSettings1.bin": "printer-bytes",
+            }),
+          },
+          {
+            name: "pptx-printer-settings-wrong-content-type.pptx",
+            format: "pptx",
+            bytes: makeZip({
+              ...basePptx,
+              "[Content_Types].xml":
+                '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="bin" ContentType="application/octet-stream"/><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/></Types>',
+              "ppt/printerSettings/printerSettings1.bin": "printer-bytes",
+            }),
+          },
+          {
+            name: "pptx-printer-settings-cross-content-type.pptx",
+            format: "pptx",
+            bytes: makeZip({
+              ...basePptx,
+              "[Content_Types].xml":
+                '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="bin" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.printerSettings"/><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/></Types>',
+              "ppt/printerSettings/printerSettings1.bin": "printer-bytes",
+            }),
+          },
+          {
+            name: "pptx-printer-settings-oversized.pptx",
+            format: "pptx",
+            bytes: makeZipEntries([
+              {
+                path: "[Content_Types].xml",
+                data: Buffer.from(
+                  '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="bin" ContentType="application/vnd.openxmlformats-officedocument.presentationml.printerSettings"/><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/></Types>',
+                ),
+              },
+              {
+                path: "ppt/presentation.xml",
+                data: Buffer.from(basePptx["ppt/presentation.xml"]!),
+              },
+              {
+                path: "ppt/slides/slide1.xml",
+                data: Buffer.from(basePptx["ppt/slides/slide1.xml"]!),
+              },
+              {
+                path: "ppt/printerSettings/printerSettings1.bin",
+                data: Buffer.alloc(256 * 1024 + 1, 0x41),
+                deflate: true,
+              },
+            ]),
+          },
+          {
+            name: "xlsx-connections-part.xlsx",
+            format: "xlsx",
+            bytes: makeZip({
+              ...baseXlsx,
+              "xl/connections.xml":
+                '<connections xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>',
+            }),
+          },
+          {
+            name: "xlsx-query-table-part.xlsx",
+            format: "xlsx",
+            bytes: makeZip({
+              ...baseXlsx,
+              "xl/queryTables/queryTable1.xml":
+                '<queryTable xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>',
+            }),
+          },
+          {
+            name: "xlsx-web-publish-items-part.xlsx",
+            format: "xlsx",
+            bytes: makeZip({
+              ...baseXlsx,
+              "xl/webPublishItems/webPublishItem1.xml":
+                '<webPublishItems xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>',
+            }),
+          },
+          {
+            name: "xlsx-connections-content-type.xlsx",
+            format: "xlsx",
+            bytes: makeZip({
+              ...baseXlsx,
+              "[Content_Types].xml":
+                '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/data.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.connections+xml"/></Types>',
+            }),
+          },
+          {
+            name: "xlsx-query-table-rel.xlsx",
+            format: "xlsx",
+            bytes: makeZip({
+              ...baseXlsx,
+              "xl/worksheets/_rels/sheet1.xml.rels":
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/queryTable" Target="../data/q1.xml"/></Relationships>',
+            }),
+          },
+          {
+            name: "xlsx-connections-rel.xlsx",
+            format: "xlsx",
+            bytes: makeZip({
+              ...baseXlsx,
+              "xl/_rels/workbook.xml.rels":
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/connections" Target="data.xml"/></Relationships>',
+            }),
+          },
+          {
+            name: "xlsx-query-table-parts-element.xlsx",
+            format: "xlsx",
+            bytes: makeZip({
+              ...baseXlsx,
+              "xl/worksheets/sheet1.xml":
+                '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><queryTableParts count="1"><queryTablePart/></queryTableParts></worksheet>',
+            }),
+          },
+          {
+            name: "xlsx-web-publish-items-element.xlsx",
+            format: "xlsx",
+            bytes: makeZip({
+              ...baseXlsx,
+              "xl/worksheets/sheet1.xml":
+                '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><webPublishItems count="1"><webPublishItem/></webPublishItems></worksheet>',
+            }),
+          },
+          {
+            name: "xlsx-external-pivot-cache.xlsx",
+            format: "xlsx",
+            bytes: makeZip({
+              ...baseXlsx,
+              "xl/pivotCache/pivotCacheDefinition1.xml":
+                '<pivotCacheDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cacheSource type="external" connectionId="1"/></pivotCacheDefinition>',
+            }),
+          },
+          {
+            name: "pptx-case-duplicate-entry.pptx",
+            format: "pptx",
+            bytes: makeZipEntries([
+              { path: "[Content_Types].xml", data: Buffer.from(basePptx["[Content_Types].xml"]!) },
+              {
+                path: "ppt/presentation.xml",
+                data: Buffer.from(basePptx["ppt/presentation.xml"]!),
+              },
+              {
+                path: "ppt/slides/slide1.xml",
+                data: Buffer.from(basePptx["ppt/slides/slide1.xml"]!),
+              },
+              {
+                path: "PPT/SLIDES/SLIDE1.XML",
+                data: Buffer.from(basePptx["ppt/slides/slide1.xml"]!),
+              },
+            ]),
+          },
+        ];
+
+        for (const testCase of rejectedCases) {
+          yield* Effect.promise(() =>
+            NodeFSP.writeFile(NodePath.join(root, testCase.name), testCase.bytes),
+          );
+          const saved = yield* saveWorkDeliverable({
+            threadId: ThreadId.make("sec-thread"),
+            runId: RunId.make("sec-run"),
+            workspace: root,
+            relativePath: testCase.name,
+            format: testCase.format,
+          });
+          expect(saved.ok, testCase.name).toBe(false);
+        }
+        expect(send).not.toHaveBeenCalled();
+
+        // Standard printerSettings\d+.bin parts (<= 256 KiB with matching OOXML printerSettings content type) must pass.
+        const validPptxWithPrinterSettingsDefault = makeZipEntries([
+          {
+            path: "ppt/printerSettings/printerSettings1.bin",
+            data: Buffer.alloc(256 * 1024, 0x20),
+            deflate: true,
+          },
+          {
+            path: "[Content_Types].xml",
+            data: Buffer.from(
+              '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="bin" ContentType="application/vnd.openxmlformats-officedocument.presentationml.printerSettings"/><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/></Types>',
+            ),
+          },
+          { path: "ppt/presentation.xml", data: Buffer.from(basePptx["ppt/presentation.xml"]!) },
+          { path: "ppt/slides/slide1.xml", data: Buffer.from(basePptx["ppt/slides/slide1.xml"]!) },
+        ]);
+        expect(
+          (yield* validateWorkDeliverableBytes(validPptxWithPrinterSettingsDefault, "pptx")).valid,
+        ).toBe(true);
+
+        const validXlsxWithPrinterSettingsOverride = makeZipEntries([
+          {
+            path: "xl/printerSettings/printerSettings2.bin",
+            data: Buffer.from("DEVMODE-PRINTER-SETTINGS"),
+          },
+          {
+            path: "[Content_Types].xml",
+            data: Buffer.from(
+              '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/printerSettings/printerSettings2.bin" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.printerSettings"/></Types>',
+            ),
+          },
+          { path: "xl/workbook.xml", data: Buffer.from(baseXlsx["xl/workbook.xml"]!) },
+          {
+            path: "xl/worksheets/sheet1.xml",
+            data: Buffer.from(baseXlsx["xl/worksheets/sheet1.xml"]!),
+          },
+          {
+            path: "xl/worksheets/_rels/sheet1.xml.rels",
+            data: Buffer.from(
+              '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/printerSettings" Target="../printerSettings/printerSettings2.bin"/></Relationships>',
+            ),
+          },
+        ]);
+        expect(
+          (yield* validateWorkDeliverableBytes(validXlsxWithPrinterSettingsOverride, "xlsx")).valid,
+        ).toBe(true);
+      } finally {
+        for (const [index, key] of processFields.entries()) {
+          const original = originals[index];
+          if (original) Object.defineProperty(process, key, original);
+          else Reflect.deleteProperty(process, key);
+        }
+        yield* Effect.promise(() => NodeFSP.rm(root, { recursive: true, force: true }));
+      }
+    }),
+);
+
+it.effect(
+  "validateWorkspaceDeliverable bounds full ZIP expansion through EOF, rejects spoofed headers, and restricts compression methods",
   () =>
     Effect.gen(function* () {
       const root = yield* Effect.promise(() =>
         NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "work-zip-bomb-")),
       );
       try {
-        // 33 MiB of zeros in ppt/media/bomb.bin compresses to ~33 KiB but exceeds the per-entry/total expansion limit.
+        // 1. 33 MiB of zeros in ppt/media/bomb.png compresses to ~33 KiB but exceeds the per-entry/total expansion limit.
         const bombZip = makeZipEntries([
           { path: "[Content_Types].xml", data: Buffer.from("<Types/>") },
           { path: "ppt/presentation.xml", data: Buffer.from("<presentation/>") },
           { path: "ppt/slides/slide1.xml", data: Buffer.from("<sld/>") },
-          { path: "ppt/media/bomb.bin", data: Buffer.alloc(33 * 1024 * 1024, 0), deflate: true },
+          { path: "ppt/media/bomb.png", data: Buffer.alloc(33 * 1024 * 1024, 0), deflate: true },
         ]);
         yield* Effect.promise(() => NodeFSP.writeFile(NodePath.join(root, "bomb.pptx"), bombZip));
         const checked = yield* validateWorkspaceDeliverable(root, "bomb.pptx");
@@ -877,6 +1474,80 @@ it.effect(
           expect(checked.result.valid).toBe(false);
           expect(checked.result.findings.some((f) => f.severity === "error")).toBe(true);
         }
+
+        // 2. Spoofed tiny declared uncompressedSize (16 bytes) hiding a 2 MiB deflated payload must fail during streaming.
+        const spoofedSmallZip = makeZipEntries([
+          { path: "[Content_Types].xml", data: Buffer.from("<Types/>") },
+          { path: "ppt/presentation.xml", data: Buffer.from("<presentation/>") },
+          { path: "ppt/slides/slide1.xml", data: Buffer.from("<sld/>") },
+          {
+            path: "ppt/media/spoofed.png",
+            data: Buffer.alloc(2 * 1024 * 1024, 0),
+            deflate: true,
+            declaredUncompressedSize: 16,
+          },
+        ]);
+        expect((yield* validateWorkDeliverableBytes(spoofedSmallZip, "pptx")).valid).toBe(false);
+
+        // 3. Spoofed inflated header larger than actual decompressed bytes must fail at EOF.
+        const spoofedLargeZip = makeZipEntries([
+          { path: "[Content_Types].xml", data: Buffer.from("<Types/>") },
+          { path: "ppt/presentation.xml", data: Buffer.from("<presentation/>") },
+          { path: "ppt/slides/slide1.xml", data: Buffer.from("<sld/>") },
+          {
+            path: "ppt/media/short.png",
+            data: Buffer.from("tiny-payload"),
+            deflate: true,
+            declaredUncompressedSize: 2048,
+          },
+        ]);
+        expect((yield* validateWorkDeliverableBytes(spoofedLargeZip, "pptx")).valid).toBe(false);
+
+        // 4. Stored entry with mismatched compressedSize vs uncompressedSize must be rejected.
+        const storedMismatchZip = makeZipEntries([
+          { path: "[Content_Types].xml", data: Buffer.from("<Types/>") },
+          { path: "ppt/presentation.xml", data: Buffer.from("<presentation/>") },
+          { path: "ppt/slides/slide1.xml", data: Buffer.from("<sld/>") },
+          {
+            path: "ppt/media/mismatch.png",
+            data: Buffer.from("1234567890"),
+            compressionMethod: 0,
+            declaredUncompressedSize: 5,
+          },
+        ]);
+        expect((yield* validateWorkDeliverableBytes(storedMismatchZip, "pptx")).valid).toBe(false);
+
+        // 5. Unsupported compression method (e.g., 12 / BZIP2) must be rejected.
+        const unsupportedMethodZip = makeZipEntries([
+          { path: "[Content_Types].xml", data: Buffer.from("<Types/>") },
+          { path: "ppt/presentation.xml", data: Buffer.from("<presentation/>") },
+          { path: "ppt/slides/slide1.xml", data: Buffer.from("<sld/>") },
+          {
+            path: "ppt/media/bzip.png",
+            data: Buffer.from("payload"),
+            compressionMethod: 12,
+          },
+        ]);
+        const methodRes = yield* validateWorkDeliverableBytes(unsupportedMethodZip, "pptx");
+        expect(methodRes.valid).toBe(false);
+        expect(methodRes.findings[0]?.message).toContain("compression method");
+
+        // 6. Truncated deflate payload (incomplete EOF) must be rejected.
+        const fullDeflate = NodeZlib.deflateRawSync(Buffer.alloc(4096, 0x55));
+        const truncatedDeflateZip = makeZipEntries([
+          { path: "[Content_Types].xml", data: Buffer.from("<Types/>") },
+          { path: "ppt/presentation.xml", data: Buffer.from("<presentation/>") },
+          { path: "ppt/slides/slide1.xml", data: Buffer.from("<sld/>") },
+          {
+            path: "ppt/media/trunc.png",
+            data: Buffer.alloc(4096, 0x55),
+            compressionMethod: 8,
+            rawCompressed: fullDeflate.subarray(0, Math.max(1, fullDeflate.length - 4)),
+          },
+        ]);
+        expect((yield* validateWorkDeliverableBytes(truncatedDeflateZip, "pptx")).valid).toBe(
+          false,
+        );
       } finally {
         yield* Effect.promise(() => NodeFSP.rm(root, { recursive: true, force: true }));
       }

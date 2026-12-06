@@ -513,18 +513,67 @@ describe("WorkToolkit", () => {
   );
 
   it.effect(
-    "work_deliverable_save validates, settles, and records run deliverable for receipt cards",
+    "work_deliverable_save validates, settles pptx/xlsx over Desktop IPC, and records run deliverable for receipt cards",
     () =>
       Effect.gen(function* () {
         const workspace = yield* Effect.promise(() =>
           NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "work-deliverable-save-")),
         );
-        const originalConnected = Object.getOwnPropertyDescriptor(process, "connected");
+        const processFields = ["connected", "send"] as const;
+        const originals = processFields.map((key) => Object.getOwnPropertyDescriptor(process, key));
+        const originalSend = process.send?.bind(process);
+        const send = vi.fn((message: unknown, cb?: (error: Error | null) => void) => {
+          if (
+            message !== null &&
+            typeof message === "object" &&
+            "type" in message &&
+            (message.type === "work-deliverable-pin" ||
+              message.type === "work-deliverable-settled") &&
+            "artifactId" in message &&
+            typeof message.artifactId === "string"
+          ) {
+            if (message.type === "work-deliverable-pin") {
+              process.emit(
+                "message",
+                { type: "work-deliverable-pinned", artifactId: message.artifactId, accepted: true },
+                undefined,
+              );
+            } else {
+              process.emit(
+                "message",
+                {
+                  type: "work-deliverable-ack",
+                  artifactId: message.artifactId,
+                  status: { state: "saved" },
+                },
+                undefined,
+              );
+            }
+            cb?.(null);
+            return true;
+          }
+          if (originalSend) {
+            return (
+              originalSend as (msg: unknown, callback?: (err: Error | null) => void) => boolean
+            )(message, cb);
+          }
+          cb?.(null);
+          return true;
+        });
         try {
-          Object.defineProperty(process, "connected", { configurable: true, value: false });
           yield* Effect.promise(async () => {
             await NodeFSP.writeFile(NodePath.join(workspace, "deck.pptx"), samplePptx());
+            await NodeFSP.writeFile(NodePath.join(workspace, "model.xlsx"), sampleXlsx());
             await NodeFSP.writeFile(NodePath.join(workspace, "broken.docx"), "not-a-zip");
+            await NodeFSP.writeFile(
+              NodePath.join(workspace, "macro.pptx"),
+              buildZip({
+                "[Content_Types].xml": "<Types/>",
+                "ppt/presentation.xml": "<presentation/>",
+                "ppt/slides/slide1.xml": "<sld/>",
+                "ppt/vbaProject.bin": "macro",
+              }),
+            );
           });
           yield* Effect.gen(function* () {
             const server = yield* McpServer.McpServer;
@@ -536,11 +585,21 @@ describe("WorkToolkit", () => {
               .pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, makeScope()));
             expect(bad.isError).toBe(true);
 
-            const saved = yield* server
+            const macroBad = yield* server
+              .callTool({
+                name: "work_deliverable_save",
+                arguments: { relativePath: "macro.pptx" },
+              })
+              .pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, makeScope()));
+            expect(macroBad.isError).toBe(true);
+
+            // Disconnected host IPC: validated locally, hostSynced: false, does not claim run deliverable slot.
+            Object.defineProperty(process, "connected", { configurable: true, value: false });
+            const disconnected = yield* server
               .callTool({ name: "work_deliverable_save", arguments: { relativePath: "deck.pptx" } })
               .pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, makeScope()));
-            expect(saved.isError).toBe(false);
-            const payload = saved.structuredContent as {
+            expect(disconnected.isError).toBe(false);
+            const disconnectedPayload = disconnected.structuredContent as {
               readonly artifactId: string;
               readonly format: string;
               readonly relativePath: string;
@@ -548,18 +607,80 @@ describe("WorkToolkit", () => {
               readonly hostSynced: boolean;
               readonly hostSyncReason?: string;
             };
-            expect(payload.format).toBe("pptx");
-            expect(payload.relativePath).toBe("deck.pptx");
-            expect(payload.settled).toBe(false);
-            expect(payload.hostSynced).toBe(false);
-            expect(payload.hostSyncReason).toContain("pptx");
-
-            // Non-host-synced saves must not claim the run deliverable slot.
+            expect(disconnectedPayload.format).toBe("pptx");
+            expect(disconnectedPayload.relativePath).toBe("deck.pptx");
+            expect(disconnectedPayload.settled).toBe(false);
+            expect(disconnectedPayload.hostSynced).toBe(false);
+            expect(disconnectedPayload.hostSyncReason).toContain("IPC");
             expect(consumeRunWorkDeliverable(threadId, runId)).toBeUndefined();
+
+            // Connected host IPC: pptx and xlsx pin, copy, validate, settle, and record run deliverable.
+            Object.defineProperty(process, "connected", { configurable: true, value: true });
+            Object.defineProperty(process, "send", { configurable: true, value: send });
+            for (const [relativePath, format] of [
+              ["deck.pptx", "pptx"],
+              ["model.xlsx", "xlsx"],
+            ] as const) {
+              send.mockClear();
+              const synced = yield* server
+                .callTool({ name: "work_deliverable_save", arguments: { relativePath } })
+                .pipe(
+                  Effect.provideService(McpInvocationContext.McpInvocationContext, makeScope()),
+                );
+              expect(synced.isError, relativePath).toBe(false);
+              const payload = synced.structuredContent as {
+                readonly artifactId: string;
+                readonly format: string;
+                readonly relativePath: string;
+                readonly settled: boolean;
+                readonly hostSynced: boolean;
+                readonly hostSyncReason?: string;
+              };
+              expect(payload.format).toBe(format);
+              expect(payload.relativePath).toBe(relativePath);
+              expect(payload.settled).toBe(true);
+              expect(payload.hostSynced).toBe(true);
+              expect(payload.hostSyncReason).toBeUndefined();
+              const workCalls = send.mock.calls
+                .map(([msg]) => msg)
+                .filter(
+                  (
+                    msg,
+                  ): msg is {
+                    type: string;
+                    threadId: unknown;
+                    runId: unknown;
+                    artifactId: string;
+                    result?: unknown;
+                  } =>
+                    msg !== null &&
+                    typeof msg === "object" &&
+                    "type" in msg &&
+                    (msg.type === "work-deliverable-pin" ||
+                      msg.type === "work-deliverable-settled"),
+                );
+              expect(workCalls).toHaveLength(2);
+              expect(workCalls[1]).toEqual({
+                type: "work-deliverable-settled",
+                threadId,
+                runId,
+                artifactId: payload.artifactId,
+                result: { path: relativePath, format, preview: null },
+              });
+              expect(consumeRunWorkDeliverable(threadId, runId)).toEqual({
+                artifactId: payload.artifactId,
+                format,
+                relativePath,
+                hostSynced: true,
+              });
+            }
           }).pipe(Effect.provide(makeHarness({ workspaceRoot: workspace })));
         } finally {
-          if (originalConnected) Object.defineProperty(process, "connected", originalConnected);
-          else Reflect.deleteProperty(process, "connected");
+          for (const [index, key] of processFields.entries()) {
+            const original = originals[index];
+            if (original) Object.defineProperty(process, key, original);
+            else Reflect.deleteProperty(process, key);
+          }
           yield* Effect.promise(() => NodeFSP.rm(workspace, { recursive: true, force: true }));
         }
       }),
