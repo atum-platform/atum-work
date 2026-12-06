@@ -1,4 +1,7 @@
+import type { ScopedThreadRef } from "@t3tools/contracts";
 import { useSyncExternalStore } from "react";
+
+import { buildThreadRouteParams } from "../threadRoutes";
 
 /**
  * The open thread as the Atum host's title bar names it (layout zone B: thread · repo · branch). It rides the
@@ -57,4 +60,24 @@ export function readAtumOpenThread(): AtumOpenThread | null {
 
 export function useAtumOpenThread(): AtumOpenThread | null {
   return useSyncExternalStore(subscribe, readAtumOpenThread);
+}
+
+export interface WorkThreadNavigator {
+  navigate(options: {
+    to: "/$environmentId/$threadId";
+    params: ReturnType<typeof buildThreadRouteParams>;
+  }): Promise<unknown> | unknown;
+}
+
+/** Navigates the Work view to a scoped thread (e.g. clicking a waiting pet). */
+export function openWorkThread(
+  navigator: WorkThreadNavigator,
+  ref: ScopedThreadRef,
+): Promise<unknown> {
+  return Promise.resolve(
+    navigator.navigate({
+      to: "/$environmentId/$threadId",
+      params: buildThreadRouteParams(ref),
+    }),
+  );
 }

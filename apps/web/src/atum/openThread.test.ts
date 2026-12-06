@@ -1,8 +1,15 @@
-import { describe, expect, it } from "vite-plus/test";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import atumPaletteFile from "../../../../atum-work/theme/atum.json?raw";
 import { ATUM_PALETTE_THEME_ID, parseAtumPalette } from "./atumPalette";
-import { atumOpenThreadFrom, offerAtumOpenThread, readAtumOpenThread } from "./openThread";
+import {
+  atumOpenThreadFrom,
+  offerAtumOpenThread,
+  openWorkThread,
+  readAtumOpenThread,
+} from "./openThread";
 
 describe("atumOpenThreadFrom", () => {
   it("names a thread by its trimmed title and leaves out what it does not have", () => {
@@ -43,5 +50,17 @@ describe("the bundled Atum palette", () => {
     expect(theme.variants?.dark?.accent).toBeDefined();
     // Atum's ink accent is neutral: its button is never a hue (stock T3 paints a blue one).
     expect(theme.colors?.accent).not.toBe(theme.colors?.canvas);
+  });
+});
+
+describe("openWorkThread", () => {
+  it("navigates to the scoped thread route", async () => {
+    const navigate = vi.fn(async () => {});
+    const ref = scopeThreadRef(EnvironmentId.make("env-1"), ThreadId.make("thread-9"));
+    await openWorkThread({ navigate }, ref);
+    expect(navigate).toHaveBeenCalledWith({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: "env-1", threadId: "thread-9" },
+    });
   });
 });

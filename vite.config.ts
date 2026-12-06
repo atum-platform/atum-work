@@ -200,6 +200,9 @@ export default defineConfig({
       "apps/mobile/modules/t3-highlights/Vendor/**",
       "apps/mobile/modules/t3-highlights/cpp/generated/**",
       "apps/mobile/modules/t3-highlights/nitrogen/generated/**",
+      // Vendored byte-for-byte from atum-desktop packages/atum-kit/pet (verified by scripts/atum-work/pet-kit.mjs).
+      "apps/web/src/atum/pet-kit/pet/**",
+      "apps/web/src/atum/pet-kit/provenance.json",
       "*.icon/**",
     ],
     sortPackageJson: {},
@@ -229,6 +232,8 @@ export default defineConfig({
       "apps/mobile/android/**",
       "apps/mobile/ios/**",
       "apps/mobile/uniwind-types.d.ts",
+      // Vendored byte-for-byte from atum-desktop packages/atum-kit/pet (verified by scripts/atum-work/pet-kit.mjs).
+      "apps/web/src/atum/pet-kit/pet/**",
     ],
     plugins: ["eslint", "oxc", "react", "unicorn", "typescript"],
     jsPlugins: ["./oxlint-plugin-t3code/index.ts", "@shadcn/lint"],

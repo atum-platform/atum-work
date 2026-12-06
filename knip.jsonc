@@ -34,6 +34,7 @@
         "fixtures/*/*.js",
         // Run by hand against Atum Kit's tokens.json from the Atum client repository.
         "atum-work/theme.mjs",
+        "atum-work/pet-kit.mjs",
         "knip-schemas.ts",
         "linux-after-pack.ts",
         "mobile-behavior/run.ts",
@@ -109,6 +110,7 @@
       // Worktree setup (scripts/setup-worktree.ts) runs this directly, and evidence
       // fixtures run under node.
       "entry": ["scripts/warm-dep-cache.ts", "test/fixtures/**/*.mjs"],
+      "ignore": ["src/atum/pet-kit/pet/**", "src/atum/pet-kit/src/icon.ts"],
       // UI component modules are copied and adapted as cohesive sets. Keep their
       // named subcomponents even before they have callers; the file audit still
       // reports an entire component module when nothing imports it.

@@ -345,6 +345,7 @@ import {
 import type { ExpandedImagePreview } from "./chat/ExpandedImagePreview";
 import { ThreadDetailsPanel } from "./chat/ThreadDetailsPanel";
 import { WorkThreadDetailsPanel } from "../atum/WorkThreadDetailsPanel";
+import { WorkPet } from "../atum/WorkPet";
 import { NoActiveThreadState } from "./NoActiveThreadState";
 import {
   offersWorkspaceModes,
@@ -3954,6 +3955,9 @@ export default function ChatView(props: ChatViewProps) {
                   >
                     <ChildThreadApprovals threadRef={activeThreadRef} />
                     <div className="relative">
+                      {import.meta.env.VITE_ATUM_WORK_BUILD === "1" && !embedded ? (
+                        <WorkPet openThreadRef={activeThreadRef} />
+                      ) : null}
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>
                         <ComposerSurface.Host
                           inert={queuedRunEdit.isSaving}

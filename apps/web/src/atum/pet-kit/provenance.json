@@ -1,0 +1,118 @@
+{
+  "source": "atum-desktop packages/atum-kit/pet",
+  "commit": "2acf9844c154ecd344c52287119e1fe700aa15ad",
+  "excluded": [
+    "boundary.test.ts",
+    "menu.test.tsx"
+  ],
+  "files": {
+    "assets/bailey/pet.json": {
+      "sha256": "dba0d6e4fe193e1273c0b349d839cdfbff284c8e61079d9e3fb0b5c8b956518b",
+      "bytes": 1293
+    },
+    "assets/bailey/spritesheet.webp": {
+      "sha256": "fae9a5f686f1adf70ac4a5420589adb7a3d6dcb108d861b6a91e1099f027397c",
+      "bytes": 74350
+    },
+    "assets/cookie/pet.json": {
+      "sha256": "1e087fe70e556ecab7fa0ef5c84d6d4f50f210cfadc65e1b6940caccff01050e",
+      "bytes": 331
+    },
+    "assets/cookie/spritesheet.webp": {
+      "sha256": "073a192dc094c7161b9a1a776adfb26fb7c617d78fa40d7f9a8647ea137da3b3",
+      "bytes": 69256
+    },
+    "assets/gigi/pet.json": {
+      "sha256": "cfa560ce9146e10c7760a197882a402ae700f85d9b981c9bb420cedaa3f1142d",
+      "bytes": 317
+    },
+    "assets/gigi/spritesheet.webp": {
+      "sha256": "7c06f7a92adad5d6fc6f05d0fd2b6e7bf62893569b417202bf6d0877ff287eda",
+      "bytes": 70226
+    },
+    "assets/mochi/pet.json": {
+      "sha256": "e2e899dd7d2993378fe4270cbd9e3a0aeb92a8d17270fde4e13265513435bad5",
+      "bytes": 1293
+    },
+    "assets/mochi/spritesheet.webp": {
+      "sha256": "709742b3f2269ab6760c71dd53641601c58398fa5a7f3876a7aeacaa811ce98d",
+      "bytes": 82748
+    },
+    "dom-world.ts": {
+      "sha256": "57c29caf20b4bc0b998fda8515fe0e42f88a1ef2e2b69c580ecfc60876d64ded",
+      "bytes": 9973
+    },
+    "engine/behaviour.ts": {
+      "sha256": "d0c9a82d3f702abac43616bb8672776a101f8591621e9341dbeedbaf81eb9f16",
+      "bytes": 11287
+    },
+    "engine/chat-action.ts": {
+      "sha256": "f0793f60b8ca530770ca93cd6c4d9ee3340d94a5e0e48c0964290c9ce3b96aba",
+      "bytes": 951
+    },
+    "engine/decide.ts": {
+      "sha256": "3f64b26ae3a5e234b28720ed36fea4bb89c7201e51ffe09b35352790892fa12b",
+      "bytes": 19065
+    },
+    "engine/lane.ts": {
+      "sha256": "bf5001f09bf73f61ce994126572fa3c3e788dcdb0dffe8b4235170dc379e31d9",
+      "bytes": 6846
+    },
+    "engine/motion.ts": {
+      "sha256": "6191ce30d241561046e73d6f4f076c58c6298f610ce45153e645cf2052d80e7b",
+      "bytes": 1931
+    },
+    "engine/profile.ts": {
+      "sha256": "d7772d9621ec977a65547b78a6e4efe02641472d95fcdc17c7b2f65ca644e7b9",
+      "bytes": 3380
+    },
+    "engine/types.ts": {
+      "sha256": "6455a7de1af0bdc59e366b9591b22968f77834821ee930b44abc6910609ae896",
+      "bytes": 2900
+    },
+    "hit-box.ts": {
+      "sha256": "654c166624aef276c44ba5c9859c67a0d807045a6824749f9a7061166ae51758",
+      "bytes": 798
+    },
+    "index.ts": {
+      "sha256": "10be477e25b908b15fe067e43d2723008d857b2cfca81633406c2ad786e23511",
+      "bytes": 526
+    },
+    "menu.tsx": {
+      "sha256": "d64131cfd074a0b79bf4eea09795bd580b376d78aaf169e322fd8ee305d5bf3a",
+      "bytes": 9264
+    },
+    "pet-face.tsx": {
+      "sha256": "87831f92604f404e04b6abaa32cad28c3efe955334c2f5a4650fa3f0642e5a8a",
+      "bytes": 4011
+    },
+    "pet-sprite-canvas.tsx": {
+      "sha256": "b9e56b169ae34b12e350f341236070bc60187c58cedab0c719a4e0ca1cfb7f1c",
+      "bytes": 11261
+    },
+    "pet.ts": {
+      "sha256": "87d811b364a38924452a85475ccf57d8dae844f65df3fa19c0b3d8a98afc0615",
+      "bytes": 4253
+    },
+    "popover.tsx": {
+      "sha256": "e573d8bc055e26539c43dac599ad347727cb2463d7ef041eec9a0e812f3d0d8c",
+      "bytes": 1502
+    },
+    "rest.ts": {
+      "sha256": "062659c288387cf6d210770dd3a34e716d92cfedc2982c1985e6b9494db4020e",
+      "bytes": 3936
+    },
+    "sprite-key.ts": {
+      "sha256": "aefa2fc122ff1b85d1f84b7a7b547c96ad10fc26a53b9e9c8bca832fee470aec",
+      "bytes": 608
+    },
+    "stage.tsx": {
+      "sha256": "308e5f458c0fc240551224b18c2e128ed900b224802eb7701958823ffd4fce39",
+      "bytes": 26985
+    },
+    "surface-model.ts": {
+      "sha256": "84765885106b3587f075445a2c520328dfdb3f4b46487e0eab4b043a8bef28d0",
+      "bytes": 5314
+    }
+  }
+}
