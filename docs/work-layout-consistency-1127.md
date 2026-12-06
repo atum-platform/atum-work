@@ -49,6 +49,9 @@ Same flag, as components rather than theme CSS:
 
 Evidence: `r2-*` in the evidence folder (before = round 1's client, after = round 2's, same binary).
 
+Superseded 2026-12-06: Work rows are T3's card again, without only the code-only badges
+(`docs/work-titles-sidebar-summary-1206.md`).
+
 ## Desktop follow-ups (atum-desktop)
 
 Done in atum-desktop `feat/work-thread-title` (stacked on PR #147): the title shows "name · repo · branch"

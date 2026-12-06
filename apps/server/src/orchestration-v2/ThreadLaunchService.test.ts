@@ -1466,6 +1466,8 @@ it.effect.each([
         const started = yield* launches.launch(input);
         const filename = `Untitled.${format}`;
         assert.deepEqual(started.workStarter, { format, relativePath: filename });
+        // Its first message names it, whatever placeholder the client showed.
+        assert.equal(started.projection.thread.title, "New thread");
         assert.equal(started.projection.thread.worktreePath, folder);
         assert.deepEqual(started.projection.runs, []);
         assert.deepEqual(started.projection.messages, []);

@@ -4290,6 +4290,17 @@ export default function ChatView(props: ChatViewProps) {
                     threadId={activeThread.id}
                     {...(draftId ? { draftId } : {})}
                     usage={threadDetailsUsage}
+                    keybindings={keybindings}
+                    availableEditors={availableEditors}
+                    showOpenInPicker={showOpenInPicker}
+                    openInShortcutEnabled={
+                      !(
+                        rightPanelOpen &&
+                        renderedRightPanelSurface?.kind === "file" &&
+                        renderedRightPanelSurface.attachment === undefined
+                      )
+                    }
+                    openInCwd={gitCwd}
                   />
                 ) : (
                   <ThreadDetailsPanel

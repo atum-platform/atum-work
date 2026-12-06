@@ -1,16 +1,7 @@
 /**
- * Work mode, Cowork-style (owner 2026-11-28): sessions grouped by project, a time-of-day greeting.
- * Pure pieces, so the rules are tested without a renderer.
+ * Work mode's time-of-day greeting (owner 2026-11-28). Its sidebar is T3's own panel since
+ * 2026-12-06. Pure pieces, so the rules are tested without a renderer.
  */
-
-/** Work mode groups the list by project: T3's own folder sidebar, on for Work whatever the Labs toggle says. */
-export function workProjectFoldersOn(
-  labsFolders: boolean,
-  isWorkBuild: boolean,
-  mode: "work" | "code",
-): boolean {
-  return labsFolders || (isWorkBuild && mode === "work");
-}
 
 type WorkGreeting = "morning" | "afternoon" | "evening";
 

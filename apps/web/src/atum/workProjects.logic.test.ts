@@ -1,21 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import {
-  pickWorkGreeting,
-  workGreeting,
-  workGreetingOpening,
-  workProjectFoldersOn,
-} from "./workProjects.logic";
+import { pickWorkGreeting, workGreeting, workGreetingOpening } from "./workProjects.logic";
 
 describe("Work projects", () => {
-  it("groups the list by project in Work mode, and in Code mode only when Labs asks", () => {
-    expect(workProjectFoldersOn(false, true, "work")).toBe(true);
-    expect(workProjectFoldersOn(false, true, "code")).toBe(false);
-    expect(workProjectFoldersOn(true, true, "code")).toBe(true);
-    // A plain T3 build has no Work mode: only the Labs toggle counts.
-    expect(workProjectFoldersOn(false, false, "work")).toBe(false);
-  });
-
   it("greets by the part of the day, every hour landing in exactly one part", () => {
     const parts = Array.from({ length: 24 }, (_, hour) => workGreeting(hour));
     expect(parts[9]).toBe("morning");

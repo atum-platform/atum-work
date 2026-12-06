@@ -89,7 +89,11 @@ import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import { modelSwitchSince } from "./modelSwitch.ts";
 import { contextBoundaryOrdinal, isScheduledFreshRun } from "./contextBoundary.ts";
-import { isPlaceholderThreadTitle } from "./placeholderThreadTitle.ts";
+import {
+  isPlaceholderThreadTitle,
+  isUntitledThreadTitle,
+  LEGACY_WORK_STARTER_THREAD_TITLE,
+} from "./placeholderThreadTitle.ts";
 import { combinePullRequestWatchWakes, type PullRequestWatchWake } from "./pullRequestWatch.ts";
 import { outputRequestProblem } from "./runOutput.ts";
 import { recordThreadOpen } from "@t3tools/shared/paletteSearch";
@@ -753,8 +757,9 @@ function pendingThreadTitleGenerationEffect(
   };
 }
 
-// Clients seed a new thread with its first message, and empty threads start as "New thread" or
-// an agent's placeholder. Any other title on a thread without messages was chosen on purpose.
+// Clients seed a new thread with its first message, and empty threads start as "New thread" (a
+// Work document starter's older "Untitled" too) or an agent's placeholder. Any other title on a
+// thread without messages was chosen on purpose.
 // A fork or side chat starts with a title its first message replaces, so only a rename keeps it.
 function hasTitleSetBeforeFirstMessage(
   thread: OrchestrationV2AppThread,
@@ -766,7 +771,7 @@ function hasTitleSetBeforeFirstMessage(
     thread.forkedFrom === null &&
     thread.lineage.sideChat !== true &&
     title.length > 0 &&
-    title !== "New thread" &&
+    !isUntitledThreadTitle(title) &&
     !isPlaceholderThreadTitle(title) &&
     title !== titleSeed?.trim()
   );
@@ -7580,6 +7585,43 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         pendingThreadTitleGenerationEffect(command.commandId, command.threadId, {
           type: "initial",
           messageId: command.messageId,
+        }),
+      ]);
+      projection = applyToProjection(projection, event);
+    }
+    // Work document starters once launched as "Untitled", a name their first message never
+    // replaced. Such a thread gets one automatic regeneration from its conversation on its next
+    // message; any completed attempt records lastTitleRegeneration so later sends never loop.
+    if (
+      !isNativeMaintenanceCommand(command) &&
+      command.createdBy === "user" &&
+      projection.thread.titleRenamed !== true &&
+      projection.thread.title.trim() === LEGACY_WORK_STARTER_THREAD_TITLE &&
+      projection.thread.forkedFrom === null &&
+      projection.thread.lineage.sideChat !== true &&
+      (projection.thread.titleRegeneration ?? null) === null &&
+      (projection.thread.lastTitleRegeneration ?? null) === null
+    ) {
+      const now = yield* DateTime.now;
+      const thread: OrchestrationV2AppThread = {
+        ...projection.thread,
+        titleRegeneration: { requestId: command.commandId, startedAt: now },
+        updatedAt: now,
+      };
+      const event = yield* emit(
+        events,
+        command,
+      )({
+        type: "thread.metadata-updated",
+        threadId: command.threadId,
+        providerInstanceId: thread.providerInstanceId,
+        occurredAt: now,
+        payload: thread,
+      });
+      yield* Ref.update(effects, (existing) => [
+        ...existing,
+        pendingThreadTitleGenerationEffect(command.commandId, command.threadId, {
+          type: "regenerate",
         }),
       ]);
       projection = applyToProjection(projection, event);
