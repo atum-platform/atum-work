@@ -106,16 +106,20 @@ export const make = Effect.gen(function* () {
     const now = DateTime.toEpochMillis(yield* DateTime.now);
     const selected = snapshots.find((provider) => provider.instanceId === selection.instanceId);
     const selectedDisabled = selected?.enabled === false;
+    const selectedModel = selected?.models.find((model) => model.slug === selection.model);
+    const selectedModelMissing =
+      selected !== undefined && selected.models.length > 0 && selectedModel === undefined;
     // Only a failed probe counts: a pending one is also not installed yet.
     // An unregistered instance (a build that ships without that provider) cannot run either.
+    // A populated catalog that does not list the selected model cannot serve it either.
     const unusable =
       textGeneratorCannotRun ||
       selected === undefined ||
       selectedDisabled ||
       (selected?.enabled === true &&
         (!isProviderTextGenerationCapable(selected) ||
-          selected.models.find((model) => model.slug === selection.model)
-            ?.supportsTextGeneration === false ||
+          selectedModel?.supportsTextGeneration === false ||
+          selectedModelMissing ||
           (selected.status === "error" &&
             (!selected.installed || selected.auth.status === "unauthenticated"))));
     if (unusable || exhaustedUsageWindow(selected, now, selection.model)) {
@@ -133,7 +137,7 @@ export const make = Effect.gen(function* () {
       const fallbackWhere = (sameInstance: boolean) =>
         fallbackTextGenerationModelSelection(
           settings.providerInstances,
-          (instanceId, driver, model) => {
+          (instanceId, _driver, model) => {
             const provider = snapshots.find((candidate) => candidate.instanceId === instanceId);
             return (
               (sameInstance ? model !== rejected.model : instanceId !== rejected.instanceId) &&
@@ -146,7 +150,7 @@ export const make = Effect.gen(function* () {
               isProviderTextGenerationCapable(provider) &&
               provider.models.find((candidate) => candidate.slug === model)
                 ?.supportsTextGeneration !== false &&
-              (operation !== "generateReviewGuide" || INVESTIGATING_DRIVERS.has(driver)) &&
+              (operation !== "generateReviewGuide" || INVESTIGATING_DRIVERS.has(provider.driver)) &&
               !exhaustedUsageWindow(provider, now, model)
             );
           },

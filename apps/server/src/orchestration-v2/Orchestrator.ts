@@ -7590,7 +7590,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       projection = applyToProjection(projection, event);
     }
     // Work document starters once launched as "Untitled", a name their first message never
-    // replaced. Such a thread is titled from its conversation on its next message instead.
+    // replaced. Such a thread gets one automatic regeneration from its conversation on its next
+    // message; any completed attempt records lastTitleRegeneration so later sends never loop.
     if (
       !isNativeMaintenanceCommand(command) &&
       command.createdBy === "user" &&
@@ -7598,7 +7599,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       projection.thread.title.trim() === LEGACY_WORK_STARTER_THREAD_TITLE &&
       projection.thread.forkedFrom === null &&
       projection.thread.lineage.sideChat !== true &&
-      (projection.thread.titleRegeneration ?? null) === null
+      (projection.thread.titleRegeneration ?? null) === null &&
+      (projection.thread.lastTitleRegeneration ?? null) === null
     ) {
       const now = yield* DateTime.now;
       const thread: OrchestrationV2AppThread = {

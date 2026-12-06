@@ -1032,3 +1032,221 @@ it.effect.each([
       expect(calls).toEqual([{ instanceId: opencode, model: expected }]);
     }),
 );
+
+it.effect(
+  "falls back from settings-resolved opencode/big-pickle when OpenCode only serves Atum models",
+  () =>
+    Effect.gen(function* () {
+      const opencode = ProviderInstanceId.make("opencode");
+      const driver = ProviderDriverKind.make("opencode");
+      const calls: ModelSelection[] = [];
+      const instance = {
+        instanceId: opencode,
+        driverKind: driver,
+        continuationIdentity: { driverKind: driver, continuationKey: opencode },
+        displayName: undefined,
+        enabled: true,
+        snapshot: {
+          getSnapshot: Effect.succeed<ServerProvider>({
+            instanceId: opencode,
+            driver,
+            enabled: true,
+            installed: true,
+            status: "ready",
+            auth: { status: "authenticated" },
+            version: null,
+            checkedAt: "1970-01-01T00:00:00Z",
+            models: [
+              {
+                slug: "atum/lead-model",
+                name: "Atum Lead",
+                isCustom: false,
+                capabilities: null,
+              },
+            ],
+            slashCommands: [],
+            skills: [],
+          }),
+        } as ProviderInstance["snapshot"],
+        orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+        textGeneration: TextGeneration.TextGeneration.of({
+          generateCommitMessage: () => Effect.die("unused"),
+          generatePrContent: () => Effect.die("unused"),
+          generateBranchName: () => Effect.die("unused"),
+          generateReviewGuide: () => Effect.die("unused"),
+          generateTranscriptionPostProcessing: () => Effect.die("unused"),
+          generateThreadTitle: (input) =>
+            Effect.sync(() => {
+              calls.push(input.modelSelection);
+              return { title: "Generated title" };
+            }),
+        }),
+      } satisfies ProviderInstance;
+      const settingsLayer = ServerSettings.layerTest({
+        providerInstances: {
+          [ProviderInstanceId.make("codex")]: {
+            driver: ProviderDriverKind.make("codex"),
+            enabled: false,
+          },
+          [ProviderInstanceId.make("claudeAgent")]: {
+            driver: ProviderDriverKind.make("claudeAgent"),
+            enabled: false,
+          },
+          [ProviderInstanceId.make("cursor")]: {
+            driver: ProviderDriverKind.make("cursor"),
+            enabled: false,
+          },
+          [ProviderInstanceId.make("grok")]: {
+            driver: ProviderDriverKind.make("grok"),
+            enabled: false,
+          },
+          [ProviderInstanceId.make("muse")]: {
+            driver: ProviderDriverKind.make("muse"),
+            enabled: false,
+          },
+          [ProviderInstanceId.make("pi")]: {
+            driver: ProviderDriverKind.make("pi"),
+            enabled: false,
+          },
+          [ProviderInstanceId.make("antigravity")]: {
+            driver: ProviderDriverKind.make("antigravity"),
+            enabled: false,
+          },
+          [opencode]: { driver, enabled: true },
+        },
+      });
+      const resolvedSelection = yield* Effect.flatMap(
+        ServerSettings.ServerSettingsService,
+        (settings) => settings.getSettings,
+      ).pipe(
+        Effect.map((settings) => settings.textGenerationModelSelection),
+        Effect.provide(settingsLayer),
+      );
+      expect(resolvedSelection).toEqual({
+        instanceId: opencode,
+        model: "opencode/big-pickle",
+      });
+      const service = yield* TextGeneration.make.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+              listInstances: Effect.succeed([instance]),
+              getInstance: (id) => Effect.succeed(id === opencode ? instance : undefined),
+            }),
+            settingsLayer,
+            Layer.mock(TextGenerators.TextGenerators)({ runner: () => Effect.undefined }),
+            Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
+              resolveLink: () => Effect.die("unused"),
+            }),
+            ProviderInstallationGate.layer,
+          ),
+        ),
+      );
+      const generated = yield* service.generateThreadTitle({
+        cwd: "/tmp",
+        message: "Draft a launch plan",
+        linkedContext: "",
+        modelSelection: resolvedSelection,
+      });
+      expect(generated).toEqual({ title: "Generated title" });
+      expect(calls).toEqual([{ instanceId: opencode, model: "atum/lead-model" }]);
+    }),
+);
+
+it.effect(
+  "review-guide fallback checks the snapshot driver rather than a spoofed codex instance id",
+  () =>
+    Effect.gen(function* () {
+      const codexId = ProviderInstanceId.make("codex");
+      const opencodeDriver = ProviderDriverKind.make("opencode");
+      const calls: ModelSelection[] = [];
+      const spoofedInstance = {
+        instanceId: codexId,
+        driverKind: opencodeDriver,
+        continuationIdentity: { driverKind: opencodeDriver, continuationKey: codexId },
+        displayName: undefined,
+        enabled: true,
+        snapshot: {
+          getSnapshot: Effect.succeed<ServerProvider>({
+            instanceId: codexId,
+            driver: opencodeDriver,
+            enabled: true,
+            installed: true,
+            status: "ready",
+            auth: { status: "authenticated" },
+            version: null,
+            checkedAt: "1970-01-01T00:00:00Z",
+            models: [
+              {
+                slug: "atum/lead-model",
+                name: "Atum Lead",
+                isCustom: false,
+                capabilities: null,
+              },
+            ],
+            slashCommands: [],
+            skills: [],
+          }),
+        } as ProviderInstance["snapshot"],
+        orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+        textGeneration: TextGeneration.TextGeneration.of({
+          generateCommitMessage: () => Effect.die("unused"),
+          generatePrContent: () => Effect.die("unused"),
+          generateBranchName: () => Effect.die("unused"),
+          generateThreadTitle: () => Effect.die("unused"),
+          generateTranscriptionPostProcessing: () => Effect.die("unused"),
+          generateReviewGuide: (input) =>
+            Effect.sync(() => {
+              calls.push(input.modelSelection);
+              return {} as TextGeneration.ReviewGuideGenerationResult;
+            }),
+        }),
+      } satisfies ProviderInstance;
+      const service = yield* TextGeneration.make.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+              listInstances: Effect.succeed([spoofedInstance]),
+              getInstance: (id) => Effect.succeed(id === codexId ? spoofedInstance : undefined),
+            }),
+            ServerSettings.layerTest({
+              providerInstances: {
+                [codexId]: { driver: opencodeDriver, enabled: true },
+              },
+            }),
+            Layer.mock(TextGenerators.TextGenerators)({
+              runner: (id) =>
+                Effect.succeed(
+                  id === "openrouter"
+                    ? () => Effect.die("a text generator cannot investigate")
+                    : undefined,
+                ),
+            }),
+            Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
+              resolveLink: () => Effect.die("unused"),
+            }),
+            ProviderInstallationGate.layer,
+          ),
+        ),
+      );
+      const failure = yield* Effect.flip(
+        service.generateReviewGuide({
+          cwd: "/tmp",
+          number: 1,
+          title: "Change",
+          description: "",
+          baseBranch: "main",
+          baseCommit: "abc",
+          settledReview: "",
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("openrouter"),
+            model: "some/model",
+          },
+        }),
+      );
+      expect(failure.detail).toMatch(
+        /^Review guides need a coding agent that can read the checkout/,
+      );
+      expect(calls).toEqual([]);
+    }),
+);

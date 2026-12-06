@@ -518,6 +518,124 @@ describe("ThreadTitleRegenerationService", () => {
     }),
   );
 
+  it.effect(
+    "does not loop legacy Untitled recovery after failure or an unchanged reply while keeping manual regeneration working",
+    () =>
+      Effect.gen(function* () {
+        for (const scenario of ["failed", "unchanged"] as const) {
+          let attempt = 0;
+          const harness = makeHarness({
+            generateTitle: () => {
+              attempt += 1;
+              if (attempt === 1 && scenario === "failed") {
+                return Effect.fail(
+                  new TextGenerationError({
+                    operation: "generateThreadTitle",
+                    detail: "temporary provider outage",
+                  }),
+                );
+              }
+              if (attempt === 1 && scenario === "unchanged") {
+                return Effect.succeed({ title: "Untitled" });
+              }
+              return Effect.succeed({ title: "Manual regenerated title" });
+            },
+          });
+          yield* Effect.gen(function* () {
+            const threads = yield* ThreadManagement.ThreadManagementService;
+            const titleRegeneration = yield* ThreadTitleRegeneration.ThreadTitleRegenerationService;
+            const outbox = yield* EffectOutbox.EffectOutboxV2;
+            const generates = (requestId: CommandId) =>
+              outbox
+                .listByCommandId(requestId)
+                .pipe(
+                  Effect.map((effects) =>
+                    effects.flatMap((effect) =>
+                      effect.request.type === "thread-title.generate" ? [effect.request.kind] : [],
+                    ),
+                  ),
+                );
+            const prefix = `thread:title:legacy-untitled-once:${scenario}`;
+            const threadId = ThreadId.make(prefix);
+            yield* threads.dispatch({
+              type: "thread.create",
+              commandId: CommandId.make(`${prefix}:create`),
+              threadId,
+              projectId,
+              title: "Untitled",
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+              createdBy: "user",
+              creationSource: "web",
+            });
+            yield* recordRun({
+              threadId,
+              runId: RunId.make(`${prefix}:run:1`),
+              ordinal: 1,
+              user: "Draft a launch plan",
+              assistant: "First draft ready.",
+            });
+            const firstRecovery = CommandId.make(`${prefix}:message:1`);
+            yield* threads.dispatch({
+              type: "message.dispatch",
+              commandId: firstRecovery,
+              threadId,
+              messageId: MessageId.make(`${prefix}:message:1:msg`),
+              text: "Refine the milestones",
+              attachments: [],
+              modelSelection,
+              dispatchMode: { type: "defer_start" },
+              createdBy: "user",
+              creationSource: "web",
+            });
+            assert.deepEqual(yield* generates(firstRecovery), [{ type: "regenerate" }], scenario);
+            yield* titleRegeneration.execute({
+              threadId,
+              requestId: firstRecovery,
+              kind: { type: "regenerate" },
+            });
+            const afterFirst = yield* threads.getThreadProjection(threadId);
+            assert.equal(afterFirst.thread.title, "Untitled", scenario);
+            assert.equal(afterFirst.thread.lastTitleRegeneration?.status, scenario, scenario);
+
+            // A subsequent user message must not fire another automatic title-generation call.
+            const secondMessage = CommandId.make(`${prefix}:message:2`);
+            yield* threads.dispatch({
+              type: "message.dispatch",
+              commandId: secondMessage,
+              threadId,
+              messageId: MessageId.make(`${prefix}:message:2:msg`),
+              text: "Also tighten the timeline",
+              attachments: [],
+              modelSelection,
+              dispatchMode: { type: "defer_start" },
+              createdBy: "user",
+              creationSource: "web",
+            });
+            assert.deepEqual(yield* generates(secondMessage), [], scenario);
+            assert.equal(harness.generateThreadTitle.mock.calls.length, 1, scenario);
+
+            // Manual regeneration still works when the user explicitly requests it.
+            const manualRequest = yield* armRegeneration({
+              command: `${prefix}:manual`,
+              threadId,
+            });
+            yield* titleRegeneration.execute({
+              threadId,
+              requestId: manualRequest,
+              kind: { type: "regenerate" },
+            });
+            const afterManual = yield* threads.getThreadProjection(threadId);
+            assert.equal(afterManual.thread.title, "Manual regenerated title", scenario);
+            assert.equal(harness.generateThreadTitle.mock.calls.length, 2, scenario);
+          }).pipe(Effect.provide(harness.layer));
+        }
+      }),
+  );
+
   it.effect("keeps a fork's own rename when its first message arrives", () =>
     Effect.gen(function* () {
       const seed = "Try SQLite instead";
