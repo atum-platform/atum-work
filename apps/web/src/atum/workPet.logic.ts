@@ -6,17 +6,22 @@ import {
 import { hasUnseenRunFailure } from "@t3tools/client-runtime/state/thread-settled";
 import { isListedThreadLineage, type ScopedThreadRef } from "@t3tools/contracts";
 
-import { resolveBackgroundThreadRequest } from "../components/backgroundThreadAnnouncement";
-import { hasUnseenCompletion, resolveThreadLastVisitedAt } from "../components/Sidebar.logic";
 import {
   hasValidPetPresentationMetadata,
   type PetCommand,
   type PetInfo,
   type PetSignals,
 } from "#atum-pet-kit";
+import { resolveBackgroundThreadRequest } from "../components/backgroundThreadAnnouncement";
+import { hasUnseenCompletion, resolveThreadLastVisitedAt } from "../components/Sidebar.logic";
 
 /** Matches Desktop `PET_FAILED_MS`: a failed run shows on the companion for 30 s when unseen. */
 export const WORK_PET_FAILED_MS = 30_000;
+
+const SAFE_IMAGE_MIME = /^image\/(?:webp|png|jpeg|gif)$/iu;
+const SAFE_BASE64 = /^[A-Za-z0-9+/=\r\n]+$/u;
+const MAX_BASE64_LENGTH = 10_000_000;
+const BUNDLED_SLUGS = new Set(["bailey", "cookie", "gigi", "mochi"]);
 
 export interface WorkPetHostState {
   readonly enabled: boolean;
@@ -73,20 +78,56 @@ export interface WorkPetSignalSnapshot {
   readonly targetThreadRef: ScopedThreadRef | null;
   readonly waitingThreadRef: ScopedThreadRef | null;
   readonly nextChangeAt: number | null;
+  readonly liveEnvironmentIds: ReadonlySet<string>;
   readonly unseenCompletionCount: number;
-  readonly unseenFailureKeys: ReadonlySet<string>;
+  readonly unseenCompletionKeysByEnv: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly unseenFailureKeysByEnv: ReadonlyMap<string, ReadonlySet<string>>;
 }
 
 export interface WorkPetReactionTracker {
-  readonly initialized: boolean;
-  readonly previousUnseenCompletions: number;
+  readonly baselinedEnvironmentIds: ReadonlySet<string>;
+  readonly seenCompletionKeys: ReadonlySet<string>;
   readonly seenFailureKeys: ReadonlySet<string>;
   readonly consecutiveCompletions: number;
+  readonly pendingCelebration: "wave" | "jump" | null;
 }
 
 export interface WorkPetReactionStep {
   readonly tracker: WorkPetReactionTracker;
   readonly command: PetCommand | null;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isFinitePositive(value: unknown, max: number): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 && value <= max;
+}
+
+function isPositiveInt(value: unknown, max: number): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= max;
+}
+
+function validateFrameCountMap(value: unknown): Record<string, number> | null {
+  if (!isPlainRecord(value)) return null;
+  const entries = Object.entries(value);
+  if (entries.length > 64) return null;
+  const out: Record<string, number> = {};
+  for (const [key, count] of entries) {
+    if (
+      key.length === 0 ||
+      key.length > 64 ||
+      typeof count !== "number" ||
+      !Number.isSafeInteger(count) ||
+      count < 0 ||
+      count > 256
+    ) {
+      return null;
+    }
+    out[key] = count;
+  }
+  return out;
 }
 
 function threadTimestampMs(timestamp: string | null | undefined): number {
@@ -95,9 +136,18 @@ function threadTimestampMs(timestamp: string | null | undefined): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
-function failureIdentity(threadKey: string, thread: EnvironmentThreadShell): string {
+function runIdentity(threadKey: string, thread: EnvironmentThreadShell): string {
   const run = thread.latestRun;
   return `${threadKey}:${run?.runId ?? ""}:${run?.completedAt ?? run?.startedAt ?? ""}`;
+}
+
+function addEnvKey(map: Map<string, Set<string>>, envId: string, key: string): void {
+  let set = map.get(envId);
+  if (!set) {
+    set = new Set();
+    map.set(envId, set);
+  }
+  set.add(key);
 }
 
 /**
@@ -132,7 +182,8 @@ export function workPetSignals({
   } | null = null;
 
   let unseenCompletionCount = 0;
-  const unseenFailureKeys = new Set<string>();
+  const unseenCompletionKeysByEnv = new Map<string, Set<string>>();
+  const unseenFailureKeysByEnv = new Map<string, Set<string>>();
 
   for (const thread of threads) {
     if (
@@ -171,7 +222,7 @@ export function workPetSignals({
     }
 
     if (hasUnseenRunFailure({ latestRun: thread.latestRun, lastVisitedAt })) {
-      unseenFailureKeys.add(failureIdentity(key, thread));
+      addEnvKey(unseenFailureKeysByEnv, thread.environmentId, runIdentity(key, thread));
       const failedAtMs = Date.parse(thread.latestRun?.completedAt ?? "");
       const expiresAt = failedAtMs + WORK_PET_FAILED_MS;
       if (Number.isFinite(failedAtMs) && now < expiresAt) {
@@ -191,6 +242,7 @@ export function workPetSignals({
       hasUnseenCompletion({ ...thread, lastVisitedAt })
     ) {
       unseenCompletionCount += 1;
+      addEnvKey(unseenCompletionKeysByEnv, thread.environmentId, runIdentity(key, thread));
     }
   }
 
@@ -201,8 +253,10 @@ export function workPetSignals({
       targetThreadRef: waitingCandidate.ref,
       waitingThreadRef: waitingCandidate.ref,
       nextChangeAt: null,
+      liveEnvironmentIds,
       unseenCompletionCount,
-      unseenFailureKeys,
+      unseenCompletionKeysByEnv,
+      unseenFailureKeysByEnv,
     };
   }
 
@@ -213,8 +267,10 @@ export function workPetSignals({
       targetThreadRef: workingCandidate.ref,
       waitingThreadRef: null,
       nextChangeAt: null,
+      liveEnvironmentIds,
       unseenCompletionCount,
-      unseenFailureKeys,
+      unseenCompletionKeysByEnv,
+      unseenFailureKeysByEnv,
     };
   }
 
@@ -225,8 +281,10 @@ export function workPetSignals({
       targetThreadRef: failedCandidate.ref,
       waitingThreadRef: null,
       nextChangeAt: failedCandidate.expiresAt,
+      liveEnvironmentIds,
       unseenCompletionCount,
-      unseenFailureKeys,
+      unseenCompletionKeysByEnv,
+      unseenFailureKeysByEnv,
     };
   }
 
@@ -236,154 +294,305 @@ export function workPetSignals({
     targetThreadRef: null,
     waitingThreadRef: null,
     nextChangeAt: null,
+    liveEnvironmentIds,
     unseenCompletionCount,
-    unseenFailureKeys,
+    unseenCompletionKeysByEnv,
+    unseenFailureKeysByEnv,
   };
 }
 
 /**
- * Pure deadline selector for React clock hooks (`useNowAfter`): finds the expiry timestamp of the
- * candidate unseen failure without reading the wall clock.
+ * Returns the expiry timestamp (`> nowMs`) of the currently winning unexpired failed thread so
+ * subsequent failures schedule their own 30 s cutoff once an earlier open-thread failure expires.
  */
-export function nextWorkPetFailureDeadline(input: Omit<WorkPetSignalsInput, "now">): number | null {
-  const openKey = input.openThreadRef ? scopedThreadKey(input.openThreadRef) : null;
-  let candidate: { readonly isOpen: boolean; readonly failedAtMs: number } | null = null;
-  for (const thread of input.threads) {
-    if (
-      thread.archivedAt !== null ||
-      (thread as { readonly deletedAt?: string | null }).deletedAt != null ||
-      !isListedThreadLineage(thread.lineage)
-    ) {
-      continue;
-    }
-    if (!input.liveEnvironmentIds.has(thread.environmentId)) continue;
-    const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
-    const lastVisitedAt = resolveThreadLastVisitedAt(thread.lastVisitedAt, input.localVisits[key]);
-    if (!hasUnseenRunFailure({ latestRun: thread.latestRun, lastVisitedAt })) continue;
-    const failedAtMs = Date.parse(thread.latestRun?.completedAt ?? "");
-    if (!Number.isFinite(failedAtMs)) continue;
-    const isOpen = openKey !== null && key === openKey;
-    if (
-      !candidate ||
-      (isOpen && !candidate.isOpen) ||
-      (isOpen === candidate.isOpen && failedAtMs > candidate.failedAtMs)
-    ) {
-      candidate = { isOpen, failedAtMs };
-    }
-  }
-  return candidate ? candidate.failedAtMs + WORK_PET_FAILED_MS : null;
+export function nextWorkPetFailureDeadline(
+  input: Omit<WorkPetSignalsInput, "now">,
+  nowMs: number,
+): number | null {
+  return workPetSignals({ ...input, now: nowMs }).nextChangeAt;
 }
 
 export function createWorkPetReactionTracker(): WorkPetReactionTracker {
   return {
-    initialized: false,
-    previousUnseenCompletions: 0,
+    baselinedEnvironmentIds: new Set(),
+    seenCompletionKeys: new Set(),
     seenFailureKeys: new Set(),
     consecutiveCompletions: 0,
+    pendingCelebration: null,
   };
 }
 
+function mergeCelebration(
+  existing: "wave" | "jump" | null,
+  incoming: "wave" | "jump" | null,
+): "wave" | "jump" | null {
+  if (existing === "jump" || incoming === "jump") return "jump";
+  return incoming ?? existing;
+}
+
 /**
- * Tracks session completion streaks across snapshots. The initial snapshot establishes a silent
- * baseline; afterwards, each rise in unseen completions emits `wave`, except every 3rd consecutive
- * completion without a failure emits `jump`. Any new failure resets the streak to 0.
+ * Tracks per-environment hydration baselines, session completion streaks, and deferred celebrations.
+ * Unhydrated environments baseline silently on first live snapshot; completions during busy states
+ * queue (`jump` > `wave`) and fire once `work === "idle"`; any new failure clears streak & queue.
  */
 export function nextWorkPetReaction(
   previous: WorkPetReactionTracker,
-  snapshot: Pick<WorkPetSignalSnapshot, "work" | "unseenCompletionCount" | "unseenFailureKeys">,
+  snapshot: Pick<
+    WorkPetSignalSnapshot,
+    "work" | "liveEnvironmentIds" | "unseenCompletionKeysByEnv" | "unseenFailureKeysByEnv"
+  >,
+  canPlay: boolean = snapshot.work === "idle",
 ): WorkPetReactionStep {
-  if (!previous.initialized) {
-    return {
-      tracker: {
-        initialized: true,
-        previousUnseenCompletions: snapshot.unseenCompletionCount,
-        seenFailureKeys: new Set(snapshot.unseenFailureKeys),
-        consecutiveCompletions: 0,
-      },
-      command: null,
-    };
-  }
+  const baselinedEnvironmentIds = new Set<string>();
+  const seenCompletionKeys = new Set(previous.seenCompletionKeys);
+  const seenFailureKeys = new Set(previous.seenFailureKeys);
 
-  let hasNewFailure = snapshot.work === "failed";
-  if (!hasNewFailure) {
-    for (const key of snapshot.unseenFailureKeys) {
-      if (!previous.seenFailureKeys.has(key)) {
-        hasNewFailure = true;
-        break;
+  let newFailures = 0;
+  let newCompletions = 0;
+
+  for (const envId of snapshot.liveEnvironmentIds) {
+    const alreadyBaselined = previous.baselinedEnvironmentIds.has(envId);
+    baselinedEnvironmentIds.add(envId);
+
+    const envFailures = snapshot.unseenFailureKeysByEnv.get(envId);
+    if (envFailures) {
+      for (const key of envFailures) {
+        if (!seenFailureKeys.has(key)) {
+          seenFailureKeys.add(key);
+          if (alreadyBaselined) newFailures += 1;
+        }
+      }
+    }
+
+    const envCompletions = snapshot.unseenCompletionKeysByEnv.get(envId);
+    if (envCompletions) {
+      for (const key of envCompletions) {
+        if (!seenCompletionKeys.has(key)) {
+          seenCompletionKeys.add(key);
+          if (alreadyBaselined) newCompletions += 1;
+        }
       }
     }
   }
 
+  const hasNewFailure = newFailures > 0;
   const baseStreak = hasNewFailure ? 0 : previous.consecutiveCompletions;
-  const delta = snapshot.unseenCompletionCount - previous.previousUnseenCompletions;
+  let pendingCelebration = hasNewFailure ? null : previous.pendingCelebration;
+  let consecutiveCompletions = baseStreak;
 
-  if (delta > 0) {
-    const nextStreak = baseStreak + delta;
-    const hitTriple = Math.floor(nextStreak / 3) > Math.floor(baseStreak / 3);
+  if (newCompletions > 0) {
+    consecutiveCompletions = baseStreak + newCompletions;
+    const hitTriple = Math.floor(consecutiveCompletions / 3) > Math.floor(baseStreak / 3);
+    pendingCelebration = mergeCelebration(pendingCelebration, hitTriple ? "jump" : "wave");
+  }
+
+  // Only drain a celebration once Work is idle and the stage can play it; Kit's decide.ts drops commands while busy.
+  if (canPlay && snapshot.work === "idle" && pendingCelebration !== null) {
     return {
       tracker: {
-        initialized: true,
-        previousUnseenCompletions: snapshot.unseenCompletionCount,
-        seenFailureKeys: new Set(snapshot.unseenFailureKeys),
-        consecutiveCompletions: nextStreak,
+        baselinedEnvironmentIds,
+        seenCompletionKeys,
+        seenFailureKeys,
+        consecutiveCompletions,
+        pendingCelebration: null,
       },
-      command: { action: hitTriple ? "jump" : "wave" },
+      command: { action: pendingCelebration },
     };
   }
 
   return {
     tracker: {
-      initialized: true,
-      previousUnseenCompletions: snapshot.unseenCompletionCount,
-      seenFailureKeys: new Set(snapshot.unseenFailureKeys),
-      consecutiveCompletions: baseStreak,
+      baselinedEnvironmentIds,
+      seenCompletionKeys,
+      seenFailureKeys,
+      consecutiveCompletions,
+      pendingCelebration,
     },
     command: null,
   };
 }
 
-function extractSpriteInfo(raw: WorkPetHostState): PetInfo | null {
-  if (raw.sprite && typeof raw.sprite === "object") {
-    return { ...raw.sprite, enabled: raw.enabled };
+function validateAndBuildSprite(raw: Record<string, unknown>, enabled: boolean): PetInfo | null {
+  let slug: string | undefined;
+  if (raw.slug !== undefined) {
+    if (typeof raw.slug !== "string" || raw.slug.trim().length === 0 || raw.slug.length > 128) {
+      return null;
+    }
+    slug = raw.slug;
   }
-  if (typeof raw.spritesheetBase64 === "string" || typeof raw.slug === "string") {
-    return {
-      enabled: raw.enabled,
-      ...(raw.held !== undefined ? { held: raw.held } : {}),
-      ...(raw.slug !== undefined ? { slug: raw.slug } : {}),
-      ...(raw.displayName !== undefined ? { displayName: raw.displayName } : {}),
-      ...(raw.mime !== undefined ? { mime: raw.mime } : {}),
-      ...(raw.spritesheetBase64 !== undefined ? { spritesheetBase64: raw.spritesheetBase64 } : {}),
-      ...(raw.spritesheetRevision !== undefined
-        ? { spritesheetRevision: raw.spritesheetRevision }
-        : {}),
-      ...(raw.frameW !== undefined ? { frameW: raw.frameW } : {}),
-      ...(raw.frameH !== undefined ? { frameH: raw.frameH } : {}),
-      ...(raw.framesPerState !== undefined ? { framesPerState: raw.framesPerState } : {}),
-      ...(raw.framesByState !== undefined ? { framesByState: raw.framesByState } : {}),
-      ...(raw.framesByRow !== undefined ? { framesByRow: raw.framesByRow } : {}),
-      ...(raw.loopMs !== undefined ? { loopMs: raw.loopMs } : {}),
-      ...(raw.scale !== undefined ? { scale: raw.scale } : {}),
-      ...(raw.size !== undefined ? { size: raw.size } : {}),
-      ...(raw.stateRows !== undefined ? { stateRows: raw.stateRows } : {}),
-      ...(raw.sizeClass !== undefined ? { sizeClass: raw.sizeClass } : {}),
-      ...(raw.anchor !== undefined ? { anchor: raw.anchor } : {}),
-      ...(raw.bounds !== undefined ? { bounds: raw.bounds } : {}),
-      ...(raw.locomotion !== undefined ? { locomotion: raw.locomotion } : {}),
-    };
+
+  let displayName: string | undefined;
+  if (raw.displayName !== undefined) {
+    if (typeof raw.displayName !== "string" || raw.displayName.length > 200) return null;
+    displayName = raw.displayName;
   }
-  return null;
+
+  let mime: string | undefined;
+  if (raw.mime !== undefined) {
+    if (typeof raw.mime !== "string" || !SAFE_IMAGE_MIME.test(raw.mime)) return null;
+    mime = raw.mime;
+  }
+
+  let spritesheetBase64: string | undefined;
+  if (raw.spritesheetBase64 !== undefined) {
+    if (
+      typeof raw.spritesheetBase64 !== "string" ||
+      raw.spritesheetBase64.length === 0 ||
+      raw.spritesheetBase64.length > MAX_BASE64_LENGTH ||
+      !SAFE_BASE64.test(raw.spritesheetBase64)
+    ) {
+      return null;
+    }
+    spritesheetBase64 = raw.spritesheetBase64;
+  }
+
+  if (!spritesheetBase64 && (!slug || !BUNDLED_SLUGS.has(slug))) {
+    return null;
+  }
+
+  let spritesheetRevision: string | undefined;
+  if (raw.spritesheetRevision !== undefined) {
+    if (typeof raw.spritesheetRevision !== "string" || raw.spritesheetRevision.length > 256) {
+      return null;
+    }
+    spritesheetRevision = raw.spritesheetRevision;
+  }
+
+  let frameW: number | undefined;
+  if (raw.frameW !== undefined) {
+    if (!isFinitePositive(raw.frameW, 4096)) return null;
+    frameW = raw.frameW;
+  }
+
+  let frameH: number | undefined;
+  if (raw.frameH !== undefined) {
+    if (!isFinitePositive(raw.frameH, 4096)) return null;
+    frameH = raw.frameH;
+  }
+
+  let framesPerState: number | undefined;
+  if (raw.framesPerState !== undefined) {
+    if (!isPositiveInt(raw.framesPerState, 256)) return null;
+    framesPerState = raw.framesPerState;
+  }
+
+  let framesByState: Record<string, number> | undefined;
+  if (raw.framesByState !== undefined) {
+    const validated = validateFrameCountMap(raw.framesByState);
+    if (!validated) return null;
+    framesByState = validated;
+  }
+
+  let framesByRow: Record<string, number> | undefined;
+  if (raw.framesByRow !== undefined) {
+    const validated = validateFrameCountMap(raw.framesByRow);
+    if (!validated) return null;
+    framesByRow = validated;
+  }
+
+  let loopMs: number | undefined;
+  if (raw.loopMs !== undefined) {
+    if (
+      typeof raw.loopMs !== "number" ||
+      !Number.isFinite(raw.loopMs) ||
+      raw.loopMs < 100 ||
+      raw.loopMs > 60_000
+    ) {
+      return null;
+    }
+    loopMs = raw.loopMs;
+  }
+
+  let scale: number | undefined;
+  if (raw.scale !== undefined) {
+    if (!isFinitePositive(raw.scale, 10)) return null;
+    scale = raw.scale;
+  }
+
+  let size: number | undefined;
+  if (raw.size !== undefined) {
+    if (!isFinitePositive(raw.size, 10)) return null;
+    size = raw.size;
+  }
+
+  let stateRows: string[] | undefined;
+  if (raw.stateRows !== undefined) {
+    if (!Array.isArray(raw.stateRows) || raw.stateRows.length === 0 || raw.stateRows.length > 64) {
+      return null;
+    }
+    const rows: string[] = [];
+    for (const row of raw.stateRows) {
+      if (typeof row !== "string" || row.trim().length === 0 || row.length > 64) {
+        return null;
+      }
+      rows.push(row);
+    }
+    stateRows = rows;
+  }
+
+  let held: PetInfo["held"];
+  if (raw.held !== undefined) {
+    if (raw.held === null) {
+      held = null;
+    } else if (
+      isPlainRecord(raw.held) &&
+      typeof raw.held.slug === "string" &&
+      raw.held.slug.length > 0 &&
+      typeof raw.held.reason === "string" &&
+      (raw.held.displayName === undefined || typeof raw.held.displayName === "string")
+    ) {
+      held = {
+        slug: raw.held.slug,
+        reason: raw.held.reason,
+        ...(raw.held.displayName !== undefined ? { displayName: raw.held.displayName } : {}),
+      };
+    } else {
+      return null;
+    }
+  }
+
+  const sprite: PetInfo = {
+    enabled,
+    ...(held !== undefined ? { held } : {}),
+    ...(slug !== undefined ? { slug } : {}),
+    ...(displayName !== undefined ? { displayName } : {}),
+    ...(mime !== undefined ? { mime } : {}),
+    ...(spritesheetBase64 !== undefined ? { spritesheetBase64 } : {}),
+    ...(spritesheetRevision !== undefined ? { spritesheetRevision } : {}),
+    ...(frameW !== undefined ? { frameW } : {}),
+    ...(frameH !== undefined ? { frameH } : {}),
+    ...(framesPerState !== undefined ? { framesPerState } : {}),
+    ...(framesByState !== undefined ? { framesByState } : {}),
+    ...(framesByRow !== undefined ? { framesByRow } : {}),
+    ...(loopMs !== undefined ? { loopMs } : {}),
+    ...(scale !== undefined ? { scale } : {}),
+    ...(size !== undefined ? { size } : {}),
+    ...(stateRows !== undefined ? { stateRows } : {}),
+    ...(raw.sizeClass !== undefined
+      ? { sizeClass: raw.sizeClass as NonNullable<PetInfo["sizeClass"]> }
+      : {}),
+    ...(raw.anchor !== undefined ? { anchor: raw.anchor as NonNullable<PetInfo["anchor"]> } : {}),
+    ...(raw.bounds !== undefined ? { bounds: raw.bounds as NonNullable<PetInfo["bounds"]> } : {}),
+    ...(raw.locomotion !== undefined
+      ? { locomotion: raw.locomotion as NonNullable<PetInfo["locomotion"]> }
+      : {}),
+  };
+
+  return hasValidPetPresentationMetadata(sprite) ? sprite : null;
 }
 
 /**
- * Classifies host `getPet()` / `writePet()` responses without fabricating a fallback pet on error
- * or empty responses.
+ * Strictly validates host `getPet()` / `writePet()` responses without fabricating a fallback pet
+ * on error, malformed payloads, or empty responses.
  */
 export function normalizeWorkPetHostState(
   raw: WorkPetHostState | null | undefined,
 ): NormalizedWorkPetState {
-  if (!raw || typeof raw !== "object") {
+  if (raw === null || raw === undefined) {
     return { kind: "none" };
+  }
+  if (!isPlainRecord(raw)) {
+    return { kind: "unavailable" };
   }
   if (raw.status === "unavailable" || raw.status === "error") {
     return { kind: "unavailable" };
@@ -391,24 +600,55 @@ export function normalizeWorkPetHostState(
   if (raw.status === "none") {
     return { kind: "none" };
   }
+
+  let revision: number | undefined;
+  if (raw.revision !== undefined) {
+    if (
+      typeof raw.revision !== "number" ||
+      !Number.isSafeInteger(raw.revision) ||
+      raw.revision < 0
+    ) {
+      return { kind: "unavailable" };
+    }
+    revision = raw.revision;
+  }
+
   if (raw.enabled === false || raw.status === "hidden") {
     return {
       kind: "hidden",
-      ...(typeof raw.revision === "number" ? { revision: raw.revision } : {}),
+      ...(revision !== undefined ? { revision } : {}),
     };
   }
   if (raw.enabled !== true) {
     return { kind: "unavailable" };
   }
+  if (raw.roaming !== undefined && typeof raw.roaming !== "boolean") {
+    return { kind: "unavailable" };
+  }
+  if (raw.canEdit !== undefined && typeof raw.canEdit !== "boolean") {
+    return { kind: "unavailable" };
+  }
 
-  const sprite = extractSpriteInfo(raw);
-  if (!sprite || !hasValidPetPresentationMetadata(sprite)) {
+  let spriteSource: Record<string, unknown> | null = null;
+  if (raw.sprite !== undefined) {
+    if (!isPlainRecord(raw.sprite)) return { kind: "unavailable" };
+    spriteSource = raw.sprite;
+  } else if (raw.spritesheetBase64 !== undefined || raw.slug !== undefined) {
+    spriteSource = raw;
+  }
+
+  if (!spriteSource) {
+    return { kind: "unavailable" };
+  }
+
+  const sprite = validateAndBuildSprite(spriteSource, true);
+  if (!sprite) {
     return { kind: "unavailable" };
   }
 
   return {
     kind: "ready",
-    ...(typeof raw.revision === "number" ? { revision: raw.revision } : {}),
+    ...(revision !== undefined ? { revision } : {}),
     roaming: raw.roaming ?? true,
     canEdit: raw.canEdit ?? true,
     sprite,

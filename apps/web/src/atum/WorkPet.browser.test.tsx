@@ -1,9 +1,10 @@
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts";
 import { Atom, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { act, render, stubGlobal } from "../../test/render";
+import { act, fakeTimers, render, stubGlobal } from "../../test/render";
 import { AtumAttentionReport } from "./AttentionReport";
 import { WorkPet } from "./WorkPet";
 import type { WorkPetHostState } from "./workPet.logic";
@@ -116,11 +117,22 @@ describe("WorkPet", () => {
     }
   });
 
-  it("renders nothing when getPet rejects, returns null, or reports hidden — never fabricating a pet", async () => {
+  it("renders nothing when getPet rejects, returns null, reports hidden, or returns malformed stateRows (P1-4)", async () => {
     for (const impl of [
       () => Promise.reject(new Error("host offline")),
       () => Promise.resolve(null),
       () => Promise.resolve({ enabled: false, revision: 2 }),
+      () =>
+        Promise.resolve({
+          enabled: true,
+          revision: 3,
+          sprite: {
+            enabled: true,
+            slug: "gigi",
+            spritesheetBase64: TINY_PNG_BASE64,
+            stateRows: { idle: 0 } as unknown as string[],
+          },
+        }),
     ]) {
       const getPet = vi.fn(impl);
       using _bridge = stubGlobal("atumWork", { getPet });
@@ -262,7 +274,6 @@ describe("WorkPet", () => {
     expect(writePet).toHaveBeenCalledTimes(1);
     expect(writePet).toHaveBeenCalledWith({ enabled: false, expectedRevision: 3 });
     expect(getPet).toHaveBeenCalledTimes(2);
-    // Still mounted because authoritative host revision 5 is enabled.
     expect(screen.container.querySelector("[data-pet-stage-root]")).not.toBeNull();
   });
 
@@ -329,6 +340,281 @@ describe("WorkPet", () => {
     });
     expect(navigateSpy).toHaveBeenCalledTimes(2);
     navigateSpy.mockRestore();
+  });
+
+  it("P1-1: expires a newer background failure cleanly at 30 s after an older open-thread failure expires", async () => {
+    const baseMs = Date.parse("2026-12-06T12:00:00.000Z");
+    using _clock = fakeTimers({ now: baseMs });
+
+    const openFailed = makeThread("t-open-fail", {
+      latestRun: {
+        runId: RunId.make("r-open"),
+        status: "failed",
+        completedAt: new Date(baseMs - 25_000).toISOString(),
+      },
+    });
+    const bgFailed = makeThread("t-bg-fail", {
+      latestRun: {
+        runId: RunId.make("r-bg"),
+        status: "failed",
+        completedAt: new Date(baseMs - 5_000).toISOString(),
+      },
+    });
+
+    const getPet = vi.fn(async () => makeReadyPet());
+    using _bridge = stubGlobal("atumWork", { getPet });
+
+    const container = document.createElement("div");
+    container.style.position = "relative";
+    container.style.width = "640px";
+    container.style.height = "300px";
+
+    const { RegistryContext } = await import("@effect/atom-react");
+    const registry = makeRegistry();
+    registry.set(testState.threadsAtom, [bgFailed, openFailed]);
+
+    await using screen = await render(
+      <RegistryContext.Provider value={registry}>
+        <div style={{ position: "relative", width: 640, height: 300 }}>
+          <WorkPet openThreadRef={scopeThreadRef(ENV, ThreadId.make("t-open-fail"))} />
+        </div>
+      </RegistryContext.Provider>,
+      { container },
+    );
+    await flushHost();
+
+    const stageRoot = screen.container.querySelector<HTMLElement>("[data-pet-stage-root]");
+    expect(stageRoot?.dataset.workPetSignal).toBe("failed");
+
+    // 5 s later: open-thread failure expires, background failure still has 20 s remaining.
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    expect(stageRoot?.dataset.workPetSignal).toBe("failed");
+
+    // 20 s later (25 s total): background failure hits its 30 s cutoff and returns to idle.
+    await act(() => vi.advanceTimersByTimeAsync(20_000));
+    expect(stageRoot?.dataset.workPetSignal).toBe("idle");
+  });
+
+  it("P1-2: cold hydration does not false-wave and remounting across drafts preserves the 3-completion jump streak", async () => {
+    const getPet = vi.fn(async () => makeReadyPet());
+    const bridge = { getPet };
+    using _bridge = stubGlobal("atumWork", bridge);
+
+    const container = document.createElement("div");
+    container.style.position = "relative";
+    container.style.width = "640px";
+    container.style.height = "300px";
+
+    const { RegistryContext } = await import("@effect/atom-react");
+    const registry = makeRegistry();
+    // Cold start: no live environments yet.
+    registry.set(testState.liveEnvsAtom, new Set<string>());
+    registry.set(testState.threadsAtom, []);
+
+    const ui = (
+      <RegistryContext.Provider value={registry}>
+        <div style={{ position: "relative", width: 640, height: 300 }}>
+          <WorkPet openThreadRef={null} />
+        </div>
+      </RegistryContext.Provider>
+    );
+
+    await using screen = await render(ui, { container });
+    await flushHost();
+    await act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+
+    const pose = () =>
+      screen.container.querySelector<HTMLElement>("[data-pet-pose]")?.dataset.petPose;
+
+    // Delayed hydration arrives with an existing unread completion -> NO false wave.
+    await act(() => {
+      registry.set(testState.threadsAtom, [
+        makeThread("t-old", {
+          latestRun: {
+            runId: RunId.make("r-old"),
+            status: "completed",
+            completedAt: "2026-12-06T11:55:00.000Z",
+          },
+        }),
+      ]);
+      registry.set(testState.liveEnvsAtom, new Set<string>([ENV]));
+    });
+    expect(pose()).not.toBe("wave");
+
+    // 1st live completion -> wave.
+    await act(() => {
+      registry.set(testState.threadsAtom, [
+        makeThread("t-old", {
+          latestRun: {
+            runId: RunId.make("r-old"),
+            status: "completed",
+            completedAt: "2026-12-06T11:55:00.000Z",
+          },
+        }),
+        makeThread("t-1", {
+          latestRun: {
+            runId: RunId.make("r-1"),
+            status: "completed",
+            completedAt: "2026-12-06T12:01:00.000Z",
+          },
+        }),
+      ]);
+    });
+    expect(pose()).toBe("wave");
+
+    // Remount WorkPet (simulating ThreadRouteView draft switch) with the same host bridge.
+    await screen.rerender(
+      <RegistryContext.Provider value={registry}>
+        <div style={{ position: "relative", width: 640, height: 300 }} />
+      </RegistryContext.Provider>,
+    );
+    await screen.rerender(ui);
+    await flushHost();
+    await act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+
+    // Existing unread runs must NOT re-wave on remount.
+    expect(pose()).not.toBe("wave");
+
+    // 2nd completion -> wave, 3rd consecutive completion -> jump (streak survived remount!).
+    await act(() => {
+      registry.set(testState.threadsAtom, [
+        makeThread("t-2", {
+          latestRun: {
+            runId: RunId.make("r-2"),
+            status: "completed",
+            completedAt: "2026-12-06T12:02:00.000Z",
+          },
+        }),
+      ]);
+    });
+    expect(pose()).toBe("wave");
+
+    await act(() => {
+      registry.set(testState.threadsAtom, [
+        makeThread("t-2", {
+          latestRun: {
+            runId: RunId.make("r-2"),
+            status: "completed",
+            completedAt: "2026-12-06T12:02:00.000Z",
+          },
+        }),
+        makeThread("t-3", {
+          latestRun: {
+            runId: RunId.make("r-3"),
+            status: "completed",
+            completedAt: "2026-12-06T12:03:00.000Z",
+          },
+        }),
+      ]);
+    });
+    expect(pose()).toBe("jump");
+  });
+
+  it("P1-3: disables menu gestures while busy, queues completion wave during working, and plays both once idle", async () => {
+    const getPet = vi.fn(async () => makeReadyPet());
+    const writePet = vi.fn(async () => ({ enabled: false, revision: 4 }));
+    using _bridge = stubGlobal("atumWork", { getPet, writePet });
+
+    const container = document.createElement("div");
+    container.style.position = "relative";
+    container.style.width = "640px";
+    container.style.height = "300px";
+
+    const { RegistryContext } = await import("@effect/atom-react");
+    const registry = makeRegistry();
+    registry.set(testState.threadsAtom, [
+      makeThread("t-busy", { runtime: { status: "running", activeRunId: RunId.make("r-busy") } }),
+    ]);
+
+    await using screen = await render(
+      <RegistryContext.Provider value={registry}>
+        <div style={{ position: "relative", width: 640, height: 300 }}>
+          <WorkPet openThreadRef={null} />
+        </div>
+      </RegistryContext.Provider>,
+      { container },
+    );
+    await flushHost();
+    await act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+
+    const pose = () =>
+      screen.container.querySelector<HTMLElement>("[data-pet-pose]")?.dataset.petPose;
+    expect(pose()).toBe("run");
+
+    // While busy, Wave/Sit/Lounge are honestly disabled (never silently dropped); Hide stays enabled.
+    const hitBox = screen.container.querySelector<HTMLElement>("[data-pet-hit-box]");
+    await act(() => {
+      hitBox?.dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 120,
+          clientY: 120,
+        }),
+      );
+    });
+    const busyButtons = [...document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+    expect(busyButtons.find((b) => b.textContent?.trim() === "Wave")?.disabled).toBe(true);
+    expect(busyButtons.find((b) => b.textContent?.trim() === "Sit")?.disabled).toBe(true);
+    expect(busyButtons.find((b) => b.textContent?.trim() === "Lounge")?.disabled).toBe(true);
+    expect(busyButtons.find((b) => b.textContent?.trim() === "Hide")?.disabled).toBe(false);
+    await act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
+
+    // Another thread completes while t-busy is still running -> queued until idle.
+    await act(() => {
+      registry.set(testState.threadsAtom, [
+        makeThread("t-busy", { runtime: { status: "running", activeRunId: RunId.make("r-busy") } }),
+        makeThread("t-done", {
+          latestRun: {
+            runId: RunId.make("r-done"),
+            status: "completed",
+            completedAt: "2026-12-06T12:04:00.000Z",
+          },
+        }),
+      ]);
+    });
+    expect(pose()).toBe("run");
+
+    // t-busy finishes -> Work returns to idle and the queued wave actually plays!
+    await act(() => {
+      registry.set(testState.threadsAtom, [
+        makeThread("t-busy", { runtime: { status: "idle", activeRunId: null } }),
+        makeThread("t-done", {
+          latestRun: {
+            runId: RunId.make("r-done"),
+            status: "completed",
+            completedAt: "2026-12-06T12:04:00.000Z",
+          },
+        }),
+      ]);
+    });
+    expect(pose()).toBe("wave");
+
+    // While idle, manual menu Lounge is enabled and immediately transitions pose to lounging.
+    await act(() => {
+      hitBox?.dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 120,
+          clientY: 120,
+        }),
+      );
+    });
+    const loungeBtn = [
+      ...document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+    ].find((b) => b.textContent?.trim() === "Lounge");
+    expect(loungeBtn?.disabled).toBe(false);
+    await act(() => loungeBtn?.click());
+    expect(pose()).toBe("lounging");
   });
 
   it("hides the pet when writePet succeeds and resolves bundled spritesheets when spritesheetBase64 is omitted", async () => {

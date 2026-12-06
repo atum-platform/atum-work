@@ -6,13 +6,16 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   createWorkPetReactionTracker,
   isWorkPetConflictError,
+  nextWorkPetFailureDeadline,
   nextWorkPetReaction,
   normalizeWorkPetHostState,
   WORK_PET_FAILED_MS,
   workPetSignals,
+  type WorkPetHostState,
 } from "./workPet.logic";
 
 const ENV = EnvironmentId.make("env-1");
+const ENV_2 = EnvironmentId.make("env-2");
 const LIVE = new Set<string>([ENV]);
 const NOW = Date.parse("2026-12-06T12:00:00.000Z");
 
@@ -133,6 +136,46 @@ describe("workPetSignals (§2.2 signal table)", () => {
     expect(atBoundary.nextChangeAt).toBeNull();
   });
 
+  it("P1-1: advances failure deadline to a newer background failure once the open thread failure expires", () => {
+    const openFailAt = NOW - 25_000; // expires at NOW + 5_000
+    const bgFailAt = NOW - 5_000; // expires at NOW + 25_000
+    const openFailed = thread("t-open-fail", {
+      latestRun: {
+        runId: RunId.make("r-open"),
+        status: "failed",
+        completedAt: new Date(openFailAt).toISOString(),
+      },
+    });
+    const bgFailed = thread("t-bg-fail", {
+      latestRun: {
+        runId: RunId.make("r-bg"),
+        status: "failed",
+        completedAt: new Date(bgFailAt).toISOString(),
+      },
+    });
+    const input = {
+      threads: [bgFailed, openFailed],
+      liveEnvironmentIds: LIVE,
+      localVisits: {},
+      openThreadRef: scopeThreadRef(ENV, ThreadId.make("t-open-fail")),
+    };
+
+    // At NOW: open thread wins, deadline is NOW + 5_000.
+    expect(nextWorkPetFailureDeadline(input, NOW)).toBe(NOW + 5_000);
+
+    // At NOW + 5_000: open thread expired, falls through to bgFailed whose deadline is NOW + 25_000.
+    const afterOpenExpires = workPetSignals({ ...input, now: NOW + 5_000 });
+    expect(afterOpenExpires.work).toBe("failed");
+    expect(afterOpenExpires.targetThreadRef).toEqual(
+      scopeThreadRef(ENV, ThreadId.make("t-bg-fail")),
+    );
+    expect(nextWorkPetFailureDeadline(input, NOW + 5_000)).toBe(NOW + 25_000);
+
+    // At NOW + 25_000: both expired -> idle and null deadline.
+    expect(nextWorkPetFailureDeadline(input, NOW + 25_000)).toBeNull();
+    expect(workPetSignals({ ...input, now: NOW + 25_000 }).work).toBe("idle");
+  });
+
   it("does not return failed when the failure has already been seen or has no completion time", () => {
     const seenFailure = thread("t-seen", {
       lastVisitedAt: new Date(NOW - 1_000).toISOString(),
@@ -250,94 +293,174 @@ describe("workPetSignals (§2.2 signal table)", () => {
   });
 });
 
-describe("nextWorkPetReaction (completion wave & 3-streak jump)", () => {
-  it("establishes a silent baseline, waves on completions 1 & 2, and jumps on the 3rd consecutive completion", () => {
+function snap(opts: {
+  work?: "idle" | "working" | "waiting" | "failed";
+  liveEnvs?: ReadonlyArray<string>;
+  completions?: Record<string, ReadonlyArray<string>>;
+  failures?: Record<string, ReadonlyArray<string>>;
+}) {
+  return {
+    work: opts.work ?? "idle",
+    liveEnvironmentIds: new Set(opts.liveEnvs ?? [ENV]),
+    unseenCompletionKeysByEnv: new Map(
+      Object.entries(opts.completions ?? {}).map(([env, keys]) => [env, new Set(keys)]),
+    ),
+    unseenFailureKeysByEnv: new Map(
+      Object.entries(opts.failures ?? {}).map(([env, keys]) => [env, new Set(keys)]),
+    ),
+  };
+}
+
+describe("nextWorkPetReaction (P1-2 cold hydration, P1-3 busy queue, completion wave & 3-streak jump)", () => {
+  it("P1-2: cold start with empty live environments does not emit a false wave when historical unread completions hydrate", () => {
     let tracker = createWorkPetReactionTracker();
 
-    // Baseline with 1 pre-existing completion emits nothing.
-    let step = nextWorkPetReaction(tracker, {
-      work: "idle",
-      unseenCompletionCount: 1,
-      unseenFailureKeys: new Set(),
-    });
+    // Cold start before any environment is live.
+    let step = nextWorkPetReaction(tracker, snap({ liveEnvs: [] }));
     tracker = step.tracker;
     expect(step.command).toBeNull();
 
+    // env-1 hydrates with two historical unread completions -> silent baseline, no wave.
+    step = nextWorkPetReaction(
+      tracker,
+      snap({ liveEnvs: [ENV], completions: { [ENV]: ["t1:r1", "t2:r2"] } }),
+    );
+    tracker = step.tracker;
+    expect(step.command).toBeNull();
+
+    // env-2 hydrates later with its own historical unread completion -> also silent baseline.
+    step = nextWorkPetReaction(
+      tracker,
+      snap({
+        liveEnvs: [ENV, ENV_2],
+        completions: { [ENV]: ["t1:r1", "t2:r2"], [ENV_2]: ["t9:r9"] },
+      }),
+    );
+    tracker = step.tracker;
+    expect(step.command).toBeNull();
+
+    // A genuinely new completion after hydration waves.
+    step = nextWorkPetReaction(
+      tracker,
+      snap({
+        liveEnvs: [ENV, ENV_2],
+        completions: { [ENV]: ["t1:r1", "t2:r2", "t3:r3"], [ENV_2]: ["t9:r9"] },
+      }),
+    );
+    expect(step.command).toEqual({ action: "wave" });
+  });
+
+  it("waves on completions 1 & 2, jumps on the 3rd consecutive completion, and resets streak on failure", () => {
+    let tracker = createWorkPetReactionTracker();
+    tracker = nextWorkPetReaction(tracker, snap({ completions: { [ENV]: ["t0:r0"] } })).tracker;
+
     // 1st new completion -> wave
-    step = nextWorkPetReaction(tracker, {
-      work: "idle",
-      unseenCompletionCount: 2,
-      unseenFailureKeys: new Set(),
-    });
+    let step = nextWorkPetReaction(tracker, snap({ completions: { [ENV]: ["t0:r0", "t1:r1"] } }));
     tracker = step.tracker;
     expect(step.command).toEqual({ action: "wave" });
 
-    // Reading threads lowers unseen count without resetting the completion streak.
-    step = nextWorkPetReaction(tracker, {
-      work: "idle",
-      unseenCompletionCount: 0,
-      unseenFailureKeys: new Set(),
-    });
+    // Reading threads clears unread list without resetting streak.
+    step = nextWorkPetReaction(tracker, snap({ completions: {} }));
     tracker = step.tracker;
     expect(step.command).toBeNull();
 
     // 2nd consecutive completion -> wave
-    step = nextWorkPetReaction(tracker, {
-      work: "idle",
-      unseenCompletionCount: 1,
-      unseenFailureKeys: new Set(),
-    });
+    step = nextWorkPetReaction(tracker, snap({ completions: { [ENV]: ["t2:r2"] } }));
     tracker = step.tracker;
     expect(step.command).toEqual({ action: "wave" });
 
-    // 3rd consecutive completion without failure -> jump
-    step = nextWorkPetReaction(tracker, {
-      work: "idle",
-      unseenCompletionCount: 2,
-      unseenFailureKeys: new Set(),
-    });
+    // 3rd consecutive completion -> jump
+    step = nextWorkPetReaction(tracker, snap({ completions: { [ENV]: ["t2:r2", "t3:r3"] } }));
     tracker = step.tracker;
     expect(step.command).toEqual({ action: "jump" });
-  });
 
-  it("resets the consecutive completion streak after a failure", () => {
-    let tracker = createWorkPetReactionTracker();
-    tracker = nextWorkPetReaction(tracker, {
-      work: "idle",
-      unseenCompletionCount: 0,
-      unseenFailureKeys: new Set(),
-    }).tracker;
-
-    tracker = nextWorkPetReaction(tracker, {
-      work: "idle",
-      unseenCompletionCount: 1,
-      unseenFailureKeys: new Set(),
-    }).tracker;
-    tracker = nextWorkPetReaction(tracker, {
-      work: "idle",
-      unseenCompletionCount: 2,
-      unseenFailureKeys: new Set(),
-    }).tracker;
-
-    // A failure breaks the 2-completion streak.
-    tracker = nextWorkPetReaction(tracker, {
-      work: "failed",
-      unseenCompletionCount: 2,
-      unseenFailureKeys: new Set(["env-1:t-fail:r-1"]),
-    }).tracker;
+    // Failure resets streak so next completion is wave (not jump).
+    step = nextWorkPetReaction(
+      tracker,
+      snap({
+        work: "failed",
+        completions: { [ENV]: ["t2:r2", "t3:r3"] },
+        failures: { [ENV]: ["tf:rf"] },
+      }),
+    );
+    tracker = step.tracker;
     expect(tracker.consecutiveCompletions).toBe(0);
 
-    // Next completion is back to #1 -> wave, not jump.
-    const afterFailure = nextWorkPetReaction(tracker, {
-      work: "idle",
-      unseenCompletionCount: 3,
-      unseenFailureKeys: new Set(["env-1:t-fail:r-1"]),
-    });
-    expect(afterFailure.command).toEqual({ action: "wave" });
+    step = nextWorkPetReaction(
+      tracker,
+      snap({
+        work: "idle",
+        completions: { [ENV]: ["t2:r2", "t3:r3", "t4:r4"] },
+        failures: { [ENV]: ["tf:rf"] },
+      }),
+    );
+    expect(step.command).toEqual({ action: "wave" });
+  });
+
+  it("P1-3: queues completion celebrations while Work is busy, prioritizes jump over wave, clears on failure, and drains on idle", () => {
+    let tracker = createWorkPetReactionTracker();
+    tracker = nextWorkPetReaction(tracker, snap({})).tracker;
+
+    // Completion #1 while another thread is working -> queued, not dropped.
+    let step = nextWorkPetReaction(
+      tracker,
+      snap({ work: "working", completions: { [ENV]: ["t1:r1"] } }),
+    );
+    tracker = step.tracker;
+    expect(step.command).toBeNull();
+    expect(tracker.pendingCelebration).toBe("wave");
+
+    // Completions #2 and #3 while still waiting -> upgrades queued celebration to jump.
+    step = nextWorkPetReaction(
+      tracker,
+      snap({ work: "waiting", completions: { [ENV]: ["t1:r1", "t2:r2", "t3:r3"] } }),
+    );
+    tracker = step.tracker;
+    expect(step.command).toBeNull();
+    expect(tracker.pendingCelebration).toBe("jump");
+
+    // Returning to idle drains the queued jump.
+    step = nextWorkPetReaction(
+      tracker,
+      snap({ work: "idle", completions: { [ENV]: ["t1:r1", "t2:r2", "t3:r3"] } }),
+    );
+    tracker = step.tracker;
+    expect(step.command).toEqual({ action: "jump" });
+    expect(tracker.pendingCelebration).toBeNull();
+
+    // A queued wave is cleared if a new failure arrives before idle.
+    step = nextWorkPetReaction(
+      tracker,
+      snap({ work: "working", completions: { [ENV]: ["t1:r1", "t2:r2", "t3:r3", "t4:r4"] } }),
+    );
+    tracker = step.tracker;
+    expect(tracker.pendingCelebration).toBe("wave");
+
+    step = nextWorkPetReaction(
+      tracker,
+      snap({
+        work: "failed",
+        completions: { [ENV]: ["t1:r1", "t2:r2", "t3:r3", "t4:r4"] },
+        failures: { [ENV]: ["tfail:rfail"] },
+      }),
+    );
+    tracker = step.tracker;
+    expect(tracker.pendingCelebration).toBeNull();
+    expect(tracker.consecutiveCompletions).toBe(0);
+
+    step = nextWorkPetReaction(
+      tracker,
+      snap({
+        work: "idle",
+        completions: { [ENV]: ["t1:r1", "t2:r2", "t3:r3", "t4:r4"] },
+        failures: { [ENV]: ["tfail:rfail"] },
+      }),
+    );
+    expect(step.command).toBeNull();
   });
 });
 
-describe("normalizeWorkPetHostState & conflict detection", () => {
+describe("normalizeWorkPetHostState (P1-4 strict validation) & conflict detection", () => {
   it("keeps none, hidden, unavailable, and ready states distinct without fabricating a pet", () => {
     expect(normalizeWorkPetHostState(null)).toEqual({ kind: "none" });
     expect(normalizeWorkPetHostState({ enabled: false, revision: 4 })).toEqual({
@@ -364,6 +487,49 @@ describe("normalizeWorkPetHostState & conflict detection", () => {
       canEdit: true,
       sprite: { enabled: true, slug: "gigi", displayName: "Gigi", spritesheetBase64: "AA==" },
     });
+  });
+
+  it("P1-4: fails closed to unavailable on malformed host sprite payloads", () => {
+    const validSprite = {
+      enabled: true,
+      slug: "gigi",
+      spritesheetBase64: "AA==",
+      frameW: 192,
+      frameH: 208,
+      framesPerState: 6,
+      stateRows: ["idle", "waving"],
+    };
+
+    const malformedCases: ReadonlyArray<unknown> = [
+      // Object-valued stateRows (crashes behaviour.ts stateRows.includes)
+      { enabled: true, sprite: { ...validSprite, stateRows: { idle: 0 } } },
+      // Empty or non-string stateRows
+      { enabled: true, sprite: { ...validSprite, stateRows: [] } },
+      { enabled: true, sprite: { ...validSprite, stateRows: ["idle", 42] } },
+      // Invalid dimensions / NaN / zero / negative
+      { enabled: true, sprite: { ...validSprite, frameW: Number.NaN } },
+      { enabled: true, sprite: { ...validSprite, frameH: 0 } },
+      { enabled: true, sprite: { ...validSprite, framesPerState: -1 } },
+      { enabled: true, sprite: { ...validSprite, loopMs: 10 } },
+      { enabled: true, sprite: { ...validSprite, scale: 0 } },
+      { enabled: true, sprite: { ...validSprite, size: Number.POSITIVE_INFINITY } },
+      // Unsafe MIME or invalid base64 or unknown unbundled slug without sheet
+      { enabled: true, sprite: { ...validSprite, mime: "image/svg+xml" } },
+      { enabled: true, sprite: { ...validSprite, spritesheetBase64: "javascript:alert(1)" } },
+      { enabled: true, sprite: { enabled: true, slug: "unknown-custom-pet" } },
+      // Malformed frame maps or non-object sprite / bad revision
+      { enabled: true, sprite: { ...validSprite, framesByState: { idle: -3 } } },
+      { enabled: true, sprite: [] },
+      { enabled: true, revision: -1, sprite: validSprite },
+      { enabled: true, roaming: "yes", sprite: validSprite },
+      "not-an-object",
+    ];
+
+    for (const payload of malformedCases) {
+      expect(normalizeWorkPetHostState(payload as WorkPetHostState)).toEqual({
+        kind: "unavailable",
+      });
+    }
   });
 
   it("detects HTTP 409 and conflict errors", () => {

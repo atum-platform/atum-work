@@ -31,11 +31,11 @@ import { openWorkThread } from "./openThread";
 import {
   createWorkPetReactionTracker,
   isWorkPetConflictError,
-  nextWorkPetFailureDeadline,
   nextWorkPetReaction,
   normalizeWorkPetHostState,
   workPetSignals,
   type WorkPetHostState,
+  type WorkPetReactionTracker,
 } from "./workPet.logic";
 import { resolveWorkPetSprite } from "./workPetAssets";
 
@@ -43,6 +43,18 @@ const WORK_PET_PRINCIPAL = "atum:work";
 const FALLBACK_MENU_WIDTH = 176;
 const FALLBACK_ITEM_HEIGHT = 32;
 const FALLBACK_MENU_PADDING = 8;
+
+// Persists session completion streak & baselines across ThreadRouteView/draft remounts per host bridge.
+const sessionTrackers = new WeakMap<WorkSubmitAccessBridge, WorkPetReactionTracker>();
+
+function getSessionTracker(bridge: WorkSubmitAccessBridge): WorkPetReactionTracker {
+  let tracker = sessionTrackers.get(bridge);
+  if (!tracker) {
+    tracker = createWorkPetReactionTracker();
+    sessionTrackers.set(bridge, tracker);
+  }
+  return tracker;
+}
 
 interface MenuAnchor {
   readonly x: number;
@@ -287,6 +299,7 @@ function WorkPetHosted({
   const [writePending, setWritePending] = useState(false);
   const [reducedMotion, setReducedMotion] = useState(readReducedMotion);
   const [windowFocused, setWindowFocused] = useState(readWindowFocused);
+  const [scheduledDeadline, setScheduledDeadline] = useState<number | null>(null);
   const [bubblePosition, setBubblePosition] = useState<{
     readonly x: number;
     readonly y: number;
@@ -295,7 +308,6 @@ function WorkPetHosted({
   const readSeqRef = useRef(0);
   const mountedRef = useRef(true);
   const presentationRef = useRef<PetPresentationHandle | null>(null);
-  const reactionTrackerRef = useRef(createWorkPetReactionTracker());
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads pet state from the Desktop host bridge and re-reads on visibilitychange
   useEffect(() => {
@@ -351,13 +363,8 @@ function WorkPetHosted({
     };
   }, []);
 
-  const failureDeadline = nextWorkPetFailureDeadline({
-    threads,
-    liveEnvironmentIds,
-    localVisits,
-    openThreadRef,
-  });
-  const now = useNowAfter(failureDeadline);
+  // Tracks the winning unexpired failure's 30 s deadline; chains cleanly to newer failed threads.
+  const now = useNowAfter(scheduledDeadline);
   const signal = workPetSignals({
     threads,
     liveEnvironmentIds,
@@ -365,8 +372,12 @@ function WorkPetHosted({
     openThreadRef,
     now,
   });
+  if (signal.nextChangeAt !== scheduledDeadline) {
+    setScheduledDeadline(signal.nextChangeAt);
+  }
 
   const isReady = hostView.kind === "ready";
+  const still = reducedMotion || !windowFocused;
   const showYourTurnBubble =
     isReady && signal.bubble === "yourTurn" && signal.waitingThreadRef !== null;
 
@@ -412,11 +423,12 @@ function WorkPetHosted({
     return handle.store.listen(syncPosition);
   }, [showYourTurnBubble]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- dispatches one-shot wave/jump commands when unseen completions rise
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- advances session completion streak and drains queued wave/jump once Work is idle
   useEffect(() => {
-    const step = nextWorkPetReaction(reactionTrackerRef.current, signal);
-    reactionTrackerRef.current = step.tracker;
-    if (!step.command || !isReady) return;
+    const canPlay = isReady && presentationRef.current !== null && signal.work === "idle" && !still;
+    const step = nextWorkPetReaction(getSessionTracker(bridge), signal, canPlay);
+    sessionTrackers.set(bridge, step.tracker);
+    if (!step.command || !canPlay) return;
     const handle = presentationRef.current;
     if (!handle) return;
     const current = handle.store.get();
@@ -425,7 +437,7 @@ function WorkPetHosted({
       commands: [step.command],
       lastActiveAt: performance.now(),
     });
-  }, [isReady, signal]);
+  }, [bridge, isReady, signal, still]);
 
   if (hostView.kind !== "ready") {
     return null;
@@ -447,6 +459,7 @@ function WorkPetHosted({
   };
 
   const sendLocalCommand = (command: PetCommand) => {
+    if (signal.work !== "idle") return;
     const handle = presentationRef.current;
     if (!handle) return;
     const current = handle.store.get();
@@ -502,7 +515,9 @@ function WorkPetHosted({
       void openWorkThread(router, signal.waitingThreadRef);
       return;
     }
-    sendLocalCommand({ action: "wave" });
+    if (signal.work === "idle") {
+      sendLocalCommand({ action: "wave" });
+    }
   };
 
   const handleMenuOpenChange = (menuOpen: boolean) => {
@@ -512,20 +527,26 @@ function WorkPetHosted({
     handle.store.set({ ...current, menuOpen });
   };
 
+  // Kit's decide.ts owns the standing pose whenever Work is busy, so disable local gestures while busy.
+  const gesturesDisabled = signal.work !== "idle";
+
   const actions: PetAction[] = [
     {
       id: "wave",
       label: gt("Wave", { $context: "verb, pet gesture menu item" }),
+      disabled: gesturesDisabled,
       run: () => sendLocalCommand({ action: "wave" }),
     },
     {
       id: "sit",
       label: gt("Sit", { $context: "verb, pet gesture menu item" }),
+      disabled: gesturesDisabled,
       run: () => sendLocalCommand({ action: "sit" }),
     },
     {
       id: "lounge",
       label: gt("Lounge", { $context: "verb, pet gesture menu item" }),
+      disabled: gesturesDisabled,
       run: () => sendLocalCommand({ action: "lounge" }),
     },
     {
@@ -557,8 +578,6 @@ function WorkPetHosted({
         ]
       : []),
   ];
-
-  const still = reducedMotion || !windowFocused;
 
   return (
     <div
