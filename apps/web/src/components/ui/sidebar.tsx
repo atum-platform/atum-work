@@ -409,7 +409,8 @@ function Sidebar({
             variant === "floating" || variant === "inset"
               ? "p-2 group-data-[collapsible=icon]:w-[calc(var(--sidebar-width-icon)+(--spacing(4))+2px)]"
               : variant === "panels"
-                ? "group-data-[side=left]:pe-2 group-data-[side=right]:ps-2 group-data-[collapsible=icon]:w-[calc(var(--sidebar-width-icon)+(--spacing(2)))]"
+                ? // The container's padding is the frame gutter between the list's card and the next one.
+                  "group-data-[side=left]:pe-(--atum-panel-gap) group-data-[side=right]:ps-(--atum-panel-gap) group-data-[collapsible=icon]:w-[calc(var(--sidebar-width-icon)+var(--atum-panel-gap))]"
                 : "group-data-[collapsible=icon]:w-(--sidebar-width-icon) group-data-[side=left]:border-r group-data-[side=right]:border-l",
             className,
           )}
@@ -417,7 +418,7 @@ function Sidebar({
           {...props}
         >
           <div
-            className="flex h-full w-full flex-col bg-sidebar surface-grain group-data-[variant=floating]:rounded-lg group-data-[variant=floating]:border group-data-[variant=floating]:border-sidebar-border group-data-[variant=floating]:shadow-sm/5 group-data-[variant=panels]:overflow-hidden group-data-[variant=panels]:rounded-xl group-data-[variant=panels]:shadow-sm/5"
+            className="flex h-full w-full flex-col bg-sidebar surface-grain group-data-[variant=floating]:rounded-lg group-data-[variant=floating]:border group-data-[variant=floating]:border-sidebar-border group-data-[variant=floating]:shadow-sm/5 group-data-[variant=panels]:overflow-hidden group-data-[variant=panels]:rounded-(--atum-r-panel) group-data-[variant=panels]:shadow-(--atum-roster-rim)"
             data-sidebar="sidebar"
             data-slot="sidebar-inner"
           >
@@ -595,6 +596,8 @@ function SidebarRail({
                 : "in-data-[side=left]:cursor-w-resize in-data-[side=right]:cursor-e-resize [[data-side=left][data-state=collapsed]_&]:cursor-e-resize [[data-side=right][data-state=collapsed]_&]:cursor-w-resize",
               "group-data-[collapsible=offcanvas]:translate-x-0 hover:group-data-[collapsible=offcanvas]:bg-sidebar group-data-[collapsible=offcanvas]:after:left-full",
               "[[data-side=left][data-collapsible=offcanvas]_&]:-right-2",
+              // Panels: centred in the frame gutter between the list's card and the main card.
+              "group-data-[variant=panels]:group-data-[side=left]:-right-3",
               "[[data-side=right][data-collapsible=offcanvas]_&]:-left-2",
               className,
             )}
@@ -652,8 +655,9 @@ function SidebarInset({ className, ...props }: React.ComponentProps<"main">) {
       className={cn(
         "relative flex min-w-0 w-full flex-1 flex-col bg-background surface-grain",
         "md:peer-data-[variant=inset]:peer-data-[state=collapsed]:ms-2 md:peer-data-[variant=inset]:m-2 md:peer-data-[variant=inset]:ms-0 md:peer-data-[variant=inset]:rounded-xl md:peer-data-[variant=inset]:shadow-sm/5",
-        // Panels: the host draws the margins, so the thread is a card the height of the view.
-        "md:peer-data-[variant=panels]:h-dvh md:peer-data-[variant=panels]:overflow-hidden md:peer-data-[variant=panels]:rounded-xl md:peer-data-[variant=panels]:shadow-sm/5",
+        // Panels: the host draws the margins, so the thread is a card the height of the view (index.css,
+        // "Atum panels", splits it into two cards beside an open right panel).
+        "md:peer-data-[variant=panels]:h-dvh md:peer-data-[variant=panels]:overflow-hidden md:peer-data-[variant=panels]:rounded-(--atum-r-panel) md:peer-data-[variant=panels]:shadow-(--atum-main-edge)",
         className,
       )}
       data-slot="sidebar-inset"

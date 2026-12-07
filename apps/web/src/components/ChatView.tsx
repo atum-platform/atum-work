@@ -3670,6 +3670,8 @@ export default function ChatView(props: ChatViewProps) {
     <div
       ref={setWorkspaceLayoutElement}
       className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background"
+      // Atum's panels: the thread and its right panel are two cards on the frame (index.css, "Atum panels").
+      {...(isAtumWorkBuild && !embedded ? { "data-atum-panel-split": "" } : {})}
     >
       {embedded ? null : (
         <DeviceSetupDialogHost
