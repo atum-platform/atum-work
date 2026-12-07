@@ -49,6 +49,11 @@ export interface WorkSubmitAccessBridge {
     rightPanel?: "open" | "closed";
     thread: import("../../atum/openThread").AtumOpenThread | null;
   }): Promise<void>;
+  /**
+   * The host's title band names the open thread (from `reportSidebar`'s `thread`), so Work mode drops its
+   * own breadcrumb from the thread header. Older hosts leave it unset and keep the breadcrumb.
+   */
+  readonly hostsThreadTitle?: boolean;
   /** Threads asking for the person, actively working, and finished unseen, for the host's rail badge and pop-out pet. */
   reportAttention?(snapshot: {
     waiting: number;

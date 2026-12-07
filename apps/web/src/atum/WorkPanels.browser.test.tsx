@@ -69,6 +69,8 @@ it.each(["light", "dark"] as const)(
     style.textContent = stylesheet;
     document.head.append(style);
     document.documentElement.dataset.atumMode = "work";
+    // Nothing dragged: the list opens at the Atum default.
+    localStorage.removeItem("chat_thread_sidebar_width");
     setAppearanceMode(theme);
     const environment = installFakeEnvironment([threadWithHistory(`panels-${theme}`, 2)]);
     __setClientSettingsForTests({
@@ -93,6 +95,19 @@ it.each(["light", "dark"] as const)(
     const list = box(LIST);
     expect(list.style.borderRadius).toBe("14px");
     expect(list.style.boxShadow).toContain("inset");
+    // Chats' geometry: a 268px container holds the 260px list card and the 8px gutter.
+    expect(list.rect.width).toBe(260);
+    expect(box(MAIN).rect.left - list.rect.right).toBe(8);
+    // Flat like Chats: no grain on the list card, the thread card or the body.
+    expect(list.style.backgroundImage).toBe("none");
+    expect(box(MAIN).style.backgroundImage).toBe("none");
+    expect(getComputedStyle(document.body).backgroundImage).toBe("none");
+    // Work mode's comfortable column is Chats' 38.75rem (620px).
+    await expect
+      .poll(
+        () => document.querySelector("[data-chat-composer-form]")?.getBoundingClientRect().width,
+      )
+      .toBe(620);
     // The main area paints nothing of its own: the gutter beside the list is the host's frame.
     expect(box('[data-slot="sidebar-inset"]').style.backgroundColor).toBe("rgba(0, 0, 0, 0)");
     expect(box("[data-atum-panel-split]").style.backgroundColor).toBe("rgba(0, 0, 0, 0)");
@@ -111,6 +126,7 @@ it.each(["light", "dark"] as const)(
     expect([handle.rect.left, handle.rect.right]).toEqual([main.rect.right, card.rect.left]);
     for (const surface of [main, card]) {
       expect(surface.style.borderRadius).toBe("14px");
+      expect(surface.style.backgroundImage).toBe("none");
       expect(surface.style.boxShadow).toContain("0px 0px 0px 0.5px inset");
     }
     expect(box(PANEL).style.borderLeftWidth).toBe("0px");

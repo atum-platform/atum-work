@@ -1833,6 +1833,13 @@ export default function ChatView(props: ChatViewProps) {
   );
   // Work mode (Atum build only) leaves out the coding chrome; nothing it hides is disabled for the agent.
   const atumWork = atumMode.mode === "work";
+  // The Atum host names the open thread in its title band, so Work mode drops the breadcrumb. The header
+  // row stays: it holds the Summary toggle and anchors the Summary card.
+  const hostNamesThread =
+    isAtumWorkBuild &&
+    atumWork &&
+    !embedded &&
+    globalThis.window?.atumWork?.hostsThreadTitle === true;
   const scriptKeybindings =
     useAtomValue(serverEnvironment.configValueAtom(environmentId))?.keybindings ??
     DEFAULT_RESOLVED_KEYBINDINGS;
@@ -3071,7 +3078,8 @@ export default function ChatView(props: ChatViewProps) {
   }, [embedded, backgroundThread, activeProject, rightPanelOpen, toggleRightPanelStable]);
 
   const atumOpenThreadTitle = activeThread?.title;
-  const atumOpenThreadRepo = activeProject?.title;
+  // The host's title band reads what the breadcrumb would: a scratch project is "No project".
+  const atumOpenThreadRepo = activeProjectIsScratch ? gt("No project") : activeProject?.title;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- names the open thread in the Atum host's title bar
   useEffect(() => {
     if (!isAtumWorkBuild || embedded || backgroundThread) return;
@@ -3716,22 +3724,24 @@ export default function ChatView(props: ChatViewProps) {
             ) : null}
             {!rightPanelControlsAtRoot && !rightPanelControlsInPanel ? panelLayoutControls : null}
             {inlineRightPanelOwnsTitleBar ? threadPanelHeaderControl : null}
-            <ChatHeader
-              activeThreadEnvironmentId={activeThread.environmentId}
-              activeThreadId={activeThread.id}
-              isServerThread={isServerThread}
-              activeThreadTitle={activeThread.title}
-              activeThreadLinkOrigin={activeThreadShell?.linkOrigin?.label ?? null}
-              activeProject={activeProject ?? null}
-              parentThreadLink={headerParentThreadLink}
-              onOpenThread={onOpenRelatedThreadStable}
-              rightPanelOpen={inlineRightPanelOwnsTitleBar}
-              onNewThreadInProject={handleNewThreadInActiveProjectStable}
-              {...(activeDraftLogicalProjectKey
-                ? { onOpenProjectSettings: handleOpenDraftProjectSettingsStable }
-                : {})}
-              {...(threadFindEnabled ? { onFindInThread: openThreadFindStable } : {})}
-            />
+            {hostNamesThread ? null : (
+              <ChatHeader
+                activeThreadEnvironmentId={activeThread.environmentId}
+                activeThreadId={activeThread.id}
+                isServerThread={isServerThread}
+                activeThreadTitle={activeThread.title}
+                activeThreadLinkOrigin={activeThreadShell?.linkOrigin?.label ?? null}
+                activeProject={activeProject ?? null}
+                parentThreadLink={headerParentThreadLink}
+                onOpenThread={onOpenRelatedThreadStable}
+                rightPanelOpen={inlineRightPanelOwnsTitleBar}
+                onNewThreadInProject={handleNewThreadInActiveProjectStable}
+                {...(activeDraftLogicalProjectKey
+                  ? { onOpenProjectSettings: handleOpenDraftProjectSettingsStable }
+                  : {})}
+                {...(threadFindEnabled ? { onFindInThread: openThreadFindStable } : {})}
+              />
+            )}
           </header>
         )}
 
