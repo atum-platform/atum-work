@@ -654,6 +654,8 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
 
 function layerTest(input: {
   readonly state: Ref.Ref<TestProviderRuntimeState>;
+  readonly driver?: ProviderDriverKind;
+  readonly mcpLayer?: Layer.Layer<McpProviderSessions.McpProviderSessions>;
   readonly idleTimeoutMs?: number;
   readonly maxIdlePinMs?: number;
   readonly failEventStream?: boolean;
@@ -744,8 +746,15 @@ function layerTest(input: {
       ...(input.eventStreamsEnded === undefined
         ? {}
         : { eventStreamsEnded: input.eventStreamsEnded }),
-    }).pipe(Effect.map(ProviderAdapterRegistry.layerSingle)),
+    }).pipe(
+      Effect.map((adapter) =>
+        ProviderAdapterRegistry.layerSingle(
+          input.driver === undefined ? adapter : { ...adapter, driver: input.driver },
+        ),
+      ),
+    ),
   );
+  const mcpLayer = input.mcpLayer ?? McpProviderSessions.layer;
   const layerConfiguredMcpRegistry =
     input.pauseResolve === undefined
       ? layerTestMcpRegistry
@@ -772,14 +781,14 @@ function layerTest(input: {
     EffectOutbox.layer.pipe(Layer.provide(layerTestDatabase)),
     IdAllocator.layer,
     layerConfiguredMcpRegistry,
-    McpProviderSessions.layer,
+    mcpLayer,
     ProviderSessionManager.layerWithOptions({
       ...(input.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: input.idleTimeoutMs }),
       ...(input.maxIdlePinMs === undefined ? {} : { maxIdlePinMs: input.maxIdlePinMs }),
     }).pipe(
       Layer.provide(
         Layer.mergeAll(
-          layerRegistry.pipe(Layer.provideMerge(McpProviderSessions.layer)),
+          layerRegistry.pipe(Layer.provideMerge(mcpLayer)),
           CommandOutputHub.layer.pipe(
             Layer.provide(Layer.merge(layerConfiguredEventSink, layerTestStores)),
           ),
@@ -2884,6 +2893,79 @@ it.effect("ProviderSessionManagerV2 revokes MCP credentials when release persist
       ),
     );
   }),
+);
+
+it.effect.each(["antigravity", "acp"] as const)(
+  "ProviderSessionManagerV2 enforces cloud browser policy for %s",
+  (driver) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const attached = yield* Ref.make(false);
+      const mcpConfigs = yield* Ref.make<
+        ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
+      >([]);
+      const relay = {
+        name: "atum-agent-tools",
+        url: "http://127.0.0.1:43124/s2",
+        cloudBrowserRelay: true as const,
+      };
+      yield* Effect.gen(function* () {
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const threadId = ThreadId.make("thread-provider-session-cloud-browser");
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({ idAllocator, threadId, now: yield* DateTime.now }),
+          ],
+        });
+        const input = {
+          threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+          cloudBrowserRelay: true as const,
+        };
+
+        const absent = yield* manager.open(input).pipe(Effect.flip);
+        assert.deepInclude(absent.cause, { code: "thread_mcp_cloud_browser_required" });
+        assert.equal((yield* Ref.get(state)).openCount, 0);
+
+        yield* Ref.set(attached, true);
+        if (driver === "antigravity") {
+          yield* manager.open(input);
+          assert.deepEqual(yield* Ref.get(mcpConfigs), [undefined]);
+          assert.equal((yield* Ref.get(state)).openCount, 1);
+
+          yield* Ref.set(attached, false);
+          const missingOnReuse = yield* manager.open(input).pipe(Effect.flip);
+          assert.deepInclude(missingOnReuse.cause, { code: "thread_mcp_cloud_browser_required" });
+          assert.equal((yield* Ref.get(state)).openCount, 1);
+        } else {
+          const unsupported = yield* manager.open(input).pipe(Effect.flip);
+          assert.equal(
+            unsupported.cause,
+            "Cloud browser relay supports Claude, Codex, and Antigravity.",
+          );
+          assert.equal((yield* Ref.get(state)).openCount, 0);
+        }
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            driver: ProviderDriverKind.make(driver),
+            mcpConfigs,
+            mcpLayer: McpProviderSessions.layerWithManagedServers(Effect.succeed([]), () =>
+              Ref.get(attached).pipe(Effect.map((value) => (value ? [relay] : []))),
+            ),
+          }),
+        ),
+      );
+    }),
 );
 
 it.effect(

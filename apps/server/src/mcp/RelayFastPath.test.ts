@@ -65,6 +65,7 @@ import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as Repositories from "../sourceControl/SourceControlRepositoryService.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
@@ -985,9 +986,16 @@ describe("Slice 4 fast-path MCP relay", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
-  it.effect(
-    "cancelled cloud-browser launch preserves and re-registers atum-agent-tools through real ThreadMcpServers on retry with zero duplicate runs",
-    () =>
+  it.effect.each([
+    { instanceId: codexInstanceId, driver: "codex", model: "gpt-5.4" },
+    {
+      instanceId: ProviderInstanceId.make("antigravity"),
+      driver: "antigravity",
+      model: "gemini-test-low",
+    },
+  ] as const)(
+    "cancelled $driver cloud-browser launch re-registers atum-agent-tools on replay without duplicate runs",
+    ({ instanceId, driver, model }) =>
       Effect.gen(function* () {
         const launchCalls: Array<ThreadLaunchService.ThreadLaunchInput> = [];
         const createdShells = new Map<ThreadId, OrchestrationV2ThreadShell>();
@@ -1036,7 +1044,7 @@ describe("Slice 4 fast-path MCP relay", () => {
             ServerSettings.layerTest(),
             Layer.mock(ProviderRegistry.ProviderRegistry)({
               getProviders: Effect.succeed([
-                makeProvider(codexInstanceId, "codex", [{ slug: "gpt-5.4", name: "GPT-5.4" }]),
+                makeProvider(instanceId, driver, [{ slug: model, name: model }]),
               ]),
               refreshWorkspaceSnapshot: () => Effect.succeed([]),
             }),
@@ -1120,7 +1128,7 @@ describe("Slice 4 fast-path MCP relay", () => {
                 cloudBrowserRelay: true,
                 title: "Cloud browser task",
                 message: "Open page",
-                modelSelection: { instanceId: codexInstanceId, model: "gpt-5.4" },
+                modelSelection: { instanceId, model },
                 mcpServers: [
                   {
                     name: ThreadMcpServers.ATUM_AGENT_TOOLS_NAME,
@@ -1146,6 +1154,10 @@ describe("Slice 4 fast-path MCP relay", () => {
         yield* Fiber.interrupt(firstFiber);
 
         expect(launchCalls).toHaveLength(1);
+        expect(launchCalls[0]).toMatchObject({
+          cloudBrowserRelay: true,
+          modelSelection: { instanceId, model },
+        });
         const committedThreadId = launchCalls[0]!.threadId!;
         // aroundDispatch must NOT roll back atum-agent-tools on interruption after commit
         const attachedAfterCancel = yield* realThreadMcp1.read(committedThreadId);
@@ -1167,16 +1179,26 @@ describe("Slice 4 fast-path MCP relay", () => {
         // 3. Even against a fresh ThreadMcpServers instance (simulating cold restart / cleared attachment map), replay re-registers atum-agent-tools before returning
         const relayRuntime2 = yield* Layer.build(ThreadMcpServers.layer(new Set([relayOrigin])));
         const freshThreadMcp = Context.get(relayRuntime2, ThreadMcpServers.ThreadMcpServers);
-        expect(yield* freshThreadMcp.read(committedThreadId)).toHaveLength(0);
+        const providerMcp = yield* McpProviderSessions.McpProviderSessions.pipe(
+          Effect.provide(
+            McpProviderSessions.layerWithManagedServers(Effect.succeed([]), freshThreadMcp.read),
+          ),
+        );
+        const requireAttachment = McpProviderSessions.requireCloudBrowserRelayAttachment(
+          providerMcp,
+          committedThreadId,
+        );
+        const missing = yield* requireAttachment.pipe(Effect.flip);
+        expect(missing.code).toBe("thread_mcp_cloud_browser_required");
 
         const replayedAfterRestart = yield* launchCloudBrowser("oauth-cb-3", freshThreadMcp);
         expect(replayedAfterRestart.threadId).toBe(committedThreadId);
         expect(replayedAfterRestart.runId).toBe(RunId.make("run:cb-1"));
         expect(launchCalls).toHaveLength(1);
-        const reattached = yield* freshThreadMcp.read(committedThreadId);
-        expect(reattached).toHaveLength(1);
-        expect(reattached[0]?.name).toBe(ThreadMcpServers.ATUM_AGENT_TOOLS_NAME);
-        expect(reattached[0]?.cloudBrowserRelay).toBe(true);
+        expect(yield* requireAttachment).toMatchObject({
+          name: ThreadMcpServers.ATUM_AGENT_TOOLS_NAME,
+          cloudBrowserRelay: true,
+        });
 
         // 4. R4 P1: A renewed OAuth session with a bumped binding.generation MUST NOT update an existing gen-1 registration or replay gen-1's receipt after restart
         const bumpedGenGrant: ForwardGrant = {

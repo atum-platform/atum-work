@@ -1,6 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Pure synchronous hashing keeps page matching bounded without a runtime dependency.
 import * as NodeCrypto from "node:crypto";
-import type { ThreadId } from "@t3tools/contracts";
+import { OrchestratorMcpFailure, type ThreadId } from "@t3tools/contracts";
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -66,6 +66,23 @@ export class McpProviderSessions extends Context.Service<
     ) => Effect.Effect<HtmlRenderReference | undefined>;
   }
 >()("@t3tools/provider-core/server/McpProviderSessions") {}
+
+export const cloudBrowserRelayRequired = () =>
+  new OrchestratorMcpFailure({
+    code: "thread_mcp_cloud_browser_required",
+    message: "Cloud browser relay requires an authenticated S2 tool attachment.",
+  });
+
+export const requireCloudBrowserRelayAttachment = Effect.fn(
+  "McpProviderSessions.requireCloudBrowserRelayAttachment",
+)(function* (sessions: McpProviderSessions["Service"], threadId: ThreadId) {
+  const { relay } = yield* sessions.readManagedServerGroupsForThread(threadId);
+  const [attachment] = relay;
+  // ThreadMcpServers sets the marker after validating the binding, origin, and authorization.
+  if (relay.length !== 1 || !attachment?.cloudBrowserRelay)
+    return yield* cloudBrowserRelayRequired();
+  return attachment;
+});
 
 interface PageInput {
   readonly html?: unknown;
