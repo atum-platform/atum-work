@@ -106,6 +106,138 @@ it.effect("registers only the scheduled owner's agent relay for an unattended la
   }).pipe(Effect.provide(ThreadMcpServers.layer(new Set(["https://relay.example"])))),
 );
 
+it.effect(
+  "admits canonical UUID allowlist paths only for atum-connect owner_schedule unattended launches",
+  () =>
+    Effect.gen(function* () {
+      const relay = yield* ThreadMcpServers.ThreadMcpServers;
+      const uuidA = "11111111-1111-4111-8111-11111111111a";
+      const uuidB = "22222222-2222-4222-8222-22222222222b";
+      const baseGrantWithoutAllowlist = {
+        clientId: "connect-scheduled",
+        actor: "owner",
+        audience: "owner_schedule" as const,
+        enabled: true,
+        expiresAt: Number.MAX_SAFE_INTEGER,
+        binding: {
+          owner: "owner",
+          agent: "atum-connect",
+          generation: "g1",
+          mac: "mac",
+          consent_revision: 1,
+        },
+      };
+      const baseGrant = {
+        ...baseGrantWithoutAllowlist,
+        allowedAgents: [uuidA] as readonly string[],
+      };
+      const makeScope = (
+        nativeConsent: NonNullable<NonNullable<McpInvocationScope["client"]>["nativeConsent"]>,
+      ) =>
+        ({
+          environmentId: EnvironmentId.make("fixture"),
+          capabilities: new Set(["orchestration"] as const),
+          issuedAt: 0,
+          requestNamespace: "fixture",
+          client: {
+            sessionId: "relay",
+            label: "Relay",
+            access: "full-access",
+            nativeConsent,
+          },
+          thread: undefined,
+          threadMcpAuthorization: ThreadMcpServers.authorizationReferences(
+            '{"relay":"Bearer synthetic"}',
+          )!,
+        }) satisfies McpInvocationScope;
+
+      const dispatch = vi.fn<() => void>();
+      const request = Effect.sync(dispatch);
+      const makeLaunch = (
+        id: string,
+        url: string,
+        nativeConsent: NonNullable<NonNullable<McpInvocationScope["client"]>["nativeConsent"]>,
+        extra?: { readonly assistantLearning?: true; readonly unattendedAgentTools?: true },
+      ) => ({
+        scope: makeScope(nativeConsent),
+        threadId: ThreadId.make(id),
+        commandId: CommandId.make(`launch-${id}`),
+        launch: true as const,
+        ...extra,
+        servers: [
+          {
+            name: "atum-agent-tools",
+            url,
+            headersRef: "relay",
+          },
+        ],
+      });
+
+      // Rejects unlisted UUID, non-UUID slug, uppercase UUID, and wrong origin
+      for (const [id, url, consent] of [
+        ["unlisted-uuid", `https://relay.example/a/${uuidB}/mcp`, baseGrant],
+        ["non-uuid-path", "https://relay.example/a/nova/mcp", baseGrant],
+        [
+          "non-uuid-even-if-listed",
+          "https://relay.example/a/nova/mcp",
+          { ...baseGrant, allowedAgents: ["nova", uuidA] },
+        ],
+        [
+          "uppercase-uuid",
+          `https://relay.example/a/${uuidA.toUpperCase()}/mcp`,
+          { ...baseGrant, allowedAgents: [uuidA, uuidA.toUpperCase()] },
+        ],
+        ["wrong-origin", `https://other.example/a/${uuidA}/mcp`, baseGrant],
+        ["missing-allowlist", `https://relay.example/a/${uuidA}/mcp`, baseGrantWithoutAllowlist],
+        [
+          "empty-allowlist",
+          `https://relay.example/a/${uuidA}/mcp`,
+          { ...baseGrant, allowedAgents: [] },
+        ],
+        [
+          "non-connect-agent-widening",
+          `https://relay.example/a/${uuidA}/mcp`,
+          {
+            ...baseGrant,
+            binding: { ...baseGrant.binding, agent: "selected" },
+            allowedAgents: [uuidA],
+          },
+        ],
+      ] as const) {
+        const refused = yield* relay
+          .around(makeLaunch(id, url, consent, { unattendedAgentTools: true }), request)
+          .pipe(Effect.flip);
+        expect(refused.code).toBe("invalid_request");
+      }
+
+      // Rejects owner_dm / assistantLearning trying to widen via allowedAgents (even with atum-connect)
+      const learningRefused = yield* relay
+        .around(
+          makeLaunch(
+            "learning-widening",
+            `https://relay.example/a/${uuidA}/mcp`,
+            { ...baseGrant, audience: "owner_dm", allowedAgents: [uuidA] },
+            { assistantLearning: true },
+          ),
+          request,
+        )
+        .pipe(Effect.flip);
+      expect(learningRefused.code).toBe("invalid_request");
+      expect(dispatch).not.toHaveBeenCalled();
+
+      // Admits atum-connect + owner_schedule + allowedAgents: [uuidA] for /a/${uuidA}/mcp
+      const admittedThreadId = ThreadId.make("connect-allowed-uuid");
+      expect(
+        yield* relay.around(
+          makeLaunch("connect-allowed-uuid", `https://relay.example/a/${uuidA}/mcp`, baseGrant, {
+            unattendedAgentTools: true,
+          }),
+          relay.read(admittedThreadId),
+        ),
+      ).toMatchObject([{ name: "atum-agent-tools", unattendedAgentTools: true }]);
+    }).pipe(Effect.provide(ThreadMcpServers.layer(new Set(["https://relay.example"])))),
+);
+
 it.effect("binds visible learning to the enrolled owner, assistant and Mac", () =>
   Effect.gen(function* () {
     const relay = yield* ThreadMcpServers.ThreadMcpServers;

@@ -99,6 +99,27 @@ export class ThreadMcpServers extends Context.Service<
 
 export const ATUM_AGENT_TOOLS_NAME = "atum-agent-tools";
 
+const SCHEDULE_AGENT_MCP_PATH_PATTERN =
+  /^\/a\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/mcp$/;
+
+const isAdmittedAgentMcpPathname = (
+  pathname: string,
+  consent: ThreadRegistration["nativeConsent"],
+  allowScheduledAllowlist: boolean,
+): boolean => {
+  if (consent === undefined) return false;
+  if (pathname === `/a/${consent.binding.agent}/mcp`) return true;
+  if (
+    !allowScheduledAllowlist ||
+    consent.audience !== "owner_schedule" ||
+    consent.binding.agent !== "atum-connect" ||
+    !Array.isArray(consent.allowedAgents)
+  )
+    return false;
+  const match = SCHEDULE_AGENT_MCP_PATH_PATTERN.exec(pathname);
+  return match !== null && match[1] !== undefined && consent.allowedAgents.includes(match[1]);
+};
+
 function pickHeaders(headers: NodeHttp.IncomingHttpHeaders, names: ReadonlyArray<string>) {
   return Object.fromEntries(
     names.flatMap((name) => {
@@ -331,7 +352,11 @@ export const layer = (origins: ReadonlySet<string>) =>
                     !authorization ||
                     ((assistantConsent !== undefined || input.unattendedAgentTools === true) &&
                       (name !== ATUM_AGENT_TOOLS_NAME ||
-                        target.pathname !== `/a/${consent?.binding.agent}/mcp`)) ||
+                        !isAdmittedAgentMcpPathname(
+                          target.pathname,
+                          consent,
+                          input.unattendedAgentTools === true && assistantConsent === undefined,
+                        ))) ||
                     name === "t3-code" ||
                     name.startsWith("t3-code-") ||
                     entries.some((entry) => entry.provider.name === name)
