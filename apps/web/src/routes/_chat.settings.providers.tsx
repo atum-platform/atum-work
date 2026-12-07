@@ -2,6 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { EnvironmentId, ProviderInstanceId } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 
+import { hostsSettingsFrame } from "../atum/hostSettings";
 import { ProviderSettingsPanel } from "../components/settings/ProviderSettingsPanel";
 import { useSettingsScope } from "../components/settings/SettingsScopeContext";
 
@@ -30,6 +31,8 @@ function SettingsProvidersRoute() {
           : []
       }
       scoped
+      // Atum's focused provider setup is inferred from the route plus an explicit instance.
+      focused={hostsSettingsFrame() && target.instanceId !== undefined}
     />
   );
 }

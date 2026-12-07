@@ -77,6 +77,14 @@ export interface WorkSubmitAccessBridge {
   ) => Promise<boolean>;
   readonly submitLearning?: (input: WorkLearningSubmission) => Promise<WorkLearningResult>;
   readonly supportsLearningAttachments?: boolean;
+  /** Opens Atum's own Settings on a section from a closed list; absent on older hosts. */
+  readonly openSettings?: (
+    target: import("../../atum/hostSettings").HostSettingsTarget,
+  ) => Promise<boolean>;
+  /** Atum draws the frame and Back around Work's settings pages; absent on older hosts. */
+  readonly hostsSettingsFrame?: boolean;
+  /** Work's settings dialog finished an intentional close; absent on older hosts. */
+  readonly reportSettingsClosed?: () => Promise<void> | void;
   readonly prepareCodexSignIn?: () => Promise<boolean>;
   readonly openProviderSignIn?: (provider: WorkPlanProvider, url: string) => Promise<boolean>;
   readonly copyAntigravitySignIn?: (url: string) => Promise<boolean>;

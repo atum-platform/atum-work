@@ -137,6 +137,10 @@ type SettingsNavGroup = {
   readonly paths: ReadonlyArray<SettingsPath>;
 };
 
+const CONNECTIONS_GROUP_HEADING = msg("Connections");
+// In Atum, "Connections" is Atum's own Settings section (AI plans); Work's group is machines and access.
+const ATUM_CONNECTIONS_GROUP_HEADING = msg("Machines & access");
+
 /** Sidebar order. A group with a hidden heading is set apart on screen by space alone. */
 const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
   {
@@ -167,7 +171,7 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
     paths: ["/settings/projects", "/settings/source-control", "/settings/worktrees"],
   },
   {
-    heading: msg("Connections"),
+    heading: CONNECTIONS_GROUP_HEADING,
     paths: ["/settings/connections", "/settings/access", "/settings/secrets"],
   },
   {
@@ -182,8 +186,28 @@ const SETTINGS_NAV_GROUPS_WITHOUT_SECRETS = ALL_SETTINGS_NAV_GROUPS.map((group) 
   paths: group.paths.filter((path) => path !== "/settings/secrets"),
 }));
 
+function withAtumGroupHeadings(groups: ReadonlyArray<SettingsNavGroup>) {
+  return groups.map((group) =>
+    group.heading === CONNECTIONS_GROUP_HEADING
+      ? { ...group, heading: ATUM_CONNECTIONS_GROUP_HEADING }
+      : group,
+  );
+}
+const ATUM_SETTINGS_NAV_GROUPS = withAtumGroupHeadings(ALL_SETTINGS_NAV_GROUPS);
+const ATUM_SETTINGS_NAV_GROUPS_WITHOUT_SECRETS = withAtumGroupHeadings(
+  SETTINGS_NAV_GROUPS_WITHOUT_SECRETS,
+);
+
 /** Sidebar groups; Secrets shows only when some environment's server enables secret providers. */
-export function settingsNavGroups(hasSecretProvidersEnvironment: boolean) {
+export function settingsNavGroups(
+  hasSecretProvidersEnvironment: boolean,
+  atumWorkBuild = import.meta.env.VITE_ATUM_WORK_BUILD === "1",
+) {
+  if (atumWorkBuild) {
+    return hasSecretProvidersEnvironment
+      ? ATUM_SETTINGS_NAV_GROUPS
+      : ATUM_SETTINGS_NAV_GROUPS_WITHOUT_SECRETS;
+  }
   return hasSecretProvidersEnvironment
     ? ALL_SETTINGS_NAV_GROUPS
     : SETTINGS_NAV_GROUPS_WITHOUT_SECRETS;

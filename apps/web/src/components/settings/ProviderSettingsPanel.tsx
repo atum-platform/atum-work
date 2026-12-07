@@ -7,6 +7,7 @@ import {
   providerAutoswitchAvailable,
 } from "../../atum/providerAutoswitch";
 import { useAtumSurfaceMode } from "../../atum/surfaceMode";
+import { canOpenHostSettings, openHostSettings } from "../../atum/hostSettings";
 import { providerInstanceEntriesFor } from "../../providerInstances";
 import { ProviderFallbackSettings } from "./ProviderFallbackSettings";
 import { SettingsGroup } from "./SettingsGroup";
@@ -94,7 +95,7 @@ import {
   type ProviderSettingsUpdateCandidate,
 } from "../ProviderUpdateLaunchNotification.logic";
 import { ProviderUpdatesAction } from "../ProviderUpdatesAction";
-import { Button } from "../ui/button";
+import { Button, InlineButton } from "../ui/button";
 import {
   Empty,
   EmptyContent,
@@ -344,15 +345,32 @@ interface ProviderSettingsTarget {
   readonly scoped?: boolean;
   readonly environmentIds?: readonly EnvironmentId[];
   readonly projectIds?: readonly ProjectId[];
+  /** Atum's focused provider setup: only the selected provider's editor, every gate kept. */
+  readonly focused?: boolean;
+}
+
+/** Atum: account-level plans live in Atum's Settings › Connections; this opens that row. */
+function AccountPlansLink() {
+  if (!canOpenHostSettings()) return null;
+  return (
+    <p className="px-1 text-xs text-muted-foreground">
+      <T>Plans for your account are in Settings › Connections.</T>{" "}
+      <InlineButton onClick={() => void openHostSettings("aiPlans")}>
+        <T>Open AI plans</T>
+      </InlineButton>
+    </p>
+  );
 }
 
 export function ProviderSettingsPanel(target: ProviderSettingsTarget) {
   return (
     <SettingsPageContainer className="@container/providers gap-8">
+      {target.focused ? null : <AccountPlansLink />}
       <ProviderSettingsPanelContent
         key={`${target.environmentId ?? ""}:${target.instanceId ?? ""}`}
         {...target}
       />
+      {target.focused ? <AccountPlansLink /> : null}
     </SettingsPageContainer>
   );
 }
@@ -500,6 +518,7 @@ function ProviderSettingsPanelContent(target: ProviderSettingsTarget) {
               : undefined
           }
           projectIds={target.projectIds ?? []}
+          focused={target.focused === true}
         />
       ) : null}
     </>
@@ -511,11 +530,13 @@ function RemoteSessionGatedProviderSettings({
   deviceTabs,
   targetInstanceId,
   projectIds,
+  focused,
 }: {
   readonly environment: EnvironmentPresentation;
   readonly deviceTabs?: ReactNode;
   readonly targetInstanceId?: ProviderInstanceId | undefined;
   readonly projectIds: readonly ProjectId[];
+  readonly focused: boolean;
 }) {
   const sessionState = useEnvironmentSessionState(environment.environmentId);
   const operateAccess = resolveRemoteOperateAccess({
@@ -530,6 +551,7 @@ function RemoteSessionGatedProviderSettings({
       deviceTabs={deviceTabs}
       targetInstanceId={targetInstanceId}
       projectIds={projectIds}
+      focused={focused}
     />
   );
 }
@@ -540,12 +562,14 @@ function AccessGatedProviderSettings({
   deviceTabs,
   targetInstanceId,
   projectIds,
+  focused = false,
 }: {
   readonly environment: EnvironmentPresentation;
   readonly operateAccess: ProviderOperateAccess;
   readonly deviceTabs?: ReactNode;
   readonly targetInstanceId?: ProviderInstanceId | undefined;
   readonly projectIds: readonly ProjectId[];
+  readonly focused?: boolean;
 }) {
   const access = classifyProviderEnvironmentAccess({
     connectionPhase: environment.connection.phase,
@@ -569,6 +593,7 @@ function AccessGatedProviderSettings({
       deviceTabs={deviceTabs}
       targetInstanceId={targetInstanceId}
       projectIds={projectIds}
+      focused={focused}
     />
   );
 }
@@ -583,6 +608,7 @@ export function EnvironmentProviderSettings({
   deviceTabs,
   targetInstanceId,
   projectIds = NO_PROJECT_IDS,
+  focused = false,
 }: {
   readonly environmentId: EnvironmentId;
   readonly environmentLabel: string;
@@ -590,6 +616,8 @@ export function EnvironmentProviderSettings({
   readonly targetInstanceId?: ProviderInstanceId | undefined;
   readonly projectIds?: readonly ProjectId[];
   readonly readOnly?: boolean;
+  /** Only the selected provider's editor (or its missing message); the rest stays on the full page. */
+  readonly focused?: boolean;
 }) {
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
@@ -1042,6 +1070,80 @@ export function EnvironmentProviderSettings({
     );
   };
 
+  const providerStatusAction = (
+    // The ghost button's padding would inset its label, so pull the text to the card edge.
+    <div className="-me-2 flex min-w-0 items-center gap-2">
+      <ProviderUpdatesAction />
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Button
+              size="xs"
+              variant="ghost-muted"
+              disabled={isRefreshingProviders || !canRefreshProviders}
+              aria-busy={isRefreshingProviders}
+              onClick={() => void refreshProviders()}
+            >
+              <RefreshIcon refreshing={isRefreshingProviders} />
+              <span className="sr-only">
+                <T>Refresh provider status</T>
+              </span>
+              <span className="hidden min-w-0 truncate sm:inline">
+                {isRefreshingProviders ? (
+                  gt("Refreshing providers")
+                ) : (
+                  <ProviderLastChecked environmentId={environmentId} />
+                )}
+              </span>
+            </Button>
+          }
+        />
+        <TooltipPopup side="top">
+          <T>Refresh provider status</T>
+        </TooltipPopup>
+      </Tooltip>
+    </div>
+  );
+  const readOnlyNotice = readOnly ? (
+    <SettingsGroup divided={false} className="overflow-hidden">
+      <SettingsRow
+        title={gt("Limited permissions")}
+        description={gt(
+          "This session can view {environment}''s providers but can't change their settings.",
+          { environment: environmentLabel },
+        )}
+      />
+    </SettingsGroup>
+  ) : null;
+  const missingProviderMessage = (
+    <div className="p-6 text-sm text-muted-foreground">
+      {targetInstanceMissing
+        ? gt("This provider instance is no longer available on this device.")
+        : gt("No providers configured.")}
+    </div>
+  );
+
+  if (focused) {
+    return (
+      <SettingsSection
+        {...searchableSetting("providers")}
+        variant="plain"
+        headerAction={providerStatusAction}
+      >
+        {readOnlyNotice}
+        <SettingsGroup divided={false} className="overflow-hidden">
+          <div data-provider-detail data-provider-focused="" className="min-w-0">
+            {selectedRow ? (
+              <div className="space-y-6 py-4">{renderProviderInstance(selectedRow, "editor")}</div>
+            ) : (
+              missingProviderMessage
+            )}
+          </div>
+        </SettingsGroup>
+      </SettingsSection>
+    );
+  }
+
   return (
     <>
       <SettingsSection
@@ -1068,55 +1170,12 @@ export function EnvironmentProviderSettings({
             </Tooltip>
           ) : null
         }
-        headerAction={
-          // The ghost button's padding would inset its label, so pull the text to the card edge.
-          <div className="-me-2 flex min-w-0 items-center gap-2">
-            <ProviderUpdatesAction />
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    size="xs"
-                    variant="ghost-muted"
-                    disabled={isRefreshingProviders || !canRefreshProviders}
-                    aria-busy={isRefreshingProviders}
-                    onClick={() => void refreshProviders()}
-                  >
-                    <RefreshIcon refreshing={isRefreshingProviders} />
-                    <span className="sr-only">
-                      <T>Refresh provider status</T>
-                    </span>
-                    <span className="hidden min-w-0 truncate sm:inline">
-                      {isRefreshingProviders ? (
-                        gt("Refreshing providers")
-                      ) : (
-                        <ProviderLastChecked environmentId={environmentId} />
-                      )}
-                    </span>
-                  </Button>
-                }
-              />
-              <TooltipPopup side="top">
-                <T>Refresh provider status</T>
-              </TooltipPopup>
-            </Tooltip>
-          </div>
-        }
+        headerAction={providerStatusAction}
       >
         {deviceTabs ? (
           <div className="flex min-h-11 min-w-0 items-center gap-2 px-3 sm:px-4">{deviceTabs}</div>
         ) : null}
-        {readOnly ? (
-          <SettingsGroup divided={false} className="overflow-hidden">
-            <SettingsRow
-              title={gt("Limited permissions")}
-              description={gt(
-                "This session can view {environment}''s providers but can't change their settings.",
-                { environment: environmentLabel },
-              )}
-            />
-          </SettingsGroup>
-        ) : null}
+        {readOnlyNotice}
         <SettingsGroup
           divided={false}
           className={cn(
@@ -1155,11 +1214,7 @@ export function EnvironmentProviderSettings({
                 </div>
               </ScrollArea>
             ) : (
-              <div className="p-6 text-sm text-muted-foreground">
-                {targetInstanceMissing
-                  ? gt("This provider instance is no longer available on this device.")
-                  : gt("No providers configured.")}
-              </div>
+              missingProviderMessage
             )}
           </div>
         </SettingsGroup>

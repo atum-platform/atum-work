@@ -94,7 +94,10 @@ it.each([1280, 390])("names each group by a heading outside it at %ipx wide", as
   await page.viewport(width, 800);
   await using _screen = await renderNav();
 
-  for (const name of ["Agents", "Code", "Connections"]) {
+  // The Atum build names Work's connection pages "Machines & access" (Atum owns "Connections").
+  const connections =
+    import.meta.env.VITE_ATUM_WORK_BUILD === "1" ? "Machines & access" : "Connections";
+  for (const name of ["Agents", "Code", connections]) {
     const heading = page.getByRole("heading", { name, level: 3 });
     await expect.element(heading).toBeInTheDocument();
     const group = page.getByRole("group", { name }).element();
