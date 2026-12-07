@@ -1,7 +1,7 @@
 /**
  * Atum Desktop's one Settings window, as seen from the embedded Work view (REQ-SETTINGS-STREAMLINE-01).
  *
- * Every check reads the build flag and the host bridge at call time, so a standalone T3 build, and a
+ * Every check reads the build flag and the host bridge at call time, so a standalone build, and a
  * Work runtime under an older Desktop that lacks these members, keep today's behavior.
  */
 
