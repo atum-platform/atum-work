@@ -418,7 +418,11 @@ function Sidebar({
           {...props}
         >
           <div
-            className="flex h-full w-full flex-col bg-sidebar surface-grain group-data-[variant=floating]:rounded-lg group-data-[variant=floating]:border group-data-[variant=floating]:border-sidebar-border group-data-[variant=floating]:shadow-sm/5 group-data-[variant=panels]:overflow-hidden group-data-[variant=panels]:rounded-(--atum-r-panel) group-data-[variant=panels]:shadow-(--atum-roster-rim)"
+            className={cn(
+              "flex h-full w-full flex-col bg-sidebar group-data-[variant=floating]:rounded-lg group-data-[variant=floating]:border group-data-[variant=floating]:border-sidebar-border group-data-[variant=floating]:shadow-sm/5 group-data-[variant=panels]:overflow-hidden group-data-[variant=panels]:rounded-(--atum-r-panel) group-data-[variant=panels]:shadow-(--atum-roster-rim)",
+              // Atum's panels are flat like Chats' cards.
+              variant !== "panels" && "surface-grain",
+            )}
             data-sidebar="sidebar"
             data-slot="sidebar-inner"
           >
