@@ -24,6 +24,7 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -427,6 +428,181 @@ describe("AntigravityAdapterV2 compaction", () => {
 });
 
 describe("AntigravityAdapterV2 session open", () => {
+  it.live.each([true, false])("isolates S2 MCP across starts and turns (HTTP: %s)", (http) =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("thread-antigravity-cloud-browser");
+      const instanceId = ProviderInstanceId.make("antigravity-cloud-browser");
+      const providerSessionId = ProviderSessionId.make(
+        "provider-session-antigravity-cloud-browser",
+      );
+      const modelSelection = { instanceId, model: "gemini-test-low" };
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: process.cwd(),
+      });
+      const openInput = {
+        threadId,
+        providerSessionId,
+        modelSelection,
+        runtimePolicy,
+        cloudBrowserRelay: true as const,
+      };
+      const relay = {
+        name: "atum-agent-tools",
+        url: "http://127.0.0.1:43124/s2",
+        cloudBrowserRelay: true as const,
+      };
+      const attached = yield* Ref.make(false);
+      const mcpLayer = McpProviderSessions.layerWithManagedServers(
+        Effect.succeed([
+          { name: "host-account", url: "http://127.0.0.1:43123/account" },
+          { name: "host-preview", url: "http://127.0.0.1:43123/preview" },
+        ]),
+        () => Ref.get(attached).pipe(Effect.map((value) => (value ? [relay] : []))),
+      );
+      yield* Effect.gen(function* () {
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const crypto = yield* SecureRandom.SecureRandom;
+        const logDir = yield* fs.makeTempDirectoryScoped();
+        const requestLog = path.join(logDir, "requests.jsonl");
+        const mockAgentPath = yield* path.fromFileUrl(
+          new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
+        );
+        const runtimeInputs: Array<AntigravityAdapterV2RuntimeInput> = [];
+        const adapter = yield* makeAntigravityAdapterV2({
+          instanceId,
+          selfInvocation: yield* resolveSelfInvocation(),
+          makeRuntime: (input) => {
+            runtimeInputs.push(input);
+            return makeAntigravityAcpRuntime({
+              ...input,
+              childProcessSpawner,
+              spawn: {
+                command: process.execPath,
+                args: [mockAgentPath],
+                cwd: input.cwd,
+                env: {
+                  T3_ACP_ANTIGRAVITY: "1",
+                  T3_ACP_MCP_HTTP: http ? "1" : "0",
+                  T3_ACP_REQUEST_LOG_PATH: requestLog,
+                },
+              },
+            }).pipe(Effect.provideService(SecureRandom.SecureRandom, crypto));
+          },
+          withProcess: (_stop, task) => task,
+          defaultModel: Effect.undefined,
+        });
+        yield* mcpSessions.set({
+          environmentId: EnvironmentId.make("environment-antigravity-cloud-browser"),
+          threadId,
+          providerSessionId,
+          providerInstanceId: instanceId,
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer work-fixture",
+          browserToolsAvailable: true,
+          workPresentation: true,
+        });
+        const missing = yield* adapter.openSession(openInput).pipe(Effect.flip);
+        assert.match(String(missing.cause), /requires an authenticated S2 tool attachment/);
+        assert.lengthOf(runtimeInputs, 0);
+
+        yield* Ref.set(attached, true);
+        const providerThread = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const session = yield* adapter.openSession(openInput);
+            const thread = yield* session.ensureThread({ threadId, modelSelection, runtimePolicy });
+            const turn = makeTurnInput({
+              threadId,
+              providerThread: thread,
+              instanceId,
+              modelSelection,
+              runtimePolicy,
+              now: yield* DateTime.now,
+              messageText: "Open the S2 page.",
+            });
+            const turnInput = {
+              ...turn,
+              appThread: { ...turn.appThread, cloudBrowserRelay: true as const },
+            };
+            yield* session.startTurn(turnInput);
+            const terminal = yield* session.events.pipe(
+              Stream.filter((event) => event.type === "turn.terminal"),
+              Stream.runHead,
+            );
+            assert.deepInclude(Option.getOrThrow(terminal), { status: "completed" });
+            yield* Ref.set(attached, false);
+            const refused = yield* session.startTurn(turnInput).pipe(Effect.flip);
+            assert.match(String(refused.cause), /requires an authenticated S2 tool attachment/);
+            return thread;
+          }),
+        );
+        const nativeId = providerThread.nativeThreadRef?.nativeId;
+        assert(nativeId);
+        const resumeInput = {
+          ...openInput,
+          initialNativeThreadId: nativeId,
+        };
+        const missingAfterRestart = yield* adapter.openSession(resumeInput).pipe(Effect.flip);
+        assert.match(
+          String(missingAfterRestart.cause),
+          /requires an authenticated S2 tool attachment/,
+        );
+        assert.lengthOf(runtimeInputs, 1);
+
+        yield* Ref.set(attached, true);
+        yield* adapter.openSession(resumeInput);
+        assert.lengthOf(runtimeInputs, 2);
+        assert.isTrue(runtimeInputs.every((input) => input.processEnvironment === undefined));
+        const requests = (yield* fs.readFileString(requestLog))
+          .trim()
+          .split("\n")
+          .map(
+            (line) =>
+              JSON.parse(line) as {
+                method: string;
+                params?: { mcpServers?: ReadonlyArray<EffectAcpSchema.McpServer> };
+              },
+          );
+        const setups = requests.filter(({ method }) =>
+          ["session/new", "session/load", "session/resume"].includes(method),
+        );
+        assert.deepEqual(
+          setups.map(({ method }) => method),
+          ["session/new", "session/resume"],
+        );
+        for (const { params } of setups) {
+          const servers = params?.mcpServers ?? [];
+          assert.deepEqual(
+            servers.map(({ name }) => name),
+            [relay.name],
+          );
+          if (http) {
+            assert.deepEqual(servers[0], {
+              type: "http",
+              name: relay.name,
+              url: relay.url,
+              headers: [],
+            });
+          } else {
+            const server = servers[0]!;
+            assert.deepInclude("env" in server ? server.env : [], {
+              name: "T3_ACP_MCP_ENDPOINT",
+              value: relay.url,
+            });
+          }
+        }
+        assert.lengthOf(
+          requests.filter(({ method }) => method === "session/prompt"),
+          1,
+        );
+      }).pipe(Effect.provide(mcpLayer));
+    }).pipe(Effect.provide(layerSessionBase)),
+  );
+
   it.effect.each([
     {
       name: "browser sign-in",

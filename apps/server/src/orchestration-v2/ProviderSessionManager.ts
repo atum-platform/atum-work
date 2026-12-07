@@ -332,6 +332,7 @@ export class ProviderSessionManagerV2 extends Context.Service<
 
 interface LiveSessionEntry {
   readonly attachedThreadIds: ReadonlySet<ThreadId>;
+  readonly cloudBrowserRelay?: true;
   readonly loadedProviderThreadKeyByThread: ReadonlyMap<ThreadId, string>;
   /** null marks an unknown catalog; undefined means MCP refresh is not configured. */
   readonly openedWithLinkedEnvironments: boolean | null | undefined;
@@ -3276,18 +3277,17 @@ export const layerWithOptions = (
           sessionOpen.withLock(
             input.providerSessionId,
             Effect.gen(function* () {
-              const relayError = (cause: string) =>
+              const relayError = (cause: unknown) =>
                 new ProviderSessionOpenError({
                   instanceId: input.modelSelection.instanceId,
                   providerSessionId: input.providerSessionId,
                   cause,
                 });
               if (input.cloudBrowserRelay) {
-                const { relay } = yield* mcpSessions.readManagedServerGroupsForThread(
+                yield* McpProviderSessions.requireCloudBrowserRelayAttachment(
+                  mcpSessions,
                   input.threadId,
-                );
-                if (relay.length !== 1 || !relay[0]?.cloudBrowserRelay)
-                  return yield* relayError("The S2 browser tool attachment is required.");
+                ).pipe(Effect.mapError(relayError));
               }
               const cwd = input.runtimePolicy.cwd;
               if (cwd !== null) {
@@ -3312,7 +3312,10 @@ export const layerWithOptions = (
                   if (refusal !== undefined) return yield* relayError(refusal);
                 }
                 const attached = existing.attachedThreadIds.has(input.threadId);
-                if (input.cloudBrowserRelay && !attached)
+                if (
+                  input.cloudBrowserRelay !== existing.cloudBrowserRelay ||
+                  (input.cloudBrowserRelay && !attached)
+                )
                   return yield* relayError(
                     "Cloud browser relay requires a dedicated provider session.",
                   );
@@ -3350,9 +3353,12 @@ export const layerWithOptions = (
               if (
                 input.cloudBrowserRelay &&
                 adapter.driver !== "claudeAgent" &&
-                adapter.driver !== "codex"
+                adapter.driver !== "codex" &&
+                adapter.driver !== "antigravity"
               )
-                return yield* relayError("Cloud browser relay supports Claude and Codex.");
+                return yield* relayError(
+                  "Cloud browser relay supports Claude, Codex, and Antigravity.",
+                );
               const openedWithLinkedEnvironments = yield* readLinkedEnvironments;
               const prepared =
                 input.unattended || input.cloudBrowserRelay
@@ -3379,6 +3385,7 @@ export const layerWithOptions = (
                     providerSessionId: input.providerSessionId,
                     modelSelection: input.modelSelection,
                     runtimePolicy: input.runtimePolicy,
+                    ...(input.cloudBrowserRelay ? { cloudBrowserRelay: true } : {}),
                     promptSuggestions: promptSuggestionsEnabled,
                     ...(input.resumeFromSession === undefined
                       ? {}
@@ -3431,6 +3438,7 @@ export const layerWithOptions = (
               const exposedRuntime = decorateRuntime(runtime, eventSubscribers);
               const entry: LiveSessionEntry = {
                 attachedThreadIds: new Set([input.threadId]),
+                ...(input.cloudBrowserRelay ? { cloudBrowserRelay: true } : {}),
                 loadedProviderThreadKeyByThread: new Map(),
                 openedWithLinkedEnvironments,
                 linkedEnvironmentsByThread: new Map(),

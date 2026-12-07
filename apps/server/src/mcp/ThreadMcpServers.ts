@@ -9,6 +9,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import type { ManagedMcpServer } from "@t3tools/provider-core/server/mcpSession";
+import { cloudBrowserRelayRequired } from "@t3tools/provider-core/server/McpProviderSessions";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -20,6 +21,8 @@ import * as Redacted from "effect/Redacted";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import { sameLearningOwner } from "./toolkits/atum/forwardAdmission.ts";
 
+export { cloudBrowserRelayRequired };
+
 // Effect redacts this header in HTTP traces by default.
 export const AUTHORIZATION_HEADER = "x-api-key";
 
@@ -28,12 +31,6 @@ const attachmentDenied = () =>
     code: "thread_mcp_attachment_denied",
     message:
       "Thread MCP servers require an enabled relay origin and the OAuth session that launched the thread.",
-  });
-
-export const cloudBrowserRelayRequired = () =>
-  new OrchestratorMcpFailure({
-    code: "thread_mcp_cloud_browser_required",
-    message: "Cloud browser relay requires an authenticated S2 tool attachment.",
   });
 
 const invalid = () =>
