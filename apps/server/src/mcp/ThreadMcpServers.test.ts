@@ -227,14 +227,53 @@ it.effect(
 
       // Admits atum-connect + owner_schedule + allowedAgents: [uuidA] for /a/${uuidA}/mcp
       const admittedThreadId = ThreadId.make("connect-allowed-uuid");
+      const admittedLaunch = makeLaunch(
+        "connect-allowed-uuid",
+        `https://relay.example/a/${uuidA}/mcp`,
+        baseGrant,
+        { unattendedAgentTools: true },
+      );
+      expect(yield* relay.around(admittedLaunch, relay.read(admittedThreadId))).toMatchObject([
+        { name: "atum-agent-tools", unattendedAgentTools: true },
+      ]);
+
+      // Follow-up send omitting servers retains the route while uuidA remains enrolled.
+      const beforeStillAllowed = vi.fn();
       expect(
         yield* relay.around(
-          makeLaunch("connect-allowed-uuid", `https://relay.example/a/${uuidA}/mcp`, baseGrant, {
-            unattendedAgentTools: true,
-          }),
+          {
+            scope: admittedLaunch.scope,
+            threadId: admittedThreadId,
+            commandId: CommandId.make("followup-still-enrolled"),
+          },
           relay.read(admittedThreadId),
+          (topologyChanged) => Effect.sync(() => beforeStillAllowed(topologyChanged)),
         ),
       ).toMatchObject([{ name: "atum-agent-tools", unattendedAgentTools: true }]);
+      expect(beforeStillAllowed).not.toHaveBeenCalled();
+
+      // Follow-up send omitting servers after uuidA is removed from allowedAgents strips the relay route
+      // and notifies beforeUpdate(true) so the provider stops exposing the removed agent's tools.
+      const beforeRevoked = vi.fn();
+      const revokedScope: McpInvocationScope = {
+        ...admittedLaunch.scope,
+        client: {
+          ...admittedLaunch.scope.client!,
+          nativeConsent: { ...baseGrant, allowedAgents: [uuidB] },
+        },
+      };
+      expect(
+        yield* relay.around(
+          {
+            scope: revokedScope,
+            threadId: admittedThreadId,
+            commandId: CommandId.make("followup-agent-removed"),
+          },
+          relay.read(admittedThreadId),
+          (topologyChanged) => Effect.sync(() => beforeRevoked(topologyChanged)),
+        ),
+      ).toEqual([]);
+      expect(beforeRevoked).toHaveBeenCalledExactlyOnceWith(true);
     }).pipe(Effect.provide(ThreadMcpServers.layer(new Set(["https://relay.example"])))),
 );
 

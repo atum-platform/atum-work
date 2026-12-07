@@ -383,19 +383,30 @@ export const layer = (origins: ReadonlySet<string>) =>
                     authorization,
                   });
                 }
+                const retainedServers = (previous?.servers ?? []).filter((entry) => {
+                  if (!entry.provider.unattendedAgentTools) return true;
+                  return (
+                    entry.provider.name === ATUM_AGENT_TOOLS_NAME &&
+                    consent?.audience === "owner_schedule" &&
+                    isAdmittedAgentMcpPathname(entry.target.pathname, consent, true)
+                  );
+                });
+                const nextServers = input.servers === undefined ? retainedServers : entries;
                 const next = {
                   ownerSessionId: client.sessionId,
                   ...(assistantConsent === undefined ? {} : { assistantConsent }),
                   ...(consent === undefined ? {} : { nativeConsent: consent }),
-                  servers: input.servers === undefined ? (previous?.servers ?? []) : entries,
+                  servers: nextServers,
                   accepted: previous?.accepted ?? new Set<CommandId>(),
                 };
-                if (input.servers !== undefined && beforeUpdate !== undefined) {
+                if (beforeUpdate !== undefined) {
                   const old = previous?.servers ?? [];
-                  yield* beforeUpdate(
-                    old.length !== entries.length ||
-                      entries.some((entry, i) => entry.path !== old[i]?.path),
-                  );
+                  const topologyChanged =
+                    old.length !== nextServers.length ||
+                    nextServers.some((entry, i) => entry.path !== old[i]?.path);
+                  if (input.servers !== undefined || topologyChanged) {
+                    yield* beforeUpdate(topologyChanged);
+                  }
                 }
                 replace(input.threadId, next);
                 return yield* Effect.uninterruptibleMask((restore) =>
