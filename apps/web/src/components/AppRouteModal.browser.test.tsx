@@ -232,4 +232,42 @@ describe("AppRouteModal host close request (Atum Back)", () => {
     await expect.element(listbox).not.toBeInTheDocument();
     expect(await act(() => requestSettingsClose())).toBe("closing");
   });
+
+  it("moves focus back into a blurred Select popup on Back so Escape closes only the dropdown", async () => {
+    await using _screen = await render(
+      <AppRouteModal label="Work preferences" settings hosted>
+        <Select defaultValue="en">
+          <SelectTrigger aria-label="Language">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectPopup>
+            <SelectItem value="en">English</SelectItem>
+            <SelectItem value="vi">Tiếng Việt</SelectItem>
+          </SelectPopup>
+        </Select>
+      </AppRouteModal>,
+      { router: "/settings/general" },
+    );
+    await page.getByRole("combobox", { name: "Language" }).click();
+    const listbox = page.getByRole("listbox");
+    await expect.element(listbox).toBeVisible();
+
+    // Simulate focus leaving the option (e.g. clicking Atum chrome Back) before requestSettingsClose().
+    (document.activeElement as HTMLElement | null)?.blur();
+    expect(document.activeElement).toBe(document.body);
+
+    expect(await act(() => requestSettingsClose())).toBe("declined");
+    expect(
+      (listbox.element() as HTMLElement).contains(document.activeElement),
+      "focus moves back into the open Select popup",
+    ).toBe(true);
+
+    // First Escape must dismiss only the Select dropdown, leaving Work preferences open.
+    await userEvent.keyboard("{Escape}");
+    await expect.element(listbox).not.toBeInTheDocument();
+    await expect.element(page.getByRole("dialog", { name: "Work preferences" })).toBeVisible();
+
+    // Next Back closes Work preferences cleanly.
+    expect(await act(() => requestSettingsClose())).toBe("closing");
+  });
 });

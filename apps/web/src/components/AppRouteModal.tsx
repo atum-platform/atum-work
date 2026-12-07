@@ -49,6 +49,19 @@ function findLayerAbove(popup: HTMLElement): { readonly layer: HTMLElement | nul
   return { layer: layers.at(-1) ?? null };
 }
 
+function focusLayer(layer: HTMLElement): void {
+  if (layer.contains(document.activeElement)) return;
+  const focusTarget =
+    layer.querySelector<HTMLElement>(
+      '[data-highlighted], [aria-selected="true"], [tabindex="0"], [role="option"], [role="menuitem"]',
+    ) ??
+    (layer.tabIndex >= 0 || layer.hasAttribute("tabindex")
+      ? layer
+      : layer.closest<HTMLElement>("[tabindex]")) ??
+    layer;
+  focusTarget.focus();
+}
+
 /**
  * Large modal for the Settings and Usage routes. Esc, the close button, or a press on the
  * backdrop returns to the page that opened it. Keyboard guards that skip dialogs exempt
@@ -101,8 +114,7 @@ export function AppRouteModal({
     // too: hand focus to that layer and change nothing else. A saving editor refuses on its own.
     const above = findLayerAbove(popup);
     if (above) {
-      const { layer } = above;
-      if (layer && !layer.contains(document.activeElement)) layer.focus();
+      if (above.layer) focusLayer(above.layer);
       return "declined";
     }
     dismiss();
@@ -122,13 +134,15 @@ export function AppRouteModal({
       disablePointerDismissal
       onOpenChange={(nextOpen, eventDetails) => {
         if (nextOpen) return;
-        // Esc from a layer outside Base UI (Clerk's modals) is that layer's to handle.
+        // Esc while another modal/popup layer is open above this dialog (Base UI Select/Menu or Clerk)
+        // belongs to that layer, even if focus was blurred to document.body.
         const target = eventDetails.event.target;
         if (
           eventDetails.reason === "escape-key" &&
-          target !== document.body &&
-          target instanceof Node &&
-          !popupRef.current?.contains(target)
+          ((popupRef.current && findLayerAbove(popupRef.current) !== null) ||
+            (target !== document.body &&
+              target instanceof Node &&
+              !popupRef.current?.contains(target)))
         ) {
           return eventDetails.cancel();
         }
