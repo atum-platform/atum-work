@@ -210,10 +210,13 @@ function ModelPickerProviderNotices({
   setupEntries,
   updateRequiredNotices,
   emptyLabel,
+  environmentId,
   onRequestClose,
   onOpenProviderSetup,
 }: {
   setupEntries: ReadonlyArray<ProviderInstanceEntry>;
+  /** The thread's machine, so Provider settings never inherits a machine picked in an earlier visit. */
+  environmentId: EnvironmentId | null;
   emptyLabel: string;
   updateRequiredNotices: ReadonlyArray<{
     instanceId: ProviderInstanceId;
@@ -317,7 +320,12 @@ function ModelPickerProviderNotices({
               <InlineButton
                 onClick={() => {
                   onRequestClose?.();
-                  void navigate({ to: "/settings/providers" });
+                  void navigate({
+                    to: "/settings/providers",
+                    ...(import.meta.env.VITE_ATUM_WORK_BUILD === "1" && environmentId
+                      ? { search: { environmentId } }
+                      : {}),
+                  });
                 }}
               >
                 <T>Provider settings</T>
@@ -1300,6 +1308,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
             <ModelPickerProviderNotices
               setupEntries={providerSetupEntries}
               updateRequiredNotices={updateRequiredNotices}
+              environmentId={props.environmentId}
               emptyLabel={
                 selectedInstanceId === "favorites" && !isSearching
                   ? gt("No favorites yet")

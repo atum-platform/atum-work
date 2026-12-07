@@ -5,9 +5,12 @@ import {
   WorkspaceBreadcrumbItem,
   WorkspaceBreadcrumbSeparator,
 } from "../WorkspaceBreadcrumb";
+import { hostsSettingsFrame } from "../../atum/hostSettings";
 import { SETTINGS_SECTION_LABELS } from "./settingsSearch";
 
 const SETTINGS_LABEL = msg("Settings");
+// In Atum only its own sheet is called Settings; Work's pages are Work preferences.
+const WORK_PREFERENCES_LABEL = msg("Work preferences");
 
 const SETTINGS_BREADCRUMB_LABELS: Readonly<Record<string, string>> = {
   ...SETTINGS_SECTION_LABELS,
@@ -24,17 +27,21 @@ export function SettingsBreadcrumb({ pathname }: { pathname: string }) {
   const gt = useGT();
   const m = useMessages();
   const sectionLabel = settingsBreadcrumbLabel(pathname);
+  const hosted = hostsSettingsFrame();
+  const rootLabel = hosted ? WORK_PREFERENCES_LABEL : SETTINGS_LABEL;
 
   return (
-    <WorkspaceBreadcrumb ariaLabel={gt("Settings breadcrumb")}>
+    <WorkspaceBreadcrumb
+      ariaLabel={hosted ? gt("Work preferences breadcrumb") : gt("Settings breadcrumb")}
+    >
       {sectionLabel ? (
         <>
-          <WorkspaceBreadcrumbItem>{m(SETTINGS_LABEL)}</WorkspaceBreadcrumbItem>
+          <WorkspaceBreadcrumbItem>{m(rootLabel)}</WorkspaceBreadcrumbItem>
           <WorkspaceBreadcrumbSeparator />
         </>
       ) : null}
       <WorkspaceBreadcrumbItem current className="truncate">
-        {m(sectionLabel ?? SETTINGS_LABEL)}
+        {m(sectionLabel ?? rootLabel)}
       </WorkspaceBreadcrumbItem>
     </WorkspaceBreadcrumb>
   );

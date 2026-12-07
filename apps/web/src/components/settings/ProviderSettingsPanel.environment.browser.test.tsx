@@ -213,6 +213,7 @@ const setProviders = (providers: ReadonlyArray<ServerProvider>) =>
 function panel(options?: {
   readonly readOnly?: boolean;
   readonly targetInstanceId?: ProviderInstanceId;
+  readonly focused?: boolean;
 }) {
   return (
     <RegistryContext.Provider value={appAtomRegistry}>
@@ -224,6 +225,7 @@ function panel(options?: {
           {...(options?.targetInstanceId === undefined
             ? {}
             : { targetInstanceId: options.targetInstanceId })}
+          {...(options?.focused ? { focused: true } : {})}
         />
       </div>
     </RegistryContext.Provider>
@@ -470,6 +472,52 @@ describe("EnvironmentProviderSettings routing", () => {
       },
       {},
     );
+  });
+});
+
+describe("Atum focused provider setup", () => {
+  it("draws only the selected provider's editor, without the list or the surrounding sections", async () => {
+    await setup();
+    await setProviders([provider()]);
+    await using _screen = await render(panel({ targetInstanceId: codexId, focused: true }));
+    await expect.element(page.getByText("Chosen").first()).toBeInTheDocument();
+    expect(document.querySelector("[data-provider-focused]")).not.toBeNull();
+    expect(page.getByRole("button", { name: "Add provider" }).elements()).toHaveLength(0);
+    expect(page.getByRole("heading", { name: "Advanced" }).elements()).toHaveLength(0);
+    expect(
+      page.getByRole("textbox", { name: "Provider health check interval in seconds" }).elements(),
+    ).toHaveLength(0);
+    expect(page.getByText("When a plan runs out").elements()).toHaveLength(0);
+  });
+
+  it("keeps the missing-instance message instead of substituting another provider", async () => {
+    await setup();
+    await setProviders([provider()]);
+    await using _screen = await render(panel({ targetInstanceId: customId, focused: true }));
+    await expect
+      .element(page.getByText("This provider instance is no longer available on this device."))
+      .toBeVisible();
+  });
+
+  it("keeps the read-only notice", async () => {
+    await setup();
+    await setProviders([provider()]);
+    await using _screen = await render(
+      panel({ targetInstanceId: codexId, focused: true, readOnly: true }),
+    );
+    await expect.element(page.getByText("Limited permissions")).toBeVisible();
+  });
+
+  it("keeps the full page when not focused", async () => {
+    await setup();
+    await setProviders([provider()]);
+    await using _screen = await render(panel({ targetInstanceId: codexId }));
+    await expect.element(page.getByRole("button", { name: "Add provider" }).first()).toBeVisible();
+    // The sections the focused page leaves out are really here on the full page.
+    await expect
+      .element(page.getByRole("textbox", { name: "Provider health check interval in seconds" }))
+      .toBeInTheDocument();
+    expect(document.querySelector("[data-provider-focused]")).toBeNull();
   });
 });
 

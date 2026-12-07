@@ -63,6 +63,22 @@ const MAINTAINER_THEMES: ReadonlyArray<ThemeDefinition> = [
   IRIS_THEME,
 ];
 
+/**
+ * The appearance tiles' words. In Atum the system mode follows Atum's own Appearance (Atum sets the
+ * window's light or dark), so it is labeled Follow Atum; Light and Dark still override it there.
+ */
+export function appearanceModeCopy(
+  mode: "system" | "light" | "dark",
+  gt: (message: string) => string,
+  atumWorkBuild = import.meta.env.VITE_ATUM_WORK_BUILD === "1",
+): { readonly label: string; readonly ariaLabel: string } {
+  if (mode === "light") return { label: gt("Light"), ariaLabel: gt("Use light mode") };
+  if (mode === "dark") return { label: gt("Dark"), ariaLabel: gt("Use dark mode") };
+  return atumWorkBuild
+    ? { label: gt("Follow Atum"), ariaLabel: gt("Follow Atum's appearance") }
+    : { label: gt("System"), ariaLabel: gt("Follow the system appearance") };
+}
+
 function collectionVariantLabels(themes: ReadonlyArray<ThemeDefinition>): ReadonlyArray<string> {
   if (themes.length === 0) return [];
   const words = themes.map((theme) => theme.label.trim().split(/\s+/));
@@ -737,13 +753,7 @@ export function ThemeLibrary({
         const isActive = appearanceMode === mode;
         return (
           <button
-            aria-label={
-              mode === "system"
-                ? gt("Follow the system appearance")
-                : mode === "light"
-                  ? gt("Use light mode")
-                  : gt("Use dark mode")
-            }
+            aria-label={appearanceModeCopy(mode, gt).ariaLabel}
             aria-pressed={isActive}
             className={cn(
               // The accent ring marks the picked tile; focus is a neutral ring set inside it with a gap.
@@ -763,7 +773,7 @@ export function ThemeLibrary({
                 isActive ? "text-foreground" : "text-muted-foreground",
               )}
             >
-              {mode === "system" ? gt("System") : mode === "light" ? gt("Light") : gt("Dark")}
+              {appearanceModeCopy(mode, gt).label}
             </span>
           </button>
         );

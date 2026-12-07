@@ -33,6 +33,15 @@ it("opens the native workspace picker after a new worktree draft", () => {
   expect(vi.mocked(runCommand).mock.calls).toEqual([["chat.new"], ["composer.workspace"]]);
 });
 
+it("answers a host Back with absent when no settings dialog is mounted", () => {
+  vi.stubGlobal("window", {});
+  const remove = installAtumWorkCommands();
+  expect(window.atumWorkCommands?.requestSettingsClose?.()).toBe("absent");
+  // openSettings needs the router; without one the host keeps its legacy route script.
+  expect(window.atumWorkCommands?.openSettings).toBeUndefined();
+  remove();
+});
+
 it("cleans up only the bridge it installed", () => {
   vi.stubGlobal("window", {});
   const removeFirst = installAtumWorkCommands();

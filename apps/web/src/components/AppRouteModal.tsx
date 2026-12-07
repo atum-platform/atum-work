@@ -1,23 +1,67 @@
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { T, useGT } from "gt-react";
 import { XIcon } from "lucide-react";
-import { useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 
+import { registerSettingsCloseRequest } from "../atum/hostSettings";
 import { getCommandPaletteOpener } from "../commandPaletteStore";
+import { isConfirmDialogActive } from "../confirmDialog";
+import { useStableCallback } from "../hooks/useStableCallback";
+import { cn } from "../lib/utils";
 import { useNativeTitlebarHeight } from "../lib/windowControlsOverlay";
 import { requestWorkspaceFocus } from "../lib/workspaceFocus";
-import { useCloseAppModal } from "./sidebar/mainAppLocation";
+import { clearPendingSettingsCloseReport, useCloseAppModal } from "./sidebar/mainAppLocation";
 import { GlobalVoiceInputIndicator } from "./chat/GlobalVoiceInputIndicator";
 import { Button } from "./ui/button";
 import { DialogBackdrop } from "./ui/dialog";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 
 /**
+ * A layer open above the dialog: a nested Base UI dialog (Base UI marks the parent popup with
+ * `data-nested-dialog-open`), a modal outside this tree that made the popup inert, the shared
+ * confirm dialog, or a foreign modal (Clerk) holding focus. Returns that layer when it can be found.
+ */
+function findLayerAbove(popup: HTMLElement): { readonly layer: HTMLElement | null } | null {
+  const focused = document.activeElement;
+  const foreignFocus =
+    focused instanceof HTMLElement &&
+    focused !== document.body &&
+    !popup.contains(focused) &&
+    focused.closest('[role="dialog"], [role="alertdialog"], [aria-modal="true"]') !== null;
+  const above =
+    popup.hasAttribute("data-nested-dialog-open") ||
+    popup.closest("[inert]") !== null ||
+    isConfirmDialogActive() ||
+    foreignFocus;
+  if (!above) return null;
+  // Portaled popups come after this one in the document, so the last open one is on top.
+  const layers = [
+    ...document.querySelectorAll<HTMLElement>('[role="dialog"], [role="alertdialog"]'),
+  ].filter(
+    (element) =>
+      element !== popup && !popup.contains(element) && !element.hasAttribute("data-ending-style"),
+  );
+  return { layer: layers.at(-1) ?? null };
+}
+
+/**
  * Large modal for the Settings and Usage routes. Esc, the close button, or a press on the
  * backdrop returns to the page that opened it. Keyboard guards that skip dialogs exempt
  * `[data-app-modal]`, because these pages own their shortcuts.
  */
-export function AppRouteModal({ label, children }: { label: string; children: ReactNode }) {
+export function AppRouteModal({
+  label,
+  children,
+  settings = false,
+  hosted = false,
+}: {
+  label: string;
+  children: ReactNode;
+  /** Work's Settings: Atum's Back asks this dialog to close, and hears once the close has landed. */
+  settings?: boolean;
+  /** Atum draws the frame around it, so it fills the view instead of floating as a window. */
+  hosted?: boolean;
+}) {
   const closeAppModal = useCloseAppModal();
   const [open, setOpen] = useState(true);
   // Text selection that ends on the backdrop is not a dismissal.
@@ -36,6 +80,36 @@ export function AppRouteModal({ label, children }: { label: string; children: Re
   // 1.5rem inset is shorter than the strip.
   const nativeTitlebarHeight = useNativeTitlebarHeight();
 
+  // The one dismissal every exit runs: Esc, the close button, a backdrop press, and the host's Back.
+  // Closing unmounts a focused field without a blur, so commit-on-blur rows would drop what was
+  // typed. Blur first so they commit.
+  const dismiss = () => {
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement && popupRef.current?.contains(focused)) focused.blur();
+    setOpen(false);
+  };
+  const requestClose = useStableCallback((): "closing" | "declined" => {
+    if (!open) return "closing";
+    const popup = popupRef.current;
+    if (!popup) return "declined";
+    // Behind an editor, confirm dialog or foreign modal the close button is unreachable, so Back is
+    // too: hand focus to that layer and change nothing else. A saving editor refuses on its own.
+    const above = findLayerAbove(popup);
+    if (above) {
+      const { layer } = above;
+      if (layer && !layer.contains(document.activeElement)) layer.focus();
+      return "declined";
+    }
+    dismiss();
+    return "closing";
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Registers this dialog's dismissal with the Atum host bridge while mounted.
+  useEffect(() => {
+    if (!settings) return;
+    clearPendingSettingsCloseReport();
+    return registerSettingsCloseRequest(requestClose);
+  }, [requestClose, settings]);
+
   return (
     <DialogPrimitive.Root
       open={open}
@@ -53,14 +127,11 @@ export function AppRouteModal({ label, children }: { label: string; children: Re
         ) {
           return eventDetails.cancel();
         }
-        // Closing unmounts a focused field without a blur, so commit-on-blur rows would
-        // drop what was typed. Blur first so they commit.
-        const focused = document.activeElement;
-        if (focused instanceof HTMLElement && popupRef.current?.contains(focused)) focused.blur();
-        setOpen(false);
+        dismiss();
       }}
       onOpenChangeComplete={(nextOpen) => {
-        if (!nextOpen) void closeAppModal();
+        // Every close of this dialog is intentional; the host hears of it once it has landed.
+        if (!nextOpen) void closeAppModal({ reportClose: settings });
       }}
     >
       <DialogPrimitive.Portal>
@@ -75,12 +146,15 @@ export function AppRouteModal({ label, children }: { label: string; children: Re
           }
           // Electron hit-tests drag regions under the backdrop regardless of z-index; without
           // this, presses above the modal move the window instead of dismissing it.
-          className="fixed inset-0 z-50 flex items-center justify-center [-webkit-app-region:no-drag] sm:p-6 sm:pt-(--app-modal-sm-top) lg:p-10"
+          className={cn(
+            "fixed inset-0 z-50 flex items-center justify-center [-webkit-app-region:no-drag]",
+            !hosted && "sm:p-6 sm:pt-(--app-modal-sm-top) lg:p-10",
+          )}
           onPointerDown={(event) => {
             backdropPressRef.current = event.target === event.currentTarget;
           }}
           onClick={(event) => {
-            if (backdropPressRef.current && event.target === event.currentTarget) setOpen(false);
+            if (backdropPressRef.current && event.target === event.currentTarget) dismiss();
             backdropPressRef.current = false;
           }}
         >
@@ -100,7 +174,13 @@ export function AppRouteModal({ label, children }: { label: string; children: Re
             aria-label={label}
             data-slot="dialog-popup"
             data-app-modal=""
-            className="relative flex size-full min-h-0 min-w-0 flex-col overflow-hidden bg-background max-sm:pt-(--app-modal-top-inset) max-sm:pb-safe text-foreground outline-none transition-[opacity,scale] duration-150 ease-out [-webkit-app-region:no-drag] data-ending-style:scale-[0.985] data-ending-style:opacity-0 data-starting-style:scale-[0.985] data-starting-style:opacity-0 sm:max-h-[60rem] sm:max-w-[80rem] sm:rounded-2xl sm:border sm:shadow-2xl/40"
+            data-host-framed={hosted ? "" : undefined}
+            className={cn(
+              "relative flex size-full min-h-0 min-w-0 flex-col overflow-hidden bg-background text-foreground outline-none transition-[opacity,scale] duration-150 ease-out [-webkit-app-region:no-drag] data-ending-style:opacity-0 data-starting-style:opacity-0",
+              // Atum draws the bar above the view, so the pages fill it edge to edge.
+              !hosted &&
+                "max-sm:pt-(--app-modal-top-inset) max-sm:pb-safe data-ending-style:scale-[0.985] data-starting-style:scale-[0.985] sm:max-h-[60rem] sm:max-w-[80rem] sm:rounded-2xl sm:border sm:shadow-2xl/40",
+            )}
           >
             {/* The emptied strip still moves the window, as the titlebar it replaces does. */}
             <div

@@ -4,6 +4,8 @@ import { dispatchSnapShotComposerFocus } from "../lib/desktopSnapShot";
 import { canNavigateHistory, navigateHistory } from "../navigationHistory";
 import { toggleAtumRightPanel } from "./rightPanel";
 import { openRelayApproval } from "./relayApproval";
+import { requestSettingsClose, type SettingsCloseAnswer } from "./hostSettings";
+import { openHostSettingsPage, type HostSettingsPageOptions } from "./hostSettingsNavigation";
 import type { AppRouter } from "../router";
 
 /** The commands Atum's title band offers as buttons over the roster column. */
@@ -25,6 +27,10 @@ declare global {
     atumWorkCommands?: {
       run(command: string): boolean;
       openRelayApproval?(threadId: string, runId: string): Promise<boolean>;
+      /** Opens a Work settings page by name, in place; `machine: 'local'` targets this Mac. */
+      openSettings?(page: string, options?: HostSettingsPageOptions): Promise<boolean>;
+      /** Asks the mounted settings dialog to close by its own rules (host Back). */
+      requestSettingsClose?(): SettingsCloseAnswer;
     };
   }
 }
@@ -60,10 +66,13 @@ export function runAtumBandCommand(command: string): boolean {
 export function installAtumWorkCommands(router?: AppRouter): () => void {
   const bridge = {
     run: runAtumBandCommand,
+    requestSettingsClose,
     ...(router
       ? {
           openRelayApproval: (threadId: string, runId: string) =>
             openRelayApproval(router, threadId, runId),
+          openSettings: (page: string, options?: HostSettingsPageOptions) =>
+            openHostSettingsPage(router, page, options),
         }
       : {}),
   };

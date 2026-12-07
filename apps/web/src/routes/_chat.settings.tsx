@@ -1,8 +1,15 @@
 import { workspaceAreaProps } from "../lib/workspaceFocus";
-import { Outlet, createFileRoute, redirect, useLocation } from "@tanstack/react-router";
+import {
+  Outlet,
+  createFileRoute,
+  redirect,
+  useLocation,
+  useNavigate,
+} from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
 import { T, useGT, useMessages, Var } from "gt-react";
-import { RotateCcwIcon } from "lucide-react";
+import { ArrowLeftIcon, RotateCcwIcon } from "lucide-react";
+import { hostsSettingsFrame, isFocusedProviderSetup } from "../atum/hostSettings";
 import { Button } from "../components/ui/button";
 import { useSettingsRestore } from "../components/settings/SettingsPanels";
 
@@ -140,11 +147,45 @@ function SettingsScopeBoundary({ pathname, children }: { pathname: string; child
   return children;
 }
 
+function AllWorkPreferencesLink() {
+  const navigate = useNavigate();
+  return (
+    <Button
+      size="xs"
+      variant="ghost"
+      onClick={() =>
+        void navigate({
+          to: "/settings/providers",
+          // Same machine (the retained scope), without the instance: the full, searchable page.
+          search: (previous: Record<string, unknown>) => {
+            const { instanceId: _instanceId, ...rest } = previous;
+            return rest;
+          },
+          hash: "",
+        })
+      }
+    >
+      <ArrowLeftIcon className="mx-0.5 size-3.5" />
+      <T>All Work preferences</T>
+    </Button>
+  );
+}
+
 function SettingsContentLayout() {
   const gt = useGT();
-  const contentArea = workspaceAreaProps("settings", 1, gt("Settings content"));
+  const hosted = hostsSettingsFrame();
+  const contentArea = workspaceAreaProps(
+    "settings",
+    1,
+    hosted ? gt("Work preferences content") : gt("Settings content"),
+  );
   const location = useLocation();
   const { search, environment } = useSettingsScope();
+  const focused = isFocusedProviderSetup(
+    hosted,
+    location.pathname,
+    location.search as { readonly instanceId?: unknown },
+  );
   const contentScopeKey =
     location.pathname === "/settings/diagnostics" || location.pathname === "/settings/providers"
       ? environment?.environmentId
@@ -152,19 +193,25 @@ function SettingsContentLayout() {
   const [restoreSignal, setRestoreSignal] = useState(0);
 
   return (
-    <AppRouteModal label={gt("Settings")}>
+    <AppRouteModal
+      label={hosted ? gt("Work preferences") : gt("Settings")}
+      settings
+      hosted={hosted}
+    >
       <div className="relative flex min-h-0 flex-1">
-        <SettingsSidebarNav pathname={location.pathname} />
+        {focused ? null : <SettingsSidebarNav pathname={location.pathname} />}
         <div {...contentArea} className="flex min-h-0 min-w-0 flex-1 flex-col">
           <header className="flex h-12 shrink-0 items-center gap-3 border-b ps-5 pe-2">
             <SettingsBreadcrumb pathname={location.pathname} />
             <div className="ms-auto flex shrink-0 items-center gap-1">
+              {focused ? <AllWorkPreferencesLink /> : null}
               {location.pathname === "/settings/general" ? (
                 <RestoreDeviceDefaultsButton
                   onRestored={() => setRestoreSignal((value) => value + 1)}
                 />
               ) : null}
-              <AppRouteModalClose />
+              {/* Atum draws the bar and Back; Esc still closes by the dialog's own rules. */}
+              {hosted ? null : <AppRouteModalClose />}
             </div>
           </header>
           <div key={`${contentScopeKey}:${restoreSignal}`} className="min-h-0 flex flex-1 flex-col">

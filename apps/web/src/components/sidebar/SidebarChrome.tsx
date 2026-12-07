@@ -16,6 +16,7 @@ import { primaryServerKeybindingsAtom } from "../../state/server";
 import { cn } from "../../lib/utils";
 import { useIssuesSupported, usePullRequestsSupported } from "../../state/environments";
 import { isAtumWorkBuild, useActiveAtumSurfaceMode } from "../../atum/surfaceMode";
+import { openHostSettings } from "../../atum/hostSettings";
 import { T3Wordmark } from "../T3Wordmark";
 import {
   resolveEnvironmentIdentificationPillLabel,
@@ -261,7 +262,15 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   };
   const handleSettingsClick = () => {
     closeMobileSidebar();
-    void navigate({ to: "/settings" });
+    // In Atum, Work's gear opens Atum's Settings › Work like every other screen's gear; a host
+    // without that bridge (older Desktop, standalone T3) keeps Work's own Settings.
+    if (!isAtumWorkBuild) {
+      void navigate({ to: "/settings" });
+      return;
+    }
+    void openHostSettings("work").then((opened) => {
+      if (!opened) void navigate({ to: "/settings" });
+    });
   };
 
   const handleUsageClick = () => {

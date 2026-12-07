@@ -2529,7 +2529,11 @@ export function AboutSettingsPanel() {
   const telemetryOff = managedTelemetryOffMessage(primaryPolicy, messages);
   return (
     <SettingsPageContainer>
-      <SettingsSection id="about" title={gt("App")}>
+      {/* In Atum this version is Work's; Atum's own General owns the app version and update. */}
+      <SettingsSection
+        id="about"
+        title={import.meta.env.VITE_ATUM_WORK_BUILD === "1" ? gt("Work") : gt("App")}
+      >
         {primaryPolicy ? (
           <SettingsRow
             title={gt("Organization")}
