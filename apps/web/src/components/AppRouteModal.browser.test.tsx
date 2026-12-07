@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
+import "~/index.css";
 
 import { act, render, stubGlobal } from "../../test/render";
 import { requestSettingsClose } from "../atum/hostSettings";
@@ -8,6 +9,7 @@ import { useCommitOnBlur } from "../hooks/useCommitOnBlur";
 import { AppRouteModal } from "./AppRouteModal";
 import { startMainAppLocationTracking } from "./sidebar/mainAppLocation";
 import { Dialog, DialogPopup, DialogTitle } from "./ui/dialog";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./ui/select";
 
 vi.mock("./chat/GlobalVoiceInputIndicator", () => ({ GlobalVoiceInputIndicator: () => null }));
 
@@ -194,5 +196,40 @@ describe("AppRouteModal host close request (Atum Back)", () => {
     await userEvent.keyboard("{Escape}");
     expect(await act(() => requestSettingsClose())).toBe("declined");
     await expect.element(editor).toBeVisible();
+  });
+
+  it("declines while a Select dropdown is open above Work preferences, preserving focus in the popup", async () => {
+    await using _screen = await render(
+      <AppRouteModal label="Work preferences" settings hosted>
+        <Select defaultValue="en">
+          <SelectTrigger aria-label="Language">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectPopup>
+            <SelectItem value="en">English</SelectItem>
+            <SelectItem value="vi">Tiếng Việt</SelectItem>
+          </SelectPopup>
+        </Select>
+      </AppRouteModal>,
+      { router: "/settings/general" },
+    );
+    await page.getByRole("combobox", { name: "Language" }).click();
+    const listbox = page.getByRole("listbox");
+    await expect.element(listbox).toBeVisible();
+
+    expect(await act(() => requestSettingsClose())).toBe("declined");
+
+    await expect.element(listbox).toBeVisible();
+    expect(
+      (listbox.element() as HTMLElement).contains(document.activeElement),
+      "focus stays in the active Select popup",
+    ).toBe(true);
+    expect(
+      page.getByRole("dialog", { name: "Work preferences", includeHidden: true }).elements(),
+    ).toHaveLength(1);
+
+    await userEvent.keyboard("{Escape}");
+    await expect.element(listbox).not.toBeInTheDocument();
+    expect(await act(() => requestSettingsClose())).toBe("closing");
   });
 });

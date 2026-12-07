@@ -18,8 +18,9 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 
 /**
  * A layer open above the dialog: a nested Base UI dialog (Base UI marks the parent popup with
- * `data-nested-dialog-open`), a modal outside this tree that made the popup inert, the shared
- * confirm dialog, or a foreign modal (Clerk) holding focus. Returns that layer when it can be found.
+ * `data-nested-dialog-open`), a modal or Base UI popup/select outside this tree that made the popup
+ * inert (`[inert]` or `[data-base-ui-inert]`), the shared confirm dialog, or a foreign modal/popup
+ * holding focus. Returns that layer when it can be found.
  */
 function findLayerAbove(popup: HTMLElement): { readonly layer: HTMLElement | null } | null {
   const focused = document.activeElement;
@@ -27,16 +28,20 @@ function findLayerAbove(popup: HTMLElement): { readonly layer: HTMLElement | nul
     focused instanceof HTMLElement &&
     focused !== document.body &&
     !popup.contains(focused) &&
-    focused.closest('[role="dialog"], [role="alertdialog"], [aria-modal="true"]') !== null;
+    focused.closest(
+      '[role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="listbox"], [role="menu"]',
+    ) !== null;
   const above =
     popup.hasAttribute("data-nested-dialog-open") ||
-    popup.closest("[inert]") !== null ||
+    popup.closest("[inert], [data-base-ui-inert]") !== null ||
     isConfirmDialogActive() ||
     foreignFocus;
   if (!above) return null;
   // Portaled popups come after this one in the document, so the last open one is on top.
   const layers = [
-    ...document.querySelectorAll<HTMLElement>('[role="dialog"], [role="alertdialog"]'),
+    ...document.querySelectorAll<HTMLElement>(
+      '[role="dialog"], [role="alertdialog"], [role="listbox"], [role="menu"]',
+    ),
   ].filter(
     (element) =>
       element !== popup && !popup.contains(element) && !element.hasAttribute("data-ending-style"),
