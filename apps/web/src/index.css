@@ -648,6 +648,64 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   }
 }
 
+/* Atum panels (REQ-UNIFIED-PANEL-LAYOUT-01): the Atum Work build's `panels` sidebar, the same standard
+   layout as the desktop's Chats (atum-desktop apps/desktop/src/styles.css, "Atum Kit 0.1 (FlowChat
+   board)"). Every card is rounded --atum-r-panel on all four corners and stands --atum-panel-gap apart
+   from the next on the host's frame, which shows through this view's transparent ground. Fills stay
+   the Kit theme's own (--sidebar is the roster shade, --background the main card's; atum-work/theme).
+   The edges are the desktop's values, except that the main card's 0.5px ring is drawn inset: the
+   card's outer edges are the webview's edges, which would clip an outside ring. Unused outside the
+   panels sidebar, so standalone T3 is unchanged. */
+:root {
+  --atum-r-panel: 14px;
+  --atum-panel-gap: 8px;
+  --atum-roster-rim:
+    inset 0 0 0 0.5px rgba(23, 25, 31, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.75);
+  --atum-main-edge: inset 0 0 0 0.5px rgba(15, 16, 20, 0.08), 0 1px 2px rgba(15, 16, 20, 0.05);
+}
+.dark {
+  --atum-roster-rim: inset 0 0 0 0.5px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  --atum-main-edge: inset 0 0 0 0.5px rgba(255, 255, 255, 0.07), 0 1px 2px rgba(0, 0, 0, 0.3);
+}
+
+/* Beside the right panel the thread is not one card but two, as Chats sets its side panel apart
+   (FlowSidePanel): the thread column and the panel each paint a card, the main area paints nothing.
+   Unlayered so it outranks the inset's and the shell's utilities. */
+@media (width >= 48rem) {
+  [data-slot="sidebar"][data-variant="panels"]
+    ~ [data-slot="sidebar-inset"]:has(> [data-atum-panel-split]) {
+    background: transparent;
+    box-shadow: none;
+  }
+  [data-atum-panel-split] {
+    background: transparent;
+  }
+  [data-atum-panel-split] > [data-chat-column],
+  [data-atum-panel-split] > [data-preview-panel-mode="inline"] [data-preview-panel-card] {
+    overflow: hidden;
+    border-radius: var(--atum-r-panel);
+    background-color: var(--background);
+    background-image: var(--surface-grain);
+    background-size: var(--surface-grain-size);
+    box-shadow: var(--atum-main-edge);
+  }
+  /* The panel's shell is the gutter plus its card: no seam, no fill of its own. Its card is pinned to
+     the right edge, so the leading --atum-panel-gap stays frame; while it opens or closes the shell's
+     clip slides the card in and out. Maximized, the card meets the list's gutter directly. */
+  [data-atum-panel-split] > [data-preview-panel-mode="inline"] {
+    --preview-panel-leading-edge: var(--atum-panel-gap);
+    border-left-width: 0;
+    background: transparent;
+  }
+  /* The resize handle fills the gutter, its hover line centred in it. */
+  [data-atum-panel-split] > [data-preview-panel-mode="inline"] > [role="separator"] {
+    width: var(--atum-panel-gap);
+  }
+  [data-atum-panel-split] > [data-preview-panel-mode="inline"] > [role="separator"] > span {
+    left: 50%;
+  }
+}
+
 /* Atum's atom: the assistant is at work (packages/atum-kit/STYLE.md §10), never an app wait.
    Ported value for value from the desktop's agent chats (atum-desktop
    apps/desktop/src/components/brand/atum-atom.css; matrix/typing-indicator.tsx draws it as
