@@ -6,7 +6,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import { AppRoot } from "~/AppRoot";
 import "~/components/ChatView";
-import type { ThreadId } from "@t3tools/contracts";
+import type { GuestShareId, ThreadGuestShare, ThreadId } from "@t3tools/contracts";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import stylesheet from "~/index.css?inline";
 import { useRightPanelStore } from "~/rightPanelStore";
@@ -56,6 +56,7 @@ async function renderWork(options: {
   readonly mode: "work" | "code";
   readonly host: Record<string, unknown> | null;
   readonly id: string;
+  readonly guestShare?: ThreadGuestShare;
 }) {
   surface.mode = options.mode;
   vi.stubEnv("VITE_ATUM_WORK_BUILD", "1");
@@ -65,7 +66,11 @@ async function renderWork(options: {
   document.head.append(style);
   document.documentElement.dataset.atumMode = options.mode;
   await page.viewport(1440, 900);
-  const thread = { ...threadWithHistory(options.id, 1), title: "Release notes" };
+  const thread = {
+    ...threadWithHistory(options.id, 1),
+    title: "Release notes",
+    ...(options.guestShare ? { guestShare: options.guestShare } : {}),
+  };
   const environment = installFakeEnvironment([thread], { workStarters: true });
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
@@ -115,28 +120,40 @@ async function dismissSummary(viaKeyboard: boolean) {
 }
 
 /** The one Summary toggle sits in the thread header; pointer and keyboard both open the card. */
-async function expectSummaryReachable(threadId: ThreadId) {
+async function expectSummaryReachable(
+  threadId: ThreadId,
+  expectedPresentation: "inline" | "popover",
+) {
   const toggle = page.getByRole("button", SUMMARY_TOGGLE);
   await expect.element(toggle).toBeVisible();
   closeSummary(threadId);
   await expect.poll(summaryOpen).toBe(false);
   expect(summaryToggle().closest(HEADER)).not.toBeNull();
   expect(summaryToggle().closest("[inert], [aria-hidden='true']")).toBeNull();
+  expect(summaryToggle().tabIndex).toBeGreaterThanOrEqual(0);
 
   await userEvent.click(toggle);
   await expect.poll(summaryOpen).toBe(true);
-  const card = popover();
-  if (card) {
+  if (expectedPresentation === "popover") {
+    const card = popover();
+    expect(card).not.toBeNull();
     // The Summary card hangs from the thread header, not from the window's corner.
     const header = document.querySelector(HEADER)!.getBoundingClientRect();
-    const rect = card.getBoundingClientRect();
+    const rect = card!.getBoundingClientRect();
     expect(rect.top).toBeGreaterThanOrEqual(header.bottom - 1);
     expect(rect.top).toBeLessThan(header.bottom + 24);
     expect(rect.right).toBeLessThanOrEqual(header.right + 1);
+  } else {
+    expect(popover()).toBeNull();
   }
   await dismissSummary(false);
 
-  summaryToggle().focus();
+  // Keyboard reachability via Tab navigation from the sidebar (never direct .focus() on the toggle).
+  const settingsGear = page.getByRole("button", { name: "Settings" }).element() as HTMLElement;
+  settingsGear.focus();
+  for (let step = 0; step < 30 && document.activeElement !== summaryToggle(); step += 1) {
+    await userEvent.tab();
+  }
   expect(document.activeElement).toBe(summaryToggle());
   await userEvent.keyboard("{Enter}");
   await expect.poll(summaryOpen).toBe(true);
@@ -162,10 +179,10 @@ it("drops Work's breadcrumb under a host that names the thread, keeping the Summ
   await expect.element(breadcrumb()).not.toBeInTheDocument();
   expect(document.querySelector(HEADER)?.textContent ?? "").not.toContain(work.thread.title);
 
-  // Right panel closed.
-  await expectSummaryReachable(work.thread.id);
+  // Right panel closed -> inline Summary card.
+  await expectSummaryReachable(work.thread.id, "inline");
 
-  // Right panel open: the toggle moves to the header's corner beside the panel and still works.
+  // Right panel open -> popover Summary card anchored to the header.
   toggleAtumRightPanel();
   await expect
     .poll(
@@ -175,9 +192,29 @@ it("drops Work's breadcrumb under a host that names the thread, keeping the Summ
           ?.getBoundingClientRect().width ?? 0,
     )
     .toBeGreaterThan(300);
-  await expectSummaryReachable(work.thread.id);
+  await expectSummaryReachable(work.thread.id, "popover");
   await expect.element(breadcrumb()).not.toBeInTheDocument();
   toggleAtumRightPanel();
+});
+
+it("keeps GuestShareIndicator and Stop sharing visible in hosted Work mode while hiding the breadcrumb", async () => {
+  await using _work = await renderWork({
+    mode: "work",
+    host: { hostsThreadTitle: true, reportSidebar: vi.fn(async () => {}) },
+    id: "host-title-guest-share",
+    guestShare: {
+      id: "share-1" as GuestShareId,
+      host: "mac.example.test",
+      createdAt: "2026-12-08T00:00:00.000Z",
+      expiresAt: "2099-12-08T00:00:00.000Z",
+      guestName: "Alex",
+      messages: [],
+    },
+  });
+  await expect.element(breadcrumb()).not.toBeInTheDocument();
+  const stopSharing = page.getByRole("button", { name: "Stop sharing" });
+  await expect.element(stopSharing).toBeVisible();
+  expect((stopSharing.element() as HTMLElement).closest(HEADER)).not.toBeNull();
 });
 
 it("keeps the breadcrumb in Code mode under the same host", async () => {

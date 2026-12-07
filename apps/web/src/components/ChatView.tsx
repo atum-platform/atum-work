@@ -80,6 +80,7 @@ import { useWorkStarter } from "../atum/useWorkStarter";
 import { syncWorkDraftDefault } from "../atum/workDraftDefault";
 import { useChatShortcuts } from "./chat/useChatShortcuts";
 import { ChatBannerLane } from "./chat/ChatBannerLane";
+import { GuestShareIndicator } from "./chat/GuestShareControls";
 import * as Schema from "effect/Schema";
 import {
   AuthOrchestrationOperateScope,
@@ -3724,7 +3725,13 @@ export default function ChatView(props: ChatViewProps) {
             ) : null}
             {!rightPanelControlsAtRoot && !rightPanelControlsInPanel ? panelLayoutControls : null}
             {inlineRightPanelOwnsTitleBar ? threadPanelHeaderControl : null}
-            {hostNamesThread ? null : (
+            {hostNamesThread ? (
+              isServerThread && activeThreadRef ? (
+                <div className="flex min-w-0 flex-1 items-center gap-2">
+                  <GuestShareIndicator threadRef={activeThreadRef} />
+                </div>
+              ) : null
+            ) : (
               <ChatHeader
                 activeThreadEnvironmentId={activeThread.environmentId}
                 activeThreadId={activeThread.id}

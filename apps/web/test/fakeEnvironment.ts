@@ -250,6 +250,7 @@ export interface FakeThread {
   readonly runs: ReadonlyArray<OrchestrationV2Run>;
   readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
   readonly runtimeRequests?: OrchestrationV2ThreadProjection["runtimeRequests"];
+  readonly guestShare?: OrchestrationV2ThreadProjection["thread"]["guestShare"];
 }
 
 export function threadWithApproval(name: string, hidden?: true): FakeThread {
@@ -446,6 +447,7 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
       settledAt: shell.settledAt,
       lastVisitedAt: AT,
       deletedAt: null,
+      ...(thread.guestShare ? { guestShare: thread.guestShare } : {}),
     },
     runs: [...thread.runs],
     attempts: [],
