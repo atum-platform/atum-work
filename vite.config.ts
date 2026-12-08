@@ -203,6 +203,8 @@ export default defineConfig({
       // Vendored byte-for-byte from atum-desktop packages/atum-kit/pet (verified by scripts/atum-work/pet-kit.mjs).
       "apps/web/src/atum/pet-kit/pet/**",
       "apps/web/src/atum/pet-kit/provenance.json",
+      // Vendored byte-for-byte from atum-desktop packages/atum-kit/dist (verified by scripts/atum-work/shell-kit.mjs).
+      "apps/web/src/atum/shell-kit/**",
       "*.icon/**",
     ],
     sortPackageJson: {},
@@ -234,6 +236,7 @@ export default defineConfig({
       "apps/mobile/uniwind-types.d.ts",
       // Vendored byte-for-byte from atum-desktop packages/atum-kit/pet (verified by scripts/atum-work/pet-kit.mjs).
       "apps/web/src/atum/pet-kit/pet/**",
+      "apps/web/src/atum/shell-kit/**",
     ],
     plugins: ["eslint", "oxc", "react", "unicorn", "typescript"],
     jsPlugins: ["./oxlint-plugin-t3code/index.ts", "@shadcn/lint"],
@@ -516,7 +519,25 @@ export default defineConfig({
       },
       {
         files: ["apps/web/src/**"],
-        rules: { "shadcn/no-unknown-classes": "error" },
+        rules: {
+          "shadcn/no-unknown-classes": [
+            "error",
+            {
+              // Only the Atum build's own sheets define these, so index.css cannot declare them: the Kit's
+              // vendored shell sheet (src/atum/shell-kit) and Work's Atum-only rules (src/atum/workShell.css).
+              allow: [
+                "atum-icon-btn",
+                "atum-row",
+                "atum-panel-foot",
+                "atum-panel-foot-action",
+                "atum-atom",
+                "atum-atom-*",
+                "ak-spinner",
+                "ak-spinner--*",
+              ],
+            },
+          ],
+        },
       },
       {
         files: ["apps/web/src/**"],

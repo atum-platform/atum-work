@@ -53,6 +53,7 @@ import {
   type ThemeMode,
 } from "./ThemePreviewCircles";
 import { ThemeWireframe } from "./ThemeWireframe";
+import { hostGovernsAppearance } from "~/atum/shellMaterial";
 import { T, useGT } from "gt-react";
 
 const MAINTAINER_THEMES: ReadonlyArray<ThemeDefinition> = [
@@ -906,10 +907,15 @@ export function ThemeLibrary({
 
   return (
     <div className="space-y-3">
-      <h3 className="flex min-h-7 items-center px-3 text-base font-semibold text-foreground sm:px-4">
-        {setting("color-scheme").title}
-      </h3>
-      {renderModeTiles()}
+      {/* A shell-sharing Atum host sets light and dark itself, so Work offers no mode of its own there. */}
+      {import.meta.env.VITE_ATUM_WORK_BUILD === "1" && hostGovernsAppearance() ? null : (
+        <>
+          <h3 className="flex min-h-7 items-center px-3 text-base font-semibold text-foreground sm:px-4">
+            {setting("color-scheme").title}
+          </h3>
+          {renderModeTiles()}
+        </>
+      )}
       <div className="flex min-h-8 flex-wrap items-center justify-between gap-3 px-3 pt-5 sm:px-4">
         <h3 className="text-base font-semibold text-foreground">{setting("theme").title}</h3>
         <div className="flex flex-wrap items-center justify-end gap-2">

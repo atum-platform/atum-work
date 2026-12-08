@@ -1,7 +1,8 @@
 import { cdp } from "vite-plus/test/browser";
 import { expect, it } from "vite-plus/test";
 
-import stylesheet from "~/index.css?inline";
+import appStylesheet from "~/index.css?inline";
+import workStylesheet from "./workShell.css?inline";
 import { render } from "../../test/render";
 import { AtumAtom } from "./AtumAtom";
 
@@ -9,8 +10,9 @@ import { AtumAtom } from "./AtumAtom";
 // drawn by matrix/typing-indicator.tsx as `ak-icon` (18px) in `--ak-ink-2`.
 
 function withStylesheet(): Disposable {
+  // The app's utilities first, then Work's Atum-only sheet, as the Atum build loads them.
   const style = document.createElement("style");
-  style.textContent = stylesheet;
+  style.textContent = `${appStylesheet}\n${workStylesheet}`;
   document.head.append(style);
   return { [Symbol.dispose]: () => style.remove() };
 }

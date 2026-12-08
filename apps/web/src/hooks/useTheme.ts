@@ -13,6 +13,7 @@ import {
   getThemePreviewAppearance,
   parseThemeHalves,
   resolveDesktopTheme,
+  resolveHostGovernedThemeHalf,
   resolveThemeAppearance,
   resolveThemeHalf,
   subscribeToThemePreview,
@@ -25,6 +26,7 @@ import {
   type ThemeHalves,
   type ThemePreferenceMode,
 } from "../themePalette";
+import { hostGovernsAppearance } from "../atum/shellMaterial";
 
 type Theme = ThemePreference;
 type ThemeSnapshot = {
@@ -127,7 +129,8 @@ let listeners: Array<() => void> = [];
 let lastSnapshot: ThemeSnapshot | null = null;
 let snapshotStale = true;
 let lastDesktopTheme: "light" | "dark" | "system" | null = null;
-let lastAppliedTheme: Omit<ThemeSnapshot, "resolvedTheme"> | null = null;
+let lastAppliedTheme: (Omit<ThemeSnapshot, "resolvedTheme"> & { hostGoverned: boolean }) | null =
+  null;
 let themeStorageReadFailure: ThemeStorageError | null = null;
 
 function emitChange() {
@@ -153,6 +156,15 @@ function readStoredFollowSystem(theme: Theme): boolean {
   } catch {}
 
   return theme === "system";
+}
+
+function isHostGovernedAppearance(): boolean {
+  return import.meta.env.VITE_ATUM_WORK_BUILD === "1" && hostGovernsAppearance();
+}
+
+/** The mode that paints: in Atum Work inside a shell-sharing host, the host's appearance, whatever Work saved. */
+function effectiveAppearanceMode(theme: Theme): ThemePreferenceMode {
+  return isHostGovernedAppearance() ? "system" : readAppearanceModePreference(theme);
 }
 
 function isThemePreferenceMode(value: string | null): value is ThemePreferenceMode {
@@ -308,7 +320,8 @@ function applyTheme(theme: Theme, { suppressTransitions = false, preservePreview
   if (preservePreview && document.documentElement.dataset?.themeId === THEME_PREVIEW_ID) {
     return;
   }
-  const appearanceMode = readAppearanceModePreference(theme);
+  const hostGoverned = isHostGovernedAppearance();
+  const appearanceMode = hostGoverned ? "system" : readAppearanceModePreference(theme);
   const followSystem = appearanceMode === "system";
   const systemDark = followSystem ? getSystemDark() : false;
   const themeHalves = readStoredThemeHalves();
@@ -317,6 +330,7 @@ function applyTheme(theme: Theme, { suppressTransitions = false, preservePreview
     lastAppliedTheme.systemDark === systemDark &&
     lastAppliedTheme.followSystem === followSystem &&
     lastAppliedTheme.appearanceMode === appearanceMode &&
+    lastAppliedTheme.hostGoverned === hostGoverned &&
     themeHalvesSignature(lastAppliedTheme.themeHalves) === themeHalvesSignature(themeHalves)
   ) {
     syncDesktopTheme(theme, followSystem, appearanceMode);
@@ -326,16 +340,24 @@ function applyTheme(theme: Theme, { suppressTransitions = false, preservePreview
   if (suppressTransitions) {
     document.documentElement.classList.add("no-transitions");
   }
-  const resolvedAppearance = resolveThemeAppearance(
+  const resolvedAppearance: ThemeAppearance = hostGoverned
+    ? systemDark
+      ? "dark"
+      : "light"
+    : resolveThemeAppearance(theme, systemDark, followSystem, appearanceMode, themeHalves);
+  const paletteTheme = hostGoverned
+    ? resolveHostGovernedThemeHalf(theme, themeHalves, resolvedAppearance)
+    : resolveThemeHalf(theme, themeHalves, resolvedAppearance);
+  applyThemePalette(paletteTheme, resolvedAppearance);
+  document.documentElement.classList.toggle("dark", resolvedAppearance === "dark");
+  lastAppliedTheme = {
     theme,
     systemDark,
     followSystem,
     appearanceMode,
     themeHalves,
-  );
-  applyThemePalette(resolveThemeHalf(theme, themeHalves, resolvedAppearance), resolvedAppearance);
-  document.documentElement.classList.toggle("dark", resolvedAppearance === "dark");
-  lastAppliedTheme = { theme, systemDark, followSystem, appearanceMode, themeHalves };
+    hostGoverned,
+  };
   syncBrowserChromeTheme();
   syncDesktopTheme(theme, followSystem, appearanceMode);
   if (suppressTransitions) {
@@ -401,18 +423,17 @@ function getSnapshot(): ThemeSnapshot {
   if (!snapshotStale && lastSnapshot) return lastSnapshot;
   snapshotStale = false;
   const theme = getStored();
-  const appearanceMode = readAppearanceModePreference(theme);
+  const hostGoverned = isHostGovernedAppearance();
+  const appearanceMode = hostGoverned ? "system" : readAppearanceModePreference(theme);
   const followSystem = appearanceMode === "system";
   const systemDark = followSystem ? getSystemDark() : false;
   const themeHalves = readStoredThemeHalves();
 
-  const resolvedTheme = resolveThemeAppearance(
-    theme,
-    systemDark,
-    followSystem,
-    appearanceMode,
-    themeHalves,
-  );
+  const resolvedTheme: ThemeAppearance = hostGoverned
+    ? systemDark
+      ? "dark"
+      : "light"
+    : resolveThemeAppearance(theme, systemDark, followSystem, appearanceMode, themeHalves);
   if (
     lastSnapshot &&
     lastSnapshot.theme === theme &&
@@ -435,7 +456,7 @@ function getServerSnapshot() {
 
 function handleSystemAppearanceChange() {
   const storedTheme = getStored();
-  if (readAppearanceModePreference(storedTheme) === "system") {
+  if (effectiveAppearanceMode(storedTheme) === "system") {
     applyTheme(storedTheme, { suppressTransitions: true });
   }
   emitChange();

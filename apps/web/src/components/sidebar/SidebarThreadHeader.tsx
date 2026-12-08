@@ -71,7 +71,8 @@ export function SidebarThreadHeader({
     : gt("New thread");
 
   return (
-    <div className={cn("flex items-center", isAtumWorkBuild ? "gap-1.5" : "gap-1")}>
+    // Atum: Chats' search row starts 10px into the card, 2px below the group's inset.
+    <div className={cn("flex items-center", isAtumWorkBuild ? "mt-0.5 gap-1.5" : "gap-1")}>
       <div
         className={
           isAtumWorkBuild
@@ -117,7 +118,7 @@ export function SidebarThreadHeader({
           </Button>
         ) : null}
       </div>
-      <div className="flex shrink-0 items-center">
+      <div className={cn("flex shrink-0 items-center", isAtumWorkBuild && "gap-1.5")}>
         {showProjectScope ? projectScope : null}
         {isAtumWorkBuild ? (
           <AtumNewMenu
@@ -158,7 +159,8 @@ export function SidebarThreadHeader({
 /**
  * Zone D's search in the Atum build: the one left-panel search every Atum screen draws (the Kit's
  * `ak-field--search`, as desktop's `MatrixPanelSearch`): 32 px, 8 px radius, the quiet fill, 14 px text,
- * a 16 px magnifier. The palette's sidebar control surface is that fill laid on the panel.
+ * a 16 px magnifier. Its fill is the Kit shell's control surface, which the shell sheet's T3 bridge sets
+ * as the panels sidebar's control surface.
  */
 const ATUM_PANEL_SEARCH_CLASS =
   "flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg bg-sidebar-control-surface px-2.5 text-sm text-sidebar-muted-foreground focus-within:text-sidebar-foreground focus-within:ring-1 focus-within:ring-inset focus-within:ring-ring/70";
@@ -223,13 +225,26 @@ export function SidebarHeaderIconButton({
     <Tooltip>
       <TooltipTrigger
         render={
-          <SidebarMenuButton
-            size="icon"
-            type="button"
-            aria-label={label}
-            {...rest}
-            className={cn("relative size-7 shrink-0", className)}
-          />
+          isAtumWorkBuild ? (
+            // The Kit shell's icon button, sized as Chats' search-row buttons: 32 px, an 18 px glyph.
+            <button
+              type="button"
+              aria-label={label}
+              {...(rest as ComponentProps<"button">)}
+              className={cn(
+                "atum-icon-btn relative size-8 shrink-0 [&>svg]:size-[18px]",
+                className,
+              )}
+            />
+          ) : (
+            <SidebarMenuButton
+              size="icon"
+              type="button"
+              aria-label={label}
+              {...rest}
+              className={cn("relative size-7 shrink-0", className)}
+            />
+          )
         }
       >
         {children}

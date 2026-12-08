@@ -9,6 +9,8 @@ import "~/components/ChatView";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { setAppearanceMode } from "~/hooks/useTheme";
 import stylesheet from "~/index.css?inline";
+import shellStylesheet from "./shell-kit/atum-shell.css?inline";
+import workStylesheet from "./workShell.css?inline";
 import { getRouter } from "~/router";
 import { toggleAtumRightPanel, useAtumRightPanelState } from "./rightPanel";
 import {
@@ -66,7 +68,8 @@ it.each(["light", "dark"] as const)(
     vi.stubEnv("VITE_ATUM_WORK_BUILD", "1");
     await using _env = { [Symbol.asyncDispose]: async () => void vi.unstubAllEnvs() };
     const style = document.createElement("style");
-    style.textContent = stylesheet;
+    // As the Atum build loads them: the app, the Kit's shell sheet, Work's Atum-only rules.
+    style.textContent = `${stylesheet}\n${shellStylesheet}\n${workStylesheet}`;
     document.head.append(style);
     document.documentElement.dataset.atumMode = "work";
     // Nothing dragged: the list opens at the Atum default.
@@ -86,6 +89,7 @@ it.each(["light", "dark"] as const)(
       [Symbol.asyncDispose]: async () => {
         environment[Symbol.dispose]();
         delete document.documentElement.dataset.atumMode;
+        document.documentElement.removeAttribute("data-atum-vibrancy");
         style.remove();
         setAppearanceMode("system");
       },
@@ -117,6 +121,38 @@ it.each(["light", "dark"] as const)(
     expect(list.style.backgroundImage).toBe("none");
     expect(box(MAIN).style.backgroundImage).toBe("none");
     expect(getComputedStyle(document.body).backgroundImage).toBe("none");
+    // REQ-WORK-CHATS-UNIFIED-SHELL-01 S1: the Kit's shell sheet paints the list as Chats' roster. An opaque
+    // window shows the roster's opaque shade; under vibrancy it is the Kit's tint over the window material.
+    expect(list.style.backgroundColor).toBe(
+      theme === "dark" ? "rgb(28, 29, 32)" : "rgb(247, 248, 249)",
+    );
+    document.documentElement.setAttribute("data-atum-vibrancy", "sidebar");
+    expect(box(LIST).style.backgroundColor).toBe(
+      theme === "dark" ? "rgba(255, 255, 255, 0.043)" : "rgba(255, 255, 255, 0.58)",
+    );
+    // Zone D as Chats draws it: the search 10px down, 8px in, 32px tall with the shell's quiet fill;
+    // 32px Kit icon buttons 6px apart, the last 8px from the card's edge.
+    const search = box(`${LIST} [data-atum-panel-search]`);
+    expect(search.rect.top - list.rect.top).toBe(10);
+    expect(search.rect.left - list.rect.left).toBe(8);
+    expect(search.rect.height).toBe(32);
+    expect(search.style.backgroundColor).toBe(
+      theme === "dark" ? "rgba(255, 255, 255, 0.067)" : "rgba(23, 25, 31, 0.055)",
+    );
+    const plus = box(`${LIST} [data-atum-new-menu]`);
+    expect(plus.rect.width).toBe(32);
+    expect(plus.rect.height).toBe(32);
+    expect(plus.style.borderRadius).toBe("8px");
+    expect(list.rect.right - plus.rect.right).toBe(8);
+    expect(plus.rect.left - search.rect.right).toBeGreaterThanOrEqual(6);
+    // The foot is the Kit's `.atum-panel-foot`: its gear a 26px shell icon button 8px in from the corner.
+    const gear = box(`${LIST} [data-atum-panel-foot] button[aria-label="Settings"]`);
+    expect(gear.rect.width).toBe(26);
+    expect(list.rect.right - gear.rect.right).toBe(8);
+    expect(list.rect.bottom - gear.rect.bottom).toBe(8);
+    expect(gear.style.backgroundColor).toBe("rgba(0, 0, 0, 0)");
+    document.documentElement.removeAttribute("data-atum-vibrancy");
+
     // Work mode's comfortable column is Chats' 38.75rem (620px).
     await expect
       .poll(

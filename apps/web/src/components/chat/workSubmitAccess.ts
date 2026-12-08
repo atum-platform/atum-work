@@ -86,6 +86,8 @@ export interface WorkSubmitAccessBridge {
   readonly openSettings?: (
     target: import("../../atum/hostSettings").HostSettingsTarget,
   ) => Promise<boolean>;
+  /** The Kit shell contract and the window's material, for the shared shell sheet; absent on older hosts. */
+  readonly shell?: import("../../atum/shellMaterial").AtumWorkShellInfo;
   /** Atum draws the frame and Back around Work's settings pages; absent on older hosts. */
   readonly hostsSettingsFrame?: boolean;
   /** Work's settings dialog finished an intentional close; absent on older hosts. */

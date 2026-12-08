@@ -1,0 +1,32 @@
+{
+  "bridge": {
+    "scope": ":root[data-atum-mode]"
+  },
+  "kitVersion": "0.1.0",
+  "layout": {
+    "chatMeasure": "38.75rem",
+    "gap": 8,
+    "header": 48,
+    "inset": 8,
+    "radius": 14,
+    "rail": 52,
+    "rightPanel": "clamp(16rem, 30vw, 26rem)",
+    "roster": 268
+  },
+  "material": {
+    "attribute": "data-atum-vibrancy",
+    "reducedTransparency": "(prefers-reduced-transparency: reduce)",
+    "values": {
+      "opaque": "opaque",
+      "vibrancy": "sidebar"
+    }
+  },
+  "schemaVersion": 1,
+  "source": "packages/atum-kit/tokens.json#shell",
+  "stylesheet": {
+    "bytes": 9920,
+    "file": "atum-shell.css",
+    "sha256": "0ee03d7ed0692ba325c91717c1ff1d308bfce1b48beb371abbfe0886244a0170"
+  },
+  "version": 1
+}

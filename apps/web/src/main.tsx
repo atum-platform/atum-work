@@ -26,13 +26,20 @@ const managedAuthShellModule =
   import.meta.env.VITE_ATUM_WORK_BUILD === "1"
     ? import("./atum/ConnectAuthShell")
     : clerkPublishableKey && hasCloudPublicConfig()
-    ? isElectron
-      ? import("./components/clerk/ElectronManagedAuthShell")
-      : import("./components/clerk/BrowserManagedAuthShell")
+      ? isElectron
+        ? import("./components/clerk/ElectronManagedAuthShell")
+        : import("./components/clerk/BrowserManagedAuthShell")
+      : null;
+
+// The Kit's shell sheet and Work's own Atum rules; awaited so the first paint already has the host's material.
+const atumShell =
+  import.meta.env.VITE_ATUM_WORK_BUILD === "1"
+    ? import("./atum/shellKit").then((module) => module.bootAtumShell())
     : null;
 
 export const startup = Promise.all([
   managedAuthShellModule?.then((module) => module.default) ?? null,
+  atumShell,
   // Chained so settings have usually hydrated; English resolves without a chunk load.
   router.load().then(whenLocaleReady),
 ])

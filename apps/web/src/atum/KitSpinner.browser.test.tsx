@@ -1,7 +1,8 @@
 import { expect, it, vi } from "vite-plus/test";
 
 import { Spinner } from "~/components/ui/spinner";
-import stylesheet from "~/index.css?inline";
+import appStylesheet from "~/index.css?inline";
+import workStylesheet from "./workShell.css?inline";
 import { render } from "../../test/render";
 
 // A Work build aliases lucide-react to the Atum icon module; do the same here so the stock
@@ -14,8 +15,9 @@ vi.mock("lucide-react", async (importOriginal) =>
 );
 
 function withStylesheet(): Disposable {
+  // The app's utilities first, then Work's Atum-only sheet, as the Atum build loads them.
   const style = document.createElement("style");
-  style.textContent = stylesheet;
+  style.textContent = `${appStylesheet}\n${workStylesheet}`;
   document.head.append(style);
   return { [Symbol.dispose]: () => style.remove() };
 }

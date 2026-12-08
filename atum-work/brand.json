@@ -74,6 +74,12 @@
       "count": 1
     },
     {
+      "file": "src/atum/shellKit.ts",
+      "from": " T3 ",
+      "to": " Atum ",
+      "count": 2
+    },
+    {
       "file": "src/atum/workCommands.ts",
       "from": " T3 ",
       "to": " Atum ",
@@ -1109,6 +1115,12 @@
       "file": "src/components/sidebar/SidebarFolderDrop.tsx",
       "from": "\"T3 Code",
       "to": "\"Atum",
+      "count": 1
+    },
+    {
+      "file": "src/components/sidebar/SidebarThreadHeader.tsx",
+      "from": " T3 ",
+      "to": " Atum ",
       "count": 1
     },
     {

@@ -1,0 +1,185 @@
+/* Atum Work's own rules, loaded only by the Atum build after the Kit's shell sheet (src/atum/shellKit.ts),
+   so standalone T3 never carries them. Values that Chats shares come from the vendored sheet
+   (./shell-kit/atum-shell.css, its --ak-shell-* tokens and the --atum-* names its T3 bridge defines under
+   :root[data-atum-mode]); nothing here restates them. */
+
+/* The Kit bridge points T3's sidebar variables at the shell's materials on the panels sidebar, but T3
+   redeclares them on [data-app-sidebar] (index.css), one element further in, which would shadow the
+   bridge for every row, field and nested surface. Inherit them there so the bridge reaches the list. */
+:root[data-atum-mode] [data-slot="sidebar"][data-variant="panels"] [data-app-sidebar] {
+  --sidebar: inherit;
+  --sidebar-stage-fade: inherit;
+  --sidebar-control-surface: inherit;
+  --sidebar-row-hover: inherit;
+  --sidebar-row-active: inherit;
+  --sidebar-row-selected: inherit;
+}
+
+/* Surfaces that float over the list (a dragged row, the folder drop sheet) keep an opaque ground under
+   vibrancy, where nested --sidebar is transparent: the roster shade's opaque projection, no blur. */
+:root[data-atum-mode]
+  [data-slot="sidebar"][data-variant="panels"]
+  [data-app-sidebar]
+  :is(.bg-sidebar\/90, .bg-sidebar.shadow-lg) {
+  background-color: var(--ak-shell-roster-bg);
+}
+
+/* Atum panels (REQ-UNIFIED-PANEL-LAYOUT-01): the Atum Work build's `panels` sidebar, the same standard
+   layout as the desktop's Chats. Every card is rounded --atum-r-panel on all four corners and stands
+   --atum-panel-gap apart from the next on the host's frame, which shows through this view's transparent
+   ground. The main card's 0.5px ring is the Kit's inset one: its outer edges are the webview's edges.
+   Beside the right panel the thread is not one card but two, as Chats sets its side panel apart
+   (FlowSidePanel): the thread column and the panel each paint a card, the main area paints nothing.
+   Unlayered so it outranks the inset's and the shell's utilities. */
+@media (width >= 48rem) {
+  [data-slot="sidebar"][data-variant="panels"]
+    ~ [data-slot="sidebar-inset"]:has(> [data-atum-panel-split]) {
+    background: transparent;
+    box-shadow: none;
+  }
+  [data-atum-panel-split] {
+    background: transparent;
+  }
+  [data-atum-panel-split] > [data-chat-column],
+  [data-atum-panel-split] > [data-preview-panel-mode="inline"] [data-preview-panel-card] {
+    overflow: hidden;
+    border-radius: var(--atum-r-panel);
+    background-color: var(--background);
+    box-shadow: var(--atum-main-edge);
+  }
+  /* The panel's shell is the gutter plus its card: no seam, no fill of its own. Its card is pinned to
+     the right edge, so the leading --atum-panel-gap stays frame; while it opens or closes the shell's
+     clip slides the card in and out. Maximized, the card meets the list's gutter directly. */
+  [data-atum-panel-split] > [data-preview-panel-mode="inline"] {
+    --preview-panel-leading-edge: var(--atum-panel-gap);
+    border-left-width: 0;
+    background: transparent;
+  }
+  /* The resize handle fills the gutter, its hover line centred in it. */
+  [data-atum-panel-split] > [data-preview-panel-mode="inline"] > [role="separator"] {
+    width: var(--atum-panel-gap);
+  }
+  [data-atum-panel-split] > [data-preview-panel-mode="inline"] > [role="separator"] > span {
+    left: 50%;
+  }
+}
+
+/* The Atum Kit spinner, value for value (packages/atum-kit/components.css `.ak-spinner`, tokens from
+   approved-0.1.css), so a wait in Work looks like a wait in the desktop. A Work build draws every
+   LoaderCircle as this box (src/atum/lucide-phosphor.tsx). Unlayered on purpose: it wins over the size
+   and spin utilities a call site adds, and keeps their visible-only play state. */
+.ak-spinner {
+  --ak-ink-2: #3b3f47;
+  --ak-line-2: rgba(23, 25, 31, 0.14);
+  display: inline-block;
+  box-sizing: border-box;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  border-radius: 50%;
+  border: 2px solid var(--ak-line-2);
+  border-top-color: var(--ak-ink-2);
+  animation-name: ak-spin;
+  animation-duration: 800ms;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+.dark .ak-spinner {
+  --ak-ink-2: #c9ccd2;
+  --ak-line-2: rgba(255, 255, 255, 0.14);
+}
+.ak-spinner.ak-spinner--lg {
+  width: 22px;
+  height: 22px;
+}
+@keyframes ak-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ak-spinner {
+    animation-duration: 2400ms;
+  }
+}
+
+/* Atum's atom: the assistant is at work (packages/atum-kit/STYLE.md §10), never an app wait.
+   Ported value for value from the desktop's agent chats (atum-desktop
+   apps/desktop/src/components/brand/atum-atom.css; matrix/typing-indicator.tsx draws it as
+   `ak-icon` 18px in `--ak-ink-2`). Unlayered like `.ak-spinner`, so a call site's size or colour
+   utility cannot drift it from the Kit. Under Reduce Motion the electron rests at its angle. */
+.atum-atom {
+  --ak-ink-2: #3b3f47;
+  --atum-atom-turn: 1600ms;
+  --atum-atom-rest-angle: -45deg;
+  --atum-atom-radius: 43.75%;
+  position: relative;
+  display: inline-block;
+  width: 18px;
+  height: 18px;
+  flex: none;
+  flex-shrink: 0;
+  vertical-align: middle;
+  color: var(--ak-ink-2);
+}
+.dark .atum-atom {
+  --ak-ink-2: #c9ccd2;
+}
+.atum-atom > * {
+  position: absolute;
+  inset: 0;
+}
+.atum-atom-orbit {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.atum-atom-orbit circle {
+  fill: none;
+  stroke: currentColor;
+  stroke-opacity: 0.55;
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+.atum-atom-nucleus,
+.atum-atom-electron {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  border-radius: 50%;
+  background: currentColor;
+  translate: -50% -50%;
+}
+.atum-atom > .atum-atom-nucleus {
+  inset: auto;
+  top: 50%;
+  left: 50%;
+  width: 15%;
+  height: 15%;
+}
+.atum-atom-electron {
+  top: calc(50% - var(--atum-atom-radius));
+  left: 50%;
+  width: max(2.25px, 13%);
+  height: max(2.25px, 13%);
+}
+.atum-atom-track {
+  position: absolute;
+  inset: 0;
+  transform: rotate(var(--atum-atom-rest-angle));
+  animation: atum-atom-orbit var(--atum-atom-turn) linear infinite;
+}
+@keyframes atum-atom-orbit {
+  from {
+    transform: rotate(var(--atum-atom-rest-angle));
+  }
+  to {
+    transform: rotate(calc(var(--atum-atom-rest-angle) + 1turn));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .atum-atom-track {
+    animation: none !important;
+    transform: rotate(var(--atum-atom-rest-angle)) !important;
+  }
+}
