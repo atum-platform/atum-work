@@ -25,6 +25,12 @@ unchanged.
 | `data-pet-avoid`             | The `Scroll to end` button (only when shown)                                                | She walks around the button and never covers it. This matches Desktop's `scroll-to-bottom.tsx`.                                              |
 | `data-pet-own`               | WorkPet's zero-height anchor and the "Your turn" bubble layer                               | The world model never reads her own UI as cover or furniture.                                                                                |
 
+`Scroll to end` is the only `data-pet-avoid` marker, exactly as in Chats. The composer card, its footer
+(Send, model picker), the narrow-viewport collapsed row and the context strip are not no-stand zones: she
+walks the floor in front of the composer like in Chats, and her painted hit box may sit over those controls
+while she stands there (drag her away or click around her). Marking them carved the whole floor span in front
+of the composer out of her world (REQ-WORK-PET-COMPOSER-FLOOR-01).
+
 All of these are gated on `isAtumWorkBuild && !embedded`. The standalone T3 build and side chats render
 none of them. `ChatView.browser.test.tsx` asserts this ("leaks no Atum pet stage markers").
 
