@@ -1030,6 +1030,79 @@ describe("WorkPet", () => {
       expect(onSend).toHaveBeenCalledTimes(1);
     });
 
+    it("moves onto the composer perch when dropped over a collapsed compact composer Send row", async () => {
+      await page.viewport(620, 600);
+      localStorage.clear();
+      using _sheet = appStylesheet();
+      using _still = stillMotion();
+      const getPet = vi.fn(async () => makeReadyPet({ scale: 1 }));
+      const onSend = vi.fn();
+      using _bridge = stubGlobal("atumWork", { getPet });
+
+      await using screen = await render(
+        <div
+          data-pet-stage-root="work"
+          style={{ position: "relative", width: 580, height: 320, overflow: "hidden" }}
+        >
+          <div style={{ position: "absolute", left: 16, right: 16, bottom: 12 }}>
+            <div style={{ position: "relative" }}>
+              <WorkPet openThreadRef={null} />
+              <div data-pet-perch="composer" style={{ height: 48 }}>
+                <div
+                  data-pet-avoid=""
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    padding: "8px 12px",
+                    height: 48,
+                  }}
+                >
+                  <button
+                    data-chat-composer-transition-prompt="true"
+                    style={{ flex: 1, textAlign: "left" }}
+                    type="button"
+                  >
+                    Draft message
+                  </button>
+                  <button
+                    aria-label="Send message"
+                    data-chat-composer-transition-actions="true"
+                    onClick={onSend}
+                    style={{ width: 32, height: 32 }}
+                    type="button"
+                  >
+                    Send
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>,
+      );
+      await flushHost();
+
+      const { root, body, hitBox } = stageParts(screen.container);
+      const sendButton = screen.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Send message"]',
+      )!;
+      const rootBox = root.getBoundingClientRect();
+      const sendBox = sendButton.getBoundingClientRect();
+      const sendCenterX = sendBox.left + sendBox.width / 2;
+      const sendCenterY = sendBox.top + sendBox.height / 2;
+
+      await dragPetTo(screen.container, {
+        x: Math.round(sendCenterX - rootBox.left - 48),
+        footY: 320,
+      });
+
+      expect(body.dataset.petSurface).toMatch(/^composer:/u);
+      expect(document.elementFromPoint(sendCenterX, sendCenterY)).toBe(sendButton);
+      expect(hitBox.contains(document.elementFromPoint(sendCenterX, sendCenterY))).toBe(false);
+      await userEvent.click(sendButton);
+      expect(onSend).toHaveBeenCalledTimes(1);
+    });
+
     it("renders the Your turn bubble in stage-root coordinates as her own layer and tracks her", async () => {
       localStorage.clear();
       using _sheet = appStylesheet();

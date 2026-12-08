@@ -1171,6 +1171,39 @@ it("/side sends the draft's attachments and context, and keeps them when it does
   );
 });
 
+// REQ-WORK-PET-NATIVE-STAGE-01: in Atum Work, the collapsed narrow-viewport composer row also carries
+// `data-pet-avoid` so a floor pet never intercepts clicks on the collapsed Send button.
+it.runIf(import.meta.env.VITE_ATUM_WORK_BUILD === "1")(
+  "marks the collapsed Work composer prompt/send row with data-pet-avoid at narrow widths",
+  async () => {
+    await page.viewport(620, 600);
+    const thread = threadWithHistory("work-pet-collapsed", 1);
+    using _environment = installFakeEnvironment([thread]);
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+    );
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, { router: false });
+    await expect
+      .poll(
+        () =>
+          document
+            .querySelector('[data-chat-composer-transition-prompt="true"]')
+            ?.closest("[data-pet-avoid]") !== null,
+        { timeout: 15_000 },
+      )
+      .toBe(true);
+    const sendButton = document.querySelector<HTMLButtonElement>(
+      '[data-chat-composer-transition-actions="true"]',
+    );
+    expect(sendButton?.closest("[data-pet-avoid]")).not.toBeNull();
+  },
+);
+
 // REQ-WORK-PET-NATIVE-STAGE-01: the Work pet's stage root, composer perch, dock and avoid markers are
 // Atum Work only; the standalone T3 build renders none of them.
 it.runIf(import.meta.env.VITE_ATUM_WORK_BUILD !== "1")(

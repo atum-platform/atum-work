@@ -3755,7 +3755,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             )}
           >
             {showCollapsedMobilePromptRow ? (
-              <div className="flex items-center justify-between gap-2 px-3 py-2">
+              <div
+                {...(props.petAvoid ? { "data-pet-avoid": "" } : {})}
+                className="flex items-center justify-between gap-2 px-3 py-2"
+              >
                 <button
                   type="button"
                   data-chat-composer-transition-prompt="true"
@@ -4022,6 +4025,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 {showMobilePendingAnswerActions ? (
                   <div
                     data-chat-composer-mobile-pending-actions="true"
+                    {...(props.petAvoid ? { "data-pet-avoid": "" } : {})}
                     className="absolute bottom-0 right-0 flex items-center justify-end gap-1"
                   >
                     <ComposerPrimaryActions
