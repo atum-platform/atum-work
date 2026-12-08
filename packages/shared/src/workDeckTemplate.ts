@@ -110,6 +110,47 @@ const DECK_RUNTIME_SCRIPT = `(function(){
   var total = slides.length;
   var current = 1;
   var lastReported = 0;
+  var observer = null;
+  var suppressObserverUntil = 0;
+  var programmaticScrollY = null;
+  var programmaticSmooth = false;
+  var settleTimer = 0;
+
+  function visibleSlideIndex() {
+    if (total === 0) return 1;
+    var vh = window.innerHeight || document.documentElement.clientHeight || 0;
+    var scrollY = window.scrollY || window.pageYOffset || 0;
+    if (scrollY <= 2) return 1;
+    var bestIdx = current;
+    var bestRatio = 0;
+    for (var i = 0; i < slides.length; i += 1) {
+      var rect = slides[i].getBoundingClientRect();
+      if (rect.height <= 0) continue;
+      var visibleTop = Math.max(0, rect.top);
+      var visibleBottom = Math.min(vh, rect.bottom);
+      var visibleH = Math.max(0, visibleBottom - visibleTop);
+      var ratio = visibleH / rect.height;
+      if (ratio >= 0.55) return i + 1;
+      if (ratio > bestRatio) {
+        bestRatio = ratio;
+        bestIdx = i + 1;
+      }
+    }
+    return bestIdx;
+  }
+
+  function reconcileScroll() {
+    var scrollY = window.scrollY || window.pageYOffset || 0;
+    if (programmaticScrollY !== null && Math.abs(scrollY - programmaticScrollY) <= 8) {
+      return;
+    }
+    programmaticScrollY = null;
+    var next = visibleSlideIndex();
+    if (next !== current) {
+      current = next;
+      reportSlide(false);
+    }
+  }
 
   function fitSlide(slide) {
     var layer = slide.querySelector(".f-fit, [data-fit-layer]");
@@ -155,12 +196,36 @@ const DECK_RUNTIME_SCRIPT = `(function(){
     if (total === 0) return;
     var next = Math.min(total, Math.max(1, Math.trunc(index)));
     current = next;
+    programmaticSmooth = scrollBehavior === "smooth";
+    suppressObserverUntil = Date.now() + 250;
+    clearTimeout(settleTimer);
+    if (observer && typeof observer.takeRecords === "function") observer.takeRecords();
     var target = slides[next - 1];
     if (target && typeof target.scrollIntoView === "function") {
-      target.scrollIntoView({ behavior: scrollBehavior || "auto", block: "nearest" });
+      target.scrollIntoView({ behavior: scrollBehavior || "auto", block: "start" });
     }
+    programmaticScrollY = programmaticSmooth ? null : (window.scrollY || window.pageYOffset || 0);
+    settleTimer = setTimeout(function() {
+      suppressObserverUntil = 0;
+      programmaticSmooth = false;
+      reconcileScroll();
+    }, 260);
     reportSlide(true);
   }
+
+  window.addEventListener("scroll", function() {
+    var scrollY = window.scrollY || window.pageYOffset || 0;
+    if (programmaticScrollY !== null && !programmaticSmooth && Math.abs(scrollY - programmaticScrollY) > 8) {
+      programmaticScrollY = null;
+      suppressObserverUntil = 0;
+      clearTimeout(settleTimer);
+      reconcileScroll();
+      return;
+    }
+    if (programmaticScrollY === null && Date.now() >= suppressObserverUntil) {
+      reconcileScroll();
+    }
+  }, { passive: true });
 
   window.addEventListener("keydown", function(event) {
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
@@ -184,22 +249,19 @@ const DECK_RUNTIME_SCRIPT = `(function(){
   });
 
   if (typeof IntersectionObserver === "function" && total > 1) {
-    var observer = new IntersectionObserver(function(entries) {
-      var bestIdx = current;
-      var bestRatio = 0;
-      for (var i = 0; i < entries.length; i += 1) {
-        if (entries[i].isIntersecting && entries[i].intersectionRatio > bestRatio) {
-          var idx = slides.indexOf(entries[i].target);
-          if (idx >= 0) {
-            bestRatio = entries[i].intersectionRatio;
-            bestIdx = idx + 1;
-          }
+    observer = new IntersectionObserver(function() {
+      var scrollY = window.scrollY || window.pageYOffset || 0;
+      if (programmaticScrollY !== null && Math.abs(scrollY - programmaticScrollY) <= 8) return;
+      if (Date.now() < suppressObserverUntil) {
+        if (!programmaticSmooth && programmaticScrollY !== null && Math.abs(scrollY - programmaticScrollY) > 8) {
+          programmaticScrollY = null;
+          suppressObserverUntil = 0;
+          clearTimeout(settleTimer);
+          reconcileScroll();
         }
+        return;
       }
-      if (bestRatio > 0 && bestIdx !== current) {
-        current = bestIdx;
-        reportSlide(false);
-      }
+      reconcileScroll();
     }, { threshold: [0.55] });
     for (var i = 0; i < slides.length; i += 1) observer.observe(slides[i]);
   }

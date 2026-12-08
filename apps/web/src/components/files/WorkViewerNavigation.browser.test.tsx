@@ -46,6 +46,7 @@ const mocks = vi.hoisted(() => ({
   }>,
   slideScrollCalls: [] as number[],
   sheetShowCalls: [] as number[],
+  presentationSlideCount: 4,
 }));
 
 vi.mock(import("./office/worker-rpc"), async (original) => ({
@@ -98,12 +99,10 @@ vi.mock(import("./office/worker-rpc"), async (original) => ({
         return null;
       }
       if (method === "open") {
-        return [
-          { width: 960, height: 540 },
-          { width: 960, height: 540 },
-          { width: 960, height: 540 },
-          { width: 960, height: 540 },
-        ];
+        return Array.from({ length: mocks.presentationSlideCount }, () => ({
+          width: 960,
+          height: 540,
+        }));
       }
       return { kind: "cancelled" };
     },
@@ -692,6 +691,153 @@ describe("Work viewer navigation and refresh on already-open files", () => {
       await delivered;
       expect(readActivePanelContext(ref)?.activeFile?.slideIndex).toBe(3);
     } finally {
+      mocks.assetUrlState = { _tag: "Loading" };
+      URL.revokeObjectURL(blobUrl);
+      await screen.unmount();
+    }
+  });
+
+  it("restores saved slide 7 in Presentation BEFORE first report (never emitting slide 1) and lets pending reveal win", async () => {
+    expect(usePresentationSlideStore.persist.hasHydrated()).toBe(true);
+    mocks.slideScrollCalls.length = 0;
+    mocks.presentationSlideCount = 10;
+
+    const threadId = ThreadId.make("thread-pptx-hydrate-order");
+    const ref = scopeThreadRef(envId, threadId);
+    const relativePath = "decks/saved-q4.pptx";
+    usePresentationSlideStore.getState().setPresentationSlide(ref, relativePath, 7, 10);
+
+    const bytes = new ArrayBuffer(8);
+    const onDetails = vi.fn();
+    const onError = vi.fn();
+    const onSlideChange = vi.fn();
+
+    const savedSlide =
+      usePresentationSlideStore.getState().byFileKey[`${envId}:${threadId}:${relativePath}`]
+        ?.slideIndex;
+    expect(savedSlide).toBe(7);
+
+    const screen = await render(
+      <Presentation
+        bytes={bytes}
+        onDetails={onDetails}
+        onError={onError}
+        initialSlide={savedSlide}
+        onSlideChange={(slide) => {
+          onSlideChange(slide);
+          usePresentationSlideStore
+            .getState()
+            .setPresentationSlide(ref, relativePath, slide.slideIndex, slide.slideCount);
+        }}
+      />,
+    );
+    try {
+      await vi.waitFor(() => {
+        expect(screen.container.textContent).toContain("Slide 7 of 10");
+      });
+      // First and only report MUST be slide 7; slide 1 is never emitted.
+      expect(onSlideChange.mock.calls.map(([slide]) => slide)).toEqual([
+        { slideIndex: 7, slideCount: 10 },
+      ]);
+      expect(mocks.slideScrollCalls).toContain(6);
+    } finally {
+      await screen.unmount();
+    }
+
+    // A pending reveal target that arrives with the open MUST win over saved slide 7 (and still never emit slide 1).
+    mocks.slideScrollCalls.length = 0;
+    const revealOnSlideChange = vi.fn();
+    const revealScreen = await render(
+      <Presentation
+        bytes={bytes}
+        onDetails={onDetails}
+        onError={onError}
+        initialSlide={7}
+        targetSlide={3}
+        navigationRequestId={1}
+        onSlideChange={revealOnSlideChange}
+      />,
+    );
+    try {
+      await vi.waitFor(() => {
+        expect(revealScreen.container.textContent).toContain("Slide 3 of 10");
+      });
+      expect(revealOnSlideChange.mock.calls.map(([slide]) => slide)).toEqual([
+        { slideIndex: 3, slideCount: 10 },
+      ]);
+      expect(mocks.slideScrollCalls).toContain(2);
+    } finally {
+      mocks.presentationSlideCount = 4;
+      await revealScreen.unmount();
+    }
+  });
+
+  it("restores saved slide 7 in an HTML deck via FilePreviewPanel without ever emitting slide 1", async () => {
+    expect(usePresentationSlideStore.persist.hasHydrated()).toBe(true);
+    const html = buildWorkHtmlDeckScaffold({
+      title: "Saved HTML Deck",
+      slides: Array.from({ length: 10 }, (_, idx) => ({ title: `Slide ${idx + 1}` })),
+    });
+    const blobUrl = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+    mocks.assetUrlState = {
+      _tag: "Success",
+      url: blobUrl,
+      expiresAt: 4_102_444_800_000,
+      waiting: false,
+    };
+
+    const threadId = ThreadId.make("thread-html-hydrate-order");
+    const ref = scopeThreadRef(envId, threadId);
+    const relativePath = "decks/saved-html-deck.html";
+    useRightPanelStore.getState().openFile(ref, relativePath);
+    usePresentationSlideStore.getState().setPresentationSlide(ref, relativePath, 7, 10);
+
+    const reportedSlides: number[] = [];
+    const origSetSlide = usePresentationSlideStore.getState().setPresentationSlide;
+    const setSlideSpy = vi
+      .spyOn(usePresentationSlideStore.getState(), "setPresentationSlide")
+      .mockImplementation((targetRef, path, slideIndex, slideCount) => {
+        if (path === relativePath) reportedSlides.push(slideIndex);
+        return origSetSlide(targetRef, path, slideIndex, slideCount);
+      });
+
+    const screen = await render(
+      <div className="flex h-96 w-128 flex-col">
+        <FilePreviewPanel
+          environmentId={envId}
+          cwd="/workspace"
+          projectName="demo"
+          relativePath={relativePath}
+          threadRef={ref}
+          composerDraftTarget={ref}
+          keybindings={[] as never}
+          availableEditors={[]}
+          openInShortcutEnabled={false}
+          revealLine={null}
+          revealRequestId={0}
+          revealTarget={undefined}
+          refreshRevision={0}
+          onOpenFile={vi.fn()}
+          onNavigateFolder={vi.fn()}
+          folderTrail={undefined}
+          onPendingChange={vi.fn()}
+          selectedFilePending={false}
+          workspaceMutationId={null}
+        />
+      </div>,
+    );
+    try {
+      await vi.waitFor(() => {
+        expect(reportedSlides).toContain(7);
+      });
+      expect(reportedSlides).not.toContain(1);
+      expect(readActivePanelContext(ref)?.activeFile).toMatchObject({
+        relativePath,
+        slideIndex: 7,
+        slideCount: 10,
+      });
+    } finally {
+      setSlideSpy.mockRestore();
       mocks.assetUrlState = { _tag: "Loading" };
       URL.revokeObjectURL(blobUrl);
       await screen.unmount();

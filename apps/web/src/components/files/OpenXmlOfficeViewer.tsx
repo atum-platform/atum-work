@@ -46,6 +46,7 @@ export default function OfficeViewer(props: {
   readonly sizeBytes?: number;
   readonly revealTarget?: WorkFileRevealTarget | undefined;
   readonly revealRequestId?: number | undefined;
+  readonly initialSlide?: number | undefined;
   readonly onSlideChange?: (slide: {
     readonly slideIndex: number;
     readonly slideCount: number;
@@ -175,6 +176,7 @@ export default function OfficeViewer(props: {
             bytes={prepared.bytes}
             onDetails={setDetails}
             onError={fail}
+            initialSlide={props.initialSlide}
             targetSlide={props.revealTarget?.slide}
             navigationRequestId={props.revealRequestId}
             {...(props.onSlideChange === undefined ? {} : { onSlideChange: props.onSlideChange })}

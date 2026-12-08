@@ -95,6 +95,11 @@ export interface WorkSubmitAccessBridge {
   readonly prepareCodexSignIn?: () => Promise<boolean>;
   readonly openProviderSignIn?: (provider: WorkPlanProvider, url: string) => Promise<boolean>;
   readonly copyAntigravitySignIn?: (url: string) => Promise<boolean>;
+  /** Recover orphaned per-origin view state from Desktop's offline LevelDB copy (W1a Step 4). */
+  readonly getViewStateImport?: () => Promise<
+    import("../../atum/viewStateImport").WorkViewStateImportPayload
+  >;
+  readonly confirmViewStateImport?: (origins: ReadonlyArray<string>) => Promise<boolean>;
 }
 
 export function submitWorkLearning(

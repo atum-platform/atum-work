@@ -185,6 +185,7 @@ export function BrowserDocumentFrame(props: {
   /** Toolbar actions for the in-app PDF viewer; Chromium's own viewer brings its own. */
   readonly pdfActions?: ReactNode;
   readonly targetPage?: number | undefined;
+  readonly initialSlide?: number | undefined;
   readonly targetSlide?: number | undefined;
   readonly navigationRequestId?: number | undefined;
   readonly onSlideChange?:
@@ -217,6 +218,7 @@ export function BrowserDocumentFrame(props: {
       documentKey={key}
       src={props.src}
       title={props.title}
+      initialSlide={props.initialSlide}
       targetSlide={props.targetSlide}
       navigationRequestId={props.navigationRequestId}
       onSlideChange={props.onSlideChange}
@@ -242,22 +244,32 @@ const showRevision =
 
 // A page whose load never fires (a stalled subresource) must not pin the previous revision.
 const FILE_DOCUMENT_SWAP_TIMEOUT_MS = 5_000;
+// Unmodified HTML decks can emit a post-goto IntersectionObserver bounce within the first few frames.
+const HTML_DECK_RESTORE_SETTLE_MS = 250;
+const HTML_DECK_MAX_RESTORE_RESYNCS = 2;
 
-function deliverHtmlDeckGoto(
+function normalizeHtmlDeckSlide(value: number | undefined): number | undefined {
+  if (value === undefined || !Number.isFinite(value)) return undefined;
+  const normalized = Math.trunc(value);
+  if (normalized < 1 || normalized > ATUM_DECK_MAX_SLIDES) return undefined;
+  return normalized;
+}
+
+function postHtmlDeckGoto(
   targetFrame: HTMLIFrameElement | null,
-  lastSentNavKeyRef: { current: string | null },
+  lastSentNavKey: string | null,
   revisionKey: string,
+  navKind: "initial" | "reveal",
   targetSlide: number | undefined,
   navigationRequestId: number | undefined,
-): void {
-  if (targetSlide === undefined || !Number.isFinite(targetSlide)) return;
-  const normalized = Math.trunc(targetSlide);
-  if (normalized < 1 || normalized > ATUM_DECK_MAX_SLIDES) return;
-  const navKey = `${revisionKey}:${navigationRequestId ?? 0}:${normalized}`;
-  if (lastSentNavKeyRef.current === navKey) return;
-  if (!targetFrame?.contentWindow) return;
-  lastSentNavKeyRef.current = navKey;
+): string | null {
+  const normalized = normalizeHtmlDeckSlide(targetSlide);
+  if (normalized === undefined) return null;
+  const navKey = `${revisionKey}:${navKind}:${navigationRequestId ?? 0}:${normalized}`;
+  if (lastSentNavKey === navKey) return null;
+  if (!targetFrame?.contentWindow) return null;
   targetFrame.contentWindow.postMessage(atumDeckGotoMessage(normalized), "*");
+  return navKey;
 }
 
 // URL renewals keep a revision's first URL, so they do not discard form input or scroll. A new
@@ -267,6 +279,7 @@ function FileDocument(props: {
   readonly documentKey: string;
   readonly src: string;
   readonly title: string;
+  readonly initialSlide?: number | undefined;
   readonly targetSlide?: number | undefined;
   readonly navigationRequestId?: number | undefined;
   readonly onSlideChange?:
@@ -289,6 +302,43 @@ function FileDocument(props: {
   const nextFrame = useRef<HTMLIFrameElement>(null);
   const loadedKeysRef = useRef<Set<string>>(new Set());
   const lastSentNavKeyRef = useRef<string | null>(null);
+  const initialRestoreSlide =
+    normalizeHtmlDeckSlide(props.targetSlide) ?? normalizeHtmlDeckSlide(props.initialSlide);
+  const initialRestoreSlideRef = useRef<number | undefined>(initialRestoreSlide);
+  const pendingInitialSlideRef = useRef<number | null>(
+    initialRestoreSlide !== undefined && initialRestoreSlide > 1 ? initialRestoreSlide : null,
+  );
+  const restoreSettleRef = useRef<{
+    expectedSlide: number;
+    until: number;
+    resyncs: number;
+  } | null>(null);
+  const lastReportedSlideRef = useRef<number | null>(null);
+  const sendHtmlDeckGoto = useEffectEvent(
+    (
+      targetFrame: HTMLIFrameElement | null,
+      revisionKey: string,
+      navKind: "initial" | "reveal",
+      targetSlide: number | undefined,
+      navigationRequestId: number | undefined,
+    ) => {
+      const sentKey = postHtmlDeckGoto(
+        targetFrame,
+        lastSentNavKeyRef.current,
+        revisionKey,
+        navKind,
+        targetSlide,
+        navigationRequestId,
+      );
+      if (sentKey !== null) {
+        lastSentNavKeyRef.current = sentKey;
+        if (navKind === "reveal") {
+          restoreSettleRef.current = null;
+          lastReportedSlideRef.current = null;
+        }
+      }
+    },
+  );
   // The page reports its scroll position (see FILE_PREVIEW_SCROLL_SCRIPT); the next revision
   // scrolls there before it is uncovered.
   const scroll = useRef<FilePreviewScroll | null>(null);
@@ -304,6 +354,58 @@ function FileDocument(props: {
     const deckSlide = readAtumDeckSlideMessage(event.data);
     if (deckSlide !== undefined) {
       if (event.source === shownFrame.current?.contentWindow) {
+        const pendingInitial = pendingInitialSlideRef.current;
+        if (pendingInitial !== null) {
+          const activeReveal = normalizeHtmlDeckSlide(props.targetSlide);
+          const activeTarget = activeReveal ?? pendingInitial;
+          const expectedSlide = Math.min(deckSlide.slideCount, Math.max(1, activeTarget));
+          if (deckSlide.slideIndex !== expectedSlide) {
+            if (deckSlide.slideIndex === 1) {
+              sendHtmlDeckGoto(
+                shownFrame.current,
+                frames.shown.key,
+                activeReveal !== undefined ? "reveal" : "initial",
+                activeTarget,
+                activeReveal !== undefined ? props.navigationRequestId : undefined,
+              );
+              return;
+            }
+            pendingInitialSlideRef.current = null;
+          } else {
+            pendingInitialSlideRef.current = null;
+            if (expectedSlide > 1) {
+              restoreSettleRef.current = {
+                expectedSlide,
+                until: Date.now() + HTML_DECK_RESTORE_SETTLE_MS,
+                resyncs: 0,
+              };
+            }
+          }
+        } else {
+          const settle = restoreSettleRef.current;
+          if (settle !== null) {
+            if (Date.now() >= settle.until) {
+              restoreSettleRef.current = null;
+            } else if (deckSlide.slideIndex === settle.expectedSlide) {
+              if (lastReportedSlideRef.current === deckSlide.slideIndex) return;
+            } else if (deckSlide.slideIndex < settle.expectedSlide) {
+              // Unmodified decks using `block: "nearest"` can briefly bounce back to slide 1 or
+              // an earlier visible slide before layout settles; absorb and re-sync the iframe.
+              if (settle.resyncs < HTML_DECK_MAX_RESTORE_RESYNCS) {
+                settle.resyncs += 1;
+                shownFrame.current?.contentWindow?.postMessage(
+                  atumDeckGotoMessage(settle.expectedSlide),
+                  "*",
+                );
+              }
+              return;
+            } else {
+              // Genuine forward movement (e.g. user scrolled from 7 -> 8) ends settling immediately.
+              restoreSettleRef.current = null;
+            }
+          }
+        }
+        lastReportedSlideRef.current = deckSlide.slideIndex;
         props.onSlideChange?.(deckSlide);
       }
       return;
@@ -331,10 +433,10 @@ function FileDocument(props: {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- forwards HTML deck slide navigation requests to the loaded iframe
   useEffect(() => {
     if (!loadedKeysRef.current.has(frames.shown.key)) return;
-    deliverHtmlDeckGoto(
+    sendHtmlDeckGoto(
       shownFrame.current,
-      lastSentNavKeyRef,
       frames.shown.key,
+      "reveal",
       props.targetSlide,
       props.navigationRequestId,
     );
@@ -371,13 +473,24 @@ function FileDocument(props: {
                 );
                 return;
               }
-              deliverHtmlDeckGoto(
-                event.currentTarget,
-                lastSentNavKeyRef,
-                revision.key,
-                props.targetSlide,
-                props.navigationRequestId,
-              );
+              const revealSlide = normalizeHtmlDeckSlide(props.targetSlide);
+              if (revealSlide !== undefined) {
+                sendHtmlDeckGoto(
+                  event.currentTarget,
+                  revision.key,
+                  "reveal",
+                  revealSlide,
+                  props.navigationRequestId,
+                );
+              } else if (initialRestoreSlideRef.current !== undefined) {
+                sendHtmlDeckGoto(
+                  event.currentTarget,
+                  revision.key,
+                  "initial",
+                  initialRestoreSlideRef.current,
+                  undefined,
+                );
+              }
             }}
           />
         ),

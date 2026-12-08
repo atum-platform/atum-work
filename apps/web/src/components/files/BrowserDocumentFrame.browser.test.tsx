@@ -460,4 +460,179 @@ describe("BrowserDocumentFrame", () => {
       expect(onSlideChange).toHaveBeenLastCalledWith({ slideIndex: 3, slideCount: 3 });
     });
   });
+
+  it("restores initialSlide on first HTML deck load without ever emitting slide 1, and lets targetSlide win", async () => {
+    const deckHtml = buildWorkHtmlDeckScaffold({
+      title: "Ten Slide Deck",
+      slides: Array.from({ length: 10 }, (_, idx) => ({ title: `Slide ${idx + 1}` })),
+    });
+    const src = URL.createObjectURL(new Blob([deckHtml], { type: "text/html" }));
+    using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
+
+    const onSlideChange = vi.fn();
+    await using restored = await render(
+      <div className="flex h-75 w-100 flex-col">
+        <BrowserDocumentFrame
+          src={src}
+          title="Deck"
+          pdf={false}
+          documentKey="deck-restore:1"
+          documentId="deck-restore"
+          initialSlide={7}
+          onSlideChange={onSlideChange}
+        />
+      </div>,
+    );
+    await vi.waitFor(() => {
+      expect(onSlideChange).toHaveBeenCalledWith({ slideIndex: 7, slideCount: 10 });
+    });
+    expect(onSlideChange.mock.calls.map(([slide]) => slide.slideIndex)).toEqual([7]);
+
+    // A pending reveal target wins over initialSlide and still never emits slide 1.
+    const onRevealSlideChange = vi.fn();
+    await using revealed = await render(
+      <div className="flex h-75 w-100 flex-col">
+        <BrowserDocumentFrame
+          src={src}
+          title="Deck"
+          pdf={false}
+          documentKey="deck-reveal:1"
+          documentId="deck-reveal"
+          initialSlide={7}
+          targetSlide={3}
+          navigationRequestId={1}
+          onSlideChange={onRevealSlideChange}
+        />
+      </div>,
+    );
+    await vi.waitFor(() => {
+      expect(onRevealSlideChange).toHaveBeenCalledWith({ slideIndex: 3, slideCount: 10 });
+    });
+    expect(onRevealSlideChange.mock.calls.map(([slide]) => slide.slideIndex)).toEqual([3]);
+    void restored;
+    void revealed;
+  });
+
+  it("stabilizes an unmodified base HTML deck at 320x600 without bouncing from 7 to 1 or 5 (P1 #2a)", async () => {
+    // Reproduces an unmodified pre-W1a HTML deck (block: "nearest", unguarded IntersectionObserver).
+    const slidesHtml = Array.from(
+      { length: 10 },
+      (_, i) =>
+        `<section class="slide" data-slide="${i + 1}" style="width:100%;aspect-ratio:16/9;background:#fff;border:1px solid #ccc;">Slide ${i + 1}</section>`,
+    ).join("\n");
+    const legacyDeckHtml = `<!doctype html><html><body style="margin:0"><main style="display:flex;flex-direction:column;gap:24px;padding:24px;">${slidesHtml}</main><script>(function(){
+      var slides = Array.prototype.slice.call(document.querySelectorAll(".slide"));
+      var total = slides.length, current = 1, lastReported = 0;
+      function reportSlide(force){
+        if (!force && lastReported === current) return;
+        lastReported = current;
+        for (var i = 0; i < slides.length; i += 1) {
+          if (i + 1 === current) slides[i].setAttribute("data-active", "true");
+          else slides[i].removeAttribute("data-active");
+        }
+        window.parent.postMessage({ type: "atum-deck-slide", slideIndex: current, slideCount: total }, "*");
+      }
+      function gotoSlide(index){
+        current = Math.min(total, Math.max(1, Math.trunc(index)));
+        slides[current - 1].scrollIntoView({ behavior: "auto", block: "nearest" });
+        reportSlide(true);
+      }
+      window.addEventListener("message", function(event){
+        if (event.source !== window.parent) return;
+        if (event.data && event.data.type === "atum-deck-goto") gotoSlide(event.data.slideIndex);
+      });
+      var observer = new IntersectionObserver(function(entries){
+        var bestIdx = current, bestRatio = 0;
+        for (var i = 0; i < entries.length; i += 1) {
+          if (entries[i].isIntersecting && entries[i].intersectionRatio > bestRatio) {
+            var idx = slides.indexOf(entries[i].target);
+            if (idx >= 0) { bestRatio = entries[i].intersectionRatio; bestIdx = idx + 1; }
+          }
+        }
+        if (bestRatio > 0 && bestIdx !== current) { current = bestIdx; reportSlide(false); }
+        window.parent.postMessage({ type: "test-legacy-observer", active: current }, "*");
+      }, { threshold: [0.55] });
+      for (var i = 0; i < slides.length; i += 1) observer.observe(slides[i]);
+      reportSlide(true);
+    })();</script></body></html>`;
+
+    const rawDeckMessages: number[] = [];
+    let observerCallbacks = 0;
+    const onRawMessage = (event: MessageEvent) => {
+      if (event.data?.type === "atum-deck-slide") rawDeckMessages.push(event.data.slideIndex);
+      if (event.data?.type === "test-legacy-observer") observerCallbacks += 1;
+    };
+    window.addEventListener("message", onRawMessage);
+    using _listener = {
+      [Symbol.dispose]: () => window.removeEventListener("message", onRawMessage),
+    };
+
+    const src = URL.createObjectURL(new Blob([legacyDeckHtml], { type: "text/html" }));
+    using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
+    const onSlideChange = vi.fn();
+
+    await using screen = await render(
+      <div className="flex flex-col" style={{ width: 320, height: 600 }}>
+        <BrowserDocumentFrame
+          src={src}
+          title="Legacy Deck"
+          pdf={false}
+          documentKey="legacy-deck:1"
+          documentId="legacy-deck"
+          initialSlide={7}
+          onSlideChange={onSlideChange}
+        />
+      </div>,
+    );
+
+    await vi.waitFor(() => {
+      expect(onSlideChange).toHaveBeenCalledWith({ slideIndex: 7, slideCount: 10 });
+      expect(observerCallbacks).toBeGreaterThanOrEqual(1);
+      expect(rawDeckMessages.at(-1)).toBe(7);
+    });
+    expect(onSlideChange.mock.calls.map(([slide]) => slide.slideIndex)).toEqual([7]);
+    void screen;
+  });
+
+  it("reports genuine user scroll to slide 8 immediately after restoring slide 7 at 320x600 (P1 #2b)", async () => {
+    const baseDeckHtml = buildWorkHtmlDeckScaffold({
+      title: "Scroll Reconcile Deck",
+      slides: Array.from({ length: 10 }, (_, idx) => ({ title: `Slide ${idx + 1}` })),
+    });
+    const deckHtml = baseDeckHtml.replace(
+      "</body>",
+      `<script>window.addEventListener("message",function(e){if(e.data&&e.data.type==="test-scroll-slide"){var el=document.querySelector('[data-slide="'+e.data.slide+'"]');if(el)el.scrollIntoView({behavior:"auto",block:"start"});}});</script></body>`,
+    );
+    const src = URL.createObjectURL(new Blob([deckHtml], { type: "text/html" }));
+    using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
+    const onSlideChange = vi.fn();
+
+    await using screen = await render(
+      <div className="flex flex-col" style={{ width: 320, height: 600 }}>
+        <BrowserDocumentFrame
+          src={src}
+          title="Deck"
+          pdf={false}
+          documentKey="scroll-reconcile:1"
+          documentId="scroll-reconcile"
+          initialSlide={7}
+          onSlideChange={onSlideChange}
+        />
+      </div>,
+    );
+
+    await vi.waitFor(() => {
+      expect(onSlideChange).toHaveBeenCalledWith({ slideIndex: 7, slideCount: 10 });
+    });
+
+    // Immediately scroll to slide 8 inside the sandboxed iframe while the post-goto window is active.
+    const iframe = screen.container.querySelector("iframe");
+    expect(iframe?.contentWindow).not.toBeNull();
+    iframe!.contentWindow!.postMessage({ type: "test-scroll-slide", slide: 8 }, "*");
+
+    await vi.waitFor(() => {
+      expect(onSlideChange).toHaveBeenLastCalledWith({ slideIndex: 8, slideCount: 10 });
+    });
+    expect(onSlideChange.mock.calls.map(([slide]) => slide.slideIndex)).toEqual([7, 8]);
+  });
 });
