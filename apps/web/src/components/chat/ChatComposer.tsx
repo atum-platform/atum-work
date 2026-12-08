@@ -286,6 +286,7 @@ import { useComposerRestingTransition } from "./useComposerRestingTransition";
 import { ComposerCommandMenuLayer } from "./ComposerCommandMenuLayer";
 import { useRestingComposerControlsLayout } from "./useRestingComposerControlsLayout";
 import { useProviderWorkspaceSnapshotRefresh } from "./useProviderWorkspaceSnapshotRefresh";
+import { useWorkColdOpenProviderRefresh } from "../../atum/workProviderReadiness";
 import { useComposerProviderModel } from "./useComposerProviderModel";
 import { useComposerImageGroups } from "./useComposerImageGroups";
 import { useComposerStash } from "./useComposerStash";
@@ -1051,6 +1052,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       gitCwd,
       instanceId: selectedProviderEntry?.instanceId,
     });
+  useWorkColdOpenProviderRefresh({
+    enabled: import.meta.env.VITE_ATUM_WORK_BUILD === "1" && providerCatalogKnown,
+    environmentId,
+    providers: providerCatalogKnown ? providerStatuses : null,
+    activeInstanceId:
+      activeThreadModelSelection?.instanceId ?? selectedProviderEntry?.instanceId ?? null,
+  });
 
   const selectedPromptEffort = composerProviderState.promptEffort;
   const selectedModelOptionsForDispatch = composerProviderState.modelOptionsForDispatch;

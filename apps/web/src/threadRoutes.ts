@@ -1,7 +1,7 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentShellStatus } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentThreadState } from "@t3tools/client-runtime/state/threads";
-import type { EnvironmentId, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import type { DraftId } from "./composerDraftStore";
 
@@ -127,4 +127,61 @@ export function resolveActiveThreadRouteRef(
     return null;
   }
   return draftThread?.promotedTo ?? promotedDraftRedirect;
+}
+
+export function isSettledThreadShell(
+  thread:
+    | {
+        readonly settledAt?: unknown;
+        readonly settledOverride?: "settled" | "active" | null | undefined;
+      }
+    | null
+    | undefined,
+): boolean {
+  return thread != null && (thread.settledAt != null || thread.settledOverride === "settled");
+}
+
+/**
+ * Resolves the cold-open automatic bootstrap landing thread. If the server's bootstrap target is
+ * already settled, falls back to the most recently updated active (unsettled) thread in that
+ * project, or `null` so the index route opens a clean draft instead of stranding on an old thread.
+ */
+export function resolveColdOpenBootstrapThreadId<
+  T extends {
+    readonly id: ThreadId;
+    readonly environmentId: EnvironmentId;
+    readonly projectId: ProjectId;
+    readonly updatedAt: string;
+    readonly settledAt?: unknown;
+    readonly settledOverride?: "settled" | "active" | null | undefined;
+    readonly archivedAt?: unknown;
+    readonly deletedAt?: unknown;
+    readonly lineage: {
+      readonly relationshipToParent: string | null;
+      readonly sideChat?: boolean | undefined;
+    };
+  },
+>(input: {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+  readonly bootstrapThreadId: ThreadId;
+  readonly bootstrapThread: Pick<T, "settledAt" | "settledOverride"> | null;
+  readonly threads: ReadonlyArray<T>;
+}): ThreadId | null {
+  if (!isSettledThreadShell(input.bootstrapThread)) {
+    return input.bootstrapThreadId;
+  }
+  const active = input.threads
+    .filter(
+      (thread) =>
+        thread.environmentId === input.environmentId &&
+        thread.projectId === input.projectId &&
+        thread.archivedAt == null &&
+        thread.deletedAt == null &&
+        thread.lineage.relationshipToParent === null &&
+        thread.lineage.sideChat !== true &&
+        !isSettledThreadShell(thread),
+    )
+    .toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+  return active[0]?.id ?? null;
 }

@@ -9,6 +9,10 @@ const modelsByAlias = new Map(
   ]),
 );
 
+const LEGACY_ALIASES_BY_CANONICAL_ALIAS: Readonly<Record<string, ReadonlyArray<string>>> = {
+  "nguyet-thuc": ["binh-minh", "default"],
+};
+
 export function atumProviderName(instanceId: string, driver: string | null): string | undefined {
   if (driver !== "acpRegistry") return undefined;
   if (instanceId === "atum-managed") return catalog.provider;
@@ -19,14 +23,32 @@ function routeAlias(slug: string): string {
   return slug.replace(/^(?:atum-managed|atum-managed-delegated):/u, "");
 }
 
+function canonicalRouteAlias(alias: string): string {
+  return alias === "default" || alias === "binh-minh" ? "nguyet-thuc" : alias;
+}
+
+function projectedAliasesForSlug(
+  slug: string,
+  alias: string,
+  existing: ReadonlyArray<string> | undefined,
+): ReadonlyArray<string> | undefined {
+  const legacyAliases = LEGACY_ALIASES_BY_CANONICAL_ALIAS[alias];
+  if (!legacyAliases && !existing?.length) return undefined;
+  const prefix = slug.slice(0, slug.length - alias.length);
+  const merged = new Set<string>(existing ?? []);
+  for (const legacy of legacyAliases ?? []) {
+    if (prefix) merged.add(`${prefix}${legacy}`);
+    merged.add(legacy);
+  }
+  return merged.size > 0 ? [...merged] : undefined;
+}
+
 export function atumModelDisplayName(slug: string): string | undefined {
-  const alias = routeAlias(slug);
-  return modelsByAlias.get(alias === "default" || alias === "binh-minh" ? "nguyet-thuc" : alias)
-    ?.name;
+  return modelsByAlias.get(canonicalRouteAlias(routeAlias(slug)))?.name;
 }
 
 export function atumUpstreamModelId(slug: string): string | undefined {
-  return modelsByAlias.get(routeAlias(slug))?.model;
+  return modelsByAlias.get(canonicalRouteAlias(routeAlias(slug)))?.model;
 }
 
 // ACP supplies eligibility and capabilities. The display catalog supplies names and ordering only.
@@ -36,9 +58,11 @@ export function projectAtumModels(
   return models
     .flatMap((model) => {
       if (model.isCustom) return [{ model, rank: modelsByAlias.size }];
-      const display = modelsByAlias.get(routeAlias(model.slug));
+      const alias = routeAlias(model.slug);
+      const display = modelsByAlias.get(alias);
       if (!display) return [];
       const { subProvider: _backend, ...rest } = model;
+      const aliases = projectedAliasesForSlug(model.slug, alias, model.aliases);
       return [
         {
           model: {
@@ -46,6 +70,7 @@ export function projectAtumModels(
             name: display.name,
             shortName: display.name,
             isLegacy: display.isLegacy,
+            ...(aliases ? { aliases } : {}),
           },
           rank: display.rank,
         },

@@ -7,16 +7,18 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EMPTY_ENVIRONMENT_THREAD_STATE } from "@t3tools/client-runtime/state/threads";
-import { ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { linkedThreadRouteParams } from "./linkedThreadSurface";
 import { makeThreadProjectionFixture } from "./test-fixtures";
 
 import {
+  isSettledThreadShell,
   isThreadRoutePathname,
   isThreadRouteSnapshotAuthoritative,
   resolveActiveThreadRouteRef,
+  resolveColdOpenBootstrapThreadId,
   resolveThreadRouteRenderState,
   resolveThreadRouteTarget,
 } from "./threadRoutes";
@@ -254,5 +256,74 @@ describe("threadRoutes", () => {
         draftThreadExists: false,
       }),
     ).toBe("loading");
+  });
+
+  it("avoids auto-landing on a settled bootstrap thread when active threads or drafts are available", () => {
+    const environmentId = EnvironmentId.make("env-local");
+    const projectId = ProjectId.make("proj-work");
+    const settledId = ThreadId.make("thread-settled-10d");
+    const olderActiveId = ThreadId.make("thread-active-older");
+    const newerActiveId = ThreadId.make("thread-active-newer");
+    const makeThread = (overrides: {
+      id: ThreadId;
+      updatedAt: string;
+      settledAt?: string | null;
+      settledOverride?: "settled" | "active" | null;
+    }) => ({
+      id: overrides.id,
+      environmentId,
+      projectId,
+      updatedAt: overrides.updatedAt,
+      settledAt: overrides.settledAt ?? null,
+      settledOverride: overrides.settledOverride ?? null,
+      archivedAt: null,
+      deletedAt: null,
+      lineage: { relationshipToParent: null, sideChat: false },
+    });
+
+    const settled = makeThread({
+      id: settledId,
+      updatedAt: "2026-11-28T10:00:00.000Z",
+      settledAt: "2026-11-28T10:00:00.000Z",
+      settledOverride: "settled",
+    });
+    const olderActive = makeThread({ id: olderActiveId, updatedAt: "2026-12-07T10:00:00.000Z" });
+    const newerActive = makeThread({ id: newerActiveId, updatedAt: "2026-12-08T10:00:00.000Z" });
+
+    expect(isSettledThreadShell(settled)).toBe(true);
+    expect(isSettledThreadShell(newerActive)).toBe(false);
+
+    // Unsettled bootstrap target stays selected.
+    expect(
+      resolveColdOpenBootstrapThreadId({
+        environmentId,
+        projectId,
+        bootstrapThreadId: olderActiveId,
+        bootstrapThread: olderActive,
+        threads: [settled, olderActive, newerActive],
+      }),
+    ).toBe(olderActiveId);
+
+    // Settled bootstrap target falls back to the most recent active thread.
+    expect(
+      resolveColdOpenBootstrapThreadId({
+        environmentId,
+        projectId,
+        bootstrapThreadId: settledId,
+        bootstrapThread: settled,
+        threads: [settled, olderActive, newerActive],
+      }),
+    ).toBe(newerActiveId);
+
+    // When all project threads are settled, returns null so the index route opens a clean draft.
+    expect(
+      resolveColdOpenBootstrapThreadId({
+        environmentId,
+        projectId,
+        bootstrapThreadId: settledId,
+        bootstrapThread: settled,
+        threads: [settled],
+      }),
+    ).toBeNull();
   });
 });

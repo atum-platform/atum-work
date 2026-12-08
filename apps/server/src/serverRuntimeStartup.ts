@@ -5,6 +5,7 @@ import {
   DEFAULT_SERVER_SETTINGS,
   isListedThreadLineage,
   type ModelSelection,
+  type OrchestrationV2AppThreadLineage,
   type Project,
   ProjectId,
   ProviderInstanceId,
@@ -259,6 +260,35 @@ const resolveWelcomeBase = Effect.gen(function* () {
   } as const;
 });
 
+/**
+ * Picks the cold-open bootstrap thread for a project from `listActiveShellIndex()` (ordered by
+ * `updated_at ASC`). Prefers the most recently updated unsettled thread and never strands startup
+ * on an already-settled thread (nor launches a new server thread when settled threads already exist).
+ */
+export function selectBootstrapThread<
+  T extends {
+    readonly id: ThreadId;
+    readonly projectId: ProjectId;
+    readonly lineage: OrchestrationV2AppThreadLineage;
+    readonly settledAt: unknown;
+    readonly settledOverride: "settled" | "active" | null;
+  },
+>(
+  threads: ReadonlyArray<T>,
+  projectId: ProjectId,
+): { readonly hasProjectThreads: boolean; readonly thread: T | undefined } {
+  const projectThreads = threads.filter(
+    (thread) => thread.projectId === projectId && isListedThreadLineage(thread.lineage),
+  );
+  const activeThread = projectThreads.findLast(
+    (thread) => thread.settledAt === null && thread.settledOverride !== "settled",
+  );
+  return {
+    hasProjectThreads: projectThreads.length > 0,
+    thread: activeThread,
+  };
+}
+
 const resolveAutoBootstrapWelcomeTargets = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const randomUUID = random.uuidV4();
@@ -291,10 +321,11 @@ const resolveAutoBootstrapWelcomeTargets = Effect.gen(function* () {
       );
     if (bootstrapped === undefined) return {} satisfies AutoBootstrapWelcomeTargets;
     const { project } = bootstrapped;
-    const existingThread = (yield* threads.listActiveShellIndex()).find(
-      (thread) => thread.projectId === project.id && isListedThreadLineage(thread.lineage),
+    const { hasProjectThreads, thread: existingThread } = selectBootstrapThread(
+      yield* threads.listActiveShellIndex(),
+      project.id,
     );
-    if (existingThread === undefined) {
+    if (!hasProjectThreads) {
       const serverSettings = yield* ServerSettings.ServerSettingsService;
       const settings = yield* serverSettings.getSettings;
       const launched = yield* threadLaunch
@@ -331,7 +362,7 @@ const resolveAutoBootstrapWelcomeTargets = Effect.gen(function* () {
       bootstrapThreadId = launched?.threadId;
     } else {
       bootstrapProjectId = project.id;
-      bootstrapThreadId = existingThread.id;
+      bootstrapThreadId = existingThread?.id;
     }
   }
 

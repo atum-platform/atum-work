@@ -139,6 +139,23 @@ describe("resolveProviderCatalog", () => {
       );
     }
   });
+
+  it("includes gemini-4-neon in the bundled Antigravity current model catalog", () => {
+    assert.include(
+      ModelManifest.BUNDLED_MODEL_MANIFEST.currentModels.antigravity ?? [],
+      "gemini-4-neon",
+    );
+    const antigravityCatalog = ModelManifest.resolveProviderCatalog(
+      ModelManifest.BUNDLED_MODEL_MANIFEST,
+      ProviderDriverKind.make("antigravity"),
+    );
+    assert.isNotNull(antigravityCatalog);
+    assert.isTrue(
+      antigravityCatalog!.models.some(
+        (model) => model.slug === "gemini-4-neon" && model.status === "current",
+      ),
+    );
+  });
 });
 
 const REMOTE_UPDATED_AT = "2099-01-01T00:00:00Z";
