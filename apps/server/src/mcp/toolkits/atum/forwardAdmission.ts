@@ -19,7 +19,11 @@ export interface ForwardGrant {
   audience: "owner_dm" | "owner_schedule";
   expiresAt: number;
   enabled: boolean;
+  allowedAgents?: readonly string[];
 }
+
+const CANONICAL_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const MAX_ALLOWED_AGENTS = 256;
 export const forwardGrantsFile = process.env.ATUM_WORK_FORWARD_GRANTS_FILE;
 delete process.env.ATUM_WORK_FORWARD_GRANTS_FILE;
 export const localMacId = process.env.ATUM_WORK_MAC_ID;
@@ -34,15 +38,29 @@ export async function isAtumClient(path: string, clientId: string): Promise<bool
   // during approval; ordinary client invocations never enter this path.
   if (!toolsEndpoint || !connectorToken) return false;
   const url = new URL(toolsEndpoint);
-  if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || url.pathname !== "/ask" || url.username || url.password || url.search || url.hash) return false;
+  if (
+    url.protocol !== "http:" ||
+    url.hostname !== "127.0.0.1" ||
+    url.pathname !== "/ask" ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash
+  )
+    return false;
   url.pathname = "/native-consent";
   try {
-    const response = await globalThis.fetch(url, { redirect: "error",
-      headers: { authorization: `Bearer ${connectorToken}` }, signal: AbortSignal.timeout(10000) });
+    const response = await globalThis.fetch(url, {
+      redirect: "error",
+      headers: { authorization: `Bearer ${connectorToken}` },
+      signal: AbortSignal.timeout(10000),
+    });
     if (!response.ok) return false;
-    const body = await response.json() as { grants?: ForwardGrant[] };
-    return Array.isArray(body.grants) && body.grants.some(g => g.clientId === clientId);
-  } catch { return false; }
+    const body = (await response.json()) as { grants?: ForwardGrant[] };
+    return Array.isArray(body.grants) && body.grants.some((g) => g.clientId === clientId);
+  } catch {
+    return false;
+  }
 }
 
 async function privateJson(path: string): Promise<unknown> {
@@ -63,28 +81,28 @@ export async function forwardGrant(
   let rows: unknown;
   if (!force && saved && saved.stamp === stamp && saved.until > now) rows = saved.rows;
   else {
-  if (toolsEndpoint && connectorToken) {
-    const url = new URL(toolsEndpoint);
-    if (
-      url.protocol !== "http:" ||
-      url.hostname !== "127.0.0.1" ||
-      url.pathname !== "/ask" ||
-      url.username ||
-      url.password ||
-      url.search ||
-      url.hash
-    )
-      throw new Error("Invalid private connector");
-    url.pathname = "/native-consent";
-    const response = await globalThis.fetch(url, {
-      redirect: "error",
-      headers: { authorization: `Bearer ${connectorToken}` },
-      signal: AbortSignal.timeout(10000),
-    });
-    if (!response.ok) throw new Error("Consent unavailable");
-    rows = ((await response.json()) as { grants: unknown }).grants;
-  } else rows = await privateJson(path);
-  cache.set(path, { until: now + 1000, stamp, rows });
+    if (toolsEndpoint && connectorToken) {
+      const url = new URL(toolsEndpoint);
+      if (
+        url.protocol !== "http:" ||
+        url.hostname !== "127.0.0.1" ||
+        url.pathname !== "/ask" ||
+        url.username ||
+        url.password ||
+        url.search ||
+        url.hash
+      )
+        throw new Error("Invalid private connector");
+      url.pathname = "/native-consent";
+      const response = await globalThis.fetch(url, {
+        redirect: "error",
+        headers: { authorization: `Bearer ${connectorToken}` },
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!response.ok) throw new Error("Consent unavailable");
+      rows = ((await response.json()) as { grants: unknown }).grants;
+    } else rows = await privateJson(path);
+    cache.set(path, { until: now + 1000, stamp, rows });
   }
   if (!Array.isArray(rows)) throw new Error("Consent unavailable");
   const matches = rows.filter((g: ForwardGrant) => g.clientId === clientId);
@@ -104,17 +122,26 @@ export async function forwardGrant(
     g.actor !== g.binding.owner ||
     !["owner_dm", "owner_schedule"].includes(g.audience) ||
     !Number.isSafeInteger(g.binding.consent_revision) ||
-    g.binding.consent_revision < 1
+    g.binding.consent_revision < 1 ||
+    (g.allowedAgents !== undefined &&
+      (!Array.isArray(g.allowedAgents) ||
+        g.allowedAgents.length > MAX_ALLOWED_AGENTS ||
+        !g.allowedAgents.every((v) => typeof v === "string" && CANONICAL_UUID_PATTERN.test(v))))
   )
     throw new Error("Owner consent required");
   return g;
 }
 const digest = (token: string) => NodeCrypto.createHash("sha256").update(token).digest("hex");
 /** Consent lives in EnvironmentAuth client metadata, whose expiry/revocation is native. */
-export async function admitForwardSession(path: string, metadata: string, force = false): Promise<ForwardGrant> {
+export async function admitForwardSession(
+  path: string,
+  metadata: string,
+  force = false,
+): Promise<ForwardGrant> {
   const saved = JSON.parse(metadata) as ForwardGrant;
   const fresh = await forwardGrant(path, saved.clientId, Date.now(), force);
-  if (consentFingerprint(saved) !== consentFingerprint(fresh)) throw new Error("Consent changed; reapprove");
+  if (consentFingerprint(saved) !== consentFingerprint(fresh))
+    throw new Error("Consent changed; reapprove");
   return fresh;
 }
 
@@ -140,8 +167,11 @@ export function learningOwnerKey(grant: ForwardGrant) {
 }
 
 export function sameLearningOwner(a: ForwardGrant, b: ForwardGrant) {
-  return a.audience === "owner_dm" && b.audience === "owner_dm" &&
-    learningOwnerKey(a) === learningOwnerKey(b);
+  return (
+    a.audience === "owner_dm" &&
+    b.audience === "owner_dm" &&
+    learningOwnerKey(a) === learningOwnerKey(b)
+  );
 }
 
 export async function bindNativeThread(

@@ -99,6 +99,27 @@ export class ThreadMcpServers extends Context.Service<
 
 export const ATUM_AGENT_TOOLS_NAME = "atum-agent-tools";
 
+const SCHEDULE_AGENT_MCP_PATH_PATTERN =
+  /^\/a\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/mcp$/;
+
+const isAdmittedAgentMcpPathname = (
+  pathname: string,
+  consent: ThreadRegistration["nativeConsent"],
+  allowScheduledAllowlist: boolean,
+): boolean => {
+  if (consent === undefined) return false;
+  if (pathname === `/a/${consent.binding.agent}/mcp`) return true;
+  if (
+    !allowScheduledAllowlist ||
+    consent.audience !== "owner_schedule" ||
+    consent.binding.agent !== "atum-connect" ||
+    !Array.isArray(consent.allowedAgents)
+  )
+    return false;
+  const match = SCHEDULE_AGENT_MCP_PATH_PATTERN.exec(pathname);
+  return match !== null && match[1] !== undefined && consent.allowedAgents.includes(match[1]);
+};
+
 function pickHeaders(headers: NodeHttp.IncomingHttpHeaders, names: ReadonlyArray<string>) {
   return Object.fromEntries(
     names.flatMap((name) => {
@@ -331,7 +352,11 @@ export const layer = (origins: ReadonlySet<string>) =>
                     !authorization ||
                     ((assistantConsent !== undefined || input.unattendedAgentTools === true) &&
                       (name !== ATUM_AGENT_TOOLS_NAME ||
-                        target.pathname !== `/a/${consent?.binding.agent}/mcp`)) ||
+                        !isAdmittedAgentMcpPathname(
+                          target.pathname,
+                          consent,
+                          input.unattendedAgentTools === true && assistantConsent === undefined,
+                        ))) ||
                     name === "t3-code" ||
                     name.startsWith("t3-code-") ||
                     entries.some((entry) => entry.provider.name === name)
@@ -358,19 +383,30 @@ export const layer = (origins: ReadonlySet<string>) =>
                     authorization,
                   });
                 }
+                const retainedServers = (previous?.servers ?? []).filter((entry) => {
+                  if (!entry.provider.unattendedAgentTools) return true;
+                  return (
+                    entry.provider.name === ATUM_AGENT_TOOLS_NAME &&
+                    consent?.audience === "owner_schedule" &&
+                    isAdmittedAgentMcpPathname(entry.target.pathname, consent, true)
+                  );
+                });
+                const nextServers = input.servers === undefined ? retainedServers : entries;
                 const next = {
                   ownerSessionId: client.sessionId,
                   ...(assistantConsent === undefined ? {} : { assistantConsent }),
                   ...(consent === undefined ? {} : { nativeConsent: consent }),
-                  servers: input.servers === undefined ? (previous?.servers ?? []) : entries,
+                  servers: nextServers,
                   accepted: previous?.accepted ?? new Set<CommandId>(),
                 };
-                if (input.servers !== undefined && beforeUpdate !== undefined) {
+                if (beforeUpdate !== undefined) {
                   const old = previous?.servers ?? [];
-                  yield* beforeUpdate(
-                    old.length !== entries.length ||
-                      entries.some((entry, i) => entry.path !== old[i]?.path),
-                  );
+                  const topologyChanged =
+                    old.length !== nextServers.length ||
+                    nextServers.some((entry, i) => entry.path !== old[i]?.path);
+                  if (input.servers !== undefined || topologyChanged) {
+                    yield* beforeUpdate(topologyChanged);
+                  }
                 }
                 replace(input.threadId, next);
                 return yield* Effect.uninterruptibleMask((restore) =>
