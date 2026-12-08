@@ -344,7 +344,7 @@ describe("threadRoutes", () => {
     ).toBeNull();
   });
 
-  it("disarms startup auto-landed tracking on first shell hydration or navigation so later explicit clicks on settled threads are never redirected", () => {
+  it("disarms startup auto-landed tracking on first live shell hydration or navigation, never on a cached shell", () => {
     const environmentId = EnvironmentId.make("env-local");
     const projectId = ProjectId.make("proj-work");
     const threadId = ThreadId.make("thread-startup");
@@ -353,15 +353,48 @@ describe("threadRoutes", () => {
     const otherPath = `/${environmentId}/thread-other`;
 
     // Still loading shell while on startup target: stays armed, does not redirect.
-    expect(stepColdOpenAutoLandedTarget({ target, pathname: threadPath, shell: null })).toEqual({
+    expect(
+      stepColdOpenAutoLandedTarget({
+        target,
+        pathname: threadPath,
+        shellIsAuthoritative: false,
+        shell: null,
+      }),
+    ).toEqual({
       nextTarget: target,
       settledTargetToRedirect: null,
     });
 
-    // First authoritative shell hydrates as active -> clears target permanently.
+    // Cached (non-authoritative) IndexedDB active row must NOT disarm startup tracking before live data arrives.
+    const afterCachedActive = stepColdOpenAutoLandedTarget({
+      target,
+      pathname: threadPath,
+      shellIsAuthoritative: false,
+      shell: { settledAt: null, settledOverride: null },
+    });
+    expect(afterCachedActive).toEqual({
+      nextTarget: target,
+      settledTargetToRedirect: null,
+    });
+
+    // Once the live shell arrives reporting that thread settled, it redirects once and clears.
+    expect(
+      stepColdOpenAutoLandedTarget({
+        target: afterCachedActive.nextTarget,
+        pathname: threadPath,
+        shellIsAuthoritative: true,
+        shell: { settledAt: "2026-11-28T10:00:00.000Z", settledOverride: "settled" },
+      }),
+    ).toEqual({
+      nextTarget: null,
+      settledTargetToRedirect: target,
+    });
+
+    // First live (authoritative) shell hydrates as active -> clears target permanently.
     const afterActiveHydration = stepColdOpenAutoLandedTarget({
       target,
       pathname: threadPath,
+      shellIsAuthoritative: true,
       shell: { settledAt: null, settledOverride: null },
     });
     expect(afterActiveHydration).toEqual({
@@ -375,6 +408,7 @@ describe("threadRoutes", () => {
       stepColdOpenAutoLandedTarget({
         target: afterActiveHydration.nextTarget,
         pathname: threadPath,
+        shellIsAuthoritative: true,
         shell: { settledAt: "2026-12-08T12:00:00.000Z", settledOverride: "settled" },
       }),
     ).toEqual({
@@ -382,11 +416,12 @@ describe("threadRoutes", () => {
       settledTargetToRedirect: null,
     });
 
-    // Navigating away before shell hydrates also clears target permanently.
+    // Navigating away while shell is still cached/loading also clears target immediately.
     const afterLeaving = stepColdOpenAutoLandedTarget({
       target,
       pathname: otherPath,
-      shell: null,
+      shellIsAuthoritative: false,
+      shell: { settledAt: null, settledOverride: null },
     });
     expect(afterLeaving).toEqual({
       nextTarget: null,
@@ -396,23 +431,12 @@ describe("threadRoutes", () => {
       stepColdOpenAutoLandedTarget({
         target: afterLeaving.nextTarget,
         pathname: threadPath,
+        shellIsAuthoritative: true,
         shell: { settledAt: "2026-12-08T12:00:00.000Z", settledOverride: "settled" },
       }),
     ).toEqual({
       nextTarget: null,
       settledTargetToRedirect: null,
-    });
-
-    // First authoritative shell hydrates as settled while still on startup route -> redirects once and clears.
-    expect(
-      stepColdOpenAutoLandedTarget({
-        target,
-        pathname: threadPath,
-        shell: { settledAt: "2026-11-28T10:00:00.000Z", settledOverride: "settled" },
-      }),
-    ).toEqual({
-      nextTarget: null,
-      settledTargetToRedirect: target,
     });
   });
 });

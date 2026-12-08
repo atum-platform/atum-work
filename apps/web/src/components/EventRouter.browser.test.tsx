@@ -30,6 +30,7 @@ const state = vi.hoisted(() => {
   const listeners = new Set<() => void>();
   let welcome: ServerLifecycleWelcomePayload | null = null;
   let shells: ReadonlyArray<MockThreadShell> = [];
+  let shellStatus: "connecting" | "cached" | "live" | "stale" | null = "live";
   const notify = () => {
     for (const listener of listeners) listener();
   };
@@ -47,6 +48,23 @@ const state = vi.hoisted(() => {
     setShells: (next: ReadonlyArray<MockThreadShell>) => {
       shells = next;
       notify();
+    },
+    getShellStatus: () => shellStatus,
+    setShellStatus: (next: "connecting" | "cached" | "live" | "stale" | null) => {
+      shellStatus = next;
+      notify();
+    },
+  };
+});
+
+vi.mock(import("~/state/shell"), async (original) => {
+  const actual = await original();
+  const { useSyncExternalStore } = await import("react");
+  return {
+    ...actual,
+    useEnvironmentShellStatus: (environmentId: EnvironmentId | null) => {
+      const status = useSyncExternalStore(state.subscribe, state.getShellStatus);
+      return environmentId === null ? null : (status as never);
     },
   };
 });
@@ -107,10 +125,12 @@ import { EventRouter } from "~/routes/__root";
 function withEventRouterFixture(): Disposable {
   state.setWelcome(null);
   state.setShells([]);
+  state.setShellStatus("live");
   return {
     [Symbol.dispose]() {
       state.setWelcome(null);
       state.setShells([]);
+      state.setShellStatus("live");
     },
   };
 }
@@ -280,6 +300,79 @@ describe("EventRouter cold-open settled-thread guard", () => {
     });
 
     // Explicitly clicking the settled thread afterward stays on it.
+    await router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId, threadId: settledId },
+    });
+    expect(router.state.location.pathname).toBe(`/${environmentId}/${settledId}`);
+  });
+
+  it("keeps the startup redirect armed through a cached active shell until live shell arrives", async () => {
+    using _fixture = withEventRouterFixture();
+    state.setShellStatus("connecting");
+    const environmentId = EnvironmentId.make("env-local");
+    const projectId = ProjectId.make("proj-work");
+    const settledId = ThreadId.make("thread-cached-active");
+    const activeId = ThreadId.make("thread-live-active");
+
+    await using screen = await render(<EventRouter skipInitialBootstrapNavigation={false} />, {
+      router: "/",
+    });
+    const router = screen.router!;
+
+    // 1. Older server welcome lands before IndexedDB cache loads.
+    act(() => {
+      state.setWelcome(makeWelcome({ environmentId, projectId, threadId: settledId }));
+    });
+    await vi.waitFor(() => {
+      expect(router.state.location.pathname).toBe(`/${environmentId}/${settledId}`);
+    });
+
+    // 2. IndexedDB hydrates a stale cached active row -> must NOT disarm the startup guard.
+    act(() => {
+      state.setShellStatus("cached");
+      state.setShells([
+        makeShell({
+          environmentId,
+          projectId,
+          id: settledId,
+          updatedAt: "2026-11-28T10:00:00.000Z",
+        }),
+        makeShell({
+          environmentId,
+          projectId,
+          id: activeId,
+          updatedAt: "2026-12-08T10:00:00.000Z",
+        }),
+      ]);
+    });
+    expect(router.state.location.pathname).toBe(`/${environmentId}/${settledId}`);
+
+    // 3. Live shell arrives reporting the thread settled -> redirects once to activeId.
+    act(() => {
+      state.setShellStatus("live");
+      state.setShells([
+        makeShell({
+          environmentId,
+          projectId,
+          id: settledId,
+          updatedAt: "2026-11-28T10:00:00.000Z",
+          settledAt: "2026-11-28T10:00:00.000Z",
+          settledOverride: "settled",
+        }),
+        makeShell({
+          environmentId,
+          projectId,
+          id: activeId,
+          updatedAt: "2026-12-08T10:00:00.000Z",
+        }),
+      ]);
+    });
+    await vi.waitFor(() => {
+      expect(router.state.location.pathname).toBe(`/${environmentId}/${activeId}`);
+    });
+
+    // 4. Explicit reopen of the settled thread afterward stays on it.
     await router.navigate({
       to: "/$environmentId/$threadId",
       params: { environmentId, threadId: settledId },

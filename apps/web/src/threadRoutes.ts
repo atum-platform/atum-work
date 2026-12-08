@@ -156,12 +156,14 @@ export interface ColdOpenAutoLandedTarget {
 
 /**
  * Advances the one-shot startup auto-landed thread state. Consumes and clears the target
- * permanently on the first authoritative shell result (whether active or settled) OR as soon as
- * the user navigates away, so a later explicit click on a settled thread is never redirected.
+ * permanently on the first live (authoritative) shell result (whether active or settled) OR as
+ * soon as the user navigates away, so a stale cached shell cannot disarm the startup guard
+ * prematurely and a later explicit click on a settled thread is never redirected.
  */
 export function stepColdOpenAutoLandedTarget(input: {
   readonly target: ColdOpenAutoLandedTarget | null;
   readonly pathname: string;
+  readonly shellIsAuthoritative: boolean;
   readonly shell: {
     readonly settledAt?: unknown;
     readonly settledOverride?: "settled" | "active" | null | undefined;
@@ -177,7 +179,7 @@ export function stepColdOpenAutoLandedTarget(input: {
   if (!isThreadRoutePathname(input.pathname, landedRef)) {
     return { nextTarget: null, settledTargetToRedirect: null };
   }
-  if (input.shell === null) {
+  if (!input.shellIsAuthoritative || input.shell === null) {
     return { nextTarget: input.target, settledTargetToRedirect: null };
   }
   return {

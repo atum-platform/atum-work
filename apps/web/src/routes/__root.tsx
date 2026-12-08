@@ -68,9 +68,11 @@ import {
   readThreadShells,
   useQuietThreadShell,
 } from "../state/entities";
+import { useEnvironmentShellStatus } from "../state/shell";
 import {
   type ColdOpenAutoLandedTarget,
   isThreadRoutePathname,
+  isThreadRouteSnapshotAuthoritative,
   resolveColdOpenBootstrapThreadId,
   stepColdOpenAutoLandedTarget,
 } from "../threadRoutes";
@@ -398,10 +400,20 @@ export function EventRouter({
       ? null
       : scopeThreadRef(autoLandedBootstrapTarget.environmentId, autoLandedBootstrapTarget.threadId);
   const autoLandedShell = useQuietThreadShell(autoLandedRef);
+  const autoLandedShellStatus = useEnvironmentShellStatus(
+    autoLandedBootstrapTarget?.environmentId ?? null,
+  );
+  const welcomeShellStatus = useEnvironmentShellStatus(
+    serverWelcome?.environment.environmentId ?? null,
+  );
+  const readWelcomeShellAuthoritative = useEffectEvent(() =>
+    isThreadRouteSnapshotAuthoritative(welcomeShellStatus),
+  );
 
   const autoLandedStep = stepColdOpenAutoLandedTarget({
     target: autoLandedBootstrapTarget,
     pathname,
+    shellIsAuthoritative: isThreadRouteSnapshotAuthoritative(autoLandedShellStatus),
     shell: autoLandedShell,
   });
   if (autoLandedStep.nextTarget !== autoLandedBootstrapTarget) {
@@ -485,7 +497,7 @@ export function EventRouter({
         },
         replace: true,
       });
-      if (bootstrapThread === null) {
+      if (bootstrapThread === null || !readWelcomeShellAuthoritative()) {
         setAutoLandedBootstrapTarget({
           environmentId,
           projectId: payload.bootstrapProjectId,
