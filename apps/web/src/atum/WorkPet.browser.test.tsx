@@ -4,6 +4,7 @@ import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts";
 import { Atom, AtomRegistry } from "effect/reactivity";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { readPetWindowWorld } from "#atum-pet-kit";
 import stylesheet from "~/index.css?inline";
@@ -91,7 +92,13 @@ const COMPOSER_INSET_X = 120;
 const COMPOSER_BOTTOM = 16;
 const COMPOSER_HEIGHT = 80;
 
-function WorkStage({ children }: { readonly children?: ReactNode }) {
+function WorkStage({
+  children,
+  composerContent,
+}: {
+  readonly children?: ReactNode;
+  readonly composerContent?: ReactNode;
+}) {
   return (
     <div
       data-pet-stage-root="work"
@@ -107,7 +114,17 @@ function WorkStage({ children }: { readonly children?: ReactNode }) {
       >
         <div style={{ position: "relative" }}>
           {children}
-          <div data-pet-perch="composer" style={{ height: COMPOSER_HEIGHT }} />
+          <div
+            data-pet-perch="composer"
+            style={{
+              height: COMPOSER_HEIGHT,
+              display: "flex",
+              flexDirection: "column",
+              justifyContent: "flex-end",
+            }}
+          >
+            {composerContent}
+          </div>
         </div>
       </div>
     </div>
@@ -950,6 +967,67 @@ describe("WorkPet", () => {
       await act(() => vi.advanceTimersByTimeAsync(1_500));
       expect(body.dataset.petSurface).toBe("floor");
       expect(footOf()).toEqual(dropped);
+    });
+
+    it("never lands over composer footer Send controls so a real pointer click reaches Send after a drop", async () => {
+      await page.viewport(800, 500);
+      localStorage.clear();
+      using _sheet = appStylesheet();
+      using _still = stillMotion();
+      const getPet = vi.fn(async () => makeReadyPet());
+      const onSend = vi.fn();
+      using _bridge = stubGlobal("atumWork", { getPet });
+
+      await using screen = await render(
+        <WorkStage
+          composerContent={
+            <div
+              data-chat-composer-footer="true"
+              data-pet-avoid=""
+              style={{
+                display: "flex",
+                justifyContent: "flex-end",
+                alignItems: "center",
+                padding: "0 8px 8px",
+                height: 36,
+              }}
+            >
+              <button
+                aria-label="Send"
+                onClick={onSend}
+                style={{ width: 32, height: 32 }}
+                type="button"
+              >
+                Send
+              </button>
+            </div>
+          }
+        >
+          <WorkPet openThreadRef={null} />
+        </WorkStage>,
+      );
+      await flushHost();
+
+      const { root, hitBox } = stageParts(screen.container);
+      const sendButton = screen.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Send"]',
+      )!;
+      const rootBox = root.getBoundingClientRect();
+      const sendBox = sendButton.getBoundingClientRect();
+      const sendCenterX = sendBox.left + sendBox.width / 2;
+      const sendCenterY = sendBox.top + sendBox.height / 2;
+
+      // Drop the pet onto the floor directly beneath Send; reduced motion freezes her wherever she lands.
+      await dragPetTo(screen.container, {
+        x: Math.round(sendCenterX - rootBox.left - 32),
+        footY: STAGE_HEIGHT,
+      });
+
+      // The hit box must not intercept Send; real pointer hit-testing and clicking must reach Send.
+      expect(document.elementFromPoint(sendCenterX, sendCenterY)).toBe(sendButton);
+      expect(hitBox.contains(document.elementFromPoint(sendCenterX, sendCenterY))).toBe(false);
+      await userEvent.click(sendButton);
+      expect(onSend).toHaveBeenCalledTimes(1);
     });
 
     it("renders the Your turn bubble in stage-root coordinates as her own layer and tracks her", async () => {

@@ -370,6 +370,8 @@ export interface ChatComposerHandle {
 }
 
 export interface ChatComposerProps {
+  /** Atum Work: mark bottom composer controls with `data-pet-avoid` so the floor pet never intercepts clicks. */
+  readonly petAvoid?: boolean;
   workProjectPicker?: React.ReactNode;
   composerDraftTarget: ScopedThreadRef | DraftId;
   environmentId: EnvironmentId;
@@ -4062,6 +4064,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             {isComposerCollapsedMobile && speechInput.state.phase === "idle" ? null : (
               <div
                 data-chat-composer-footer="true"
+                {...(props.petAvoid ? { "data-pet-avoid": "" } : {})}
                 className={cn(
                   "flex min-w-0 flex-nowrap items-center overflow-visible px-2 pb-2",
                   pendingUserInputs.length > 0 && "pt-2",
@@ -4189,6 +4192,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   <div
                     ref={attachRestingComposerControls}
                     data-chat-composer-resting-controls="true"
+                    {...(props.petAvoid && restingControlsVisible ? { "data-pet-avoid": "" } : {})}
                     aria-hidden={restingControlsVisible ? undefined : true}
                     inert={restingControlsVisible ? undefined : true}
                     className={cn(

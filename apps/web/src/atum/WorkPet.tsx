@@ -456,6 +456,7 @@ function WorkPetHosted({
     if (!showYourTurnBubble || !stageRoot) return;
     const handle = presentationRef.current;
     if (!handle) return;
+    let rafId = 0;
     const syncPosition = () => {
       const next = measureBubblePosition(stageRoot, bubbleRef.current);
       if (!next) return;
@@ -463,8 +464,21 @@ function WorkPetHosted({
         previous && previous.left === next.left && previous.top === next.top ? previous : next,
       );
     };
-    syncPosition();
-    return handle.store.listen(syncPosition);
+    const scheduleSync = () => {
+      syncPosition();
+      // Pose updates notify before React commits the new [data-pet-hit-box] rect; re-measure after paint.
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        syncPosition();
+      });
+    };
+    scheduleSync();
+    const unsubscribe = handle.store.listen(scheduleSync);
+    return () => {
+      unsubscribe();
+      if (rafId) cancelAnimationFrame(rafId);
+    };
   }, [showYourTurnBubble, stageRoot]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- advances session completion streak and drains queued wave/jump once Work is idle and the menu is closed

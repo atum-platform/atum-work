@@ -104,6 +104,9 @@ it.each(["light", "dark"] as const)(
     expect(petStage!.getBoundingClientRect().bottom).toBeGreaterThan(
       perch!.getBoundingClientRect().bottom,
     );
+    expect(
+      document.querySelector('[data-chat-composer-footer="true"]')?.hasAttribute("data-pet-avoid"),
+    ).toBe(true);
     const list = box(LIST);
     expect(list.style.borderRadius).toBe("14px");
     expect(list.style.boxShadow).toContain("inset");
