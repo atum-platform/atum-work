@@ -1,9 +1,4 @@
-import {
-  type EnvironmentId,
-  type ProjectId,
-  type ServerLifecycleWelcomePayload,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { type ServerLifecycleWelcomePayload } from "@t3tools/contracts";
 import { installAtumWorkCommands } from "../atum/workCommands";
 import {
   scopedProjectKey,
@@ -74,9 +69,10 @@ import {
   useQuietThreadShell,
 } from "../state/entities";
 import {
-  isSettledThreadShell,
+  type ColdOpenAutoLandedTarget,
   isThreadRoutePathname,
   resolveColdOpenBootstrapThreadId,
+  stepColdOpenAutoLandedTarget,
 } from "../threadRoutes";
 
 import { getDesktopSnapShotBridge } from "../lib/desktopSnapShot";
@@ -377,7 +373,7 @@ function errorReport(error: unknown, pathname: string): string {
   return lines.join("\n");
 }
 
-function EventRouter({
+export function EventRouter({
   skipInitialBootstrapNavigation,
 }: {
   readonly skipInitialBootstrapNavigation: boolean;
@@ -391,23 +387,43 @@ function EventRouter({
   const handledBootstrapThreadIdRef = useRef<string | null>(null);
   const handledAutoLandedSettledKeyRef = useRef<string | null>(null);
   const skipInitialBootstrapNavigationRef = useRef(skipInitialBootstrapNavigation);
-  const [autoLandedBootstrapTarget, setAutoLandedBootstrapTarget] = useState<{
-    readonly environmentId: EnvironmentId;
-    readonly projectId: ProjectId;
-    readonly threadId: ThreadId;
+  const [autoLandedBootstrapTarget, setAutoLandedBootstrapTarget] =
+    useState<ColdOpenAutoLandedTarget | null>(null);
+  const [pendingSettledRedirect, setPendingSettledRedirect] = useState<{
+    readonly target: ColdOpenAutoLandedTarget;
+    readonly shell: NonNullable<ReturnType<typeof useQuietThreadShell>>;
   } | null>(null);
   const autoLandedRef =
     autoLandedBootstrapTarget === null
       ? null
       : scopeThreadRef(autoLandedBootstrapTarget.environmentId, autoLandedBootstrapTarget.threadId);
   const autoLandedShell = useQuietThreadShell(autoLandedRef);
-  const onAutoLandedThread =
-    autoLandedRef !== null && isThreadRoutePathname(pathname, autoLandedRef);
-  const shouldRedirectSettledAutoLanded =
-    autoLandedBootstrapTarget !== null &&
-    onAutoLandedThread &&
-    autoLandedShell !== null &&
-    isSettledThreadShell(autoLandedShell);
+
+  const autoLandedStep = stepColdOpenAutoLandedTarget({
+    target: autoLandedBootstrapTarget,
+    pathname,
+    shell: autoLandedShell,
+  });
+  if (autoLandedStep.nextTarget !== autoLandedBootstrapTarget) {
+    setAutoLandedBootstrapTarget(autoLandedStep.nextTarget);
+  }
+  if (autoLandedStep.settledTargetToRedirect !== null && autoLandedShell !== null) {
+    setPendingSettledRedirect({
+      target: autoLandedStep.settledTargetToRedirect,
+      shell: autoLandedShell,
+    });
+  } else if (
+    pendingSettledRedirect !== null &&
+    !isThreadRoutePathname(
+      pathname,
+      scopeThreadRef(
+        pendingSettledRedirect.target.environmentId,
+        pendingSettledRedirect.target.threadId,
+      ),
+    )
+  ) {
+    setPendingSettledRedirect(null);
+  }
 
   const handleWelcome = useEffectEvent((payload: ServerLifecycleWelcomePayload | null) => {
     if (!payload) return;
@@ -461,13 +477,6 @@ function EventRouter({
       if (targetThreadId === null) {
         return;
       }
-      if (bootstrapThread === null) {
-        setAutoLandedBootstrapTarget({
-          environmentId,
-          projectId: payload.bootstrapProjectId,
-          threadId: targetThreadId,
-        });
-      }
       await navigate({
         to: "/$environmentId/$threadId",
         params: {
@@ -476,6 +485,13 @@ function EventRouter({
         },
         replace: true,
       });
+      if (bootstrapThread === null) {
+        setAutoLandedBootstrapTarget({
+          environmentId,
+          projectId: payload.bootstrapProjectId,
+          threadId: targetThreadId,
+        });
+      }
     })().catch(() => undefined);
   });
 
@@ -486,22 +502,23 @@ function EventRouter({
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- if an older server's auto-landed bootstrap thread turns out to be settled once its shell hydrates, redirect once to an active thread or clean draft
   useEffect(() => {
-    if (!shouldRedirectSettledAutoLanded || autoLandedBootstrapTarget === null) return;
-    const key = `${autoLandedBootstrapTarget.environmentId}:${autoLandedBootstrapTarget.threadId}`;
+    if (pendingSettledRedirect === null) return;
+    const { target, shell } = pendingSettledRedirect;
+    const key = `${target.environmentId}:${target.threadId}`;
     if (handledAutoLandedSettledKeyRef.current === key) return;
     handledAutoLandedSettledKeyRef.current = key;
     const fallbackThreadId = resolveColdOpenBootstrapThreadId({
-      environmentId: autoLandedBootstrapTarget.environmentId,
-      projectId: autoLandedBootstrapTarget.projectId,
-      bootstrapThreadId: autoLandedBootstrapTarget.threadId,
-      bootstrapThread: autoLandedShell,
+      environmentId: target.environmentId,
+      projectId: target.projectId,
+      bootstrapThreadId: target.threadId,
+      bootstrapThread: shell,
       threads: readThreadShells(),
     });
     if (fallbackThreadId !== null) {
       void navigate({
         to: "/$environmentId/$threadId",
         params: {
-          environmentId: autoLandedBootstrapTarget.environmentId,
+          environmentId: target.environmentId,
           threadId: fallbackThreadId,
         },
         replace: true,
@@ -509,7 +526,7 @@ function EventRouter({
     } else {
       void navigate({ to: "/", replace: true });
     }
-  }, [autoLandedBootstrapTarget, autoLandedShell, navigate, shouldRedirectSettledAutoLanded]);
+  }, [navigate, pendingSettledRedirect]);
 
   return null;
 }

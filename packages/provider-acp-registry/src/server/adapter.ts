@@ -22,6 +22,7 @@ import {
 import { prefersHttpMcpTransport } from "./mcpTransport.ts";
 import { defaultInstanceIdForDriver, ProviderDriverKind } from "@t3tools/contracts";
 import { readCustomModelEntries } from "@t3tools/shared/model";
+import { atumProviderName, resolveAtumCanonicalModelSlug } from "@t3tools/shared/atumModels";
 import { AcpRegistrySettings } from "../settings.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveSelfInvocation, type SelfInvocation } from "@t3tools/shared/nodeRuntime";
@@ -262,8 +263,12 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
   // the unquoted "T3 Code (Beta).exe" path). Both take T3's MCP endpoint over ACP HTTP.
   const useHttpMcpServers =
     copilotRouting !== undefined || prefersHttpMcpTransport(options.settings);
+  const isAtumManaged = atumProviderName(options.instanceId, ACP_REGISTRY_PROVIDER) !== undefined;
   const flavor: AcpAdapterV2Flavor = {
     driver: ACP_REGISTRY_PROVIDER,
+    ...(isAtumManaged
+      ? { resolveModelId: (selection) => resolveAtumCanonicalModelSlug(selection.model) }
+      : {}),
     // Cancelling a Copilot prompt also kills the background agents it started.
     capabilities: isCopilot
       ? {

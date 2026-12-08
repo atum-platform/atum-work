@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { atumModelDisplayName, atumUpstreamModelId, projectAtumModels } from "./atumModels.ts";
+import {
+  atumModelDisplayName,
+  atumUpstreamModelId,
+  projectAtumModels,
+  resolveAtumCanonicalModelSlug,
+} from "./atumModels.ts";
 
 describe("atumModels", () => {
   it("resolves legacy binh-minh and default aliases to GPT-6 Luna display and upstream id", () => {
@@ -9,6 +14,19 @@ describe("atumModels", () => {
     expect(atumModelDisplayName("atum-managed:default")).toBe("GPT-6 Luna");
     expect(atumUpstreamModelId("atum-managed:binh-minh")).toBe("openai/gpt-6-luna");
     expect(atumUpstreamModelId("atum-managed:nguyet-thuc")).toBe("openai/gpt-6-luna");
+  });
+
+  it("canonicalizes legacy managed route slugs for ACP while preserving bare default", () => {
+    expect(resolveAtumCanonicalModelSlug("atum-managed:binh-minh")).toBe(
+      "atum-managed:nguyet-thuc",
+    );
+    expect(resolveAtumCanonicalModelSlug("atum-managed:default")).toBe("atum-managed:nguyet-thuc");
+    expect(resolveAtumCanonicalModelSlug("atum-managed-delegated:binh-minh")).toBe(
+      "atum-managed-delegated:nguyet-thuc",
+    );
+    expect(resolveAtumCanonicalModelSlug("binh-minh")).toBe("nguyet-thuc");
+    expect(resolveAtumCanonicalModelSlug("default")).toBe("default");
+    expect(resolveAtumCanonicalModelSlug("atum-managed:sonnet")).toBe("atum-managed:sonnet");
   });
 
   it("attaches legacy binh-minh and default aliases when projecting nguyet-thuc", () => {

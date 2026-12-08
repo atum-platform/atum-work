@@ -21,6 +21,7 @@ import {
   resolveColdOpenBootstrapThreadId,
   resolveThreadRouteRenderState,
   resolveThreadRouteTarget,
+  stepColdOpenAutoLandedTarget,
 } from "./threadRoutes";
 
 describe("threadRoutes", () => {
@@ -269,6 +270,7 @@ describe("threadRoutes", () => {
       updatedAt: string;
       settledAt?: string | null;
       settledOverride?: "settled" | "active" | null;
+      relationshipToParent?: "fork" | "subagent" | null;
     }) => ({
       id: overrides.id,
       environmentId,
@@ -278,7 +280,12 @@ describe("threadRoutes", () => {
       settledOverride: overrides.settledOverride ?? null,
       archivedAt: null,
       deletedAt: null,
-      lineage: { relationshipToParent: null, sideChat: false },
+      lineage: {
+        relationshipToParent: overrides.relationshipToParent ?? null,
+        parentThreadId: overrides.relationshipToParent ? settledId : null,
+        rootThreadId: overrides.relationshipToParent ? settledId : overrides.id,
+        sideChat: false,
+      },
     });
 
     const settled = makeThread({
@@ -289,6 +296,16 @@ describe("threadRoutes", () => {
     });
     const olderActive = makeThread({ id: olderActiveId, updatedAt: "2026-12-07T10:00:00.000Z" });
     const newerActive = makeThread({ id: newerActiveId, updatedAt: "2026-12-08T10:00:00.000Z" });
+    const activeFork = makeThread({
+      id: ThreadId.make("thread-active-fork"),
+      updatedAt: "2026-12-08T11:00:00.000Z",
+      relationshipToParent: "fork",
+    });
+    const activeSubagent = makeThread({
+      id: ThreadId.make("thread-active-subagent"),
+      updatedAt: "2026-12-08T12:00:00.000Z",
+      relationshipToParent: "subagent",
+    });
 
     expect(isSettledThreadShell(settled)).toBe(true);
     expect(isSettledThreadShell(newerActive)).toBe(false);
@@ -304,16 +321,16 @@ describe("threadRoutes", () => {
       }),
     ).toBe(olderActiveId);
 
-    // Settled bootstrap target falls back to the most recent active thread.
+    // Settled bootstrap target falls back to the most recent active listed thread (including forks, excluding subagents).
     expect(
       resolveColdOpenBootstrapThreadId({
         environmentId,
         projectId,
         bootstrapThreadId: settledId,
         bootstrapThread: settled,
-        threads: [settled, olderActive, newerActive],
+        threads: [settled, olderActive, newerActive, activeFork, activeSubagent],
       }),
-    ).toBe(newerActiveId);
+    ).toBe(activeFork.id);
 
     // When all project threads are settled, returns null so the index route opens a clean draft.
     expect(
@@ -325,5 +342,77 @@ describe("threadRoutes", () => {
         threads: [settled],
       }),
     ).toBeNull();
+  });
+
+  it("disarms startup auto-landed tracking on first shell hydration or navigation so later explicit clicks on settled threads are never redirected", () => {
+    const environmentId = EnvironmentId.make("env-local");
+    const projectId = ProjectId.make("proj-work");
+    const threadId = ThreadId.make("thread-startup");
+    const target = { environmentId, projectId, threadId };
+    const threadPath = `/${environmentId}/${threadId}`;
+    const otherPath = `/${environmentId}/thread-other`;
+
+    // Still loading shell while on startup target: stays armed, does not redirect.
+    expect(stepColdOpenAutoLandedTarget({ target, pathname: threadPath, shell: null })).toEqual({
+      nextTarget: target,
+      settledTargetToRedirect: null,
+    });
+
+    // First authoritative shell hydrates as active -> clears target permanently.
+    const afterActiveHydration = stepColdOpenAutoLandedTarget({
+      target,
+      pathname: threadPath,
+      shell: { settledAt: null, settledOverride: null },
+    });
+    expect(afterActiveHydration).toEqual({
+      nextTarget: null,
+      settledTargetToRedirect: null,
+    });
+
+    // Later, the user leaves, the thread settles, and the user explicitly reopens it:
+    // because target was cleared, it must never redirect away.
+    expect(
+      stepColdOpenAutoLandedTarget({
+        target: afterActiveHydration.nextTarget,
+        pathname: threadPath,
+        shell: { settledAt: "2026-12-08T12:00:00.000Z", settledOverride: "settled" },
+      }),
+    ).toEqual({
+      nextTarget: null,
+      settledTargetToRedirect: null,
+    });
+
+    // Navigating away before shell hydrates also clears target permanently.
+    const afterLeaving = stepColdOpenAutoLandedTarget({
+      target,
+      pathname: otherPath,
+      shell: null,
+    });
+    expect(afterLeaving).toEqual({
+      nextTarget: null,
+      settledTargetToRedirect: null,
+    });
+    expect(
+      stepColdOpenAutoLandedTarget({
+        target: afterLeaving.nextTarget,
+        pathname: threadPath,
+        shell: { settledAt: "2026-12-08T12:00:00.000Z", settledOverride: "settled" },
+      }),
+    ).toEqual({
+      nextTarget: null,
+      settledTargetToRedirect: null,
+    });
+
+    // First authoritative shell hydrates as settled while still on startup route -> redirects once and clears.
+    expect(
+      stepColdOpenAutoLandedTarget({
+        target,
+        pathname: threadPath,
+        shell: { settledAt: "2026-11-28T10:00:00.000Z", settledOverride: "settled" },
+      }),
+    ).toEqual({
+      nextTarget: null,
+      settledTargetToRedirect: target,
+    });
   });
 });

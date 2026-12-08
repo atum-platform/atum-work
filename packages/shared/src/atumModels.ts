@@ -27,6 +27,20 @@ function canonicalRouteAlias(alias: string): string {
   return alias === "default" || alias === "binh-minh" ? "nguyet-thuc" : alias;
 }
 
+/**
+ * Rewrites legacy Atum route aliases (e.g. `atum-managed:binh-minh`, `atum-managed:default`,
+ * `binh-minh`) to their canonical ACP model slug (`nguyet-thuc`), while preserving bare `"default"`
+ * so ACP can keep the session's current model untouched.
+ */
+export function resolveAtumCanonicalModelSlug(slug: string): string {
+  if (slug === "default") return slug;
+  const alias = routeAlias(slug);
+  const canonical = canonicalRouteAlias(alias);
+  if (canonical === alias) return slug;
+  const prefix = slug.slice(0, slug.length - alias.length);
+  return `${prefix}${canonical}`;
+}
+
 function projectedAliasesForSlug(
   slug: string,
   alias: string,
