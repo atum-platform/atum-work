@@ -95,6 +95,28 @@ it("keeps a saved Atum model on its original route when ACP removes the offer", 
   ).toBe(saved);
 });
 
+it("resolves legacy atum-managed:binh-minh alias to nguyet-thuc without marking it unavailable", () => {
+  const instanceId = ProviderInstanceId.make("atum-managed");
+  const luna = "atum-managed:nguyet-thuc";
+  const legacy = "atum-managed:binh-minh";
+  const providers = [
+    provider({
+      provider: ProviderDriverKind.make("acpRegistry"),
+      instanceId,
+      models: [luna, "atum-managed:nhat-thuc"],
+    }),
+  ];
+  const [entry] = deriveProviderInstanceEntries(providers);
+  const options = getAppModelOptionsForInstance(DEFAULT_UNIFIED_SETTINGS, entry!, legacy);
+  expect(options.map((option) => option.slug)).toEqual([luna, "atum-managed:nhat-thuc"]);
+  expect(options.some((option) => option.isUnavailable)).toBe(false);
+  expect(
+    resolveAppModelSelectionForInstance(instanceId, DEFAULT_UNIFIED_SETTINGS, providers, legacy, {
+      preserveUnavailableSelection: true,
+    }),
+  ).toBe(luna);
+});
+
 function settingsWithProviderInstances(): UnifiedSettings {
   return {
     ...DEFAULT_UNIFIED_SETTINGS,

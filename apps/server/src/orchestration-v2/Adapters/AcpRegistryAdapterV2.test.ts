@@ -3944,4 +3944,143 @@ describe("AcpRegistryAdapterV2", () => {
       assert.equal(spawned, restarts ? 2 : 1);
     }).pipe(Effect.provide(layerTest)),
   );
+
+  it.effect(
+    "resolves legacy atum-managed:binh-minh to atum-managed:nguyet-thuc during turn validation and execution",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const replayDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-atum-managed-alias-",
+        });
+        const scriptPath = yield* path.fromFileUrl(
+          new URL("../../../scripts/acp-replay-agent.ts", import.meta.url),
+        );
+        const luna = "atum-managed:nguyet-thuc";
+        const terra = "atum-managed:nhat-thuc";
+        const legacyLuna = "atum-managed:binh-minh";
+        const entries = [
+          {
+            type: "expect_outbound",
+            frame: { kind: "request", method: "initialize", params: "<any>" },
+          },
+          {
+            type: "emit_inbound",
+            frame: {
+              kind: "response",
+              method: "initialize",
+              result: { protocolVersion: 1, agentCapabilities: {} },
+            },
+          },
+          {
+            type: "expect_outbound",
+            frame: { kind: "request", method: "session/new", params: "<any>" },
+          },
+          {
+            type: "emit_inbound",
+            frame: {
+              kind: "response",
+              method: "session/new",
+              result: {
+                sessionId: "atum-session",
+                models: {
+                  availableModels: [
+                    { modelId: luna, name: "GPT-6 Luna" },
+                    { modelId: terra, name: "GPT-6.1 Terra" },
+                  ],
+                  currentModelId: terra,
+                },
+              },
+            },
+          },
+          {
+            type: "expect_outbound",
+            frame: {
+              kind: "request",
+              method: "session/set_model",
+              params: { sessionId: "atum-session", modelId: luna },
+            },
+          },
+          {
+            type: "emit_inbound",
+            frame: { kind: "response", method: "session/set_model", result: {} },
+          },
+          {
+            type: "expect_outbound",
+            frame: { kind: "request", method: "session/prompt", params: "<any>" },
+          },
+          {
+            type: "emit_inbound",
+            frame: {
+              kind: "response",
+              method: "session/prompt",
+              result: { stopReason: "end_turn" },
+            },
+          },
+        ];
+        const transcript = yield* decodeAcpReplayTranscript(
+          {
+            provider: ACP_REGISTRY_PROVIDER,
+            protocol: "acp.ndjson-jsonrpc",
+            version: "1",
+            scenario: "atum-managed-legacy-alias",
+            entries: entries as never,
+          },
+          ACP_REGISTRY_PROVIDER,
+        );
+        const instanceId = ProviderInstanceId.make("atum-managed");
+        const adapter = yield* makeAcpRegistryAdapterV2({
+          selfInvocation: yield* resolveSelfInvocation(),
+          instanceId,
+          settings: yield* decodeAcpRegistryAdapterSettings({ agentId: "fixture-agent" }),
+          environment: {},
+          makeRuntime: makeAcpReplayRuntime({
+            transcript,
+            statusPath: path.join(replayDir, "status.json"),
+            scriptPath,
+            childProcessSpawner,
+            fileSystem,
+          }),
+        }).pipe(Effect.provide(layerInjectedRuntimeCatalog));
+        const threadId = ThreadId.make("thread-atum-legacy-alias");
+        const modelSelection: ModelSelection = { instanceId, model: legacyLuna };
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          cwd: replayDir,
+        });
+        const runtime = yield* adapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make("session-atum-legacy-alias"),
+          modelSelection,
+          runtimePolicy,
+        });
+        const providerThread = yield* runtime.ensureThread({
+          threadId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const now = yield* DateTime.now;
+        const turnInput = {
+          ...makeTurnInput({
+            threadId,
+            providerThread,
+            instanceId,
+            runtimePolicy,
+            now,
+            ordinal: 1,
+          }),
+          modelSelection,
+        };
+        yield* runtime.startTurn(turnInput);
+        const [terminal] = yield* runtime.events.pipe(
+          Stream.filter((event) => event.type === "turn.terminal"),
+          Stream.take(1),
+          Stream.runCollect,
+        );
+        assert.equal(terminal?.status, "completed");
+      }).pipe(Effect.provide(layerTest)),
+  );
 });

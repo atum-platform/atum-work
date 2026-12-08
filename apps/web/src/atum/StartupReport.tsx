@@ -6,6 +6,7 @@ import { primaryServerConfigAtom } from "../state/server";
 import { usePrimaryEnvironmentId } from "../state/environments";
 
 import { useEnvironmentPresentation } from "../state/presentation";
+import { useWorkColdOpenProviderRefresh } from "./workProviderReadiness";
 
 export const primaryWorkShellReadyAtom = Atom.make((get) => {
   const config = get(primaryServerConfigAtom);
@@ -29,6 +30,12 @@ export function AtumStartupReport() {
   const { presentation } = useEnvironmentPresentation(id);
   const config = useAtomValue(primaryServerConfigAtom);
   const connected = presentation?.connection.phase === "connected";
+  useWorkColdOpenProviderRefresh({
+    enabled: import.meta.env.VITE_ATUM_WORK_BUILD === "1",
+    environmentId: id,
+    connected,
+    providers: config?.providers ?? null,
+  });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reports connection and the usable provider snapshot to the native host
   useEffect(() => {
     if (connected) reportWorkStartupPhase("ws-connected");

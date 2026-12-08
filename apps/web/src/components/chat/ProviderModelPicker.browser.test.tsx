@@ -472,3 +472,53 @@ it("uses native expansion and search for Atum and selects the original ACP slug"
   await page.getByRole("button", { name: "Favorites", exact: true }).click();
   await expect.element(expandedModel).toBeVisible();
 });
+
+it("resolves legacy atum-managed:binh-minh to GPT-6 Luna without an Unavailable badge", async () => {
+  const instanceId = ProviderInstanceId.make("atum-managed");
+  const luna = "atum-managed:nguyet-thuc";
+  const legacy = "atum-managed:binh-minh";
+  const entries = deriveProviderInstanceEntries([
+    {
+      instanceId,
+      driver: ProviderDriverKind.make("acpRegistry"),
+      displayName: "Atum",
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-12-08T12:00:00.000Z",
+      models: [luna, "atum-managed:nhat-thuc"].map((slug) => ({
+        slug,
+        name: "Old ACP label",
+        isCustom: false,
+        capabilities: null,
+      })),
+      slashCommands: [],
+      skills: [],
+    },
+  ]);
+
+  await using screen = await render(
+    <ProviderModelPicker
+      environmentId={null}
+      activeInstanceId={instanceId}
+      model={legacy}
+      lockedProvider={null}
+      instanceEntries={entries}
+      modelOptionsByInstance={
+        new Map(
+          entries.map((entry) => [
+            entry.instanceId,
+            getAppModelOptionsForInstance(DEFAULT_UNIFIED_SETTINGS, entry, legacy),
+          ]),
+        )
+      }
+      onInstanceModelChange={vi.fn()}
+    />,
+  );
+
+  const trigger = screen.getByRole("button", { name: "GPT-6 Luna", exact: true });
+  await expect.element(trigger).toBeVisible();
+  await expect.element(screen.getByText("Unavailable")).not.toBeInTheDocument();
+});

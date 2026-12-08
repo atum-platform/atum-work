@@ -167,7 +167,11 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
     activeEntry?.driverKind ?? "acpRegistry",
   );
   const reportedAtumModel = activeAtumName
-    ? activeEntry?.models.find((model) => model.slug === props.model)
+    ? activeEntry?.models.find(
+        (model) =>
+          model.slug === props.model ||
+          model.aliases?.some((alias) => alias.toLowerCase() === props.model.toLowerCase()),
+      )
     : undefined;
   const retainedAtumModel =
     activeAtumName && props.model
