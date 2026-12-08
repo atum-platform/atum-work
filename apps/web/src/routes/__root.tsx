@@ -475,6 +475,7 @@ export function EventRouter({
         return;
       }
       const environmentId = payload.environment.environmentId;
+      const bootstrapShellWasAuthoritative = readWelcomeShellAuthoritative();
       const bootstrapThread = readThreadShell(
         scopeThreadRef(environmentId, payload.bootstrapThreadId),
       );
@@ -497,7 +498,7 @@ export function EventRouter({
         },
         replace: true,
       });
-      if (bootstrapThread === null || !readWelcomeShellAuthoritative()) {
+      if (bootstrapThread === null || !bootstrapShellWasAuthoritative) {
         setAutoLandedBootstrapTarget({
           environmentId,
           projectId: payload.bootstrapProjectId,
