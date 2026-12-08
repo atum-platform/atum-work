@@ -1,6 +1,6 @@
 /* oxlint-disable react/no-unstable-nested-components -- These callbacks return overlays, and are invoked as render functions. */
 import { msg, T, useGT } from "gt-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { ChevronLeftIcon, ChevronRightIcon, MessageSquarePlusIcon } from "lucide-react";
 import {
   FileSurfaceAction,
@@ -21,6 +21,7 @@ export default function Presentation(props: {
   onError: (cause: unknown) => void;
   onSlideChange?: (slide: { readonly slideIndex: number; readonly slideCount: number }) => void;
   onSlideFeedback?: (slide: { readonly slideIndex: number; readonly slideCount: number }) => void;
+  initialSlide?: number | undefined;
   targetSlide?: number | undefined;
   navigationRequestId?: number | undefined;
 }) {
@@ -30,6 +31,7 @@ export default function Presentation(props: {
     onDetails,
     onSlideChange,
     onSlideFeedback,
+    initialSlide,
     targetSlide,
     navigationRequestId,
   } = props;
@@ -39,6 +41,20 @@ export default function Presentation(props: {
   const [failed, setFailed] = useState<Record<number, boolean>>({});
   const scroll = useRef<((index: number, y?: number) => void) | null>(null);
   const lastAppliedNavigationRef = useRef<string | null>(null);
+  const pendingInitialScrollRef = useRef<number | null>(null);
+  const resolveInitialSlide = useEffectEvent((slideCount: number) => {
+    const hasTargetSlide = targetSlide !== undefined && Number.isFinite(targetSlide);
+    const hasInitialSlide = initialSlide !== undefined && Number.isFinite(initialSlide);
+    const resolvedSlide = hasTargetSlide
+      ? Math.min(Math.max(1, Math.trunc(targetSlide)), slideCount)
+      : hasInitialSlide
+        ? Math.min(Math.max(1, Math.trunc(initialSlide)), slideCount)
+        : 1;
+    if (hasTargetSlide) {
+      lastAppliedNavigationRef.current = `${navigationRequestId ?? 0}:${targetSlide}`;
+    }
+    return resolvedSlide;
+  });
   const reportSlideChange = useStableCallback(
     (slide: { readonly slideIndex: number; readonly slideCount: number }) => {
       onSlideChange?.(slide);
@@ -100,9 +116,12 @@ export default function Presentation(props: {
       .then((slides) => {
         if (slides.length === 0 || slides.length > 500)
           throw new Error(m(msg("Preview limited to presentations with 1 to 500 slides.")));
+        const resolvedSlide = resolveInitialSlide(slides.length);
+        const initialPageIndex = resolvedSlide - 1;
+        pendingInitialScrollRef.current = initialPageIndex > 0 ? initialPageIndex : null;
         setOpened({ slides, paint });
-        setPage(0);
-        reportSlideChange({ slideIndex: 1, slideCount: slides.length });
+        setPage(initialPageIndex);
+        reportSlideChange({ slideIndex: resolvedSlide, slideCount: slides.length });
         onDetails(
           m(
             msg("{count, plural, one {{count} slide} other {{count} slides}}", {
@@ -117,6 +136,13 @@ export default function Presentation(props: {
       engine.close();
     };
   }, [source, onDetails, onError, reportSlideChange]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Scroll to the restored or initially requested slide once OfficePages mounts.
+  useEffect(() => {
+    if (!opened || pendingInitialScrollRef.current === null) return;
+    const targetIndex = pendingInitialScrollRef.current;
+    pendingInitialScrollRef.current = null;
+    scroll.current?.(targetIndex);
+  }, [opened]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Jump to requested slide whenever a navigation request arrives (including while already open).
   useEffect(() => {
     if (!opened || targetSlide === undefined || !Number.isFinite(targetSlide)) return;
@@ -177,6 +203,7 @@ export default function Presentation(props: {
         pages={opened.slides}
         paint={opened.paint}
         kind="slide"
+        initialPage={page}
         scrollRef={scroll}
         onPageChange={handlePageChange}
         onError={onError}

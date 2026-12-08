@@ -26,6 +26,7 @@ export function OfficePages(props: {
   pages: readonly PageSize[];
   paint: PaintPage;
   kind: "slide" | "page";
+  initialPage?: number | undefined;
   overlay?: (index: number) => ReactNode;
   footer?: (index: number) => ReactNode;
   scrollRef?: RefObject<((index: number, y?: number) => void) | null>;
@@ -34,9 +35,10 @@ export function OfficePages(props: {
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const rows = useRef(new Map<number, HTMLDivElement>());
+  const pendingScroll = useRef<{ index: number; y: number } | null>(null);
   const [width, setWidth] = useState(0);
   const [settledWidth, setSettledWidth] = useState(0);
-  const [mounted, setMounted] = useState(6);
+  const [mounted, setMounted] = useState(() => Math.max(6, (props.initialPage ?? 0) + 1));
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Observe the scroll container width and debounce raster resizing, releasing the observer and timer on unmount.
   useEffect(() => {
     const root = scroller.current;
@@ -66,13 +68,29 @@ export function OfficePages(props: {
       (index: number, y = 0) => {
         const row = rows.current.get(index);
         const page = props.pages[index];
-        if (row && page)
+        if (row && page && width > 0) {
+          pendingScroll.current = null;
           scroller.current?.scrollTo({
             top: row.offsetTop + y * Math.min(1, Math.max(0, width - 48) / page.width) - 24,
           });
+        } else if (page) {
+          pendingScroll.current = { index, y };
+        }
       },
     [props.pages, width],
   );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Flush a deferred jump once the scroller width and target page row are laid out.
+  useEffect(() => {
+    const target = pendingScroll.current;
+    if (!target || width <= 0 || target.index >= mounted) return;
+    const row = rows.current.get(target.index);
+    const page = props.pages[target.index];
+    if (!row || !page) return;
+    pendingScroll.current = null;
+    scroller.current?.scrollTo({
+      top: row.offsetTop + target.y * Math.min(1, Math.max(0, width - 48) / page.width) - 24,
+    });
+  }, [mounted, props.pages, width]);
   return (
     <div
       ref={scroller}

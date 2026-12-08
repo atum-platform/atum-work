@@ -82,7 +82,11 @@ import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
 import { type DraftId, useComposerDraftStore } from "~/composerDraftStore";
-import { usePresentationSlideStore, type WorkFileRevealTarget } from "~/rightPanelStore";
+import {
+  selectPresentationSlide,
+  usePresentationSlideStore,
+  type WorkFileRevealTarget,
+} from "~/rightPanelStore";
 import {
   buildFileReviewComment,
   buildSlideReviewComment,
@@ -344,6 +348,12 @@ export function WorkspaceBrowserPreview(props: {
     const timer = setTimeout(() => renewGrant(frame.url), frame.renewAt - Date.now());
     return () => clearTimeout(timer);
   }, [frame]);
+  const slideRelativePath = props.relativePath ?? props.title;
+  const savedSlide = usePresentationSlideStore((state) =>
+    pdf
+      ? undefined
+      : selectPresentationSlide(state.byFileKey, props.threadRef, slideRelativePath)?.slideIndex,
+  );
   const revision = pdf ? latestRevision : (frame?.revision ?? latestRevision);
   const url =
     assetUrl._tag !== "Success" ? null : pdf ? assetUrl.url : (frame?.url ?? assetUrl.url);
@@ -370,7 +380,6 @@ export function WorkspaceBrowserPreview(props: {
     );
   }
   const documentId = `${props.environmentId}:${resource._tag}:${props.threadRef.threadId}:${props.absolutePath}`;
-  const slideRelativePath = props.relativePath ?? props.title;
   return (
     <BrowserDocumentFrame
       src={`${url}${revisionSuffix}`}
@@ -380,6 +389,7 @@ export function WorkspaceBrowserPreview(props: {
       pdf={pdf}
       threadRef={props.threadRef}
       targetPage={props.revealTarget?.page}
+      initialSlide={savedSlide}
       targetSlide={pdf ? undefined : props.revealTarget?.slide}
       navigationRequestId={props.revealRequestId}
       onSlideChange={
@@ -611,6 +621,10 @@ function WorkspaceDocumentPreview(props: {
     : assetUrl._tag === "Failure"
       ? `failure:${props.workspaceMutationId}`
       : (resolved ?? shown);
+  const savedSlide = usePresentationSlideStore(
+    (state) =>
+      selectPresentationSlide(state.byFileKey, props.threadRef, props.relativePath)?.slideIndex,
+  );
   // Waiting on the first revision keeps the preview from mounting twice when it opens.
   if (revisioned && revision === undefined && assetUrl._tag === "Loading") {
     return <FileSurfaceLoading />;
@@ -624,6 +638,7 @@ function WorkspaceDocumentPreview(props: {
       asset={{ environmentId: props.environmentId, resource }}
       revealTarget={props.revealTarget}
       revealRequestId={props.revealRequestId}
+      initialSlide={savedSlide}
       onSlideChange={(slide) => {
         usePresentationSlideStore
           .getState()

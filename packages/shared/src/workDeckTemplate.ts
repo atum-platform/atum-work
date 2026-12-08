@@ -110,6 +110,8 @@ const DECK_RUNTIME_SCRIPT = `(function(){
   var total = slides.length;
   var current = 1;
   var lastReported = 0;
+  var observer = null;
+  var suppressObserverUntil = 0;
 
   function fitSlide(slide) {
     var layer = slide.querySelector(".f-fit, [data-fit-layer]");
@@ -155,6 +157,8 @@ const DECK_RUNTIME_SCRIPT = `(function(){
     if (total === 0) return;
     var next = Math.min(total, Math.max(1, Math.trunc(index)));
     current = next;
+    suppressObserverUntil = Date.now() + 250;
+    if (observer && typeof observer.takeRecords === "function") observer.takeRecords();
     var target = slides[next - 1];
     if (target && typeof target.scrollIntoView === "function") {
       target.scrollIntoView({ behavior: scrollBehavior || "auto", block: "nearest" });
@@ -184,7 +188,8 @@ const DECK_RUNTIME_SCRIPT = `(function(){
   });
 
   if (typeof IntersectionObserver === "function" && total > 1) {
-    var observer = new IntersectionObserver(function(entries) {
+    observer = new IntersectionObserver(function(entries) {
+      if (Date.now() < suppressObserverUntil) return;
       var bestIdx = current;
       var bestRatio = 0;
       for (var i = 0; i < entries.length; i += 1) {

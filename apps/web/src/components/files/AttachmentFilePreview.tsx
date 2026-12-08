@@ -116,6 +116,7 @@ export function AttachmentFilePreview(props: {
   headerless?: boolean;
   revealTarget?: WorkFileRevealTarget | undefined;
   revealRequestId?: number | undefined;
+  initialSlide?: number | undefined;
   onSlideChange?: (slide: { readonly slideIndex: number; readonly slideCount: number }) => void;
   onSlideFeedback?: (slide: { readonly slideIndex: number; readonly slideCount: number }) => void;
   onRemove?: () => void;
@@ -353,6 +354,7 @@ export function AttachmentFilePreview(props: {
         sizeBytes={props.sizeBytes}
         revealTarget={props.revealTarget}
         revealRequestId={props.revealRequestId}
+        initialSlide={props.initialSlide}
         {...(props.onSlideChange === undefined ? {} : { onSlideChange: props.onSlideChange })}
         {...(props.onSlideFeedback === undefined ? {} : { onSlideFeedback: props.onSlideFeedback })}
       />
@@ -365,6 +367,7 @@ export function AttachmentFilePreview(props: {
       htmlRender={props.htmlRender === true}
       threadRef={props.threadRef}
       targetPage={props.revealTarget?.page}
+      initialSlide={kind === "html" ? props.initialSlide : undefined}
       targetSlide={kind === "html" ? props.revealTarget?.slide : undefined}
       navigationRequestId={props.revealRequestId}
       {...(kind === "html" && props.onSlideChange !== undefined

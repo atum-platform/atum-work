@@ -460,4 +460,56 @@ describe("BrowserDocumentFrame", () => {
       expect(onSlideChange).toHaveBeenLastCalledWith({ slideIndex: 3, slideCount: 3 });
     });
   });
+
+  it("restores initialSlide on first HTML deck load without ever emitting slide 1, and lets targetSlide win", async () => {
+    const deckHtml = buildWorkHtmlDeckScaffold({
+      title: "Ten Slide Deck",
+      slides: Array.from({ length: 10 }, (_, idx) => ({ title: `Slide ${idx + 1}` })),
+    });
+    const src = URL.createObjectURL(new Blob([deckHtml], { type: "text/html" }));
+    using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
+
+    const onSlideChange = vi.fn();
+    await using restored = await render(
+      <div className="flex h-75 w-100 flex-col">
+        <BrowserDocumentFrame
+          src={src}
+          title="Deck"
+          pdf={false}
+          documentKey="deck-restore:1"
+          documentId="deck-restore"
+          initialSlide={7}
+          onSlideChange={onSlideChange}
+        />
+      </div>,
+    );
+    await vi.waitFor(() => {
+      expect(onSlideChange).toHaveBeenCalledWith({ slideIndex: 7, slideCount: 10 });
+    });
+    expect(onSlideChange.mock.calls.map(([slide]) => slide.slideIndex)).toEqual([7]);
+
+    // A pending reveal target wins over initialSlide and still never emits slide 1.
+    const onRevealSlideChange = vi.fn();
+    await using revealed = await render(
+      <div className="flex h-75 w-100 flex-col">
+        <BrowserDocumentFrame
+          src={src}
+          title="Deck"
+          pdf={false}
+          documentKey="deck-reveal:1"
+          documentId="deck-reveal"
+          initialSlide={7}
+          targetSlide={3}
+          navigationRequestId={1}
+          onSlideChange={onRevealSlideChange}
+        />
+      </div>,
+    );
+    await vi.waitFor(() => {
+      expect(onRevealSlideChange).toHaveBeenCalledWith({ slideIndex: 3, slideCount: 10 });
+    });
+    expect(onRevealSlideChange.mock.calls.map(([slide]) => slide.slideIndex)).toEqual([3]);
+    void restored;
+    void revealed;
+  });
 });

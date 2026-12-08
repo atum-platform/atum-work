@@ -144,8 +144,11 @@ export function decodeThreadSurface(surface: object): ThreadSurface | null {
   return threadId === "" ? null : threadSurface(ThreadId.make(threadId));
 }
 
-const RIGHT_PANEL_STORAGE_KEY = "t3code:right-panel-state:v2";
+export const RIGHT_PANEL_STORAGE_KEY = "t3code:right-panel-state:v2";
 const RIGHT_PANEL_STORAGE_VERSION = 16;
+export const PRESENTATION_SLIDE_STORAGE_KEY = "t3code:presentation-slide-state:v1";
+const PRESENTATION_SLIDE_STORAGE_VERSION = 1;
+export const PRESENTATION_SLIDE_MAX_ENTRIES = 200;
 
 export const PULL_REQUESTS_PANEL_REF = scopeThreadRef(
   EnvironmentId.make("pull-requests-panel"),
@@ -460,11 +463,17 @@ export function pullRequestSurface(target: {
   };
 }
 
-/** A pending link belongs to the click that made it, not to a reload or a reopen. */
+/** A pending reveal belongs to the open or click that made it, not to a reload or a reopen. */
 const withoutReveal = (surface: RightPanelSurface): RightPanelSurface => {
-  if (surface.kind !== "pull-request" || surface.revealUrl === undefined) return surface;
-  const { revealUrl: _pending, ...rest } = surface;
-  return rest;
+  if (surface.kind === "pull-request" && surface.revealUrl !== undefined) {
+    const { revealUrl: _pending, ...rest } = surface;
+    return rest;
+  }
+  if (surface.kind === "file" && surface.revealTarget !== undefined) {
+    const { revealTarget: _pending, ...rest } = surface;
+    return rest;
+  }
+  return surface;
 };
 
 const upsertSurface = (
@@ -683,6 +692,7 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                       surface = rest;
                     }
                     if (surface.kind === "file") {
+                      const { revealTarget: _strippedRevealTarget, ...restSurface } = surface;
                       const revealLine =
                         typeof surface.revealLine === "number" &&
                         Number.isFinite(surface.revealLine)
@@ -694,7 +704,7 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                         surface.revealRequestId >= 0
                           ? surface.revealRequestId
                           : 0;
-                      return [{ ...surface, revealLine, revealRequestId }];
+                      return [{ ...restSurface, revealLine, revealRequestId }];
                     }
                     if (surface.kind === "pull-request") {
                       if (
@@ -827,50 +837,145 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
   return { byThreadKey, threadPanelVisibilityByThreadKey };
 }
 
-export const usePresentationSlideStore = create<PresentationSlideStoreState>()((set, get) => ({
-  byFileKey: {},
-  setPresentationSlide: (ref, relativePath, slideIndex, slideCount) => {
+export function presentationSlideKey(ref: ScopedThreadRef, relativePath: string): string {
+  return `${scopedThreadKey(rightPanelHostRef(ref))}:${relativePath}`;
+}
+
+export function parsePresentationSlideKey(key: string): {
+  readonly environmentId: EnvironmentId;
+  readonly threadKey: string;
+  readonly relativePath: string;
+} | null {
+  const firstColon = key.indexOf(":");
+  if (firstColon <= 0 || firstColon >= key.length - 1) return null;
+  const secondColon = key.indexOf(":", firstColon + 1);
+  if (secondColon <= firstColon + 1 || secondColon >= key.length - 1) return null;
+  const threadKey = key.slice(0, secondColon);
+  const parsedThread = parseScopedThreadKey(threadKey);
+  if (!parsedThread) return null;
+  const relativePath = key.slice(secondColon + 1);
+  if (relativePath.length === 0 || relativePath.length > 1024) return null;
+  return {
+    environmentId: parsedThread.environmentId,
+    threadKey,
+    relativePath,
+  };
+}
+
+export function selectPresentationSlide(
+  byFileKey: Record<string, PresentationSlideState>,
+  ref: ScopedThreadRef | null | undefined,
+  relativePath: string | null | undefined,
+): PresentationSlideState | undefined {
+  if (!ref || !relativePath) return undefined;
+  return byFileKey[presentationSlideKey(ref, relativePath)];
+}
+
+export function migratePersistedPresentationSlideState(persistedState: unknown): {
+  byFileKey: Record<string, PresentationSlideState>;
+} {
+  if (!persistedState || typeof persistedState !== "object") {
+    return { byFileKey: {} };
+  }
+  const rawByFileKey =
+    "byFileKey" in persistedState &&
+    persistedState.byFileKey &&
+    typeof persistedState.byFileKey === "object" &&
+    !Array.isArray(persistedState.byFileKey)
+      ? (persistedState.byFileKey as Record<string, unknown>)
+      : null;
+  if (!rawByFileKey) {
+    return { byFileKey: {} };
+  }
+  const entries: Array<[string, PresentationSlideState]> = [];
+  for (const [key, value] of Object.entries(rawByFileKey)) {
+    if (!parsePresentationSlideKey(key)) continue;
+    if (!value || typeof value !== "object") continue;
+    const record = value as Record<string, unknown>;
+    const slideIndex = record.slideIndex;
+    const slideCount = record.slideCount;
     if (
+      typeof slideIndex !== "number" ||
+      typeof slideCount !== "number" ||
       !Number.isSafeInteger(slideIndex) ||
       !Number.isSafeInteger(slideCount) ||
       slideIndex < 1 ||
-      slideCount < 1
+      slideCount < 1 ||
+      slideIndex > slideCount
     ) {
-      return;
+      continue;
     }
-    const hostKey = scopedThreadKey(rightPanelHostRef(ref));
-    const key = `${hostKey}:${relativePath}`;
-    const current = get().byFileKey[key];
-    if (current?.slideIndex === slideIndex && current.slideCount === slideCount) {
-      return;
-    }
-    set((state) => ({
-      byFileKey: {
-        ...state.byFileKey,
-        [key]: { slideIndex, slideCount },
+    entries.push([key, { slideIndex, slideCount }]);
+  }
+  const capped =
+    entries.length > PRESENTATION_SLIDE_MAX_ENTRIES
+      ? entries.slice(-PRESENTATION_SLIDE_MAX_ENTRIES)
+      : entries;
+  return { byFileKey: Object.fromEntries(capped) };
+}
+
+export const usePresentationSlideStore = create<PresentationSlideStoreState>()(
+  persist(
+    (set, get) => ({
+      byFileKey: {},
+      setPresentationSlide: (ref, relativePath, slideIndex, slideCount) => {
+        if (
+          !Number.isSafeInteger(slideIndex) ||
+          !Number.isSafeInteger(slideCount) ||
+          slideIndex < 1 ||
+          slideCount < 1
+        ) {
+          return;
+        }
+        const clampedSlideIndex = Math.min(slideIndex, slideCount);
+        const key = presentationSlideKey(ref, relativePath);
+        const current = get().byFileKey[key];
+        if (current?.slideIndex === clampedSlideIndex && current.slideCount === slideCount) {
+          return;
+        }
+        set((state) => {
+          const { [key]: _existing, ...rest } = state.byFileKey;
+          const entries = Object.entries(rest);
+          entries.push([key, { slideIndex: clampedSlideIndex, slideCount }]);
+          const capped =
+            entries.length > PRESENTATION_SLIDE_MAX_ENTRIES
+              ? entries.slice(-PRESENTATION_SLIDE_MAX_ENTRIES)
+              : entries;
+          return { byFileKey: Object.fromEntries(capped) };
+        });
       },
-    }));
-  },
-  clearPresentationSlide: (ref, relativePath) => {
-    const hostKey = scopedThreadKey(rightPanelHostRef(ref));
-    const key = `${hostKey}:${relativePath}`;
-    if (!(key in get().byFileKey)) return;
-    set((state) => {
-      const { [key]: _removed, ...byFileKey } = state.byFileKey;
-      return { byFileKey };
-    });
-  },
-  clearThreadSlides: (ref) => {
-    const slidePrefix = `${scopedThreadKey(rightPanelHostRef(ref))}:`;
-    const current = get().byFileKey;
-    if (!Object.keys(current).some((key) => key.startsWith(slidePrefix))) return;
-    set((state) => ({
-      byFileKey: Object.fromEntries(
-        Object.entries(state.byFileKey).filter(([key]) => !key.startsWith(slidePrefix)),
+      clearPresentationSlide: (ref, relativePath) => {
+        const key = presentationSlideKey(ref, relativePath);
+        if (!(key in get().byFileKey)) return;
+        set((state) => {
+          const { [key]: _removed, ...byFileKey } = state.byFileKey;
+          return { byFileKey };
+        });
+      },
+      clearThreadSlides: (ref) => {
+        const slidePrefix = `${scopedThreadKey(rightPanelHostRef(ref))}:`;
+        const current = get().byFileKey;
+        if (!Object.keys(current).some((key) => key.startsWith(slidePrefix))) return;
+        set((state) => ({
+          byFileKey: Object.fromEntries(
+            Object.entries(state.byFileKey).filter(([key]) => !key.startsWith(slidePrefix)),
+          ),
+        }));
+      },
+    }),
+    {
+      name: PRESENTATION_SLIDE_STORAGE_KEY,
+      version: PRESENTATION_SLIDE_STORAGE_VERSION,
+      storage: createJSONStorage(() =>
+        resolveStorage(typeof window !== "undefined" ? window.localStorage : undefined),
       ),
-    }));
-  },
-}));
+      partialize: (state) => ({
+        byFileKey: state.byFileKey,
+      }),
+      migrate: migratePersistedPresentationSlideState,
+    },
+  ),
+);
 
 export const useRightPanelStore = create<RightPanelStoreState>()(
   persist(
