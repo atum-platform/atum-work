@@ -53,6 +53,10 @@ jobs:
           node scripts/atum-work/brand-map.mjs
           git diff --exit-code atum-work/brand.json
           node scripts/atum-work/brand.mjs --check atum-work/brand.json
+      - name: Check the vendored Kit shell sheet
+        run: |
+          node --test scripts/atum-work/shell-kit.test.mjs
+          node scripts/atum-work/shell-kit.mjs --check
       - name: Typecheck and lint
         run: |
           vp run --filter t3 --filter @t3tools/web --filter @t3tools/scripts typecheck

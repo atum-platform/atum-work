@@ -56,6 +56,22 @@ this copy as its fallback, painted whenever no theme resolves (`apps/web/src/atu
 never shows stock T3's colours. Layout changes go in components under the Atum build flag, not in theme CSS
 (`docs/work-layout-consistency-1127.md`).
 
+## Shell sheet
+
+`apps/web/src/atum/shell-kit/atum-shell.{css,json}` is the Kit's shell sheet: the panel materials, vibrancy tints,
+icon button, row and panel-foot rules Chats and Work share, plus the T3 bridge scoped to `:root[data-atum-mode]`.
+Never edit it; re-vendor it from a merged atum-desktop commit and commit the new provenance:
+
+```sh
+node scripts/atum-work/shell-kit.mjs --sync <atum-desktop> <commit>
+node scripts/atum-work/shell-kit.mjs --check   # CI: digests, sizes and the Kit's own manifest
+node scripts/atum-work/shell-kit.mjs --check-bundle apps/web/dist   # after a standalone (non-Atum) web build
+```
+
+Only the Atum build loads it (`apps/web/src/atum/shellKit.ts`, dynamically imported from `main.tsx`), together with
+Work's own Atum-only rules in `apps/web/src/atum/workShell.css`. The host's material reaches the guest as
+`window.atumWork.shell` and sets `html[data-atum-vibrancy]` (`apps/web/src/atum/shellMaterial.ts`).
+
 In a dedicated checkout on macOS arm64, install the locked web, server and scripts
 dependencies using Vite+. Use the Node version specified in the root manifest,
 the LICENSE from that verified official Node distribution, and a Rust toolchain.

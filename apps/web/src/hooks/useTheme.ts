@@ -25,6 +25,7 @@ import {
   type ThemeHalves,
   type ThemePreferenceMode,
 } from "../themePalette";
+import { hostGovernsAppearance } from "../atum/shellMaterial";
 
 type Theme = ThemePreference;
 type ThemeSnapshot = {
@@ -153,6 +154,13 @@ function readStoredFollowSystem(theme: Theme): boolean {
   } catch {}
 
   return theme === "system";
+}
+
+/** The mode that paints: in Atum Work inside a shell-sharing host, the host's appearance, whatever Work saved. */
+function effectiveAppearanceMode(theme: Theme): ThemePreferenceMode {
+  return import.meta.env.VITE_ATUM_WORK_BUILD === "1" && hostGovernsAppearance()
+    ? "system"
+    : readAppearanceModePreference(theme);
 }
 
 function isThemePreferenceMode(value: string | null): value is ThemePreferenceMode {
@@ -308,7 +316,7 @@ function applyTheme(theme: Theme, { suppressTransitions = false, preservePreview
   if (preservePreview && document.documentElement.dataset?.themeId === THEME_PREVIEW_ID) {
     return;
   }
-  const appearanceMode = readAppearanceModePreference(theme);
+  const appearanceMode = effectiveAppearanceMode(theme);
   const followSystem = appearanceMode === "system";
   const systemDark = followSystem ? getSystemDark() : false;
   const themeHalves = readStoredThemeHalves();
@@ -401,7 +409,7 @@ function getSnapshot(): ThemeSnapshot {
   if (!snapshotStale && lastSnapshot) return lastSnapshot;
   snapshotStale = false;
   const theme = getStored();
-  const appearanceMode = readAppearanceModePreference(theme);
+  const appearanceMode = effectiveAppearanceMode(theme);
   const followSystem = appearanceMode === "system";
   const systemDark = followSystem ? getSystemDark() : false;
   const themeHalves = readStoredThemeHalves();
@@ -435,7 +443,7 @@ function getServerSnapshot() {
 
 function handleSystemAppearanceChange() {
   const storedTheme = getStored();
-  if (readAppearanceModePreference(storedTheme) === "system") {
+  if (effectiveAppearanceMode(storedTheme) === "system") {
     applyTheme(storedTheme, { suppressTransitions: true });
   }
   emitChange();

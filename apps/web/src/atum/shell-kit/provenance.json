@@ -1,0 +1,15 @@
+{
+  "source": "atum-desktop packages/atum-kit/dist",
+  "commit": "4aee1903f420c7ec8fd09bba4b2fcaee12457d2d",
+  "version": 1,
+  "files": {
+    "atum-shell.css": {
+      "sha256": "0ee03d7ed0692ba325c91717c1ff1d308bfce1b48beb371abbfe0886244a0170",
+      "bytes": 9920
+    },
+    "atum-shell.json": {
+      "sha256": "92eeb103e33b504967a5acb7d83477b3e1e2b040098658ab2f01dabd37d11bc7",
+      "bytes": 728
+    }
+  }
+}

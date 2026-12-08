@@ -222,9 +222,21 @@ function SidebarUtilityItem({
       <Tooltip>
         <TooltipTrigger
           render={
-            <SidebarMenuButton aria-label={label} onClick={onClick} size="icon">
-              {icon}
-            </SidebarMenuButton>
+            isAtumWorkBuild ? (
+              // Chats' foot gear: the Kit shell's icon button at 26 px, an 18 px glyph.
+              <button
+                aria-label={label}
+                className="atum-icon-btn size-[26px] [&>svg]:size-[18px]"
+                onClick={onClick}
+                type="button"
+              >
+                {icon}
+              </button>
+            ) : (
+              <SidebarMenuButton aria-label={label} onClick={onClick} size="icon">
+                {icon}
+              </SidebarMenuButton>
+            )
           }
         />
         <TooltipPopup side="top">{label}</TooltipPopup>
@@ -285,8 +297,8 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
     void navigateToMainApp();
   };
 
-  return (
-    <SidebarMenu className="flex-row items-center">
+  const items = (
+    <>
       {isOnUtilityPage ? (
         <SidebarMenuItem className="min-w-0 flex-1">
           <SidebarMenuButton onClick={handleBackClick}>
@@ -339,12 +351,29 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
           onClick={handleSettingsClick}
         />
       ) : null}
-    </SidebarMenu>
+    </>
+  );
+  // Atum: the row is the Kit's left-panel foot, as Chats' roster foot.
+  return isAtumWorkBuild ? (
+    <ul className="atum-panel-foot" data-atum-panel-foot="">
+      {items}
+    </ul>
+  ) : (
+    <SidebarMenu className="flex-row items-center">{items}</SidebarMenu>
   );
 });
 
 export const SidebarChromeFooter = memo(function SidebarChromeFooter() {
-  return (
+  // Atum: the gear row is the Kit's `.atum-panel-foot`, which owns its own insets as in Chats.
+  return isAtumWorkBuild ? (
+    <div className="flex shrink-0 flex-col" data-sidebar="footer">
+      <div className="flex flex-col gap-2 px-(--sidebar-content-inset) pt-1 empty:hidden">
+        <SidebarProviderUpdatePill />
+        <SidebarUpdateArchitectureWarning />
+      </div>
+      <SidebarUtilityMenu />
+    </div>
+  ) : (
     <SidebarFooter>
       <SidebarProviderUpdatePill />
       <SidebarUpdateArchitectureWarning />
