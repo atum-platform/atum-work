@@ -1171,13 +1171,18 @@ it("/side sends the draft's attachments and context, and keeps them when it does
   );
 });
 
-// REQ-WORK-PET-NATIVE-STAGE-01: in Atum Work, the collapsed narrow-viewport composer row also carries
-// `data-pet-avoid` so a floor pet never intercepts clicks on the collapsed Send button.
+// REQ-WORK-PET-COMPOSER-FLOOR-01: as in Chats, the composer (collapsed narrow row included) is never a
+// no-stand zone: the pet walks the floor in front of it. The floating Scroll to end pill is the one
+// `data-pet-avoid` marker, exactly Chats' scroll-to-bottom button.
 it.runIf(import.meta.env.VITE_ATUM_WORK_BUILD === "1")(
-  "marks the collapsed Work composer prompt/send row with data-pet-avoid at narrow widths",
+  "keeps the collapsed Work composer row walkable and marks only Scroll to end as a pet obstacle",
   async () => {
     await page.viewport(620, 600);
-    const thread = threadWithHistory("work-pet-collapsed", 1);
+    const style = document.createElement("style");
+    style.textContent = stylesheet;
+    document.head.append(style);
+    using _style = { [Symbol.dispose]: () => style.remove() };
+    const thread = threadWithHistory("work-pet-collapsed", 20);
     using _environment = installFakeEnvironment([thread]);
     __setClientSettingsForTests({
       ...DEFAULT_CLIENT_SETTINGS,
@@ -1188,19 +1193,37 @@ it.runIf(import.meta.env.VITE_ATUM_WORK_BUILD === "1")(
     );
     await router.load();
     await using _app = await render(<AppRoot router={router} />, { router: false });
+    const editor = page.getByTestId("composer-editor");
+    await expect.element(editor).toBeInTheDocument();
+    // Opening a thread focuses the editor; the narrow composer collapses only once it is blurred.
+    await act(() => (editor.element() as HTMLElement).blur());
     await expect
-      .poll(
-        () =>
-          document
-            .querySelector('[data-chat-composer-transition-prompt="true"]')
-            ?.closest("[data-pet-avoid]") !== null,
-        { timeout: 15_000 },
-      )
+      .poll(() => document.querySelector('[data-chat-composer-transition-prompt="true"]') !== null)
       .toBe(true);
-    const sendButton = document.querySelector<HTMLButtonElement>(
+    for (const selector of [
+      '[data-chat-composer-transition-prompt="true"]',
       '[data-chat-composer-transition-actions="true"]',
-    );
-    expect(sendButton?.closest("[data-pet-avoid]")).not.toBeNull();
+      '[data-slot="composer-host"]',
+    ]) {
+      expect(document.querySelector(selector)?.closest("[data-pet-avoid]")).toBeNull();
+    }
+    // Scrolled back from the end, the Scroll to end pill shows.
+    const row = document.querySelector<HTMLElement>("[data-timeline-row-kind]")!;
+    let viewport: HTMLElement | null = row;
+    while (viewport && viewport.scrollHeight <= viewport.clientHeight) {
+      viewport = viewport.parentElement;
+    }
+    await act(() => {
+      viewport!.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 }));
+      viewport!.scrollTop = 0;
+    });
+    await expect
+      .poll(() => document.querySelector('[data-scroll-to-end="true"]') !== null)
+      .toBe(true);
+    const stage = document.querySelector('[data-pet-stage-root="work"]');
+    const avoided = [...(stage?.querySelectorAll("[data-pet-avoid]") ?? [])];
+    expect(avoided).toHaveLength(1);
+    expect(avoided[0]?.matches('[data-scroll-to-end="true"]')).toBe(true);
   },
 );
 

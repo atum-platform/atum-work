@@ -371,8 +371,6 @@ export interface ChatComposerHandle {
 }
 
 export interface ChatComposerProps {
-  /** Atum Work: mark bottom composer controls with `data-pet-avoid` so the floor pet never intercepts clicks. */
-  readonly petAvoid?: boolean;
   workProjectPicker?: React.ReactNode;
   composerDraftTarget: ScopedThreadRef | DraftId;
   environmentId: EnvironmentId;
@@ -3763,10 +3761,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             )}
           >
             {showCollapsedMobilePromptRow ? (
-              <div
-                {...(props.petAvoid ? { "data-pet-avoid": "" } : {})}
-                className="flex items-center justify-between gap-2 px-3 py-2"
-              >
+              <div className="flex items-center justify-between gap-2 px-3 py-2">
                 <button
                   type="button"
                   data-chat-composer-transition-prompt="true"
@@ -4033,7 +4028,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 {showMobilePendingAnswerActions ? (
                   <div
                     data-chat-composer-mobile-pending-actions="true"
-                    {...(props.petAvoid ? { "data-pet-avoid": "" } : {})}
                     className="absolute bottom-0 right-0 flex items-center justify-end gap-1"
                   >
                     <ComposerPrimaryActions
@@ -4076,7 +4070,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             {isComposerCollapsedMobile && speechInput.state.phase === "idle" ? null : (
               <div
                 data-chat-composer-footer="true"
-                {...(props.petAvoid ? { "data-pet-avoid": "" } : {})}
                 className={cn(
                   "flex min-w-0 flex-nowrap items-center overflow-visible px-2 pb-2",
                   pendingUserInputs.length > 0 && "pt-2",
@@ -4204,7 +4197,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   <div
                     ref={attachRestingComposerControls}
                     data-chat-composer-resting-controls="true"
-                    {...(props.petAvoid && restingControlsVisible ? { "data-pet-avoid": "" } : {})}
                     aria-hidden={restingControlsVisible ? undefined : true}
                     inert={restingControlsVisible ? undefined : true}
                     className={cn(

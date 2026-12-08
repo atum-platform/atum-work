@@ -11,6 +11,7 @@ import { setAppearanceMode } from "~/hooks/useTheme";
 import stylesheet from "~/index.css?inline";
 import shellStylesheet from "./shell-kit/atum-shell.css?inline";
 import workStylesheet from "./workShell.css?inline";
+import { readPetWindowWorld } from "#atum-pet-kit";
 import { getRouter } from "~/router";
 import { toggleAtumRightPanel, useAtumRightPanelState } from "./rightPanel";
 import {
@@ -108,8 +109,26 @@ it.each(["light", "dark"] as const)(
     expect(petStage!.getBoundingClientRect().bottom).toBeGreaterThan(
       perch!.getBoundingClientRect().bottom,
     );
+    // REQ-WORK-PET-COMPOSER-FLOOR-01: as in Chats, no composer control is a no-stand zone, so her
+    // floor runs unbroken in front of the composer card (Scroll to end is Chats' one avoid marker).
     expect(
-      document.querySelector('[data-chat-composer-footer="true"]')?.hasAttribute("data-pet-avoid"),
+      document.querySelector('[data-chat-composer-footer="true"]')?.closest("[data-pet-avoid]"),
+    ).toBeNull();
+    expect(
+      [...petStage!.querySelectorAll("[data-pet-avoid]")].every((marked) =>
+        marked.matches('[data-scroll-to-end="true"]'),
+      ),
+    ).toBe(true);
+    const petBody = { width: 64, height: 96 };
+    const world = readPetWindowWorld(petStage!, document.createElement("div"), petBody);
+    const stageLeft = petStage!.getBoundingClientRect().left;
+    const perchBox = perch!.getBoundingClientRect();
+    expect(
+      world.free.some(
+        (span) =>
+          span.left <= perchBox.left - stageLeft &&
+          span.right >= perchBox.right - stageLeft - petBody.width,
+      ),
     ).toBe(true);
     const list = box(LIST);
     expect(list.style.borderRadius).toBe("14px");
