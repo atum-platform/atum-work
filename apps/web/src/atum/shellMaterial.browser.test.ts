@@ -1,7 +1,13 @@
 import { expect, it, vi } from "vite-plus/test";
 import { cdp } from "vite-plus/test/browser";
 
-import { setAppearanceMode, subscribeRenderedAppearance } from "~/hooks/useTheme";
+import {
+  getRenderedAppearance,
+  setAppearanceMode,
+  setTheme,
+  subscribeRenderedAppearance,
+} from "~/hooks/useTheme";
+import { EMBER_THEME, installCustomTheme, removeCustomTheme } from "~/themePalette";
 import appStylesheet from "~/index.css?inline";
 import shellStylesheet from "./shell-kit/atum-shell.css?inline";
 import shellManifest from "./shell-kit/atum-shell.json";
@@ -203,4 +209,51 @@ it("follows the host's appearance over a conflicting saved Work mode, live", asy
     features: [{ name: "prefers-color-scheme", value: "dark" }],
   });
   await expect.poll(() => root.classList.contains("dark")).toBe(true);
+});
+
+it("keeps host appearance and falls back to the matching palette when a saved custom theme is single-mode", async () => {
+  vi.stubEnv("VITE_ATUM_WORK_BUILD", "1");
+  const session = cdp();
+  const unsubscribe = subscribeRenderedAppearance(() => {});
+  const darkOnlyCustom = installCustomTheme({
+    id: "custom-dark-only-s1",
+    label: "Dark Only Test",
+    appearance: "dark",
+    colors: EMBER_THEME.colors,
+  });
+  await using _cleanup = {
+    [Symbol.asyncDispose]: async () => {
+      unsubscribe();
+      await session.send("Emulation.setEmulatedMedia", { features: [] });
+      setTheme("system");
+      setAppearanceMode("system");
+      removeCustomTheme(darkOnlyCustom.id);
+      vi.unstubAllEnvs();
+    },
+  };
+
+  using _host = hostShell({ version: shellManifest.version, material: "sidebar" });
+  await session.send("Emulation.setEmulatedMedia", {
+    features: [{ name: "prefers-color-scheme", value: "dark" }],
+  });
+  setTheme(darkOnlyCustom.id);
+  expect(root.classList.contains("dark")).toBe(true);
+  expect(getRenderedAppearance()).toBe("dark");
+  expect(root.dataset.themeId).toBe(darkOnlyCustom.id);
+
+  // Host switches to light: Work must follow light and fall back away from the dark-only custom palette.
+  await session.send("Emulation.setEmulatedMedia", {
+    features: [{ name: "prefers-color-scheme", value: "light" }],
+  });
+  await expect.poll(() => root.classList.contains("dark")).toBe(false);
+  expect(getRenderedAppearance()).toBe("light");
+  expect(root.dataset.themeId).not.toBe(darkOnlyCustom.id);
+
+  // Switching back to dark restores the user's saved dark-only custom palette.
+  await session.send("Emulation.setEmulatedMedia", {
+    features: [{ name: "prefers-color-scheme", value: "dark" }],
+  });
+  await expect.poll(() => root.classList.contains("dark")).toBe(true);
+  expect(getRenderedAppearance()).toBe("dark");
+  expect(root.dataset.themeId).toBe(darkOnlyCustom.id);
 });

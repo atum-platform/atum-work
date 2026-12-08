@@ -35,7 +35,7 @@ import { appAtomRegistry, subscribeAtomChanges } from "./rpc/atomRegistry";
 import { applyThemeBackground } from "./themeBackground";
 import { applyThemeCss } from "./themeCss";
 import { themeServerEnvironmentThemesAtom } from "./state/server";
-import { atumPaletteTheme } from "./atum/atumPalette";
+import { ATUM_PALETTE_THEME_ID, atumPaletteTheme } from "./atum/atumPalette";
 
 export { EMBER_THEME, GROVE_THEME, IRIS_THEME, OCEAN_THEME, T3_CHAT_THEME, THEME_COLOR_ROLES };
 export type { ThemeAppearance, ThemeColorRole, ThemeColors, ThemeDefinition, ThemeVariants };
@@ -1868,4 +1868,22 @@ export function resolveThemeHalf(
   appearance: ThemeAppearance,
 ): ThemePreference {
   return halves?.[appearance] ?? theme;
+}
+
+/**
+ * When a shell-sharing Atum host governs appearance, a single-mode saved theme must never pin
+ * Work to the opposite mode. Fall back to Atum's palette for the host's appearance when the
+ * selected palette lacks colors for that mode.
+ */
+export function resolveHostGovernedThemeHalf(
+  theme: ThemePreference,
+  halves: ThemeHalves | null,
+  appearance: ThemeAppearance,
+): ThemePreference {
+  const half = resolveThemeHalf(theme, halves, appearance);
+  const definition = getThemeDefinition(half);
+  if (definition && getThemeColorsForMode(definition, appearance) === null) {
+    return getThemeDefinition(ATUM_PALETTE_THEME_ID) ? ATUM_PALETTE_THEME_ID : appearance;
+  }
+  return half;
 }
