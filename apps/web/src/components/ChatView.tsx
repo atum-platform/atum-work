@@ -3675,7 +3675,7 @@ export default function ChatView(props: ChatViewProps) {
     contextWindow: activeContextWindow,
   };
 
-  // The Work pet roams this workspace (stage root, composer perch); never in standalone T3 or a side chat.
+  // The Work pet roams this workspace (stage root, composer perch); never in standalone builds or a side chat.
   const workPetStage = isAtumWorkBuild && !embedded;
 
   const content = (
