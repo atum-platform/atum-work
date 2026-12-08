@@ -1170,3 +1170,32 @@ it("/side sends the draft's attachments and context, and keeps them when it does
     ]),
   );
 });
+
+// REQ-WORK-PET-NATIVE-STAGE-01: the Work pet's stage root, composer perch, dock and avoid markers are
+// Atum Work only; the standalone T3 build renders none of them.
+it.runIf(import.meta.env.VITE_ATUM_WORK_BUILD !== "1")(
+  "leaks no Atum pet stage markers into the standalone build",
+  async () => {
+    const thread = threadWithHistory("standalone-pet", 1);
+    using _environment = installFakeEnvironment([thread]);
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+    );
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, { router: false });
+    await expect
+      .poll(() => document.querySelector('[data-slot="composer-host"]') !== null, {
+        timeout: 15_000,
+      })
+      .toBe(true);
+    expect(
+      document.querySelectorAll(
+        "[data-pet-stage-root], [data-pet-perch], [data-matrix-composer-dock], [data-pet-avoid], [data-work-pet], [data-pet-stage-window]",
+      ),
+    ).toHaveLength(0);
+  },
+);

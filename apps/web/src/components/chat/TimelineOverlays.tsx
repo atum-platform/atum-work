@@ -26,6 +26,8 @@ export function WorkspaceFileDropOverlay() {
  */
 export function ScrollToEndButton(props: {
   readonly bottom: number;
+  /** Atum Work: the pet walks around the button instead of standing over it (kit `data-pet-avoid`). */
+  readonly petAvoid?: boolean;
   readonly summary: string | null;
   readonly onScrollToEnd: () => void;
 }) {
@@ -36,6 +38,7 @@ export function ScrollToEndButton(props: {
     >
       <Button
         data-scroll-to-end="true"
+        {...(props.petAvoid ? { "data-pet-avoid": "" } : {})}
         onPointerDown={(event) => event.preventDefault()}
         onClick={props.onScrollToEnd}
         className="pointer-events-auto"

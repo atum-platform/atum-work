@@ -138,3 +138,30 @@ export declare function clampMenuPosition(
 ): { left: number; top: number };
 export declare function holdPetPresentation(principal: string, now: number): PetPresentationHandle;
 export declare function PetStage(props: PetStageProps): ReactNode;
+
+export interface PetSpan {
+  left: number;
+  right: number;
+}
+
+export interface PetPerchSpan extends PetSpan {
+  id: string;
+  y: number;
+}
+
+/** The kit's measured world: stage-local floor line, walkable floor spans and perches. */
+export interface PetWorld {
+  width: number;
+  floorY: number;
+  free: readonly PetSpan[];
+  perches: readonly PetPerchSpan[];
+  reach?: number;
+}
+
+/** DOM adapter: measures the `[data-pet-stage-root]` around `stage` into a world. */
+export declare function readPetWindowWorld(
+  stage: HTMLElement,
+  body: HTMLElement,
+  size: { width: number; height: number; footY?: number },
+  dock?: HTMLElement,
+): PetWorld;

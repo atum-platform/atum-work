@@ -92,6 +92,18 @@ it.each(["light", "dark"] as const)(
     };
 
     await expect.poll(() => document.querySelector(MAIN) !== null, { timeout: 15_000 }).toBe(true);
+    // REQ-WORK-PET-NATIVE-STAGE-01: as in Chats (shell-frame's main split), the pet's stage is the
+    // whole thread + right-panel split, never the list, and the composer card is her perch.
+    const petStage = document.querySelector<HTMLElement>('[data-pet-stage-root="work"]');
+    expect(petStage?.hasAttribute("data-atum-panel-split")).toBe(true);
+    expect(petStage?.closest("[data-app-sidebar]")).toBeNull();
+    const perch = document.querySelector<HTMLElement>('[data-pet-perch="composer"]');
+    expect(perch?.dataset.slot).toBe("composer-host");
+    expect(petStage?.contains(perch ?? null)).toBe(true);
+    // Her floor (the stage's bottom edge) lies below the composer card.
+    expect(petStage!.getBoundingClientRect().bottom).toBeGreaterThan(
+      perch!.getBoundingClientRect().bottom,
+    );
     const list = box(LIST);
     expect(list.style.borderRadius).toBe("14px");
     expect(list.style.boxShadow).toContain("inset");
@@ -118,6 +130,8 @@ it.each(["light", "dark"] as const)(
       .poll(() => document.querySelector(PANEL_CARD)?.getBoundingClientRect().width ?? 0)
       .toBeGreaterThan(300);
     await expect.poll(() => box(PANEL_CARD).rect.right).toBe(1440);
+    // The open right panel is inside her stage too: she can be dropped beside or under it.
+    expect(petStage?.contains(document.querySelector(PANEL_CARD))).toBe(true);
     const main = box(MAIN);
     const card = box(PANEL_CARD);
     const handle = box(`${PANEL} > [role="separator"]`);

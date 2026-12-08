@@ -2,8 +2,11 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts";
 import { Atom, AtomRegistry } from "effect/reactivity";
+import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { readPetWindowWorld } from "#atum-pet-kit";
+import stylesheet from "~/index.css?inline";
 import { act, fakeTimers, render, stubGlobal } from "../../test/render";
 import { AtumAttentionReport } from "./AttentionReport";
 import { WorkPet } from "./WorkPet";
@@ -78,6 +81,39 @@ function makeThread(id: string, overrides: Record<string, unknown> = {}): Enviro
   } as unknown as EnvironmentThreadShell;
 }
 
+/**
+ * Mirrors ChatView's Work layout: the whole workspace split is the pet's stage root, and the
+ * composer card near its bottom is a `data-pet-perch="composer"` with WorkPet's anchor beside it.
+ */
+const STAGE_WIDTH = 640;
+const STAGE_HEIGHT = 300;
+const COMPOSER_INSET_X = 120;
+const COMPOSER_BOTTOM = 16;
+const COMPOSER_HEIGHT = 80;
+
+function WorkStage({ children }: { readonly children?: ReactNode }) {
+  return (
+    <div
+      data-pet-stage-root="work"
+      style={{ position: "relative", width: STAGE_WIDTH, height: STAGE_HEIGHT, overflow: "hidden" }}
+    >
+      <div
+        style={{
+          position: "absolute",
+          left: COMPOSER_INSET_X,
+          right: COMPOSER_INSET_X,
+          bottom: COMPOSER_BOTTOM,
+        }}
+      >
+        <div style={{ position: "relative" }}>
+          {children}
+          <div data-pet-perch="composer" style={{ height: COMPOSER_HEIGHT }} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
 async function flushHost(): Promise<void> {
   await act(async () => {
     await Promise.resolve();
@@ -99,11 +135,11 @@ describe("WorkPet", () => {
 
     try {
       await using screen = await render(
-        <div className="relative h-64 w-96">
+        <WorkStage>
           <WorkPet openThreadRef={null} />
-        </div>,
+        </WorkStage>,
       );
-      expect(screen.container.querySelector("[data-pet-stage-root]")).toBeNull();
+      expect(screen.container.querySelector("[data-work-pet]")).toBeNull();
       expect(screen.container.querySelector("canvas")).toBeNull();
       expect(fetchSpy).not.toHaveBeenCalled();
       expect(
@@ -138,13 +174,13 @@ describe("WorkPet", () => {
       using _bridge = stubGlobal("atumWork", { getPet });
 
       await using screen = await render(
-        <div className="relative h-64 w-96">
+        <WorkStage>
           <WorkPet openThreadRef={null} />
-        </div>,
+        </WorkStage>,
       );
       await flushHost();
       expect(getPet).toHaveBeenCalledTimes(1);
-      expect(screen.container.querySelector("[data-pet-stage-root]")).toBeNull();
+      expect(screen.container.querySelector("[data-work-pet]")).toBeNull();
       expect(screen.container.querySelector("canvas")).toBeNull();
     }
   });
@@ -162,9 +198,9 @@ describe("WorkPet", () => {
     container.style.height = "300px";
 
     await using screen = await render(
-      <div style={{ position: "relative", width: 640, height: 300 }}>
+      <WorkStage>
         <WorkPet openThreadRef={null} />
-      </div>,
+      </WorkStage>,
       { container },
     );
     await flushHost();
@@ -206,9 +242,9 @@ describe("WorkPet", () => {
     container.style.height = "300px";
 
     await using screen = await render(
-      <div style={{ position: "relative", width: 640, height: 300 }}>
+      <WorkStage>
         <WorkPet openThreadRef={null} />
-      </div>,
+      </WorkStage>,
       { container },
     );
     await flushHost();
@@ -247,9 +283,9 @@ describe("WorkPet", () => {
     container.style.height = "300px";
 
     await using screen = await render(
-      <div style={{ position: "relative", width: 640, height: 300 }}>
+      <WorkStage>
         <WorkPet openThreadRef={null} />
-      </div>,
+      </WorkStage>,
       { container },
     );
     await flushHost();
@@ -274,7 +310,7 @@ describe("WorkPet", () => {
     expect(writePet).toHaveBeenCalledTimes(1);
     expect(writePet).toHaveBeenCalledWith({ enabled: false, expectedRevision: 3 });
     expect(getPet).toHaveBeenCalledTimes(2);
-    expect(screen.container.querySelector("[data-pet-stage-root]")).not.toBeNull();
+    expect(screen.container.querySelector("[data-work-pet]")).not.toBeNull();
   });
 
   it("shows Your turn bubble for a waiting thread and navigates on click", async () => {
@@ -293,16 +329,16 @@ describe("WorkPet", () => {
 
     await using screen = await render(
       <RegistryContext.Provider value={registry}>
-        <div style={{ position: "relative", width: 640, height: 300 }}>
+        <WorkStage>
           <WorkPet openThreadRef={null} />
-        </div>
+        </WorkStage>
       </RegistryContext.Provider>,
       { container },
     );
     await flushHost();
 
     const navigateSpy = vi.spyOn(screen.router!, "navigate").mockResolvedValue(undefined as never);
-    const stageRoot = screen.container.querySelector<HTMLElement>("[data-pet-stage-root]");
+    const stageRoot = screen.container.querySelector<HTMLElement>("[data-work-pet]");
     expect(stageRoot?.dataset.workPetSignal).toBe("waiting");
 
     const bubble = screen.container.querySelector<HTMLButtonElement>(
@@ -375,15 +411,15 @@ describe("WorkPet", () => {
 
     await using screen = await render(
       <RegistryContext.Provider value={registry}>
-        <div style={{ position: "relative", width: 640, height: 300 }}>
+        <WorkStage>
           <WorkPet openThreadRef={scopeThreadRef(ENV, ThreadId.make("t-open-fail"))} />
-        </div>
+        </WorkStage>
       </RegistryContext.Provider>,
       { container },
     );
     await flushHost();
 
-    const stageRoot = screen.container.querySelector<HTMLElement>("[data-pet-stage-root]");
+    const stageRoot = screen.container.querySelector<HTMLElement>("[data-work-pet]");
     expect(stageRoot?.dataset.workPetSignal).toBe("failed");
 
     // 5 s later: open-thread failure expires, background failure still has 20 s remaining.
@@ -413,9 +449,9 @@ describe("WorkPet", () => {
 
     const ui = (
       <RegistryContext.Provider value={registry}>
-        <div style={{ position: "relative", width: 640, height: 300 }}>
+        <WorkStage>
           <WorkPet openThreadRef={null} />
-        </div>
+        </WorkStage>
       </RegistryContext.Provider>
     );
 
@@ -467,7 +503,7 @@ describe("WorkPet", () => {
     // Remount WorkPet (simulating ThreadRouteView draft switch) with the same host bridge.
     await screen.rerender(
       <RegistryContext.Provider value={registry}>
-        <div style={{ position: "relative", width: 640, height: 300 }} />
+        <WorkStage />
       </RegistryContext.Provider>,
     );
     await screen.rerender(ui);
@@ -532,9 +568,9 @@ describe("WorkPet", () => {
 
     await using screen = await render(
       <RegistryContext.Provider value={registry}>
-        <div style={{ position: "relative", width: 640, height: 300 }}>
+        <WorkStage>
           <WorkPet openThreadRef={null} />
-        </div>
+        </WorkStage>
       </RegistryContext.Provider>,
       { container },
     );
@@ -680,9 +716,9 @@ describe("WorkPet", () => {
     container.style.height = "300px";
 
     await using screen = await render(
-      <div style={{ position: "relative", width: 640, height: 300 }}>
+      <WorkStage>
         <WorkPet openThreadRef={null} />
-      </div>,
+      </WorkStage>,
       { container },
     );
 
@@ -709,7 +745,7 @@ describe("WorkPet", () => {
     await flushHost();
 
     expect(writePet).toHaveBeenCalledWith({ enabled: false, expectedRevision: 3 });
-    expect(screen.container.querySelector("[data-pet-stage-root]")).toBeNull();
+    expect(screen.container.querySelector("[data-work-pet]")).toBeNull();
   });
 
   it("freezes under prefers-reduced-motion, suspends on blur, and re-reads on visibilitychange", async () => {
@@ -733,14 +769,14 @@ describe("WorkPet", () => {
       container.style.height = "300px";
 
       await using screen = await render(
-        <div style={{ position: "relative", width: 640, height: 300 }}>
+        <WorkStage>
           <WorkPet openThreadRef={null} />
-        </div>,
+        </WorkStage>,
         { container },
       );
       await flushHost();
 
-      const stageRoot = screen.container.querySelector<HTMLElement>("[data-pet-stage-root]");
+      const stageRoot = screen.container.querySelector<HTMLElement>("[data-work-pet]");
       expect(stageRoot?.dataset.workPetStill).toBe("true");
 
       // Turn reduced motion off and verify blur suspends animation while focus resumes it.
@@ -764,6 +800,215 @@ describe("WorkPet", () => {
     } finally {
       matchMediaSpy.mockRestore();
     }
+  });
+
+  describe("native stage (REQ-WORK-PET-NATIVE-STAGE-01)", () => {
+    /** The real Tailwind sheet: the kit's stage layers are `absolute inset-0` utilities. */
+    function appStylesheet() {
+      const style = document.createElement("style");
+      style.textContent = stylesheet;
+      document.head.append(style);
+      return { [Symbol.dispose]: () => style.remove() };
+    }
+
+    /** Freeze roaming (reduced motion) so only the test's drags move her. */
+    function stillMotion() {
+      const spy = vi.spyOn(window, "matchMedia").mockReturnValue({
+        matches: true,
+        media: "(prefers-reduced-motion: reduce)",
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      } as unknown as MediaQueryList);
+      return { [Symbol.dispose]: () => spy.mockRestore() };
+    }
+
+    function stageParts(container: HTMLElement) {
+      const root = container.querySelector<HTMLElement>('[data-pet-stage-root="work"]')!;
+      const lane = root.querySelector<HTMLElement>("[data-pet-stage-window]")!;
+      const body = lane.querySelector<HTMLElement>("[data-pet-pose]")!;
+      const hitBox = lane.querySelector<HTMLElement>("[data-pet-hit-box]")!;
+      return { root, lane, body, hitBox };
+    }
+
+    /** Picks her up by the middle of her hit box and lets go with her feet at a stage-local point. */
+    async function dragPetTo(container: HTMLElement, local: { x: number; footY: number }) {
+      const { root, body, hitBox } = stageParts(container);
+      const rootBox = root.getBoundingClientRect();
+      const bodyBox = body.getBoundingClientRect();
+      const hit = hitBox.getBoundingClientRect();
+      const grab = { x: hit.left + hit.width / 2, y: hit.top + hit.height / 2 };
+      const bodyFoot = Number.parseFloat(body.style.height);
+      const to = {
+        x: rootBox.left + local.x + (grab.x - bodyBox.left),
+        y: rootBox.top + local.footY - bodyFoot + (grab.y - bodyBox.top),
+      };
+      const pointer = (type: string, at: { x: number; y: number }) =>
+        hitBox.dispatchEvent(
+          new PointerEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            button: 0,
+            clientX: at.x,
+            clientY: at.y,
+            pointerId: 1,
+          }),
+        );
+      await act(() => {
+        pointer("pointerdown", grab);
+        pointer("pointermove", { x: (grab.x + to.x) / 2, y: (grab.y + to.y) / 2 });
+        pointer("pointermove", to);
+        pointer("pointerup", to);
+      });
+    }
+
+    it("portals onto the full Work workspace root and discovers both its floor and the composer perch", async () => {
+      localStorage.clear();
+      using _sheet = appStylesheet();
+      using _still = stillMotion();
+      const getPet = vi.fn(async () => makeReadyPet());
+      using _bridge = stubGlobal("atumWork", { getPet });
+
+      await using screen = await render(
+        <WorkStage>
+          <WorkPet openThreadRef={null} />
+        </WorkStage>,
+      );
+      await flushHost();
+
+      const { root, lane, body } = stageParts(screen.container);
+      // Her window layer is the root's own child, sized to the whole workspace: no 224px strip.
+      expect(lane.parentElement).toBe(root);
+      expect(lane.getBoundingClientRect().height).toBe(STAGE_HEIGHT);
+      expect(lane.getBoundingClientRect().width).toBe(STAGE_WIDTH);
+      // The anchor beside the composer is zero-height and owns no stage of its own.
+      const anchor = screen.container.querySelector<HTMLElement>("[data-work-pet]")!;
+      expect(anchor.getBoundingClientRect().height).toBe(0);
+      expect(anchor.hasAttribute("data-pet-stage-root")).toBe(false);
+
+      const size = {
+        width: Number.parseFloat(body.style.width),
+        height: Number.parseFloat(body.style.height),
+      };
+      const world = readPetWindowWorld(lane, body, size);
+      expect(world.width).toBe(STAGE_WIDTH);
+      // The floor is the workspace's bottom edge, below the composer.
+      expect(world.floorY).toBe(STAGE_HEIGHT);
+      const composerTop = STAGE_HEIGHT - COMPOSER_BOTTOM - COMPOSER_HEIGHT;
+      expect(world.floorY).toBeGreaterThan(composerTop);
+      // The floor runs the full width, beside and in front of the composer.
+      expect(world.free.some((span) => span.left <= 0)).toBe(true);
+      expect(world.free.some((span) => span.right >= STAGE_WIDTH - size.width)).toBe(true);
+      // The composer card's top edge is a perch.
+      const perch = world.perches.find((candidate) => candidate.id.startsWith("composer:"));
+      expect(perch).toBeDefined();
+      expect(perch?.y).toBe(composerTop);
+      expect(perch?.left).toBe(COMPOSER_INSET_X);
+    });
+
+    it("drags off the composer perch and stays where she is dropped on the window floor", async () => {
+      localStorage.clear();
+      using _sheet = appStylesheet();
+      using _clock = fakeTimers({ now: Date.parse("2026-12-08T09:00:00.000Z") });
+      using _still = stillMotion();
+      const getPet = vi.fn(async () => makeReadyPet());
+      using _bridge = stubGlobal("atumWork", { getPet });
+
+      await using screen = await render(
+        <WorkStage>
+          <WorkPet openThreadRef={null} />
+        </WorkStage>,
+      );
+      await flushHost();
+      const { root, body } = stageParts(screen.container);
+      const composerTop = STAGE_HEIGHT - COMPOSER_BOTTOM - COMPOSER_HEIGHT;
+      const footOf = () => {
+        const rootBox = root.getBoundingClientRect();
+        const bodyBox = body.getBoundingClientRect();
+        return {
+          x: Math.round(bodyBox.left - rootBox.left),
+          foot: Math.round(bodyBox.top - rootBox.top + Number.parseFloat(body.style.height)),
+        };
+      };
+
+      // Onto the composer's top edge.
+      await dragPetTo(screen.container, { x: 260, footY: composerTop });
+      expect(body.dataset.petSurface).toMatch(/^composer:/u);
+      expect(footOf()).toEqual({ x: 260, foot: composerTop });
+
+      // Off the composer, down and to its left: the floor at the workspace's bottom edge.
+      await dragPetTo(screen.container, { x: 12, footY: STAGE_HEIGHT - 4 });
+      expect(body.dataset.petSurface).toBe("floor");
+      expect(footOf()).toEqual({ x: 12, foot: STAGE_HEIGHT });
+
+      // Below the composer on the right: still the floor, never snapped back above the composer.
+      await dragPetTo(screen.container, { x: 540, footY: STAGE_HEIGHT });
+      expect(body.dataset.petSurface).toBe("floor");
+      expect(footOf().foot).toBe(STAGE_HEIGHT);
+      const dropped = footOf();
+
+      // The post-drop beat settles in place: she stays on the floor where she was let go.
+      await act(() => vi.advanceTimersByTimeAsync(1_500));
+      expect(body.dataset.petSurface).toBe("floor");
+      expect(footOf()).toEqual(dropped);
+    });
+
+    it("renders the Your turn bubble in stage-root coordinates as her own layer and tracks her", async () => {
+      localStorage.clear();
+      using _sheet = appStylesheet();
+      using _still = stillMotion();
+      const getPet = vi.fn(async () => makeReadyPet());
+      using _bridge = stubGlobal("atumWork", { getPet });
+      const { RegistryContext } = await import("@effect/atom-react");
+      const registry = makeRegistry();
+      registry.set(testState.threadsAtom, [
+        makeThread("thread-ask", { hasPendingApprovals: true }),
+      ]);
+
+      await using screen = await render(
+        <RegistryContext.Provider value={registry}>
+          <WorkStage>
+            <WorkPet openThreadRef={null} />
+          </WorkStage>
+        </RegistryContext.Provider>,
+      );
+      await flushHost();
+
+      const { root, hitBox } = stageParts(screen.container);
+      const bubble = () =>
+        screen.container.querySelector<HTMLButtonElement>('[data-work-pet-bubble="yourTurn"]')!;
+      const layer = bubble().closest<HTMLElement>("[data-work-pet-bubble-layer]")!;
+      expect(layer.parentElement).toBe(root);
+      expect(layer.hasAttribute("data-pet-own")).toBe(true);
+      expect(layer.getBoundingClientRect().height).toBe(STAGE_HEIGHT);
+
+      const expectAbovePet = () => {
+        const rootBox = root.getBoundingClientRect();
+        const hit = hitBox.getBoundingClientRect();
+        const box = bubble().getBoundingClientRect();
+        // Inside the stage root.
+        expect(box.left).toBeGreaterThanOrEqual(rootBox.left);
+        expect(box.right).toBeLessThanOrEqual(rootBox.right);
+        expect(box.top).toBeGreaterThanOrEqual(rootBox.top);
+        // Over her head, centred on her unless the stage edge clamps it.
+        expect(box.bottom).toBeLessThanOrEqual(hit.top);
+        const clamped = box.left - rootBox.left <= 5 || rootBox.right - box.right <= 5;
+        if (!clamped) {
+          expect(Math.abs((box.left + box.right) / 2 - (hit.left + hit.right) / 2)).toBeLessThan(
+            1.5,
+          );
+        }
+        return box;
+      };
+
+      const composerTop = STAGE_HEIGHT - COMPOSER_BOTTOM - COMPOSER_HEIGHT;
+      await dragPetTo(screen.container, { x: 260, footY: composerTop });
+      const onComposer = expectAbovePet();
+
+      await dragPetTo(screen.container, { x: 480, footY: STAGE_HEIGHT });
+      const onFloor = expectAbovePet();
+      expect(onFloor.top).toBeGreaterThan(onComposer.top);
+      expect(onFloor.left).toBeGreaterThan(onComposer.left);
+    });
   });
 
   it("AtumAttentionReport reports working count alongside waiting and finished", async () => {

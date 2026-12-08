@@ -1,6 +1,6 @@
 # Native Work Pet (REQ-PETS-TO-WORK-01, Slice W1)
 
-Work renders the owner's companion natively on top of the Work composer in the Atum web build (`VITE_ATUM_WORK_BUILD === "1"`).
+Work renders the owner's companion natively in the Atum web build (`VITE_ATUM_WORK_BUILD === "1"`). Since REQ-WORK-PET-NATIVE-STAGE-01 she roams the whole Work workspace, as in Chats, rather than a strip above the composer. See `docs/work-pet-native-stage-1208.md`.
 
 ## Vendored Kit Pet & Provenance
 

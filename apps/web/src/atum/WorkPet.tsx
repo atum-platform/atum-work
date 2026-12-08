@@ -43,6 +43,13 @@ const WORK_PET_PRINCIPAL = "atum:work";
 const FALLBACK_MENU_WIDTH = 176;
 const FALLBACK_ITEM_HEIGHT = 32;
 const FALLBACK_MENU_PADDING = 8;
+// Matches `[data-pet-stage-root]` hosts (ChatView's Work workspace split): the same lookup the kit's
+// `petStageRoot()` uses, so the "Your turn" bubble lives in the pet's own coordinate space.
+const STAGE_ROOT_SELECTOR = "[data-pet-stage-root]";
+const BUBBLE_GAP_PX = 4;
+const BUBBLE_EDGE_PX = 4;
+const FALLBACK_BUBBLE_WIDTH = 80;
+const FALLBACK_BUBBLE_HEIGHT = 24;
 
 // Persists session completion streak & baselines across ThreadRouteView/draft remounts per host bridge.
 const sessionTrackers = new WeakMap<WorkSubmitAccessBridge, WorkPetReactionTracker>();
@@ -54,6 +61,39 @@ function getSessionTracker(bridge: WorkSubmitAccessBridge): WorkPetReactionTrack
     sessionTrackers.set(bridge, tracker);
   }
   return tracker;
+}
+
+interface BubblePosition {
+  readonly left: number;
+  readonly top: number;
+}
+
+/**
+ * Puts the bubble's bottom-centre just above the pet's painted hit box, in stage-root coordinates,
+ * clamped inside the stage root so it stays readable on the composer perch, on the window floor, or
+ * wherever she was dropped.
+ */
+function measureBubblePosition(
+  root: HTMLElement,
+  bubble: HTMLElement | null,
+): BubblePosition | null {
+  const hit = root.querySelector<HTMLElement>("[data-pet-stage-window] [data-pet-hit-box]");
+  if (!hit) return null;
+  const rootBox = root.getBoundingClientRect();
+  const hitBox = hit.getBoundingClientRect();
+  if (hitBox.width <= 0 && hitBox.height <= 0) return null;
+  const width = bubble?.offsetWidth || FALLBACK_BUBBLE_WIDTH;
+  const height = bubble?.offsetHeight || FALLBACK_BUBBLE_HEIGHT;
+  const centreX = hitBox.left - rootBox.left + hitBox.width / 2;
+  const bottomY = hitBox.top - rootBox.top - BUBBLE_GAP_PX;
+  const minLeft = width / 2 + BUBBLE_EDGE_PX;
+  const maxLeft = Math.max(minLeft, rootBox.width - width / 2 - BUBBLE_EDGE_PX);
+  const minTop = height + BUBBLE_EDGE_PX;
+  const maxTop = Math.max(minTop, rootBox.height - BUBBLE_EDGE_PX);
+  return {
+    left: Math.round(Math.min(maxLeft, Math.max(minLeft, centreX))),
+    top: Math.round(Math.min(maxTop, Math.max(minTop, bottomY))),
+  };
 }
 
 interface MenuAnchor {
@@ -301,10 +341,12 @@ function WorkPetHosted({
   const [reducedMotion, setReducedMotion] = useState(readReducedMotion);
   const [windowFocused, setWindowFocused] = useState(readWindowFocused);
   const [scheduledDeadline, setScheduledDeadline] = useState<number | null>(null);
-  const [bubblePosition, setBubblePosition] = useState<{
-    readonly x: number;
-    readonly y: number;
-  } | null>(null);
+  const [bubblePosition, setBubblePosition] = useState<BubblePosition | null>(null);
+  // The non-caging anchor beside the composer; the stage root is its `[data-pet-stage-root]` ancestor
+  // (ChatView's Work workspace split), where the kit's PetStage portals her window layer too.
+  const [anchor, setAnchor] = useState<HTMLDivElement | null>(null);
+  const stageRoot = anchor?.closest<HTMLElement>(STAGE_ROOT_SELECTOR) ?? null;
+  const bubbleRef = useRef<HTMLButtonElement>(null);
 
   const readSeqRef = useRef(0);
   const mountedRef = useRef(true);
@@ -409,20 +451,21 @@ function WorkPetHosted({
     };
   }, [isReady]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks the pet position for the "Your turn" bubble only while waiting
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks the pet's painted position (stage-root coordinates) for the "Your turn" bubble only while waiting
   useEffect(() => {
-    if (!showYourTurnBubble) return;
+    if (!showYourTurnBubble || !stageRoot) return;
     const handle = presentationRef.current;
     if (!handle) return;
     const syncPosition = () => {
-      const pos = handle.store.get().position;
-      if (!pos) return;
+      const next = measureBubblePosition(stageRoot, bubbleRef.current);
+      if (!next) return;
       setBubblePosition((previous) =>
-        previous && previous.x === pos.x && previous.y === pos.y ? previous : pos,
+        previous && previous.left === next.left && previous.top === next.top ? previous : next,
       );
     };
+    syncPosition();
     return handle.store.listen(syncPosition);
-  }, [showYourTurnBubble]);
+  }, [showYourTurnBubble, stageRoot]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- advances session completion streak and drains queued wave/jump once Work is idle and the menu is closed
   useEffect(() => {
@@ -582,12 +625,43 @@ function WorkPetHosted({
       : []),
   ];
 
-  return (
+  const bubble = showYourTurnBubble ? (
+    // Her own layer: `data-pet-own` keeps the kit's world model from ever reading the bubble as
+    // something painted over her.
     <div
-      className="pointer-events-none absolute inset-x-0 bottom-full z-20 h-56"
-      data-pet-stage-root="work"
+      className="pointer-events-none absolute inset-0 overflow-hidden"
+      data-pet-own=""
+      data-work-pet-bubble-layer=""
+      style={{ zIndex: 30 }}
+    >
+      <button
+        className="pointer-events-auto absolute -translate-x-1/2 -translate-y-full rounded-full border border-border bg-popover px-2.5 py-1 text-xs font-medium whitespace-nowrap text-popover-foreground shadow-sm transition-colors hover:bg-accent hover:text-accent-foreground [-webkit-app-region:no-drag]"
+        data-work-pet-bubble="yourTurn"
+        onClick={handleOpenWaitingThread}
+        ref={bubbleRef}
+        style={
+          bubblePosition
+            ? { left: bubblePosition.left, top: bubblePosition.top }
+            : { left: "18%", bottom: 96 }
+        }
+        type="button"
+      >
+        {gt("Your turn")}
+      </button>
+    </div>
+  ) : null;
+
+  return (
+    // Zero-height anchor on the composer's top edge (her docked spot when roaming is off). Her stage
+    // is ChatView's `data-pet-stage-root="work"` workspace, as Chats' main split: PetStage portals
+    // onto it, so its floor, the composer perch and any drop point inside it are hers.
+    <div
+      className="pointer-events-none absolute inset-x-0 bottom-full h-0"
+      data-pet-own=""
+      data-work-pet=""
       data-work-pet-signal={signal.work}
       data-work-pet-still={still ? "true" : "false"}
+      ref={setAnchor}
     >
       <PetStage
         actions={actions}
@@ -600,31 +674,16 @@ function WorkPetHosted({
         still={still}
         work={signal.work}
       />
-      {showYourTurnBubble ? (
-        <button
-          className="pointer-events-auto absolute z-30 -translate-x-1/2 -translate-y-full rounded-full border border-border bg-popover px-2.5 py-1 text-xs font-medium whitespace-nowrap text-popover-foreground shadow-sm transition-colors hover:bg-accent hover:text-accent-foreground [-webkit-app-region:no-drag]"
-          data-work-pet-bubble="yourTurn"
-          onClick={handleOpenWaitingThread}
-          style={
-            bubblePosition
-              ? {
-                  left: Math.max(48, bubblePosition.x + 48),
-                  top: Math.max(28, bubblePosition.y + 8),
-                }
-              : { left: "18%", bottom: 96 }
-          }
-          type="button"
-        >
-          {gt("Your turn")}
-        </button>
-      ) : null}
+      {bubble && stageRoot ? createPortal(bubble, stageRoot) : bubble}
     </div>
   );
 }
 
 /**
- * Native Work pet standing on the Work composer's top edge. Completely inert when the page has no
- * Atum host pet bridge (`window.atumWork?.getPet`).
+ * Native Work pet. Mount it inside ChatView's `[data-pet-stage-root="work"]` workspace (next to the
+ * composer, which carries `data-pet-perch="composer"`): she roams the whole workspace floor and hops
+ * onto the composer, like Chats. Completely inert when the page has no Atum host pet bridge
+ * (`window.atumWork?.getPet`).
  */
 export function WorkPet({ openThreadRef }: WorkPetProps) {
   if (typeof window === "undefined" || typeof window.atumWork?.getPet !== "function") {

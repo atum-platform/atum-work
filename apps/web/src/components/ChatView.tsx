@@ -3675,12 +3675,18 @@ export default function ChatView(props: ChatViewProps) {
     contextWindow: activeContextWindow,
   };
 
+  // The Work pet roams this workspace (stage root, composer perch); never in standalone T3 or a side chat.
+  const workPetStage = isAtumWorkBuild && !embedded;
+
   const content = (
     <div
       ref={setWorkspaceLayoutElement}
       className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background"
       // Atum's panels: the thread and its right panel are two cards on the frame (index.css, "Atum panels").
+      // The Work pet's stage is this whole split, as in Chats (shell-frame's `data-atum-main-split`):
+      // the thread column and the right panel down to the window's bottom edge, which is her floor.
       {...(isAtumWorkBuild && !embedded ? { "data-atum-panel-split": "" } : {})}
+      {...(workPetStage ? { "data-pet-stage-root": "work" } : {})}
     >
       {embedded ? null : (
         <DeviceSetupDialogHost
@@ -3913,6 +3919,7 @@ export default function ChatView(props: ChatViewProps) {
 
               {showScrollToBottom && !isThreadFindActive && (
                 <ScrollToEndButton
+                  petAvoid={workPetStage}
                   bottom={scrollToEndClearance + 4}
                   summary={scrollToEndSummary}
                   onScrollToEnd={() => scrollToEnd(true)}
@@ -3966,6 +3973,9 @@ export default function ChatView(props: ChatViewProps) {
                   <div
                     ref={draftHeroComposerAnchorRef}
                     className="relative z-10"
+                    // The pet kit's composer dock: what it draws beside the composer (approvals above
+                    // it) is furniture she never stands into; the composer card itself is her perch.
+                    {...(workPetStage ? { "data-matrix-composer-dock": "" } : {})}
                     style={
                       forceExpandedMobileComposer
                         ? { viewTransitionName: MOBILE_COMPOSER_VIEW_TRANSITION_NAME }
@@ -3974,13 +3984,12 @@ export default function ChatView(props: ChatViewProps) {
                   >
                     <ChildThreadApprovals threadRef={activeThreadRef} />
                     <div className="relative">
-                      {import.meta.env.VITE_ATUM_WORK_BUILD === "1" && !embedded ? (
-                        <WorkPet openThreadRef={activeThreadRef} />
-                      ) : null}
+                      {workPetStage ? <WorkPet openThreadRef={activeThreadRef} /> : null}
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>
                         <ComposerSurface.Host
                           inert={queuedRunEdit.isSaving}
                           aria-busy={queuedRunEdit.isSaving}
+                          {...(workPetStage ? { "data-pet-perch": "composer" } : {})}
                         >
                           <div className="relative z-10">
                             {showProviderSubagentBar ? (
