@@ -1773,5 +1773,36 @@ describe("rightPanelStore", () => {
     expect(migrated.byThreadKey["env-1:thread-A"]?.surfaces.map((s) => s.id)).toEqual([
       "file:valid.pptx",
     ]);
+
+    // A non-empty surfaces array where every surface fails validation is dropped (not kept as an
+    // empty row), while an intentionally saved empty surfaces: [] row is preserved.
+    const emptyVsInvalid = migratePersistedRightPanelState({
+      byThreadKey: {
+        "env-1:only-invalid": {
+          isOpen: true,
+          activeSurfaceId: "file:broken.pptx",
+          surfaces: [
+            {
+              id: "file:broken.pptx",
+              kind: "file",
+              relativePath: null,
+              revealLine: null,
+              revealRequestId: 1,
+            },
+          ],
+        },
+        "env-1:intentionally-empty": {
+          isOpen: false,
+          activeSurfaceId: null,
+          surfaces: [],
+        },
+      },
+    });
+    expect(Object.keys(emptyVsInvalid.byThreadKey)).toEqual(["env-1:intentionally-empty"]);
+    expect(emptyVsInvalid.byThreadKey["env-1:intentionally-empty"]).toEqual({
+      isOpen: false,
+      activeSurfaceId: null,
+      surfaces: [],
+    });
   });
 });

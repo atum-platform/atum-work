@@ -605,6 +605,109 @@ describe("viewStateImport (W1a Step 4)", () => {
     ).toEqual({ slideIndex: 5, slideCount: 8 });
   });
 
+  it("drops a current-origin v16 row whose only file tab has relativePath: null on hydration so recovery restores valid tab + slide 7 while preserving intentionally empty surfaces: [] (P1 #5)", async () => {
+    const key1 = scopedThreadKey(thread1);
+    const key2 = scopedThreadKey(thread2);
+
+    // Seed current-origin v16 right-panel storage:
+    // - thread1 has a single invalid file tab (relativePath: null) -> must be dropped on hydration.
+    // - thread2 was intentionally saved with surfaces: [] -> must be preserved and NOT overwritten.
+    const { storage, name } = useRightPanelStore.persist.getOptions();
+    useRightPanelStore.setState(useRightPanelStore.getInitialState());
+    await storage!.setItem(name!, {
+      version: 16,
+      state: {
+        byThreadKey: {
+          [key1]: {
+            isOpen: true,
+            activeSurfaceId: "file:decks/q4.pptx",
+            surfaces: [
+              {
+                id: "file:decks/q4.pptx",
+                kind: "file",
+                relativePath: null,
+                revealLine: null,
+                revealRequestId: 1,
+              },
+            ],
+          },
+          [key2]: {
+            isOpen: false,
+            activeSurfaceId: null,
+            surfaces: [],
+          },
+        },
+        threadPanelVisibilityByThreadKey: {},
+      },
+    } as never);
+    await useRightPanelStore.persist.rehydrate();
+
+    // Hydration dropped thread1's invalid row and preserved thread2's intentionally empty row.
+    expect(useRightPanelStore.getState().byThreadKey[key1]).toBeUndefined();
+    expect(useRightPanelStore.getState().byThreadKey[key2]).toEqual({
+      isOpen: false,
+      activeSurfaceId: null,
+      surfaces: [],
+    });
+
+    // Recovery now restores thread1's valid tab + slide 7 from the older origin, while keeping thread2 empty.
+    const payload: WorkViewStateImportPayload = {
+      version: 1,
+      candidates: [
+        {
+          origin: "http://127.0.0.1:54300",
+          lastModifiedMs: 3000,
+          rightPanelState: persistedPanelJson({
+            [key1]: {
+              isOpen: true,
+              activeSurfaceId: "file:decks/q4.pptx",
+              surfaces: [fileTab("decks/q4.pptx")],
+            },
+            [key2]: {
+              isOpen: true,
+              activeSurfaceId: "file:decks/old-closed.pptx",
+              surfaces: [fileTab("decks/old-closed.pptx")],
+            },
+          }),
+          presentationSlideState: persistedSlidesJson({
+            [presentationSlideKey(thread1, "decks/q4.pptx")]: { slideIndex: 7, slideCount: 12 },
+            [presentationSlideKey(thread2, "decks/old-closed.pptx")]: {
+              slideIndex: 4,
+              slideCount: 10,
+            },
+          }),
+        },
+      ],
+    };
+
+    const result = importWorkViewState({ environmentId: envId, payload });
+    expect(result.adoptedThreadKeys).toEqual([key1]);
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, thread1)
+        .activeSurfaceId,
+    ).toBe("file:decks/q4.pptx");
+    expect(
+      selectPresentationSlide(
+        usePresentationSlideStore.getState().byFileKey,
+        thread1,
+        "decks/q4.pptx",
+      ),
+    ).toEqual({ slideIndex: 7, slideCount: 12 });
+    // Intentionally empty thread2 stays untouched.
+    expect(useRightPanelStore.getState().byThreadKey[key2]).toEqual({
+      isOpen: false,
+      activeSurfaceId: null,
+      surfaces: [],
+    });
+    expect(
+      selectPresentationSlide(
+        usePresentationSlideStore.getState().byFileKey,
+        thread2,
+        "decks/old-closed.pptx",
+      ),
+    ).toBeUndefined();
+  });
+
   it("caps merged slide entries at 200 and never evicts current-origin slides", () => {
     // Seed 5 slides on current origin.
     for (let i = 1; i <= 5; i += 1) {

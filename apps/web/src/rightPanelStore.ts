@@ -788,6 +788,14 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                   },
                 ];
               });
+              if (validThreadState.surfaces.length > 0 && surfaces.length === 0) {
+                const allRetiredLegacy = validThreadState.surfaces.every((surface) => {
+                  if (!surface || typeof surface !== "object") return false;
+                  const kind = (surface as { kind?: unknown }).kind;
+                  return kind === "plan" || kind === "agents";
+                });
+                if (!allRetiredLegacy) return [];
+              }
               const savedActiveSurfaceId = validThreadState.activeSurfaceId;
               const rawActiveSurfaceId =
                 typeof savedActiveSurfaceId === "string" &&
