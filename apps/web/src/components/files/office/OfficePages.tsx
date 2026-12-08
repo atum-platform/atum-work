@@ -3,6 +3,7 @@ import { useGT } from "gt-react";
 import { observeResize } from "~/lib/observeResize";
 import {
   useEffect,
+  useEffectEvent,
   useImperativeHandle,
   useRef,
   useState,
@@ -36,9 +37,25 @@ export function OfficePages(props: {
   const scroller = useRef<HTMLDivElement>(null);
   const rows = useRef(new Map<number, HTMLDivElement>());
   const pendingScroll = useRef<{ index: number; y: number } | null>(null);
+  const programmaticScrollTop = useRef<number | null>(null);
   const [width, setWidth] = useState(0);
   const [settledWidth, setSettledWidth] = useState(0);
   const [mounted, setMounted] = useState(() => Math.max(6, (props.initialPage ?? 0) + 1));
+  const scrollToRow = useEffectEvent((index: number, y: number, currentWidth: number) => {
+    const root = scroller.current;
+    const row = rows.current.get(index);
+    const page = props.pages[index];
+    if (!root || !row || !page) return false;
+    const targetTop = Math.max(
+      0,
+      row.offsetTop + y * Math.min(1, Math.max(0, currentWidth - 48) / page.width) - 24,
+    );
+    const maxTop = Math.max(0, root.scrollHeight - root.clientHeight);
+    const clampedTop = Math.min(targetTop, maxTop);
+    programmaticScrollTop.current = clampedTop;
+    root.scrollTo({ top: clampedTop });
+    return true;
+  });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Observe the scroll container width and debounce raster resizing, releasing the observer and timer on unmount.
   useEffect(() => {
     const root = scroller.current;
@@ -66,14 +83,12 @@ export function OfficePages(props: {
     props.scrollRef,
     () =>
       (index: number, y = 0) => {
-        const row = rows.current.get(index);
         const page = props.pages[index];
-        if (row && page && width > 0) {
+        if (!page) return;
+        if (width > 0 && rows.current.has(index)) {
           pendingScroll.current = null;
-          scroller.current?.scrollTo({
-            top: row.offsetTop + y * Math.min(1, Math.max(0, width - 48) / page.width) - 24,
-          });
-        } else if (page) {
+          scrollToRow(index, y, width);
+        } else {
           pendingScroll.current = { index, y };
         }
       },
@@ -83,14 +98,9 @@ export function OfficePages(props: {
   useEffect(() => {
     const target = pendingScroll.current;
     if (!target || width <= 0 || target.index >= mounted) return;
-    const row = rows.current.get(target.index);
-    const page = props.pages[target.index];
-    if (!row || !page) return;
+    if (!scrollToRow(target.index, target.y, width)) return;
     pendingScroll.current = null;
-    scroller.current?.scrollTo({
-      top: row.offsetTop + target.y * Math.min(1, Math.max(0, width - 48) / page.width) - 24,
-    });
-  }, [mounted, props.pages, width]);
+  }, [mounted, width]);
   return (
     <div
       ref={scroller}
@@ -99,6 +109,12 @@ export function OfficePages(props: {
       onScroll={() => {
         const root = scroller.current;
         if (!root || !props.onPageChange) return;
+        if (programmaticScrollTop.current !== null) {
+          if (Math.abs(root.scrollTop - programmaticScrollTop.current) <= 2) {
+            return;
+          }
+          programmaticScrollTop.current = null;
+        }
         if (
           root.scrollHeight > root.clientHeight &&
           root.scrollTop + root.clientHeight >= root.scrollHeight - 1

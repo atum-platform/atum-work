@@ -145,7 +145,7 @@ export function decodeThreadSurface(surface: object): ThreadSurface | null {
 }
 
 export const RIGHT_PANEL_STORAGE_KEY = "t3code:right-panel-state:v2";
-const RIGHT_PANEL_STORAGE_VERSION = 16;
+export const RIGHT_PANEL_STORAGE_VERSION = 17;
 export const PRESENTATION_SLIDE_STORAGE_KEY = "t3code:presentation-slide-state:v1";
 const PRESENTATION_SLIDE_STORAGE_VERSION = 1;
 export const PRESENTATION_SLIDE_MAX_ENTRIES = 200;
@@ -664,118 +664,131 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
     persistedState.byThreadKey &&
     typeof persistedState.byThreadKey === "object"
       ? Object.fromEntries(
-          Object.entries(persistedState.byThreadKey as Record<string, ThreadRightPanelState>)
+          Object.entries(persistedState.byThreadKey as Record<string, unknown>)
             .filter(([threadKey]) => !isPullRequestsPanelKey(threadKey))
-            .map(([threadKey, threadState]) => {
-              const validThreadState =
-                threadState && typeof threadState === "object" ? threadState : null;
-              const surfaces = Array.isArray(validThreadState?.surfaces)
-                ? validThreadState.surfaces.flatMap<RightPanelSurface>((surface) => {
-                    if (!surface || typeof surface !== "object") return [];
-                    const kind = (surface as { kind?: string }).kind;
-                    if (kind === "thread" || kind === "side-chat") {
-                      const decoded = decodeThreadSurface(surface);
-                      return decoded === null ? [] : [decoded];
-                    }
-                    // Also drops kinds this build does not know, such as one a newer build saved.
-                    if (!(RIGHT_PANEL_KINDS as ReadonlyArray<unknown>).includes(kind)) return [];
-                    if (surface.kind === "linked-thread") {
-                      const decoded = decodeLinkedThreadSurface(surface);
-                      return decoded === null ? [] : [decoded];
-                    }
-                    if (
-                      (surface.kind === "file" || surface.kind === "files") &&
-                      "folderTrail" in surface &&
-                      typeof surface.folderTrail !== "string"
-                    ) {
-                      const { folderTrail: _invalid, ...rest } = surface;
-                      surface = rest;
-                    }
-                    if (surface.kind === "file") {
-                      const { revealTarget: _strippedRevealTarget, ...restSurface } = surface;
-                      const revealLine =
-                        typeof surface.revealLine === "number" &&
-                        Number.isFinite(surface.revealLine)
-                          ? Math.max(1, Math.trunc(surface.revealLine))
-                          : null;
-                      const revealRequestId =
-                        typeof surface.revealRequestId === "number" &&
-                        Number.isSafeInteger(surface.revealRequestId) &&
-                        surface.revealRequestId >= 0
-                          ? surface.revealRequestId
-                          : 0;
-                      return [{ ...restSurface, revealLine, revealRequestId }];
-                    }
-                    if (surface.kind === "pull-request") {
-                      if (
-                        typeof surface.projectId !== "string" ||
-                        typeof surface.repository !== "string" ||
-                        typeof surface.number !== "number" ||
-                        !Number.isSafeInteger(surface.number) ||
-                        surface.number < 1
-                      ) {
-                        return [];
-                      }
-                      const { environmentId, ...rest } = surface;
-                      return [
-                        pullRequestSurface({
-                          ...rest,
-                          ...(typeof environmentId === "string" ? { environmentId } : {}),
-                        }),
-                      ];
-                    }
-                    if (surface.kind === "issue") {
-                      if (
-                        typeof surface.projectId !== "string" ||
-                        typeof surface.tracker !== "string" ||
-                        typeof surface.scope !== "string" ||
-                        typeof surface.key !== "string"
-                      ) {
-                        return [];
-                      }
-                      const { environmentId, ...rest } = surface;
-                      return [
-                        issueSurface({
-                          ...rest,
-                          ...(typeof environmentId === "string" ? { environmentId } : {}),
-                        }),
-                      ];
-                    }
-                    if (surface.kind !== "terminal") return [surface];
-                    if (
-                      !("resourceId" in surface) ||
-                      typeof surface.resourceId !== "string" ||
-                      surface.id !== `terminal:${surface.resourceId}`
-                    ) {
-                      return [];
-                    }
-                    const terminalIds =
-                      "terminalIds" in surface && Array.isArray(surface.terminalIds)
-                        ? [
-                            ...new Set(
-                              surface.terminalIds.filter(
-                                (terminalId): terminalId is string =>
-                                  typeof terminalId === "string",
-                              ),
-                            ),
-                          ]
-                        : [surface.resourceId];
-                    const activeTerminalId =
-                      "activeTerminalId" in surface &&
-                      typeof surface.activeTerminalId === "string" &&
-                      terminalIds.includes(surface.activeTerminalId)
-                        ? surface.activeTerminalId
-                        : (terminalIds[0] ?? surface.resourceId);
-                    return [
-                      {
-                        ...surface,
-                        terminalIds: terminalIds.length > 0 ? terminalIds : [surface.resourceId],
-                        activeTerminalId,
-                      },
-                    ];
-                  })
-                : [];
-              const savedActiveSurfaceId = validThreadState?.activeSurfaceId;
+            .flatMap(([threadKey, threadState]): Array<[string, ThreadRightPanelState]> => {
+              if (
+                !threadState ||
+                typeof threadState !== "object" ||
+                Array.isArray(threadState) ||
+                !("surfaces" in threadState) ||
+                !Array.isArray((threadState as { surfaces?: unknown }).surfaces)
+              ) {
+                return [];
+              }
+              const validThreadState = threadState as ThreadRightPanelState;
+              const surfaces = validThreadState.surfaces.flatMap<RightPanelSurface>((surface) => {
+                if (!surface || typeof surface !== "object") return [];
+                const kind = (surface as { kind?: string }).kind;
+                if (kind === "thread" || kind === "side-chat") {
+                  const decoded = decodeThreadSurface(surface);
+                  return decoded === null ? [] : [decoded];
+                }
+                // Also drops kinds this build does not know, such as one a newer build saved.
+                if (!(RIGHT_PANEL_KINDS as ReadonlyArray<unknown>).includes(kind)) return [];
+                if (surface.kind === "linked-thread") {
+                  const decoded = decodeLinkedThreadSurface(surface);
+                  return decoded === null ? [] : [decoded];
+                }
+                if (
+                  (surface.kind === "file" || surface.kind === "files") &&
+                  "folderTrail" in surface &&
+                  typeof surface.folderTrail !== "string"
+                ) {
+                  const { folderTrail: _invalid, ...rest } = surface;
+                  surface = rest;
+                }
+                if (surface.kind === "file") {
+                  if (
+                    typeof surface.id !== "string" ||
+                    surface.id.trim().length === 0 ||
+                    (!surface.id.startsWith("file:") && !surface.id.startsWith("attachment:")) ||
+                    typeof surface.relativePath !== "string" ||
+                    surface.relativePath.trim().length === 0
+                  ) {
+                    return [];
+                  }
+                  const { revealTarget: _strippedRevealTarget, ...restSurface } = surface;
+                  const revealLine =
+                    typeof surface.revealLine === "number" && Number.isFinite(surface.revealLine)
+                      ? Math.max(1, Math.trunc(surface.revealLine))
+                      : null;
+                  const revealRequestId =
+                    typeof surface.revealRequestId === "number" &&
+                    Number.isSafeInteger(surface.revealRequestId) &&
+                    surface.revealRequestId >= 0
+                      ? surface.revealRequestId
+                      : 0;
+                  return [{ ...restSurface, revealLine, revealRequestId }];
+                }
+                if (surface.kind === "pull-request") {
+                  if (
+                    typeof surface.projectId !== "string" ||
+                    typeof surface.repository !== "string" ||
+                    typeof surface.number !== "number" ||
+                    !Number.isSafeInteger(surface.number) ||
+                    surface.number < 1
+                  ) {
+                    return [];
+                  }
+                  const { environmentId, ...rest } = surface;
+                  return [
+                    pullRequestSurface({
+                      ...rest,
+                      ...(typeof environmentId === "string" ? { environmentId } : {}),
+                    }),
+                  ];
+                }
+                if (surface.kind === "issue") {
+                  if (
+                    typeof surface.projectId !== "string" ||
+                    typeof surface.tracker !== "string" ||
+                    typeof surface.scope !== "string" ||
+                    typeof surface.key !== "string"
+                  ) {
+                    return [];
+                  }
+                  const { environmentId, ...rest } = surface;
+                  return [
+                    issueSurface({
+                      ...rest,
+                      ...(typeof environmentId === "string" ? { environmentId } : {}),
+                    }),
+                  ];
+                }
+                if (surface.kind !== "terminal") return [surface];
+                if (
+                  !("resourceId" in surface) ||
+                  typeof surface.resourceId !== "string" ||
+                  surface.id !== `terminal:${surface.resourceId}`
+                ) {
+                  return [];
+                }
+                const terminalIds =
+                  "terminalIds" in surface && Array.isArray(surface.terminalIds)
+                    ? [
+                        ...new Set(
+                          surface.terminalIds.filter(
+                            (terminalId): terminalId is string => typeof terminalId === "string",
+                          ),
+                        ),
+                      ]
+                    : [surface.resourceId];
+                const activeTerminalId =
+                  "activeTerminalId" in surface &&
+                  typeof surface.activeTerminalId === "string" &&
+                  terminalIds.includes(surface.activeTerminalId)
+                    ? surface.activeTerminalId
+                    : (terminalIds[0] ?? surface.resourceId);
+                return [
+                  {
+                    ...surface,
+                    terminalIds: terminalIds.length > 0 ? terminalIds : [surface.resourceId],
+                    activeTerminalId,
+                  },
+                ];
+              });
+              const savedActiveSurfaceId = validThreadState.activeSurfaceId;
               const rawActiveSurfaceId =
                 typeof savedActiveSurfaceId === "string" &&
                 savedActiveSurfaceId.startsWith("side-chat:")
@@ -790,31 +803,33 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                   : null;
               const isOpen =
                 surfaces.length > 0 &&
-                (typeof validThreadState?.isOpen === "boolean"
+                (typeof validThreadState.isOpen === "boolean"
                   ? validThreadState.isOpen
                   : persistedActiveSurfaceId !== null);
               const activeSurfaceId =
                 persistedActiveSurfaceId ??
                 (isOpen || rawActiveSurfaceId === "agents" ? (surfaces[0]?.id ?? null) : null);
               return [
-                threadKey,
-                {
-                  isOpen,
-                  surfaces,
-                  activeSurfaceId,
-                  ...(typeof validThreadState?.proactiveDiffTurnId === "string"
-                    ? { proactiveDiffTurnId: RunId.make(validThreadState.proactiveDiffTurnId) }
-                    : {}),
-                  ...(Array.isArray(validThreadState?.dismissedDeviceSurfaceIds)
-                    ? {
-                        dismissedDeviceSurfaceIds:
-                          validThreadState.dismissedDeviceSurfaceIds.filter(
-                            (id): id is string => typeof id === "string",
-                          ),
-                      }
-                    : {}),
-                  ...(validThreadState?.maximized === true ? { maximized: true as const } : {}),
-                },
+                [
+                  threadKey,
+                  {
+                    isOpen,
+                    surfaces,
+                    activeSurfaceId,
+                    ...(typeof validThreadState.proactiveDiffTurnId === "string"
+                      ? { proactiveDiffTurnId: RunId.make(validThreadState.proactiveDiffTurnId) }
+                      : {}),
+                    ...(Array.isArray(validThreadState.dismissedDeviceSurfaceIds)
+                      ? {
+                          dismissedDeviceSurfaceIds:
+                            validThreadState.dismissedDeviceSurfaceIds.filter(
+                              (id): id is string => typeof id === "string",
+                            ),
+                        }
+                      : {}),
+                    ...(validThreadState.maximized === true ? { maximized: true as const } : {}),
+                  },
+                ],
               ];
             }),
         )

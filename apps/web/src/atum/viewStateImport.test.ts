@@ -14,6 +14,7 @@ import {
   useRightPanelStore,
 } from "../rightPanelStore";
 import {
+  WORK_VIEW_STATE_IMPORT_PENDING_KEY,
   WORK_VIEW_STATE_MAX_CANDIDATE_BYTES,
   importWorkViewState,
   isLoopbackWorkOrigin,
@@ -75,6 +76,7 @@ describe("viewStateImport (W1a Step 4)", () => {
     if (typeof window !== "undefined") {
       window.localStorage.removeItem(RIGHT_PANEL_STORAGE_KEY);
       window.localStorage.removeItem(PRESENTATION_SLIDE_STORAGE_KEY);
+      window.localStorage.removeItem(WORK_VIEW_STATE_IMPORT_PENDING_KEY);
     }
   });
 
@@ -296,6 +298,7 @@ describe("viewStateImport (W1a Step 4)", () => {
 
   it("skips malformed, oversized, non-loopback, and invalid slide candidates while importing valid ones", () => {
     const key2 = scopedThreadKey(thread2);
+    const key3 = scopedThreadKey(thread3);
     const oversized = " ".repeat(WORK_VIEW_STATE_MAX_CANDIDATE_BYTES + 16);
 
     const result = importWorkViewState({
@@ -339,7 +342,7 @@ describe("viewStateImport (W1a Step 4)", () => {
             origin: "http://127.0.0.1:54303",
             lastModifiedMs: 2000,
             rightPanelState: persistedPanelJson({
-              [key2]: {
+              [key3]: {
                 isOpen: true,
                 activeSurfaceId: "file:good.pptx",
                 surfaces: [fileTab("good.pptx")],
@@ -350,18 +353,256 @@ describe("viewStateImport (W1a Step 4)", () => {
       },
     });
 
-    expect(result.importedOrigins).toEqual([
-      "http://127.0.0.1:54301",
-      "http://127.0.0.1:54302",
-      "http://127.0.0.1:54303",
-    ]);
+    expect(result.importedOrigins).toEqual(["http://127.0.0.1:54302", "http://127.0.0.1:54303"]);
     expect(
-      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, thread2)
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, thread3)
         .activeSurfaceId,
     ).toBe("file:good.pptx");
     expect(usePresentationSlideStore.getState().byFileKey).toEqual({
       [presentationSlideKey(thread2, "good.pptx")]: { slideIndex: 5, slideCount: 10 },
     });
+  });
+
+  it("treats each thread atomically across both stores: current-origin slide blocks old tabs and never mixes origins (P1 #4)", () => {
+    const key1 = scopedThreadKey(thread1);
+    const key2 = scopedThreadKey(thread2);
+
+    // Thread 1 has ONLY a current-origin slide (no current-origin panel entry): MUST NOT pull old tabs!
+    usePresentationSlideStore.getState().setPresentationSlide(thread1, "decks/live.pptx", 6, 10);
+
+    // Thread 2 is fresh: newest origin A has tabs (no slides), older origin B has tabs + slides.
+    // Origin A wins thread 2 atomically — origin B MUST NOT inject stale slides into thread 2!
+    const payload: WorkViewStateImportPayload = {
+      version: 1,
+      candidates: [
+        {
+          origin: "http://127.0.0.1:56420",
+          lastModifiedMs: 4000,
+          rightPanelState: persistedPanelJson({
+            [key1]: {
+              isOpen: true,
+              activeSurfaceId: "file:stale-from-old-origin.pptx",
+              surfaces: [fileTab("stale-from-old-origin.pptx")],
+            },
+            [key2]: {
+              isOpen: true,
+              activeSurfaceId: "file:decks/new-deck.pptx",
+              surfaces: [fileTab("decks/new-deck.pptx")],
+            },
+          }),
+        },
+        {
+          origin: "http://127.0.0.1:54300",
+          lastModifiedMs: 2000,
+          rightPanelState: persistedPanelJson({
+            [key2]: {
+              isOpen: true,
+              activeSurfaceId: "file:decks/old-deck.pptx",
+              surfaces: [fileTab("decks/old-deck.pptx")],
+            },
+          }),
+          presentationSlideState: persistedSlidesJson({
+            [presentationSlideKey(thread2, "decks/old-deck.pptx")]: {
+              slideIndex: 4,
+              slideCount: 9,
+            },
+            [presentationSlideKey(thread2, "decks/new-deck.pptx")]: {
+              slideIndex: 2,
+              slideCount: 9,
+            },
+          }),
+        },
+      ],
+    };
+
+    importWorkViewState({ environmentId: envId, payload });
+
+    // Thread 1 did NOT pull old tabs and kept its current-origin slide.
+    expect(useRightPanelStore.getState().byThreadKey[key1]).toBeUndefined();
+    expect(
+      selectPresentationSlide(
+        usePresentationSlideStore.getState().byFileKey,
+        thread1,
+        "decks/live.pptx",
+      ),
+    ).toEqual({ slideIndex: 6, slideCount: 10 });
+
+    // Thread 2 took tabs from origin A only and did NOT mix slides from older origin B.
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, thread2)
+        .activeSurfaceId,
+    ).toBe("file:decks/new-deck.pptx");
+    expect(
+      selectPresentationSlide(
+        usePresentationSlideStore.getState().byFileKey,
+        thread2,
+        "decks/old-deck.pptx",
+      ),
+    ).toBeUndefined();
+    expect(
+      selectPresentationSlide(
+        usePresentationSlideStore.getState().byFileKey,
+        thread2,
+        "decks/new-deck.pptx",
+      ),
+    ).toBeUndefined();
+  });
+
+  it("recovers cleanly on retry after an interrupted two-store write (rollback and hard-crash resume, P1 #4)", async () => {
+    const key2 = scopedThreadKey(thread2);
+    const payload: WorkViewStateImportPayload = {
+      version: 1,
+      candidates: [
+        {
+          origin: "http://127.0.0.1:56420",
+          lastModifiedMs: 4000,
+          rightPanelState: persistedPanelJson({
+            [key2]: {
+              isOpen: true,
+              activeSurfaceId: "file:decks/q4.pptx",
+              surfaces: [fileTab("decks/q4.pptx")],
+            },
+          }),
+          presentationSlideState: persistedSlidesJson({
+            [presentationSlideKey(thread2, "decks/q4.pptx")]: { slideIndex: 7, slideCount: 12 },
+          }),
+        },
+      ],
+    };
+
+    // Sub-case A: second store write throws -> first store rolls back, confirm is NOT called, retry succeeds.
+    const confirmViewStateImport = vi.fn(async () => true);
+    const setStateSpy = vi.spyOn(useRightPanelStore, "setState").mockImplementationOnce(() => {
+      throw new Error("Simulated write failure");
+    });
+    await expect(
+      runWorkViewStateImport({
+        environmentId: envId,
+        bridge: { getViewStateImport: async () => payload, confirmViewStateImport },
+      }),
+    ).rejects.toThrow("Simulated write failure");
+    setStateSpy.mockRestore();
+
+    expect(confirmViewStateImport).not.toHaveBeenCalled();
+    expect(usePresentationSlideStore.getState().byFileKey).toEqual({});
+    expect(useRightPanelStore.getState().byThreadKey).toEqual({});
+
+    // Retry after rollback succeeds atomically and confirms.
+    const retried = await runWorkViewStateImport({
+      environmentId: envId,
+      bridge: { getViewStateImport: async () => payload, confirmViewStateImport },
+    });
+    expect(retried?.adoptedThreadKeys).toEqual([key2]);
+    expect(
+      selectPresentationSlide(
+        usePresentationSlideStore.getState().byFileKey,
+        thread2,
+        "decks/q4.pptx",
+      ),
+    ).toEqual({ slideIndex: 7, slideCount: 12 });
+    expect(confirmViewStateImport).toHaveBeenCalledWith(["http://127.0.0.1:56420"]);
+
+    // Sub-case B: hard crash after slides persisted + pending marker written, before panel write.
+    useRightPanelStore.setState({ byThreadKey: {}, threadPanelVisibilityByThreadKey: {} });
+    usePresentationSlideStore.getState().setPresentationSlide(thread2, "decks/q4.pptx", 7, 12);
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(
+        WORK_VIEW_STATE_IMPORT_PENDING_KEY,
+        JSON.stringify({ version: 1, threadKeys: [key2] }),
+      );
+      const resumed = importWorkViewState({ environmentId: envId, payload });
+      expect(resumed.adoptedThreadKeys).toEqual([key2]);
+      expect(
+        selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, thread2)
+          .activeSurfaceId,
+      ).toBe("file:decks/q4.pptx");
+      expect(window.localStorage.getItem(WORK_VIEW_STATE_IMPORT_PENDING_KEY)).toBeNull();
+    }
+  });
+
+  it("does not let a malformed thread row or invalid file surface in origin A block older valid origin B (P1 #5)", () => {
+    const key2 = scopedThreadKey(thread2);
+    const key3 = scopedThreadKey(thread3);
+
+    const payload: WorkViewStateImportPayload = {
+      version: 1,
+      candidates: [
+        // Newest origin A has malformed thread2 (null) and thread3 (file surface missing id & relativePath).
+        {
+          origin: "http://127.0.0.1:56420",
+          lastModifiedMs: 5000,
+          rightPanelState: persistedPanelJson({
+            [key2]: null,
+            [key3]: {
+              isOpen: true,
+              activeSurfaceId: "file:broken.pptx",
+              surfaces: [
+                { kind: "file", revealLine: null, revealRequestId: 0 },
+                {
+                  id: "file:missing-path.pptx",
+                  kind: "file",
+                  revealLine: null,
+                  revealRequestId: 0,
+                },
+                {
+                  id: 123,
+                  kind: "file",
+                  relativePath: "non-string-id.pptx",
+                  revealLine: null,
+                  revealRequestId: 0,
+                },
+              ],
+            },
+          }),
+        },
+        // Older valid origin B must still recover BOTH thread2 and thread3 cleanly!
+        {
+          origin: "http://127.0.0.1:54300",
+          lastModifiedMs: 3000,
+          rightPanelState: persistedPanelJson({
+            [key2]: {
+              isOpen: true,
+              activeSurfaceId: "file:decks/recovered-2.pptx",
+              surfaces: [fileTab("decks/recovered-2.pptx")],
+            },
+            [key3]: {
+              isOpen: true,
+              activeSurfaceId: "file:decks/recovered-3.pptx",
+              surfaces: [fileTab("decks/recovered-3.pptx")],
+            },
+          }),
+          presentationSlideState: persistedSlidesJson({
+            [presentationSlideKey(thread2, "decks/recovered-2.pptx")]: {
+              slideIndex: 5,
+              slideCount: 8,
+            },
+            [presentationSlideKey(thread3, "decks/recovered-3.pptx")]: {
+              slideIndex: 3,
+              slideCount: 6,
+            },
+          }),
+        },
+      ],
+    };
+
+    const result = importWorkViewState({ environmentId: envId, payload });
+    // Malformed origin A must not be confirmed; valid origin B is confirmed.
+    expect(result.importedOrigins).toEqual(["http://127.0.0.1:54300"]);
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, thread2)
+        .activeSurfaceId,
+    ).toBe("file:decks/recovered-2.pptx");
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, thread3)
+        .activeSurfaceId,
+    ).toBe("file:decks/recovered-3.pptx");
+    expect(
+      selectPresentationSlide(
+        usePresentationSlideStore.getState().byFileKey,
+        thread2,
+        "decks/recovered-2.pptx",
+      ),
+    ).toEqual({ slideIndex: 5, slideCount: 8 });
   });
 
   it("caps merged slide entries at 200 and never evicts current-origin slides", () => {

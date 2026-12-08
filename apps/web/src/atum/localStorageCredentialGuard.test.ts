@@ -89,6 +89,7 @@ const PINNED_T3CODE_LOCAL_STORAGE_KEYS: ReadonlyArray<string> = [
   "t3code:update-everything-result:v1",
   "t3code:usage-page-preferences:v1",
   "t3code:version-mismatch-dismissals:v1",
+  "t3code:view-state-import-pending:v1",
   "t3code:voice-audio-grant:v1",
   "t3code:voice-cleanup-grant:v1",
   "t3code:welcome-import-selection:",

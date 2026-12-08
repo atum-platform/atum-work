@@ -244,6 +244,9 @@ const showRevision =
 
 // A page whose load never fires (a stalled subresource) must not pin the previous revision.
 const FILE_DOCUMENT_SWAP_TIMEOUT_MS = 5_000;
+// Unmodified HTML decks can emit a post-goto IntersectionObserver bounce within the first few frames.
+const HTML_DECK_RESTORE_SETTLE_MS = 250;
+const HTML_DECK_MAX_RESTORE_RESYNCS = 2;
 
 function normalizeHtmlDeckSlide(value: number | undefined): number | undefined {
   if (value === undefined || !Number.isFinite(value)) return undefined;
@@ -305,6 +308,12 @@ function FileDocument(props: {
   const pendingInitialSlideRef = useRef<number | null>(
     initialRestoreSlide !== undefined && initialRestoreSlide > 1 ? initialRestoreSlide : null,
   );
+  const restoreSettleRef = useRef<{
+    expectedSlide: number;
+    until: number;
+    resyncs: number;
+  } | null>(null);
+  const lastReportedSlideRef = useRef<number | null>(null);
   const sendHtmlDeckGoto = useEffectEvent(
     (
       targetFrame: HTMLIFrameElement | null,
@@ -323,6 +332,10 @@ function FileDocument(props: {
       );
       if (sentKey !== null) {
         lastSentNavKeyRef.current = sentKey;
+        if (navKind === "reveal") {
+          restoreSettleRef.current = null;
+          lastReportedSlideRef.current = null;
+        }
       }
     },
   );
@@ -360,8 +373,39 @@ function FileDocument(props: {
             pendingInitialSlideRef.current = null;
           } else {
             pendingInitialSlideRef.current = null;
+            if (expectedSlide > 1) {
+              restoreSettleRef.current = {
+                expectedSlide,
+                until: Date.now() + HTML_DECK_RESTORE_SETTLE_MS,
+                resyncs: 0,
+              };
+            }
+          }
+        } else {
+          const settle = restoreSettleRef.current;
+          if (settle !== null) {
+            if (Date.now() >= settle.until) {
+              restoreSettleRef.current = null;
+            } else if (deckSlide.slideIndex === settle.expectedSlide) {
+              if (lastReportedSlideRef.current === deckSlide.slideIndex) return;
+            } else if (deckSlide.slideIndex < settle.expectedSlide) {
+              // Unmodified decks using `block: "nearest"` can briefly bounce back to slide 1 or
+              // an earlier visible slide before layout settles; absorb and re-sync the iframe.
+              if (settle.resyncs < HTML_DECK_MAX_RESTORE_RESYNCS) {
+                settle.resyncs += 1;
+                shownFrame.current?.contentWindow?.postMessage(
+                  atumDeckGotoMessage(settle.expectedSlide),
+                  "*",
+                );
+              }
+              return;
+            } else {
+              // Genuine forward movement (e.g. user scrolled from 7 -> 8) ends settling immediately.
+              restoreSettleRef.current = null;
+            }
           }
         }
+        lastReportedSlideRef.current = deckSlide.slideIndex;
         props.onSlideChange?.(deckSlide);
       }
       return;

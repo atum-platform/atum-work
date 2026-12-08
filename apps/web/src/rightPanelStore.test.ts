@@ -8,6 +8,7 @@ import { reopenClosedView } from "./reopenClosedView";
 import {
   PRESENTATION_SLIDE_MAX_ENTRIES,
   PRESENTATION_SLIDE_STORAGE_KEY,
+  RIGHT_PANEL_STORAGE_VERSION,
   applyWorkPanelOpenRequest,
   hostRightPanel,
   migratePersistedPresentationSlideState,
@@ -1690,5 +1691,87 @@ describe("rightPanelStore", () => {
         "decks/q4-review.pptx",
       ),
     ).toEqual({ slideIndex: 3, slideCount: 3 });
+  });
+
+  it("migrates existing v16 persisted records on hydration to strip stale revealTarget so saved slide 7 wins (P1 #1)", async () => {
+    expect(RIGHT_PANEL_STORAGE_VERSION).toBe(17);
+
+    // Seed saved slide 7 in slide store and a raw v16 record carrying a stale slide-2 revealTarget.
+    usePresentationSlideStore.getState().setPresentationSlide(refA, "decks/q4-review.pptx", 7, 12);
+    const { storage, name } = useRightPanelStore.persist.getOptions();
+    const rawV16 = {
+      version: 16,
+      state: {
+        byThreadKey: {
+          "env-1:thread-A": {
+            isOpen: true,
+            activeSurfaceId: "file:decks/q4-review.pptx",
+            surfaces: [
+              {
+                id: "file:decks/q4-review.pptx",
+                kind: "file",
+                relativePath: "decks/q4-review.pptx",
+                revealLine: null,
+                revealRequestId: 1,
+                revealTarget: { slide: 2 },
+              },
+            ],
+          },
+        },
+        threadPanelVisibilityByThreadKey: {},
+      },
+    };
+    useRightPanelStore.setState(useRightPanelStore.getInitialState());
+    await storage!.setItem(name!, rawV16 as never);
+    await useRightPanelStore.persist.rehydrate();
+
+    const surface = selectThreadRightPanelState(
+      useRightPanelStore.getState().byThreadKey,
+      refA,
+    ).surfaces.find((s) => s.id === "file:decks/q4-review.pptx");
+    expect(surface?.kind).toBe("file");
+    expect(surface?.kind === "file" ? surface.revealTarget : undefined).toBeUndefined();
+    expect(readActivePanelContext(refA)?.activeFile).toEqual({
+      relativePath: "decks/q4-review.pptx",
+      slideIndex: 7,
+      slideCount: 12,
+    });
+  });
+
+  it("drops malformed thread rows and file surfaces missing string id or relativePath on migration (P1 #5)", () => {
+    const migrated = migratePersistedRightPanelState({
+      byThreadKey: {
+        "env-1:corrupt-null": null,
+        "env-1:corrupt-primitive": "bad",
+        "env-1:corrupt-array": [],
+        "env-1:corrupt-no-surfaces": { isOpen: true },
+        "env-1:thread-A": {
+          isOpen: true,
+          activeSurfaceId: "file:valid.pptx",
+          surfaces: [
+            { kind: "file", relativePath: "no-id.pptx", revealLine: null, revealRequestId: 0 },
+            { id: "file:no-path.pptx", kind: "file", revealLine: null, revealRequestId: 0 },
+            {
+              id: "bad-prefix:x.pptx",
+              kind: "file",
+              relativePath: "x.pptx",
+              revealLine: null,
+              revealRequestId: 0,
+            },
+            {
+              id: "file:valid.pptx",
+              kind: "file",
+              relativePath: "valid.pptx",
+              revealLine: null,
+              revealRequestId: 1,
+            },
+          ],
+        },
+      },
+    });
+    expect(Object.keys(migrated.byThreadKey)).toEqual(["env-1:thread-A"]);
+    expect(migrated.byThreadKey["env-1:thread-A"]?.surfaces.map((s) => s.id)).toEqual([
+      "file:valid.pptx",
+    ]);
   });
 });
