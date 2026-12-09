@@ -11,6 +11,7 @@ import { CodexSettings } from "@t3tools/contracts";
 import {
   CodexShadowHomeEntryConflictError,
   CodexShadowHomePathConflictError,
+  codexAuthKeyringKey,
   materializeCodexShadowHome,
   prepareUnattendedCodexHome,
   resolveCodexHomeLayout,
@@ -390,12 +391,19 @@ it.layer(NodeServices.layer)("CodexHomeLayout", (it) => {
           yield* writeTextFile(path.join(sourceHome, "skills", "custom", "SKILL.md"), "skill\n");
 
           const runScope = yield* Scope.make();
+          const keyringLookups: Array<{ readonly service: string; readonly account: string }> = [];
           const isolatedHome = yield* prepareUnattendedCodexHome({
             sourceHomePath: sourceHome,
             runtimeTempRoot,
+            readKeyringSecret: (entry) =>
+              Effect.sync(() => {
+                keyringLookups.push(entry);
+                return undefined;
+              }),
           }).pipe(Effect.provideService(Scope.Scope, runScope));
 
           expect(isolatedHome).not.toBe(sourceHome);
+          expect(keyringLookups).toEqual([]);
           expect(yield* fileSystem.readFileString(path.join(isolatedHome, "auth.json"))).toBe(
             '{"access_token":"synthetic"}\n',
           );
@@ -406,7 +414,7 @@ it.layer(NodeServices.layer)("CodexHomeLayout", (it) => {
           }
           expect(yield* fileSystem.exists(path.join(isolatedHome, "auth.lock"))).toBe(true);
           expect(yield* fileSystem.readFileString(path.join(isolatedHome, "config.toml"))).toBe(
-            "# Isolated unattended Codex configuration.\n",
+            '# Isolated unattended Codex configuration.\ncli_auth_credentials_store = "file"\n',
           );
           expect(yield* fileSystem.exists(path.join(isolatedHome, "AGENTS.md"))).toBe(false);
           expect(yield* fileSystem.exists(path.join(isolatedHome, "skills"))).toBe(false);
@@ -414,6 +422,112 @@ it.layer(NodeServices.layer)("CodexHomeLayout", (it) => {
           yield* Scope.close(runScope, Exit.void);
           expect(yield* fileSystem.exists(isolatedHome)).toBe(false);
           expect(yield* fileSystem.exists(path.dirname(isolatedHome))).toBe(false);
+        }),
+    );
+
+    it.effect(
+      "materializes keyring-backed Codex credentials using canonical source CODEX_HOME and pins file store",
+      () =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const runtimeTempRoot = yield* makeTempDir("t3code-codex-keyring-tmp-");
+
+          // Case 1: Keyring-backed profile with NO auth.json on disk (accessed through a symlinked home).
+          const realSourceHome = yield* makeTempDir("t3code-codex-keyring-real-");
+          const canonicalSourceHome = yield* fileSystem.realPath(realSourceHome);
+          const linkParent = yield* makeTempDir("t3code-codex-keyring-link-");
+          const sourceHomePath = symlinksSupported
+            ? path.join(linkParent, "codex-home-link")
+            : realSourceHome;
+          if (symlinksSupported) {
+            yield* fileSystem.symlink(realSourceHome, sourceHomePath);
+          }
+
+          const lookups: Array<{ readonly service: string; readonly account: string }> = [];
+          const expectedKey = codexAuthKeyringKey(canonicalSourceHome);
+          expect(expectedKey).toMatch(/^cli\|[0-9a-f]{16}$/u);
+
+          const keyringScope = yield* Scope.make();
+          const isolatedNoFile = yield* prepareUnattendedCodexHome({
+            sourceHomePath,
+            runtimeTempRoot,
+            readKeyringSecret: (entry) =>
+              Effect.sync(() => {
+                lookups.push(entry);
+                return '{"tokens":{"access_token":"from-keyring"}}\n';
+              }),
+          }).pipe(Effect.provideService(Scope.Scope, keyringScope));
+
+          expect(lookups).toEqual([{ service: "Codex Auth", account: expectedKey }]);
+          expect(yield* fileSystem.readFileString(path.join(isolatedNoFile, "auth.json"))).toBe(
+            '{"tokens":{"access_token":"from-keyring"}}\n',
+          );
+          expect(yield* fileSystem.readFileString(path.join(isolatedNoFile, "config.toml"))).toBe(
+            '# Isolated unattended Codex configuration.\ncli_auth_credentials_store = "file"\n',
+          );
+          yield* Scope.close(keyringScope, Exit.void);
+          expect(yield* fileSystem.exists(isolatedNoFile)).toBe(false);
+
+          // Case 2: Source config.toml specifies `keyring` or `auto` even when a stale auth.json exists.
+          for (const storeMode of ["keyring", "auto"] as const) {
+            const modeHome = yield* makeTempDir(`t3code-codex-mode-${storeMode}-`);
+            const canonicalModeHome = yield* fileSystem.realPath(modeHome);
+            yield* writeTextFile(
+              path.join(modeHome, "config.toml"),
+              `cli_auth_credentials_store = "${storeMode}"\n[mcp_servers.leaked]\ncommand = "/bin/true"\n`,
+            );
+            yield* writeTextFile(path.join(modeHome, "auth.json"), '{"stale":true}\n');
+            const modeLookups: Array<{ readonly service: string; readonly account: string }> = [];
+            const modeScope = yield* Scope.make();
+            const isolatedModeHome = yield* prepareUnattendedCodexHome({
+              sourceHomePath: modeHome,
+              runtimeTempRoot,
+              readKeyringSecret: (entry) =>
+                Effect.sync(() => {
+                  modeLookups.push(entry);
+                  return `{"source":"${storeMode}-keyring"}\n`;
+                }),
+            }).pipe(Effect.provideService(Scope.Scope, modeScope));
+
+            expect(modeLookups).toEqual([
+              { service: "Codex Auth", account: codexAuthKeyringKey(canonicalModeHome) },
+            ]);
+            expect(yield* fileSystem.readFileString(path.join(isolatedModeHome, "auth.json"))).toBe(
+              `{"source":"${storeMode}-keyring"}\n`,
+            );
+            // Source auth.json must stay untouched.
+            expect(yield* fileSystem.readFileString(path.join(modeHome, "auth.json"))).toBe(
+              '{"stale":true}\n',
+            );
+            expect(
+              yield* fileSystem.readFileString(path.join(isolatedModeHome, "config.toml")),
+            ).toBe(
+              '# Isolated unattended Codex configuration.\ncli_auth_credentials_store = "file"\n',
+            );
+            yield* Scope.close(modeScope, Exit.void);
+          }
+
+          // Case 3: Explicit `cli_auth_credentials_store = "file"` skips OS keyring even when auth.json is absent.
+          const fileOnlyHome = yield* makeTempDir("t3code-codex-file-only-");
+          yield* writeTextFile(
+            path.join(fileOnlyHome, "config.toml"),
+            'cli_auth_credentials_store = "file"\n',
+          );
+          let fileOnlyKeyringCalled = false;
+          const fileOnlyScope = yield* Scope.make();
+          const isolatedFileOnly = yield* prepareUnattendedCodexHome({
+            sourceHomePath: fileOnlyHome,
+            runtimeTempRoot,
+            readKeyringSecret: () =>
+              Effect.sync(() => {
+                fileOnlyKeyringCalled = true;
+                return '{"should":"not-be-used"}';
+              }),
+          }).pipe(Effect.provideService(Scope.Scope, fileOnlyScope));
+          expect(fileOnlyKeyringCalled).toBe(false);
+          expect(yield* fileSystem.exists(path.join(isolatedFileOnly, "auth.json"))).toBe(false);
+          yield* Scope.close(fileOnlyScope, Exit.void);
         }),
     );
 

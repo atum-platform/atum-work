@@ -13601,7 +13601,7 @@ describe("CodexAdapterV2 unattended isolation", () => {
             );
             assert.equal(
               yield* fileSystem.readFileString(path.join(isolatedCodexHome, "config.toml")),
-              "# Isolated unattended Codex configuration.\n",
+              '# Isolated unattended Codex configuration.\ncli_auth_credentials_store = "file"\n',
             );
             assert.isFalse(yield* fileSystem.exists(path.join(isolatedCodexHome, "AGENTS.md")));
 

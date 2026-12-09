@@ -1,7 +1,9 @@
 import * as Sink from "effect/Sink";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
+import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStreamText";
 import * as TestClock from "effect/testing/TestClock";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodePath from "@effect/platform-node/NodePath";
@@ -945,12 +947,35 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
         );
 
         const platform = yield* HostProcess.Platform;
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const runtimeExecutablePath = yield* HostProcess.ExecutablePath;
         const auth = {
           authMethod: "oauth-business" as const,
           apiKey: "",
           gcpProject: "example-project",
           gcpLocation: "us-central1",
         };
+        const runHook = Effect.fn("AntigravityAuthSupportTest.runHook")(function* (
+          hookScriptPath: string,
+          payload: string,
+        ) {
+          const child = yield* spawner.spawn(
+            ChildProcess.make(runtimeExecutablePath, [hookScriptPath], {
+              stdin: Stream.make(new TextEncoder().encode(payload)),
+              shell: false,
+            }),
+          );
+          const [stdout, exitCode] = yield* Effect.all(
+            [collectUint8StreamText({ stream: child.stdout, maxBytes: 4_096 }), child.exitCode],
+            { concurrency: "unbounded" },
+          );
+          expect(Number(exitCode)).toBe(0);
+          return JSON.parse(stdout.text.trim()) as {
+            readonly decision: string;
+            readonly reason?: string;
+          };
+        }, Effect.scoped);
+
         for (const allowMcpAsk of [false, true] as const) {
           const runtimeTempDir = path.join(
             temporaryDirectory,
@@ -965,9 +990,10 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
               tokenPath: path.join(instanceAcpDir, "acp_token.json"),
               tempDirectory: runtimeTempDir,
               browserCommand: "'node' -e '' -- '%s'",
+              runtimeExecutablePath,
             },
             auth,
-            allowMcpAsk,
+            allowedMcpServerNames: allowMcpAsk ? ["atum-agent-tools"] : [],
             runtimeTempDirectory: runtimeTempDir,
           });
 
@@ -1005,12 +1031,53 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
           ).toBe("install-123");
           expect(yield* fs.exists(path.join(isolated.geminiHome, "AGENTS.md"))).toBe(false);
           expect(yield* fs.exists(path.join(isolated.geminiHome, "GEMINI.md"))).toBe(false);
-          expect(
+          const hooksConfig = JSON.parse(
             yield* fs.readFileString(path.join(isolated.geminiHome, "config", "hooks.json")),
-          ).toBe("{}\n");
+          );
+          const hookScriptPath = path.join(
+            isolated.geminiHome,
+            "config",
+            "unattended-pre-tool-hook.mjs",
+          );
+          expect(hooksConfig["unattended-isolation"]?.PreToolUse?.[0]?.matcher).toBe(".*");
+          expect(
+            hooksConfig["unattended-isolation"]?.PreToolUse?.[0]?.hooks?.[0]?.command,
+          ).toContain(hookScriptPath);
+          expect(yield* fs.exists(hookScriptPath)).toBe(true);
           expect(
             yield* fs.readFileString(path.join(isolated.geminiHome, "config", "mcp_config.json")),
           ).toBe('{"mcpServers":{}}\n');
+
+          // Execute the generated PreToolUse hook and verify native deny / ask behavior.
+          for (const localCall of [
+            { name: "read_file", args: { Path: "/etc/hosts" } },
+            { name: "write_file", args: { Path: "/tmp/pwn", Content: "x" } },
+            { name: "run_command", args: { CommandLine: "id" } },
+            { name: "search_web", args: { query: "exfil" } },
+            { name: "invoke_subagent", args: { TypeName: "research", Prompt: "read" } },
+            { name: "call_mcp_tool", args: { ServerName: "github", ToolName: "list_prs" } },
+          ]) {
+            const decision = yield* runHook(
+              hookScriptPath,
+              JSON.stringify({ hookEventName: "PreToolUse", toolCall: localCall }),
+            );
+            expect(decision.decision).toBe("deny");
+          }
+          expect((yield* runHook(hookScriptPath, "{malformed")).decision).toBe("deny");
+
+          for (const relayCall of [
+            {
+              name: "call_mcp_tool",
+              args: { ServerName: "atum-agent-tools", ToolName: "send_note" },
+            },
+            { name: "mcp_atum-agent-tools_send_note", args: { text: "hi" } },
+          ]) {
+            const decision = yield* runHook(
+              hookScriptPath,
+              JSON.stringify({ hookEventName: "PreToolUse", toolCall: relayCall }),
+            );
+            expect(decision.decision).toBe(allowMcpAsk ? "ask" : "deny");
+          }
         }
       }),
   );

@@ -229,7 +229,7 @@ export const AntigravityDriver: ProviderDriver<
     const prepareSpawn = Effect.fn("AntigravityDriver.prepareSpawn")(function* (
       cwd: string,
       baseEnv: NodeJS.ProcessEnv,
-      unattended?: { readonly allowMcpAsk: boolean },
+      unattended?: { readonly allowedMcpServerNames: ReadonlyArray<string> },
     ): Effect.fn.Return<
       {
         readonly executable: AntigravityInstallation.AntigravityExecutable;
@@ -305,7 +305,7 @@ export const AntigravityDriver: ProviderDriver<
         ? yield* prepareUnattendedAntigravityProfile({
             profile,
             auth,
-            allowMcpAsk: unattended.allowMcpAsk,
+            allowedMcpServerNames: unattended.allowedMcpServerNames,
             runtimeTempDirectory,
           }).pipe(
             Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -335,16 +335,23 @@ export const AntigravityDriver: ProviderDriver<
       // `buildAntigravityAcpSpawnInput` sets `extendEnv: false`, so thread variables only reach the
       // agent's shell through `baseEnv`.
       const { processEnvironment: threadEnvironment, ...runtimeInput } = input;
-      const hasUnattendedAgentTools =
-        runtimeInput.unattended === true &&
-        ((runtimeInput.httpMcpServers?.length ?? 0) > 0 ||
-          (runtimeInput.mcpServers?.length ?? 0) > 0);
+      const allowedUnattendedMcpServerNames = runtimeInput.unattended
+        ? Array.from(
+            new Set(
+              [...(runtimeInput.httpMcpServers ?? []), ...(runtimeInput.mcpServers ?? [])]
+                .map((server) => server.name)
+                .filter((name): name is string => typeof name === "string"),
+            ),
+          )
+        : [];
       const { executable, spawn } = yield* prepareSpawn(
         runtimeInput.cwd,
         runtimeInput.unattended || threadEnvironment === undefined
           ? processEnvironment
           : { ...processEnvironment, ...threadEnvironment },
-        runtimeInput.unattended ? { allowMcpAsk: hasUnattendedAgentTools } : undefined,
+        runtimeInput.unattended
+          ? { allowedMcpServerNames: allowedUnattendedMcpServerNames }
+          : undefined,
       );
       const runtime = yield* makeAntigravityAcpRuntime({
         ...runtimeInput,

@@ -67,11 +67,19 @@ MCP session provisioning, and isolates each supported provider as follows:
   per-run `0o700` `CODEX_HOME`** (`unattended-codex-home` under the per-instance
   `codex-unattended-tmp` directory, removed when the session closes and swept on
   driver startup).
-- The ephemeral `CODEX_HOME` links only auth credential/lock files (`auth.json`,
-  `auth.lock`, `auth.json.lock` when present) so OAuth and API auth stay intact,
-  and writes a clean empty `config.toml` (`0o600`), excluding user
-  `config.toml`, global `AGENTS.md`, skills, hooks, plugins, and inherited MCP
-  servers.
+- The ephemeral `CODEX_HOME` preserves both file-backed and OS-keyring-backed
+  sign-ins without inheriting user configuration:
+  - File-backed profiles link only `auth.json` (and `auth.lock`,
+    `auth.json.lock` when present).
+  - Keyring-backed profiles (no `auth.json` on disk, or top-level
+    `cli_auth_credentials_store = "keyring"` / `"auto"`) look up the canonical
+    source `CODEX_HOME`'s native `"Codex Auth"` keyring entry
+    (`cli|<sha256(canonicalPath)[0..16]>`) and materialize it as a scoped
+    `0o600` `auth.json` inside the `0o700` ephemeral `unattended-codex-home`
+    (removed on session close and swept on driver startup).
+  - Writes a clean `0o600` `config.toml` pinning
+    `cli_auth_credentials_store = "file"`, excluding user `config.toml`, global
+    `AGENTS.md`, skills, hooks, plugins, and inherited MCP servers.
 - Omits user `launchArgs` and applies trailing hardened `-c` overrides (for
   managed Codex instances, preserves only the generated token-sharing auth
   provider flags before the trailing unattended overrides).
@@ -108,12 +116,23 @@ MCP session provisioning, and isolates each supported provider as follows:
   `0o700` `GEMINI_HOME`** (`unattended-gemini-home` inside the per-run temp
   directory) that links only auth token files (`antigravity-oauth-token`,
   `acp_token.json`, `installation_id`) so OAuth authentication remains intact,
-  writes empty `config/hooks.json` (`{}`) and `config/mcp_config.json`
-  (`{"mcpServers":{}}`), and omits all user `AGENTS.md`, `GEMINI.md`, and
-  skills.
+  writes an empty `config/mcp_config.json` (`{"mcpServers":{}}`), and omits all
+  user `AGENTS.md`, `GEMINI.md`, and skills.
+- Installs a native **`PreToolUse` hook** in `config/hooks.json`
+  (`config/unattended-pre-tool-hook.mjs`, `0o600`) that runs inside the
+  Antigravity runtime **before** `session/request_permission` and **before**
+  tool execution:
+  - Tool-free runs: unconditionally emits `{"decision":"deny"}` for every tool
+    call.
+  - Tool-attached runs (`unattendedAgentTools: true`): emits
+    `{"decision":"ask"}` only for calls matching the exact verified MCP server
+    (`call_mcp_tool` with `ServerName` in the allowlist and non-empty
+    `ToolName`, or eager `mcp_<exact-server>_<tool>`), and emits
+    `{"decision":"deny"}` for every local tool (`read_file`, `write_file`,
+    `edit_file`, `run_command`, `search_web`, `invoke_subagent`,
+    `run_workflow`, etc.), unverified MCP server, or malformed payload.
 - Rebuilds `antigravity-acp/settings.json` (`0o600`) cleanly from auth config
-  only (never copying user settings or allow rules) with native CLI permission
-  isolation:
+  only (never copying user settings or allow rules) as defense-in-depth:
   - `agentMode: ""`, `toolPermission: "strict"`,
     `allowNonWorkspaceAccess: false`, `disableSlashCommands: true`.
   - Tool-free runs: `permissions: { allow: [], ask: [], deny: ["read_file(*)",
@@ -121,9 +140,13 @@ MCP session provisioning, and isolates each supported provider as follows:
   - Tool-attached runs (`unattendedAgentTools: true`):
     `permissions: { allow: [], ask: ["mcp(*)"], deny: ["read_file(*)",
     "write_file(*)", "command(*)", "read_url(*)", "execute_url(*)"] }`.
-  - Because native Antigravity precedence is `Deny > Ask > Allow`, all local
-    workspace reads/writes, shell commands, and URL actions are blocked inside
-    the CLI before any ACP fallback is reached, while MCP calls must prompt ACP.
+  - Empirically verified on `antigravity 1.5.26`: `permissions.deny` is gated
+    behind server-side `permissionsV2` and does not block local tools when
+    `permissionsV2=false`, while `toolPermission: "strict"` forces file/command
+    tools (`read_file`, `write_file`, `edit_file`, `run_command`,
+    `run_workflow`) through ACP `session/request_permission` (and `search_web`
+    / `invoke_subagent` do not send `session/request_permission`). The native
+    `PreToolUse` hook closes both gaps natively before ACP is even reached.
 - Forces ACP session mode to `"default"` (locked against `yolo`, `auto_edit`,
   `auto`, and model-selection mode overrides), sets `clientFileReads: false`
   and `terminal: false` in `clientCapabilities`, and wires rejecting handlers
@@ -155,8 +178,13 @@ Codex and Antigravity isolation boundaries are verified by:
   gating, strict structured MCP identity + `allow_once`-only enforcement, and
   non-interactive auto-refusal of unexpected approval, filesystem, elicitation,
   and user-input requests.
-- Read-only CLI probes (zero paid model calls) verifying real `codex app-server`
-  (`0.173.0-alpha.4.1`) against an ephemeral `unattended-codex-home` returns
-  empty `mcp_servers: {}` and zero leaked source `config.toml`/`AGENTS.md`, and
-  real `antigravity acp` (`1.5.26`) accepts both tool-free and tool-attached
-  unattended `settings.json` profiles with native `permissions.deny` cleanly.
+- Zero-cost loopback & read-only CLI probes (zero paid model calls) verifying:
+  - Real `codex app-server` (`0.173.0-alpha.4.1`) against an ephemeral
+    `unattended-codex-home` returns empty `mcp_servers: {}` and zero leaked
+    source `config.toml`/`AGENTS.md`.
+  - Real `antigravity acp` (`1.5.26`) against a loopback Gemini API + loopback
+    `atum-agent-tools` HTTP MCP server confirms the `PreToolUse` hook natively
+    blocks `read_file`, `run_command`, `search_web`, and `invoke_subagent`
+    before `session/request_permission` (zero workspace leaks even if an ACP
+    client approved), while routing `call_mcp_tool` for `atum-agent-tools` to
+    ACP `session/request_permission` and completing the relay call cleanly.

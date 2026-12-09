@@ -1,3 +1,7 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off - Synchronous SHA-256 matches Codex's keyring key derivation without expanding Effect requirements.
+import * as NodeCrypto from "node:crypto";
+import * as NodeModule from "node:module";
+
 import { ProviderDriverKind, type CodexSettings } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -469,10 +473,59 @@ export function codexContinuationIdentity(layout: CodexHomeLayout) {
 }
 
 const UNATTENDED_CODEX_AUTH_FILES = ["auth.json", "auth.lock", "auth.json.lock"] as const;
-const UNATTENDED_CODEX_EMPTY_CONFIG = "# Isolated unattended Codex configuration.\n";
+const CODEX_AUTH_KEYRING_SERVICE = "Codex Auth";
+const UNATTENDED_CODEX_CONFIG =
+  '# Isolated unattended Codex configuration.\ncli_auth_credentials_store = "file"\n';
 const warnCodexUnattendedTempLeftovers = Effect.logWarning(
   "Could not remove leftover unattended Codex runtime temp files.",
 );
+const requireExternal = NodeModule.createRequire(import.meta.url);
+
+type CodexAuthCredentialsStoreMode = "file" | "keyring" | "auto";
+
+/**
+ * Computes Codex's native OS keyring account key for a canonical `CODEX_HOME` path
+ * (`codex-rs/login/src/auth/storage.rs`: `"cli|" + sha256(canonicalPath).hex[0..16]`).
+ */
+export function codexAuthKeyringKey(canonicalHomePath: string): string {
+  const hash = NodeCrypto.createHash("sha256").update(canonicalHomePath, "utf8").digest("hex");
+  return `cli|${hash.slice(0, 16)}`;
+}
+
+/**
+ * Reads only the top-level `cli_auth_credentials_store` mode from a source `config.toml`
+ * without parsing or inheriting any other user configuration.
+ */
+function parseCodexCredentialsStoreMode(
+  configToml: string,
+): CodexAuthCredentialsStoreMode | undefined {
+  for (const rawLine of configToml.split(/\r?\n/u)) {
+    const trimmed = rawLine.trim();
+    if (trimmed.length === 0 || trimmed.startsWith("#")) continue;
+    if (trimmed.startsWith("[")) break;
+    const match =
+      /^cli_auth_credentials_store\s*=\s*(?:"(file|keyring|auto)"|'(file|keyring|auto)')\s*(?:#.*)?$/u.exec(
+        trimmed,
+      );
+    if (match !== null) {
+      return (match[1] ?? match[2]) as CodexAuthCredentialsStoreMode;
+    }
+  }
+  return undefined;
+}
+
+const readCodexKeyringPassword = (input: {
+  readonly service: string;
+  readonly account: string;
+}): Effect.Effect<string | undefined> =>
+  Effect.tryPromise({
+    try: async () => {
+      const keyring = requireExternal("@napi-rs/keyring") as typeof import("@napi-rs/keyring");
+      const secret = await new keyring.AsyncEntry(input.service, input.account).getPassword();
+      return secret && secret.trim().length > 0 ? secret : undefined;
+    },
+    catch: () => undefined,
+  }).pipe(Effect.orElseSucceed(() => undefined));
 
 export function codexUnattendedTempRoot(
   path: Path.Path,
@@ -493,14 +546,17 @@ export function resolveCodexSourceHomePath(input: {
 }
 
 /**
- * Builds an ephemeral `0o700` `CODEX_HOME` inside a scoped per-run temp directory for unattended
- * launches: links only auth credential/lock files so OAuth and API auth stay intact without
- * copying user `config.toml`, global `AGENTS.md`, skills, hooks, plugins, or inherited MCP servers.
+ * Builds a scoped `0o700` `CODEX_HOME` for unattended runs: preserves file or keyring auth with
+ * `cli_auth_credentials_store = "file"`, excluding user config, `AGENTS.md`, skills, and MCPs.
  */
 export const prepareUnattendedCodexHome = Effect.fn("CodexHomeLayout.prepareUnattendedCodexHome")(
   function* (input: {
     readonly sourceHomePath: string;
     readonly runtimeTempRoot: string;
+    readonly readKeyringSecret?: (entry: {
+      readonly service: string;
+      readonly account: string;
+    }) => Effect.Effect<string | undefined>;
   }): Effect.fn.Return<
     string,
     PlatformError.PlatformError,
@@ -532,21 +588,54 @@ export const prepareUnattendedCodexHome = Effect.fn("CodexHomeLayout.prepareUnat
       yield* fileSystem.chmod(codexHome, 0o700);
     }
 
-    for (const name of UNATTENDED_CODEX_AUTH_FILES) {
-      const source = path.join(input.sourceHomePath, name);
-      const target = path.join(codexHome, name);
-      if (!(yield* fileSystem.exists(source).pipe(Effect.orElseSucceed(() => false)))) {
-        continue;
+    const sourceAuthPath = path.join(input.sourceHomePath, "auth.json");
+    const sourceAuthExists = yield* fileSystem
+      .exists(sourceAuthPath)
+      .pipe(Effect.orElseSucceed(() => false));
+    const sourceConfigToml = yield* fileSystem
+      .readFileString(path.join(input.sourceHomePath, "config.toml"))
+      .pipe(Effect.orElseSucceed(() => ""));
+    const storeMode = parseCodexCredentialsStoreMode(sourceConfigToml);
+
+    let materializedFromKeyring = false;
+    if (
+      storeMode !== "file" &&
+      (storeMode === "keyring" || storeMode === "auto" || !sourceAuthExists)
+    ) {
+      const canonicalSourceHome = yield* fileSystem
+        .realPath(input.sourceHomePath)
+        .pipe(Effect.orElseSucceed(() => path.resolve(input.sourceHomePath)));
+      const keyringSecret = yield* (input.readKeyringSecret ?? readCodexKeyringPassword)({
+        service: CODEX_AUTH_KEYRING_SERVICE,
+        account: codexAuthKeyringKey(canonicalSourceHome),
+      });
+      if (keyringSecret !== undefined && keyringSecret.trim().length > 0) {
+        const targetAuthPath = path.join(codexHome, "auth.json");
+        yield* fileSystem.writeFileString(targetAuthPath, keyringSecret);
+        if (platform !== "win32") {
+          yield* fileSystem.chmod(targetAuthPath, 0o600);
+        }
+        materializedFromKeyring = true;
       }
-      if (platform === "win32") {
-        yield* fileSystem.copyFile(source, target);
-      } else {
-        yield* fileSystem.symlink(source, target);
+    }
+
+    if (!materializedFromKeyring && sourceAuthExists) {
+      for (const name of UNATTENDED_CODEX_AUTH_FILES) {
+        const source = path.join(input.sourceHomePath, name);
+        const target = path.join(codexHome, name);
+        if (!(yield* fileSystem.exists(source).pipe(Effect.orElseSucceed(() => false)))) {
+          continue;
+        }
+        if (platform === "win32") {
+          yield* fileSystem.copyFile(source, target);
+        } else {
+          yield* fileSystem.symlink(source, target);
+        }
       }
     }
 
     const configPath = path.join(codexHome, "config.toml");
-    yield* fileSystem.writeFileString(configPath, UNATTENDED_CODEX_EMPTY_CONFIG);
+    yield* fileSystem.writeFileString(configPath, UNATTENDED_CODEX_CONFIG);
     if (platform !== "win32") {
       yield* fileSystem.chmod(configPath, 0o600);
     }

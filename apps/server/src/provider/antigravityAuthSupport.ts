@@ -70,6 +70,17 @@ const UnattendedProfileSettingsFile = Schema.Struct({
 const encodeUnattendedProfileSettings = Schema.encodeSync(
   Schema.fromJsonString(UnattendedProfileSettingsFile),
 );
+const UnattendedHooksFile = Schema.Struct({
+  "unattended-isolation": Schema.Struct({
+    PreToolUse: Schema.Array(
+      Schema.Struct({
+        matcher: Schema.String,
+        hooks: Schema.Array(Schema.Struct({ command: Schema.String })),
+      }),
+    ),
+  }),
+});
+const encodeUnattendedHooksFile = Schema.encodeSync(Schema.fromJsonString(UnattendedHooksFile));
 
 /**
  * Native Antigravity CLI permission deny rules applied to every unattended profile.
@@ -122,6 +133,7 @@ export interface AntigravityProfile {
   readonly tokenPath: string;
   readonly tempDirectory: string;
   readonly browserCommand: string;
+  readonly runtimeExecutablePath?: string;
   readonly caBundlePath?: string;
 }
 
@@ -534,6 +546,7 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
     tokenPath: path.join(acpDirectory, "acp_token.json"),
     tempDirectory,
     browserCommand,
+    runtimeExecutablePath,
     ...(caBundlePath === undefined ? {} : { caBundlePath }),
   };
   const environment = antigravityEnvironment(profile, input.baseEnv ?? process.env, auth);
@@ -614,24 +627,81 @@ const UNATTENDED_ANTIGRAVITY_AUTH_FILES = [
   "installation_id",
 ] as const;
 
+function quoteHookCommandArg(platform: NodeJS.Platform, value: string): string {
+  if (platform === "win32") {
+    return `"${value.replaceAll('"', '\\"')}"`;
+  }
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+function unattendedAntigravityPreToolHookSource(
+  allowedMcpServerNames: ReadonlyArray<string>,
+): string {
+  const uniqueNames = Array.from(new Set(allowedMcpServerNames));
+  return [
+    'import fs from "node:fs";',
+    `const allowedServers = new Set(${JSON.stringify(uniqueNames)});`,
+    'const emit = (payload) => { process.stdout.write(JSON.stringify(payload) + "\\n"); };',
+    "try {",
+    "  if (allowedServers.size === 0) {",
+    '    emit({ decision: "deny", reason: "Tools are disabled in unattended tool-free mode." });',
+    "    process.exit(0);",
+    "  }",
+    '  const raw = fs.readFileSync(0, "utf8");',
+    '  const data = JSON.parse(raw || "{}");',
+    '  const tc = data && typeof data === "object" && data.toolCall && typeof data.toolCall === "object" ? data.toolCall : null;',
+    '  const name = tc && typeof tc.name === "string" ? tc.name : "";',
+    '  const args = tc && tc.args && typeof tc.args === "object" ? tc.args : {};',
+    "  let allowed = false;",
+    "  if (",
+    '    name === "call_mcp_tool" &&',
+    '    typeof args.ServerName === "string" &&',
+    "    allowedServers.has(args.ServerName) &&",
+    '    typeof args.ToolName === "string" &&',
+    "    args.ToolName.trim().length > 0",
+    "  ) {",
+    "    allowed = true;",
+    "  } else {",
+    "    for (const server of allowedServers) {",
+    '      const prefix = "mcp_" + server + "_";',
+    "      if (name.startsWith(prefix) && name.length > prefix.length) {",
+    "        allowed = true;",
+    "        break;",
+    "      }",
+    "    }",
+    "  }",
+    "  if (allowed) {",
+    '    emit({ decision: "ask", reason: "Verify unattended agent tool via ACP." });',
+    "  } else {",
+    '    emit({ decision: "deny", reason: "Blocked by unattended isolation policy." });',
+    "  }",
+    "} catch {",
+    '  emit({ decision: "deny", reason: "Blocked by unattended isolation policy." });',
+    "}",
+    "",
+  ].join("\n");
+}
+
 /**
- * Builds an ephemeral `0o700` `GEMINI_HOME` inside the per-run temp directory for unattended
- * launches: writes hardened `settings.json` with native permission deny rules (never copying user
- * settings or allow rules), links only auth token files so OAuth refresh stays intact, writes empty
- * `config/hooks.json` and `config/mcp_config.json`, and omits all user rules/skills.
+ * Builds a scoped `0o700` `GEMINI_HOME` for unattended runs: writes hardened `settings.json`,
+ * installs a native `PreToolUse` hook blocking all local tools before ACP, links only auth tokens,
+ * writes empty `config/mcp_config.json`, and omits user rules/skills.
  */
 export const prepareUnattendedAntigravityProfile = Effect.fn("prepareUnattendedAntigravityProfile")(
   function* (input: {
     readonly profile: AntigravityProfile;
     readonly auth: AntigravityAuthConfig;
-    readonly allowMcpAsk: boolean;
+    readonly allowedMcpServerNames: ReadonlyArray<string>;
     readonly runtimeTempDirectory: string;
   }): Effect.fn.Return<AntigravityProfile, AcpErrors.AcpError, FileSystem.FileSystem | Path.Path> {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
+    const runtimeExecutable =
+      input.profile.runtimeExecutablePath ?? (yield* HostProcess.ExecutablePath);
     const geminiHome = path.join(input.runtimeTempDirectory, "unattended-gemini-home");
     const acpDirectory = path.join(geminiHome, "antigravity-acp");
     const configDirectory = path.join(geminiHome, "config");
+    const allowMcpAsk = input.allowedMcpServerNames.length > 0;
     for (const directory of [geminiHome, acpDirectory, configDirectory]) {
       yield* fs
         .makeDirectory(directory, { recursive: true, mode: 0o700 })
@@ -656,7 +726,7 @@ export const prepareUnattendedAntigravityProfile = Effect.fn("prepareUnattendedA
     yield* fs
       .writeFileString(
         settingsPath,
-        antigravityUnattendedProfileSettings(input.auth, { allowMcpAsk: input.allowMcpAsk }),
+        antigravityUnattendedProfileSettings(input.auth, { allowMcpAsk }),
       )
       .pipe(
         Effect.mapError(() =>
@@ -698,13 +768,52 @@ export const prepareUnattendedAntigravityProfile = Effect.fn("prepareUnattendedA
         });
       }
     }
+    const hookScriptPath = path.join(configDirectory, "unattended-pre-tool-hook.mjs");
     yield* fs
-      .writeFileString(path.join(configDirectory, "hooks.json"), "{}\n")
+      .writeFileString(
+        hookScriptPath,
+        unattendedAntigravityPreToolHookSource(input.allowedMcpServerNames),
+      )
       .pipe(
         Effect.mapError(() =>
-          authSupportError("Could not write empty hooks config for unattended Antigravity launch."),
+          authSupportError("Could not write unattended PreToolUse hook script for Antigravity."),
         ),
       );
+    const hookCommand = [
+      quoteHookCommandArg(input.profile.platform, runtimeExecutable),
+      quoteHookCommandArg(input.profile.platform, hookScriptPath),
+    ].join(" ");
+    const hooksConfigPath = path.join(configDirectory, "hooks.json");
+    yield* fs
+      .writeFileString(
+        hooksConfigPath,
+        `${encodeUnattendedHooksFile({
+          "unattended-isolation": {
+            PreToolUse: [
+              {
+                matcher: ".*",
+                hooks: [{ command: hookCommand }],
+              },
+            ],
+          },
+        })}\n`,
+      )
+      .pipe(
+        Effect.mapError(() =>
+          authSupportError("Could not write hooks config for unattended Antigravity launch."),
+        ),
+      );
+    if (input.profile.platform !== "win32") {
+      for (const filePath of [hookScriptPath, hooksConfigPath]) {
+        yield* fs
+          .chmod(filePath, 0o600)
+          .pipe(
+            Effect.mapError(() =>
+              authSupportError("The unattended Antigravity hook permissions could not be set."),
+            ),
+          );
+      }
+    }
     yield* fs
       .writeFileString(path.join(configDirectory, "mcp_config.json"), '{"mcpServers":{}}\n')
       .pipe(
