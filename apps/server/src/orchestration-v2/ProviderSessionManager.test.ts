@@ -704,7 +704,26 @@ function layerTest(input: {
   readonly serverSettingsLayer?: ReturnType<typeof ServerSettings.layerTest>;
   readonly projectServiceLayer?: Layer.Layer<ProjectService.ProjectService>;
   readonly installationGateLayer?: Layer.Layer<ProviderInstallationGate.ProviderInstallationGate>;
+  readonly beforeReadThreadRecords?: Effect.Effect<void>;
 }) {
+  const layerManagerStores =
+    input.beforeReadThreadRecords === undefined
+      ? layerTestStores
+      : Layer.merge(
+          EventStore.layer,
+          Layer.effect(
+            ProjectionStore.ProjectionStoreV2,
+            Effect.gen(function* () {
+              const delegate = yield* ProjectionStore.ProjectionStoreV2;
+              const before = input.beforeReadThreadRecords!;
+              return ProjectionStore.ProjectionStoreV2.of({
+                ...delegate,
+                getThreadRecords: (threadId, kinds) =>
+                  before.pipe(Effect.andThen(delegate.getThreadRecords(threadId, kinds))),
+              });
+            }),
+          ).pipe(Layer.provide(ProjectionStore.layer)),
+        ).pipe(Layer.provide(layerTestDatabase));
   const layerConfiguredEventSink =
     input.flakyReleaseWrites !== undefined
       ? layerFlakyReleaseEventSink(input.flakyReleaseWrites)
@@ -804,7 +823,7 @@ function layerTest(input: {
           IdAllocator.layer,
           layerProviderEventIngestorTest,
           layerConfiguredMcpRegistry,
-          layerTestStores,
+          layerManagerStores,
           input.installationGateLayer ?? ProviderInstallationGate.layer,
           ...(input.serverSettingsLayer === undefined ? [] : [input.serverSettingsLayer]),
           ...(input.projectServiceLayer === undefined ? [] : [input.projectServiceLayer]),
@@ -1667,6 +1686,69 @@ it.effect.each(["closeInstance", "an interrupted release"] as const)(
             hangSessionScopeClose: true,
             scopeCloseReached,
             resumeSessionScopeClose,
+            installationGateLayer: Layer.succeed(
+              ProviderInstallationGate.ProviderInstallationGate,
+              gate,
+            ),
+          }),
+        ),
+      );
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 still closes a removed session scope when release is interrupted before scope close",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const gate = ProviderInstallationGate.make();
+      const pauseRead = yield* Ref.make(false);
+      const readReached = yield* Deferred.make<void>();
+      const scopeCloseReached = yield* Deferred.make<void>();
+      const resumeSessionScopeClose = yield* Deferred.make<void>();
+      const log: Array<string> = [];
+      yield* Effect.gen(function* () {
+        const session = yield* openGatedSession(state, "release-interrupted-before-scope-close");
+        yield* session.startTurn(1);
+        yield* Ref.set(pauseRead, true);
+
+        const release = yield* session.manager
+          .close(session.providerSessionId)
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(readReached);
+        // Interrupt during `readReleasedProviderThreads`, after removal but before `closeScopeWithin`.
+        const interruptFiber = yield* Fiber.interrupt(release).pipe(Effect.forkScoped);
+        yield* Deferred.await(scopeCloseReached);
+
+        const update = yield* gate
+          .update(
+            [SHARED_INSTALLATION_INSTANCE_ID, modelSelection.instanceId],
+            Effect.sync(() => log.push("update ran")),
+          )
+          .pipe(Effect.forkScoped({ startImmediately: true }));
+        yield* settleFibers;
+        assert.deepStrictEqual(log, []);
+
+        yield* Deferred.succeed(resumeSessionScopeClose, undefined);
+        yield* Fiber.join(interruptFiber);
+        yield* Fiber.join(update);
+        assert.deepStrictEqual(log, ["update ran"]);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            backgroundTasksEndWithProcess: true,
+            hangSessionScopeClose: true,
+            scopeCloseReached,
+            resumeSessionScopeClose,
+            beforeReadThreadRecords: Ref.get(pauseRead).pipe(
+              Effect.flatMap((paused) =>
+                paused
+                  ? Deferred.succeed(readReached, undefined).pipe(Effect.andThen(Effect.never))
+                  : Effect.void,
+              ),
+            ),
             installationGateLayer: Layer.succeed(
               ProviderInstallationGate.ProviderInstallationGate,
               gate,
