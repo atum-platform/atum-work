@@ -39,6 +39,33 @@ the updated instance or any instance sharing its installation (same update `lock
   busy error into `updateState.status: "failed"` with the message "Provider work is still running
   on this installation. The update will be retried once it finishes."
 
+## Review round 2 (Sol, P1 on `efe44e1222`) and fix
+
+- P1: `removeLiveEntry` removed the entry and settled its turn leases before `releaseEntry` closed
+  the adapter scope. During Force Stop (`ThreadManagementService` stop → `releaseUnlessBusy`), or
+  any release with a slow adapter finalizer, a queued installer could start while the provider
+  process was still alive.
+- Fix (`ProviderSessionManager.ts`): `settleTurnLeases` no longer releases the leases of a removed
+  entry until that entry's session scope has closed. The manager records `sessionScopeByRuntime`
+  at open and adds a finalizer to the session scope before `adapter.openSession`. Scope finalizers
+  run in reverse order, so this one runs after all of the adapter's finalizers. It marks the scope
+  closed and settles.
+  - Every removal path goes through `releaseEntry` → `closeScopeWithin`. That covers Force Stop,
+    detach, `closeInstance`, stream failure/crash, idle release and server shutdown.
+  - `closeScopeWithin` forks the close detached, so the leases are released when the close really
+    finishes: on time, after the 30 s timeout, after a failed finalizer, or after the releasing
+    fiber is interrupted.
+  - A finalizer that never finishes leaves its provider process alive. Its installation then stays
+    held, and `update` reports busy after the drain rather than overwriting a live binary.
+- Regression test: `keeps a released turn's installation share until its provider has stopped`,
+  run as `closeInstance` and as an interrupted release. The test harness's hanging adapter
+  finalizer can now be resumed (`resumeSessionScopeClose`). The update must not run while the
+  finalizer is paused and must run as soon as it finishes. Both cases fail against `efe44e1222`
+  and pass with the fix.
+- R2 verification: `ProviderSessionManager`, `ProviderInstallationGate`,
+  `providerMaintenanceRunner` and `ClaudeAdapterV2` tests: 4 files, 635 tests passed.
+  `effect-tsgo tsrs --noEmit`: exit 0 with 0 diagnostics. Lint: exit 0. `fmt --check`: clean.
+
 ## Desktop interplay
 
 `coordinator.ts` already skips plans while a sharing instance has a run in flight

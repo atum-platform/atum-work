@@ -578,12 +578,18 @@ export const layerWithOptions = (
       );
       const sessions = yield* Ref.make(new Map<string, LiveSessionEntry>());
       // REQ-PROVIDER-AUTO-UPDATE-01: each busy turn holds its installation until it settles, so an
-      // update never replaces a binary a turn is running on. A lease lives exactly as long as its
-      // key in the owning runtime's `busyTurns`; `settleTurnLeases` closes the rest.
+      // update never replaces a binary a turn is running on. A lease lives as long as its key in
+      // the owning runtime's `busyTurns`; once the entry is removed, until its session scope has
+      // closed (the adapter's provider process is gone). `settleTurnLeases` closes the rest.
       const turnLeases = new Map<
         ProviderAdapter.ProviderAdapterV2SessionRuntime,
         Map<string, Scope.Closeable>
       >();
+      const sessionScopeByRuntime = new WeakMap<
+        ProviderAdapter.ProviderAdapterV2SessionRuntime,
+        Scope.Closeable
+      >();
+      const closedSessionScopes = new WeakSet<Scope.Closeable>();
       const settleTurnLeases = Effect.gen(function* () {
         const busyByRuntime = new Map<
           ProviderAdapter.ProviderAdapterV2SessionRuntime,
@@ -595,6 +601,11 @@ export const layerWithOptions = (
         const settled: Array<Scope.Closeable> = [];
         for (const [runtime, leases] of turnLeases) {
           const busyTurns = busyByRuntime.get(runtime);
+          if (busyTurns === undefined) {
+            // A removed entry's turns end with its provider process, not with the removal.
+            const sessionScope = sessionScopeByRuntime.get(runtime);
+            if (sessionScope !== undefined && !closedSessionScopes.has(sessionScope)) continue;
+          }
           for (const [turnKey, lease] of leases) {
             if (busyTurns?.has(turnKey) === true) continue;
             leases.delete(turnKey);
@@ -1591,7 +1602,8 @@ export const layerWithOptions = (
             candidate.requestEventPermit.withPermits(1),
           );
           if (outcome === "changed") return yield* removeLiveEntry(input);
-          // A removed entry ends all its turns; a kept one may have dropped the caller's own.
+          // A kept entry may have dropped the caller's own turns; a removed entry's turns settle
+          // when its session scope finishes closing.
           yield* settleTurnLeases;
           return [
             outcome === "removed" ? Option.some(candidate) : Option.none<LiveSessionEntry>(),
@@ -3461,6 +3473,15 @@ export const layerWithOptions = (
               // Added before the adapter's finalizers so it runs after them: the pump drains shutdown events first.
               const sessionClosed = yield* Deferred.make<void>();
               yield* Scope.addFinalizer(sessionScope, Deferred.done(sessionClosed, Exit.void));
+              // Also before the adapter's finalizers: turn leases outlive the provider process,
+              // whether the scope closes on time, late, or with a failed finalizer.
+              yield* Scope.addFinalizer(
+                sessionScope,
+                Effect.suspend(() => {
+                  closedSessionScopes.add(sessionScope);
+                  return settleTurnLeases;
+                }),
+              );
               yield* agentScope.clear(input.threadId);
               const runtime = yield* installationGate
                 .execute(
@@ -3522,6 +3543,7 @@ export const layerWithOptions = (
                 ReadonlyMap<number, Queue.Queue<ProviderSessionEventSignal, Cause.Done>>
               >(new Map());
               const exposedRuntime = decorateRuntime(runtime, eventSubscribers);
+              sessionScopeByRuntime.set(runtime, sessionScope);
               const entry: LiveSessionEntry = {
                 attachedThreadIds: new Set([input.threadId]),
                 ...(input.unattended ? { unattended: true } : {}),

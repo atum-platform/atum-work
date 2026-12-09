@@ -499,6 +499,8 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
     readonly archive?: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
     readonly spawnBeforeOpen?: boolean;
     readonly scopeCloseReached?: Deferred.Deferred<void>;
+    /** Lets a `hangSessionScopeClose` finalizer finish instead of hanging forever. */
+    readonly resumeSessionScopeClose?: Deferred.Deferred<void>;
     readonly eventStreamsEnded?: Queue.Queue<ProviderSessionId>;
     readonly driver?: ProviderDriverKind;
   } = {},
@@ -519,7 +521,13 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
     (options.scopeCloseReached === undefined
       ? Effect.void
       : Deferred.succeed(options.scopeCloseReached, undefined)
-    ).pipe(Effect.andThen(Effect.never)),
+    ).pipe(
+      Effect.andThen(
+        options.resumeSessionScopeClose === undefined
+          ? Effect.never
+          : Deferred.await(options.resumeSessionScopeClose),
+      ),
+    ),
   );
   return ProviderAdapter.ProviderAdapterV2.of({
     instanceId: ProviderInstanceId.make("codex"),
@@ -690,6 +698,7 @@ function layerTest(input: {
   readonly archive?: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
   readonly spawnBeforeOpen?: boolean;
   readonly scopeCloseReached?: Deferred.Deferred<void>;
+  readonly resumeSessionScopeClose?: Deferred.Deferred<void>;
   readonly eventStreamsEnded?: Queue.Queue<ProviderSessionId>;
   readonly releaseRecorded?: Deferred.Deferred<void>;
   readonly serverSettingsLayer?: ReturnType<typeof ServerSettings.layerTest>;
@@ -744,6 +753,9 @@ function layerTest(input: {
       ...(input.scopeCloseReached === undefined
         ? {}
         : { scopeCloseReached: input.scopeCloseReached }),
+      ...(input.resumeSessionScopeClose === undefined
+        ? {}
+        : { resumeSessionScopeClose: input.resumeSessionScopeClose }),
       ...(input.eventStreamsEnded === undefined
         ? {}
         : { eventStreamsEnded: input.eventStreamsEnded }),
@@ -1601,6 +1613,60 @@ it.effect(
           layerTest({
             state,
             idleTimeoutMs: 60_000,
+            installationGateLayer: Layer.succeed(
+              ProviderInstallationGate.ProviderInstallationGate,
+              gate,
+            ),
+          }),
+        ),
+      );
+    }),
+);
+
+it.effect.each(["closeInstance", "an interrupted release"] as const)(
+  "ProviderSessionManagerV2 keeps a released turn's installation share until its provider has stopped (%s)",
+  (releasedBy) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const gate = ProviderInstallationGate.make();
+      const scopeCloseReached = yield* Deferred.make<void>();
+      const resumeSessionScopeClose = yield* Deferred.make<void>();
+      const log: Array<string> = [];
+      yield* Effect.gen(function* () {
+        const session = yield* openGatedSession(
+          state,
+          `turn-share-until-stopped-${releasedBy.replaceAll(" ", "-")}`,
+        );
+        yield* session.startTurn(1);
+        // Force Stop and other releases remove the entry, then wait on the adapter's finalizers.
+        const release = yield* session.manager
+          .closeInstance(modelSelection.instanceId)
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(scopeCloseReached);
+        if (releasedBy === "an interrupted release") yield* Fiber.interrupt(release);
+
+        const update = yield* gate
+          .update(
+            [SHARED_INSTALLATION_INSTANCE_ID, modelSelection.instanceId],
+            Effect.sync(() => log.push("update ran")),
+          )
+          .pipe(Effect.forkScoped({ startImmediately: true }));
+        yield* settleFibers;
+        assert.isTrue(Option.isNone(yield* session.manager.get(session.providerSessionId)));
+        assert.deepStrictEqual(log, []);
+
+        yield* Deferred.succeed(resumeSessionScopeClose, undefined);
+        yield* Fiber.join(update);
+        assert.deepStrictEqual(log, ["update ran"]);
+        if (releasedBy === "closeInstance") yield* Fiber.join(release);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            hangSessionScopeClose: true,
+            scopeCloseReached,
+            resumeSessionScopeClose,
             installationGateLayer: Layer.succeed(
               ProviderInstallationGate.ProviderInstallationGate,
               gate,
