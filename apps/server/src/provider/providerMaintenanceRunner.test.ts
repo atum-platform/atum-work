@@ -1152,6 +1152,57 @@ describe("providerMaintenanceRunner", () => {
     );
   });
 
+  it.effect("reports busy without installing while a turn holds a shared installation", () => {
+    const CODEX_WORK_INSTANCE_ID = ProviderInstanceId.make("codex_work");
+    const log: Array<string> = [];
+    return Effect.gen(function* () {
+      const { registry } = yield* makeRegistry(
+        [baseProvider, { ...baseProvider, instanceId: CODEX_WORK_INSTANCE_ID }],
+        { installedVersionAfterUpdate: "1.0.0" },
+      );
+      const draining = yield* Deferred.make<void>();
+      const updater = yield* makeTestRunner({
+        ...registry,
+        setProviderMaintenanceActionState: Effect.fn(
+          "providerMaintenanceRunner.test.signalDraining",
+        )(function* (input) {
+          const providers = yield* registry.setProviderMaintenanceActionState(input);
+          if (input.state?.message === "Waiting for running provider work to finish.") {
+            yield* Deferred.succeed(draining, undefined);
+          }
+          return providers;
+        }),
+      });
+      const gate = yield* ProviderInstallationGate.ProviderInstallationGate;
+      // REQ-PROVIDER-AUTO-UPDATE-01: a turn that started on the other instance after Desktop's
+      // idle snapshot still holds the installation, so the installer must not run.
+      yield* gate.hold(CODEX_WORK_INSTANCE_ID);
+
+      const update = yield* updater.updateProvider(CODEX_DRIVER).pipe(Effect.forkScoped);
+      yield* Deferred.await(draining);
+      for (let i = 0; i < 10; i += 1) yield* Effect.yieldNow;
+      yield* TestClock.adjust(ProviderInstallationGate.DEFAULT_UPDATE_DRAIN_TIMEOUT);
+      const result = yield* Fiber.join(update);
+
+      assert.strictEqual(result.providers[0]?.updateState?.status, "failed");
+      assert.include(result.providers[0]?.updateState?.message ?? "", "still running");
+      assert.deepStrictEqual(log, []);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          ProviderInstallationGate.layer,
+          layerNonWindowsPlatform,
+          layerLatestVersionHttpClient("1.0.0"),
+          layerMockSpawner(() => ({
+            exitCode: Effect.sync(() => log.push("update command ran")).pipe(
+              Effect.as(ChildProcessSpawner.ExitCode(0)),
+            ),
+          })),
+        ),
+      ),
+    );
+  });
+
   it.effect("finishes a queued update whose caller is interrupted", () =>
     Effect.gen(function* () {
       const { registry } = yield* makeRegistry(baseProvider, {

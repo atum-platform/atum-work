@@ -577,6 +577,61 @@ export const layerWithOptions = (
           }),
       );
       const sessions = yield* Ref.make(new Map<string, LiveSessionEntry>());
+      // REQ-PROVIDER-AUTO-UPDATE-01: each busy turn holds its installation until it settles, so an
+      // update never replaces a binary a turn is running on. A lease lives exactly as long as its
+      // key in the owning runtime's `busyTurns`; `settleTurnLeases` closes the rest.
+      const turnLeases = new Map<
+        ProviderAdapter.ProviderAdapterV2SessionRuntime,
+        Map<string, Scope.Closeable>
+      >();
+      const settleTurnLeases = Effect.gen(function* () {
+        const busyByRuntime = new Map<
+          ProviderAdapter.ProviderAdapterV2SessionRuntime,
+          ReadonlySet<string>
+        >();
+        for (const entry of (yield* Ref.get(sessions)).values()) {
+          busyByRuntime.set(entry.runtime, entry.busyTurns);
+        }
+        const settled: Array<Scope.Closeable> = [];
+        for (const [runtime, leases] of turnLeases) {
+          const busyTurns = busyByRuntime.get(runtime);
+          for (const [turnKey, lease] of leases) {
+            if (busyTurns?.has(turnKey) === true) continue;
+            leases.delete(turnKey);
+            settled.push(lease);
+          }
+          if (leases.size === 0) turnLeases.delete(runtime);
+        }
+        yield* Effect.forEach(settled, (lease) => Scope.close(lease, Exit.void), {
+          discard: true,
+        });
+      });
+      const keepTurnLease = (
+        runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime,
+        turnKey: string,
+        lease: Scope.Closeable,
+      ) =>
+        Effect.suspend(() => {
+          const leases = turnLeases.get(runtime) ?? new Map<string, Scope.Closeable>();
+          const replaced = leases.get(turnKey);
+          leases.set(turnKey, lease);
+          turnLeases.set(runtime, leases);
+          return (
+            replaced === undefined || replaced === lease
+              ? Effect.void
+              : Scope.close(replaced, Exit.void)
+          ).pipe(
+            // The entry can be released between markBusy and here.
+            Effect.andThen(settleTurnLeases),
+          );
+        });
+      yield* Effect.addFinalizer(() =>
+        Effect.forEach(
+          Array.from(turnLeases.values()).flatMap((leases) => Array.from(leases.values())),
+          (lease) => Scope.close(lease, Exit.void),
+          { discard: true },
+        ).pipe(Effect.andThen(Effect.sync(() => turnLeases.clear()))),
+      );
       // Retry per released entry; reusing ids must not lose cleanup for earlier threads.
       const releaseRecordRetries = yield* FiberSet.make();
       const nextSubscriberId = yield* Ref.make(0);
@@ -1536,6 +1591,8 @@ export const layerWithOptions = (
             candidate.requestEventPermit.withPermits(1),
           );
           if (outcome === "changed") return yield* removeLiveEntry(input);
+          // A removed entry ends all its turns; a kept one may have dropped the caller's own.
+          yield* settleTurnLeases;
           return [
             outcome === "removed" ? Option.some(candidate) : Option.none<LiveSessionEntry>(),
             releasedAt,
@@ -2129,6 +2186,7 @@ export const layerWithOptions = (
               });
               return updated;
             });
+            yield* settleTurnLeases;
             yield* scheduleIdleReleaseInternal(providerSessionId);
             yield* scheduleThreadUnload(providerSessionId, providerThreadId);
           }),
@@ -2744,59 +2802,81 @@ export const layerWithOptions = (
                   providerThread: input.providerThread,
                 }),
               ),
+              // Existing sessions start turns here too, so this is where a turn takes its share of
+              // the installation: it waits while an update runs or waits, and the update waits for it.
               Effect.andThen(
-                Effect.acquireUseRelease(
-                  markBusy(
-                    providerSessionId,
-                    busyTurnKey(input.providerThread.id, input.runOrdinal),
-                    runtime,
-                  ).pipe(
-                    Effect.catchCause((cause) =>
-                      Effect.logWarning("orchestration-v2.driver-session.activity-failed", {
-                        providerSessionId,
-                        cause,
-                      }).pipe(Effect.as(true)),
-                    ),
-                    // A release between attach and markBusy leaves nothing to mark: fail the
-                    // start instead of running it on a runtime being torn down.
-                    Effect.flatMap((marked) =>
-                      marked
-                        ? Effect.void
-                        : Effect.fail(
-                            new ProviderAdapter.ProviderAdapterTurnStartError({
-                              driver: runtime.driver,
-                              threadId: input.threadId,
-                              providerThreadId: input.providerThread.id,
-                              runId: input.runId,
-                              cause: "The provider session was released while the turn started.",
-                            }),
+                Scope.make().pipe(
+                  Effect.flatMap((lease) =>
+                    installationGate.hold(runtime.instanceId).pipe(
+                      Effect.provideService(Scope.Scope, lease),
+                      Effect.andThen(
+                        Effect.acquireUseRelease(
+                          markBusy(
+                            providerSessionId,
+                            busyTurnKey(input.providerThread.id, input.runOrdinal),
+                            runtime,
+                          ).pipe(
+                            Effect.catchCause((cause) =>
+                              Effect.logWarning("orchestration-v2.driver-session.activity-failed", {
+                                providerSessionId,
+                                cause,
+                              }).pipe(Effect.as(true)),
+                            ),
+                            // A release between attach and markBusy leaves nothing to mark: fail the
+                            // start instead of running it on a runtime being torn down.
+                            Effect.flatMap((marked) =>
+                              marked
+                                ? keepTurnLease(
+                                    runtime,
+                                    busyTurnKey(input.providerThread.id, input.runOrdinal),
+                                    lease,
+                                  )
+                                : Effect.fail(
+                                    new ProviderAdapter.ProviderAdapterTurnStartError({
+                                      driver: runtime.driver,
+                                      threadId: input.threadId,
+                                      providerThreadId: input.providerThread.id,
+                                      runId: input.runId,
+                                      cause:
+                                        "The provider session was released while the turn started.",
+                                    }),
+                                  ),
+                            ),
                           ),
+                          () =>
+                            agentFeedbackMode.pipe(
+                              Effect.flatMap((agentFeedback) =>
+                                runtime.startTurn({ ...input, agentFeedback }),
+                              ),
+                              turnMetrics("send", input.modelSelection.model),
+                            ),
+                          (_, exit) =>
+                            Exit.isFailure(exit)
+                              ? observeActivity(
+                                  providerSessionId,
+                                  markIdle(
+                                    providerSessionId,
+                                    input.providerThread.id,
+                                    input.runOrdinal,
+                                  ),
+                                ).pipe(
+                                  // A failed start can leave its native thread gone (Claude rejecting a
+                                  // resume), so the next start must ask the adapter to resume it again.
+                                  Effect.andThen(
+                                    forgetProviderThreadLoaded({
+                                      providerSessionId,
+                                      threadId: input.threadId,
+                                      runtime,
+                                    }),
+                                  ),
+                                )
+                              : Effect.void,
+                        ),
+                      ),
+                      // A start that fails or is stopped may never reach turn.terminal.
+                      Effect.onError(() => Scope.close(lease, Exit.void)),
                     ),
                   ),
-                  () =>
-                    agentFeedbackMode.pipe(
-                      Effect.flatMap((agentFeedback) =>
-                        runtime.startTurn({ ...input, agentFeedback }),
-                      ),
-                      turnMetrics("send", input.modelSelection.model),
-                    ),
-                  (_, exit) =>
-                    Exit.isFailure(exit)
-                      ? observeActivity(
-                          providerSessionId,
-                          markIdle(providerSessionId, input.providerThread.id, input.runOrdinal),
-                        ).pipe(
-                          // A failed start can leave its native thread gone (Claude rejecting a
-                          // resume), so the next start must ask the adapter to resume it again.
-                          Effect.andThen(
-                            forgetProviderThreadLoaded({
-                              providerSessionId,
-                              threadId: input.threadId,
-                              runtime,
-                            }),
-                          ),
-                        )
-                      : Effect.void,
                 ),
               ),
             ),

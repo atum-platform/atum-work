@@ -1401,6 +1401,7 @@ it.effect("ProviderSessionManagerV2 opens provider sessions inside the installat
                   Effect.andThen(gated),
                   Effect.ensuring(Effect.sync(() => log.push("exit"))),
                 ),
+              hold: () => Effect.void,
               update: () => Effect.die("unused"),
             }),
           ),
@@ -1408,6 +1409,263 @@ it.effect("ProviderSessionManagerV2 opens provider sessions inside the installat
       ),
     );
   }),
+);
+// REQ-PROVIDER-AUTO-UPDATE-01: turns on open sessions share the installation gate with updates.
+const SHARED_INSTALLATION_INSTANCE_ID = ProviderInstanceId.make("codex_work");
+
+const openGatedSession = Effect.fn("ProviderSessionManager.test.openGatedSession")(function* (
+  state: Ref.Ref<TestProviderRuntimeState>,
+  fixtureName: string,
+) {
+  const eventSink = yield* EventSink.EventSinkV2;
+  const idAllocator = yield* IdAllocator.IdAllocatorV2;
+  const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+  const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+  const now = yield* DateTime.now;
+  const threadId = ThreadId.make(`thread-provider-session-manager-${fixtureName}`);
+  const providerSessionId = yield* idAllocator.allocate.providerSession({
+    providerInstanceId: modelSelection.instanceId,
+    threadId,
+  });
+  yield* eventSink.write({
+    events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+  });
+  const runtime = yield* manager.open({
+    threadId,
+    providerSessionId,
+    modelSelection,
+    runtimePolicy,
+  });
+  const providerThread = makeProviderThread({ idAllocator, threadId, providerSessionId, now });
+  const startTurn = (runOrdinal: number) =>
+    Effect.gen(function* () {
+      const runId = idAllocator.derive.run({ threadId, ordinal: runOrdinal });
+      return yield* runtime.startTurn({
+        appThread: (yield* projectionStore.getThreadProjection(threadId)).thread,
+        threadId,
+        runId,
+        runOrdinal,
+        providerTurnOrdinal: runOrdinal,
+        attemptId: idAllocator.derive.runAttempt({ runId, attemptOrdinal: 1 }),
+        rootNodeId: idAllocator.derive.rootNode({ runId }),
+        providerThread,
+        message: {
+          createdBy: "user",
+          creationSource: "web",
+          messageId: yield* idAllocator.allocate.message({ threadId, ordinal: runOrdinal }),
+          text: "turn",
+          attachments: [],
+        },
+        modelSelection,
+        runtimePolicy,
+      });
+    });
+  const endTurn = (runOrdinal: number) =>
+    Effect.gen(function* () {
+      const queue = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId));
+      assert.isDefined(queue);
+      yield* Queue.offer(queue!, {
+        type: "turn.terminal",
+        driver: CODEX_DRIVER,
+        providerThreadId: providerThread.id,
+        providerTurnId: idAllocator.derive.providerTurn({
+          driver: CODEX_DRIVER,
+          nativeTurnId: `native-turn-${fixtureName}-${runOrdinal}`,
+        }),
+        runOrdinal,
+        status: "completed",
+        failure: null,
+        threadDisposition: "reusable",
+      });
+    });
+  return { manager, providerSessionId, startTurn, endTurn };
+});
+
+const settleFibers = Effect.gen(function* () {
+  for (let i = 0; i < 20; i += 1) yield* Effect.yieldNow;
+});
+
+it.effect(
+  "ProviderSessionManagerV2 holds a turn on an open session until a running installation update ends",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const gate = ProviderInstallationGate.make();
+      const log: Array<string> = [];
+      yield* Effect.gen(function* () {
+        const session = yield* openGatedSession(state, "update-before-turn");
+        const updateRunning = yield* Deferred.make<void>();
+        const finishUpdate = yield* Deferred.make<void>();
+        const update = yield* gate
+          .update(
+            [modelSelection.instanceId],
+            Deferred.succeed(updateRunning, undefined).pipe(
+              Effect.andThen(Deferred.await(finishUpdate)),
+              Effect.andThen(Effect.sync(() => log.push("update finished"))),
+            ),
+          )
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(updateRunning);
+
+        const turn = yield* session.startTurn(1).pipe(Effect.forkScoped);
+        yield* settleFibers;
+        assert.deepStrictEqual(log, []);
+
+        yield* Deferred.succeed(finishUpdate, undefined);
+        yield* Fiber.join(update);
+        yield* Fiber.join(turn);
+        assert.deepStrictEqual(log, ["update finished", "turn started"]);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            installationGateLayer: Layer.succeed(
+              ProviderInstallationGate.ProviderInstallationGate,
+              gate,
+            ),
+            startTurn: Effect.sync(() => {
+              log.push("turn started");
+            }),
+          }),
+        ),
+      );
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 holds an update of a shared installation until a running turn ends",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const gate = ProviderInstallationGate.make();
+      const log: Array<string> = [];
+      yield* Effect.gen(function* () {
+        const session = yield* openGatedSession(state, "turn-before-update");
+        // The turn's start returns while the turn keeps running until turn.terminal.
+        yield* session.startTurn(1);
+        // Requested for another instance whose installation this session's instance shares.
+        const update = yield* gate
+          .update(
+            [SHARED_INSTALLATION_INSTANCE_ID, modelSelection.instanceId],
+            Effect.sync(() => log.push("update ran")),
+          )
+          .pipe(Effect.forkScoped({ startImmediately: true }));
+        yield* settleFibers;
+        assert.deepStrictEqual(log, []);
+
+        yield* session.endTurn(1);
+        yield* Fiber.join(update);
+        assert.deepStrictEqual(log, ["update ran"]);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            installationGateLayer: Layer.succeed(
+              ProviderInstallationGate.ProviderInstallationGate,
+              gate,
+            ),
+          }),
+        ),
+      );
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 reports a shared installation busy while a turn outlasts the drain",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const gate = ProviderInstallationGate.make();
+      const log: Array<string> = [];
+      yield* Effect.gen(function* () {
+        const session = yield* openGatedSession(state, "turn-outlasts-drain");
+        yield* session.startTurn(1);
+        const update = yield* gate
+          .update(
+            [SHARED_INSTALLATION_INSTANCE_ID, modelSelection.instanceId],
+            Effect.sync(() => log.push("update ran")),
+          )
+          .pipe(Effect.flip, Effect.forkScoped({ startImmediately: true }));
+        yield* TestClock.adjust(ProviderInstallationGate.DEFAULT_UPDATE_DRAIN_TIMEOUT);
+        const busy = yield* Fiber.join(update);
+        assert.strictEqual(busy._tag, "ProviderInstallationBusyError");
+        assert.deepStrictEqual(log, []);
+
+        // Stepping aside lets the turn's session start further turns.
+        yield* session.endTurn(1);
+        yield* session.startTurn(2);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            installationGateLayer: Layer.succeed(
+              ProviderInstallationGate.ProviderInstallationGate,
+              gate,
+            ),
+          }),
+        ),
+      );
+    }),
+);
+
+it.effect.each(["a failed start", "an interrupted start", "a released session"] as const)(
+  "ProviderSessionManagerV2 releases a turn's installation share after %s",
+  (ending) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const gate = ProviderInstallationGate.make();
+      const startEntered = yield* Deferred.make<void>();
+      const log: Array<string> = [];
+      yield* Effect.gen(function* () {
+        const session = yield* openGatedSession(state, `turn-share-${ending.replaceAll(" ", "-")}`);
+        if (ending === "a failed start") {
+          yield* session.startTurn(1).pipe(Effect.flip);
+        } else if (ending === "an interrupted start") {
+          const starting = yield* session.startTurn(1).pipe(Effect.forkScoped);
+          yield* Deferred.await(startEntered);
+          yield* Fiber.interrupt(starting);
+        } else {
+          yield* session.startTurn(1);
+          yield* session.manager.closeInstance(modelSelection.instanceId);
+        }
+
+        const update = yield* gate
+          .update(
+            [modelSelection.instanceId],
+            Effect.sync(() => log.push("update ran")),
+          )
+          .pipe(Effect.forkScoped({ startImmediately: true }));
+        yield* settleFibers;
+        // A leaked share would hold the update until the drain timeout, then fail it as busy.
+        assert.deepStrictEqual(log, ["update ran"]);
+        yield* Fiber.join(update);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            installationGateLayer: Layer.succeed(
+              ProviderInstallationGate.ProviderInstallationGate,
+              gate,
+            ),
+            startTurn:
+              ending === "a failed start"
+                ? Effect.fail(
+                    new ProviderAdapter.ProviderAdapterProtocolError({
+                      driver: CODEX_DRIVER,
+                      detail: "query ended before the turn could start",
+                    }),
+                  )
+                : ending === "an interrupted start"
+                  ? Deferred.succeed(startEntered, undefined).pipe(Effect.andThen(Effect.never))
+                  : Effect.void,
+          }),
+        ),
+      );
+    }),
 );
 
 it.effect("ProviderSessionManagerV2 opens a duplicate session only once", () =>
