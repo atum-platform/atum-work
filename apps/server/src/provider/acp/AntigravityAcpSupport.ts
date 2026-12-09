@@ -32,7 +32,10 @@ import type { AcpSessionModeState } from "@t3tools/provider-acp/server/runtimeMo
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { T3_MCP_TOOL_NAMES } from "@t3tools/shared/t3McpToolPresentation";
 import packageJson from "../../../package.json" with { type: "json" };
-import { normalizeAntigravitySessionUpdate } from "./AntigravityProtocol.ts";
+import {
+  isAntigravityUserInputRequest,
+  normalizeAntigravitySessionUpdate,
+} from "./AntigravityProtocol.ts";
 
 export interface AntigravityAcpRuntimeInput extends Omit<
   AcpSessionRuntime.AcpSessionRuntimeOptions,
@@ -56,6 +59,7 @@ export interface AntigravityAcpRuntimeInput extends Omit<
   readonly runtimeVersion?: string | null;
   /** Conversational sessions only; helpers and probes leave the system prompt untouched. */
   readonly sessionSystemPromptAppend?: string;
+  readonly unattended?: true;
   readonly authMethod?: AntigravityAuthMethod;
 }
 
@@ -204,6 +208,76 @@ function isAntigravityT3McpRequest(request: EffectAcpSchema.RequestPermissionReq
   if (typeof rawInput?.CommandLine === "string") return false;
   const tool = ANTIGRAVITY_T3_MCP_TITLE.exec(request.toolCall.title?.trim() ?? "")?.groups?.tool;
   return tool !== undefined && T3_MCP_TOOL_NAMES.has(tool);
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+
+const ANTIGRAVITY_UNATTENDED_DENIED_TOOL_KINDS = new Set([
+  "edit",
+  "delete",
+  "move",
+  "read",
+  "search",
+  "fetch",
+]);
+
+function isAntigravityAllowedMcpRequest(
+  allowedServerNames: ReadonlySet<string>,
+  request: EffectAcpSchema.RequestPermissionRequest,
+): boolean {
+  if (allowedServerNames.size === 0) return false;
+  if (isAntigravityUserInputRequest(request)) return false;
+  const toolKind = request.toolCall.kind;
+  if (toolKind != null && ANTIGRAVITY_UNATTENDED_DENIED_TOOL_KINDS.has(toolKind)) {
+    return false;
+  }
+  if ((request.toolCall.locations?.length ?? 0) > 0) return false;
+  const rawInput = unknownRecord(request.toolCall.rawInput);
+  if (
+    typeof rawInput?.CommandLine === "string" ||
+    typeof rawInput?.command === "string" ||
+    typeof rawInput?.command_line === "string" ||
+    typeof rawInput?.commandLine === "string"
+  ) {
+    return false;
+  }
+  if (rawInput?.ServerName !== undefined) {
+    return (
+      typeof rawInput.ServerName === "string" &&
+      allowedServerNames.has(rawInput.ServerName) &&
+      typeof rawInput.ToolName === "string" &&
+      rawInput.ToolName.trim().length > 0
+    );
+  }
+  const title = request.toolCall.title?.trim() ?? "";
+  for (const serverName of allowedServerNames) {
+    const normalized = serverName.replaceAll("-", "_");
+    const prefixes =
+      normalized === serverName
+        ? [escapeRegExp(serverName)]
+        : [escapeRegExp(serverName), escapeRegExp(normalized)];
+    const pattern = new RegExp(`^Run mcp_(?:${prefixes.join("|")})_[A-Za-z0-9_.:-]+\\??$`, "u");
+    if (pattern.test(title)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Unattended Antigravity sessions deny all native tools, prompts, and unverified MCP servers.
+ * When a verified `unattendedAgentTools` relay is attached, only calls explicitly targeting that
+ * server are approved.
+ */
+export function antigravityUnattendedPermissionDisposition(input: {
+  readonly allowedMcpServerNames: ReadonlySet<string>;
+  readonly request: EffectAcpSchema.RequestPermissionRequest;
+}): "allow" | "deny" {
+  return isAntigravityAllowedMcpRequest(input.allowedMcpServerNames, input.request)
+    ? "allow"
+    : "deny";
 }
 
 export function antigravityPermissionDisposition(

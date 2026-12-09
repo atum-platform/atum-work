@@ -248,6 +248,7 @@ const ACP_PROMPT_ACTIVITY_UPDATES: ReadonlySet<string> = new Set([
 export interface AcpAdapterV2RuntimeInput {
   readonly cwd: string;
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
+  readonly unattended?: true;
   readonly workPresentation?: boolean;
   readonly extraRoots?: ReadonlyArray<string>;
   readonly mcpServers: ReadonlyArray<EffectAcpSchema.McpServer>;
@@ -558,6 +559,14 @@ export interface AcpAdapterV2Flavor {
     policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
     request: EffectAcpSchema.RequestPermissionRequest,
   ) => AcpPermissionDisposition;
+  /**
+   * Unattended sessions never ask the user. Flavors that allow verified `unattendedAgentTools`
+   * MCP calls classify each request as `"allow"` or `"deny"`; flavors without this default to `"deny"`.
+   */
+  readonly unattendedPermissionDisposition?: (input: {
+    readonly allowedMcpServerNames: ReadonlySet<string>;
+    readonly request: EffectAcpSchema.RequestPermissionRequest;
+  }) => "allow" | "deny";
   readonly approvalOptions?: (
     request: EffectAcpSchema.RequestPermissionRequest,
   ) => ReadonlyArray<ProviderApprovalOption>;
@@ -2178,18 +2187,38 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 Effect.mapError(relayError),
               )
             : Effect.fail(relayError());
+        let unattendedAllowedMcpServerNames: ReadonlySet<string> = new Set();
+        const readUnattendedManagedServers = (threadId: ThreadId | null) =>
+          threadId === null
+            ? Effect.succeed<ReadonlyArray<McpProviderSession.ManagedMcpServer>>([])
+            : mcpSessions
+                .readManagedServerGroupsForThread(threadId)
+                .pipe(
+                  Effect.map(({ relay }) => relay.filter((server) => server.unattendedAgentTools)),
+                );
         const readMcpContext = (threadId: ThreadId | null) =>
-          input.cloudBrowserRelay
-            ? requireRelayAttachment(threadId).pipe(
-                Effect.map((attachment) =>
-                  acpMcpContext(undefined, self, flavor.mcpOverHttp, undefined, undefined, [
-                    attachment,
-                  ]),
+          input.unattended
+            ? readUnattendedManagedServers(threadId).pipe(
+                Effect.tap((servers) =>
+                  Effect.sync(() => {
+                    unattendedAllowedMcpServerNames = new Set(servers.map((server) => server.name));
+                  }),
+                ),
+                Effect.map((servers) =>
+                  acpMcpContext(undefined, self, flavor.mcpOverHttp, undefined, undefined, servers),
                 ),
               )
-            : readDefaultMcpContext(threadId);
+            : input.cloudBrowserRelay
+              ? requireRelayAttachment(threadId).pipe(
+                  Effect.map((attachment) =>
+                    acpMcpContext(undefined, self, flavor.mcpOverHttp, undefined, undefined, [
+                      attachment,
+                    ]),
+                  ),
+                )
+              : readDefaultMcpContext(threadId);
         const readTerminalEnvironment = (threadId: ThreadId | null) =>
-          input.cloudBrowserRelay
+          input.unattended || input.cloudBrowserRelay
             ? Effect.undefined
             : readDefaultMcpContext(threadId).pipe(
                 Effect.map((context) => context.processEnvironment),
@@ -3000,29 +3029,37 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           return {
             cwd: input.runtimePolicy.cwd ?? process.cwd(),
             runtimePolicy: input.runtimePolicy,
-            ...(mcpContext.workPresentation === undefined
+            ...(input.unattended ? { unattended: true } : {}),
+            ...(input.unattended || mcpContext.workPresentation === undefined
               ? {}
               : { workPresentation: mcpContext.workPresentation }),
-            ...(input.runtimePolicy.workspace === undefined
+            ...(input.unattended || input.runtimePolicy.workspace === undefined
               ? {}
               : { extraRoots: input.runtimePolicy.workspace.extraRoots }),
             mcpServers: mcpContext.servers,
             acpMcpServers: mcpContext.acpServers,
             httpMcpServers: mcpContext.httpServers,
-            ...(mcpContext.processEnvironment === undefined
+            ...(input.unattended || mcpContext.processEnvironment === undefined
               ? {}
               : { processEnvironment: mcpContext.processEnvironment }),
             ...(resumeSessionId === undefined ? {} : { resumeSessionId }),
             interruptPromptOnCancel: flavor.interruptPromptOnCancel ?? false,
-            clientCapabilities: {
-              fs: {
-                readTextFile: flavor.clientFileSystem !== undefined,
-                writeTextFile: flavor.clientFileSystem?.writeTextFile !== undefined,
-              },
-              terminal: clientTerminals !== undefined,
-              elicitation: { form: {}, ...(flavor.onUrlElicitation ? { url: {} } : {}) },
-              ...(flavor.clientCapabilitiesMeta ? { _meta: flavor.clientCapabilitiesMeta } : {}),
-            },
+            clientCapabilities: input.unattended
+              ? {
+                  fs: { readTextFile: false, writeTextFile: false },
+                  terminal: false,
+                }
+              : {
+                  fs: {
+                    readTextFile: flavor.clientFileSystem !== undefined,
+                    writeTextFile: flavor.clientFileSystem?.writeTextFile !== undefined,
+                  },
+                  terminal: clientTerminals !== undefined,
+                  elicitation: { form: {}, ...(flavor.onUrlElicitation ? { url: {} } : {}) },
+                  ...(flavor.clientCapabilitiesMeta
+                    ? { _meta: flavor.clientCapabilitiesMeta }
+                    : {}),
+                },
             clientInfo: { name: "t3-code", version: "0.0.0" },
             onTermination: (error) =>
               Effect.sync(() => agentRequests.clear()).pipe(Effect.andThen(onTermination(error))),
@@ -7426,9 +7463,26 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           }),
         );
 
+        const rejectUnattendedClientTool = () =>
+          Effect.fail(
+            new EffectAcpErrors.AcpRequestError({
+              code: -32601,
+              errorMessage:
+                "Local filesystem and terminal access are disabled for unattended sessions.",
+            }),
+          );
+
         const wireAcpRuntimeTerminalHandlers = Effect.fnUntraced(function* (
           targetRuntime: AcpSessionRuntime.AcpSessionRuntime["Service"],
         ) {
+          if (input.unattended) {
+            yield* targetRuntime.handleCreateTerminal(rejectUnattendedClientTool);
+            yield* targetRuntime.handleTerminalOutput(rejectUnattendedClientTool);
+            yield* targetRuntime.handleTerminalWaitForExit(rejectUnattendedClientTool);
+            yield* targetRuntime.handleTerminalKill(rejectUnattendedClientTool);
+            yield* targetRuntime.handleTerminalRelease(rejectUnattendedClientTool);
+            return;
+          }
           if (clientTerminals === undefined) return;
           yield* targetRuntime.handleCreateTerminal((request) =>
             guardClientTerminalCreate.pipe(Effect.andThen(clientTerminals.create(request))),
@@ -7550,7 +7604,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               requestContext.requestId,
             );
           const clientFileSystem = flavor.clientFileSystem;
-          if (clientFileSystem !== undefined) {
+          if (input.unattended) {
+            yield* targetRuntime.handleReadTextFile(rejectUnattendedClientTool);
+            yield* targetRuntime.handleWriteTextFile(rejectUnattendedClientTool);
+          } else if (clientFileSystem !== undefined) {
             yield* targetRuntime.handleReadTextFile((request) =>
               clientPolicyContext.pipe(
                 Effect.flatMap(({ policy }) => clientFileSystem.readTextFile(request, policy.cwd)),
@@ -7596,6 +7653,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               const transportRequestId = requestContext.requestId;
               const permissionQuestion = flavor.extractPermissionQuestion?.(params);
               if (permissionQuestion !== undefined) {
+                if (input.unattended) {
+                  return { outcome: { outcome: "cancelled" } } as const;
+                }
                 const userInput = yield* requestUserInputWithAdmission(
                   handlerGeneration,
                   Effect.succeed({
@@ -7618,6 +7678,37 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 flavor.answerablePermissionOptions === undefined
                   ? params
                   : { ...params, options: flavor.answerablePermissionOptions(params) };
+              if (input.unattended) {
+                const unattendedDisposition =
+                  flavor.unattendedPermissionDisposition?.({
+                    allowedMcpServerNames: unattendedAllowedMcpServerNames,
+                    request: params,
+                  }) ?? "deny";
+                const optionId =
+                  unattendedDisposition === "allow"
+                    ? selectAutoApprovedPermissionOption(answerableParams)
+                    : selectPermissionOptionId(answerableParams, "decline");
+                const response =
+                  optionId === undefined
+                    ? ({ outcome: { outcome: "cancelled" } } as const)
+                    : ({ outcome: { outcome: "selected", optionId } } as const);
+                const checked = yield* runRuntimeCallbackAtGeneration(
+                  handlerGeneration,
+                  Effect.gen(function* () {
+                    const nativeResponseAcknowledgement = yield* Deferred.make<
+                      void,
+                      EffectAcpErrors.AcpError
+                    >();
+                    yield* registerNativeResponseAcknowledgement(
+                      handlerGeneration,
+                      transportRequestId,
+                      nativeResponseAcknowledgement,
+                    );
+                    return response;
+                  }),
+                );
+                return Option.isSome(checked) ? checked.value : yield* Effect.never;
+              }
               const dispositionFor = (
                 policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
                 request: EffectAcpSchema.RequestPermissionRequest = params,
@@ -7764,6 +7855,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           );
           yield* targetRuntime.handleElicitation((params, requestContext) =>
             Effect.gen(function* () {
+              if (input.unattended) {
+                return { action: "decline" } as const;
+              }
               const transportRequestId = requestContext.requestId;
               if (
                 params.mode === "form" &&
@@ -8448,16 +8542,30 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               };
             });
           }
+          const effectiveRuntimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy =
+            input.unattended
+              ? {
+                  ...runtimePolicy,
+                  runtimeMode: "approval-required",
+                  maxRuntimeMode: "approval-required",
+                  interactionMode: "default",
+                  approvalPolicy: "on-request",
+                  sandboxPolicy: { type: "readOnly" },
+                }
+              : runtimePolicy;
           const configOptions = yield* runtime.getConfigOptions;
           // A picked mode applies only when the flavor places it within the bound; an unknown mode
           // could be the agent's own skip-approval mode. Modes known to be permission levels are
           // also bounded by the thread's runtime mode, so model options cannot widen it.
           const ceiling =
             flavor.runtimeModeForSessionMode === undefined ||
-            (runtimePolicy.maxRuntimeMode !== undefined &&
-              isRuntimeModeAbove(runtimePolicy.runtimeMode, runtimePolicy.maxRuntimeMode))
-              ? runtimePolicy.maxRuntimeMode
-              : runtimePolicy.runtimeMode;
+            (effectiveRuntimePolicy.maxRuntimeMode !== undefined &&
+              isRuntimeModeAbove(
+                effectiveRuntimePolicy.runtimeMode,
+                effectiveRuntimePolicy.maxRuntimeMode,
+              ))
+              ? effectiveRuntimePolicy.maxRuntimeMode
+              : effectiveRuntimePolicy.runtimeMode;
           const isModeChoice = (id: string) =>
             id === ACP_SESSION_MODE_OPTION_ID ||
             configOptions.some(
@@ -8541,7 +8649,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               }),
             );
           }
-          for (const selection of flavor.sessionConfigForPolicy?.(runtimePolicy) ?? []) {
+          for (const selection of flavor.sessionConfigForPolicy?.(effectiveRuntimePolicy) ?? []) {
             const option = (yield* runtime.getConfigOptions).find(
               (candidate) => candidate.id === selection.id,
             );
@@ -8552,8 +8660,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             if (!advertisedValues.includes(selection.value)) continue;
             yield* runtime.setConfigOption(selection.id, selection.value);
           }
-          const policyMode = flavor.sessionModeForPolicy?.(runtimePolicy);
-          const modeLocked = flavor.lockSessionModeToPolicy && policyMode !== undefined;
+          const policyMode = flavor.sessionModeForPolicy?.(effectiveRuntimePolicy);
+          const modeLocked =
+            input.unattended === true ||
+            (flavor.lockSessionModeToPolicy && policyMode !== undefined);
           if (policyMode !== undefined) {
             yield* runtime.setMode(policyMode);
           }
@@ -8579,7 +8689,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               option.type === "select" &&
               (option.category === "mode" || option.category === "collaboration_mode"),
           );
-          if (runtimePolicy.interactionMode === "plan") {
+          if (effectiveRuntimePolicy.interactionMode === "plan") {
             if (!nativeBuildConfigurationBySessionId.has(startResult.sessionId)) {
               nativeBuildConfigurationBySessionId.set(startResult.sessionId, {
                 ...(effectiveModeState === undefined
@@ -9606,9 +9716,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
           sessionId: string,
         ) {
-          const mcpSession = input.cloudBrowserRelay
-            ? undefined
-            : yield* mcpSessions.read(turnInput.threadId);
+          const unattended = input.unattended === true || turnInput.appThread.unattended === true;
+          const mcpSession =
+            unattended || input.cloudBrowserRelay
+              ? undefined
+              : yield* mcpSessions.read(turnInput.threadId);
           const instructionState = {
             interactionMode: turnInput.runtimePolicy.interactionMode,
             workPresentation: mcpSession?.workPresentation,
@@ -9641,6 +9753,25 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             messageText,
             turnInput.message.attachments,
           );
+          if (unattended) {
+            const promptText = flavor.buildAttachmentPrompt ? messageText.trim() : messageText;
+            const prompt: Array<EffectAcpSchema.ContentBlock> =
+              promptText.length > 0 ? [{ type: "text", text: promptText }] : [];
+            prompt.push(...attachmentBlocks);
+            if (prompt.length === 0) {
+              return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                driver,
+                detail: "ACP turn requires non-empty text or attachments",
+              });
+            }
+            return {
+              prompt,
+              instructionState: undefined,
+              runtimeInstructions: undefined,
+              appContextEntries: [] as ReadonlyArray<AcpAppContextEntry>,
+              compactionMarker: undefined,
+            };
+          }
           // Read delivery state after the awaits above, so a compaction that lands
           // while the prompt is prepared still resends the notes in this prompt.
           const previousInstructionState = (yield* Ref.get(promptInstructionStates)).get(sessionId);
@@ -10038,9 +10169,21 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
 
         const startTurnUnlocked = Effect.fn("AcpAdapterV2.startTurn")(
           function* (turnInput: ProviderAdapter.ProviderAdapterV2TurnInput) {
+            if (Boolean(turnInput.appThread.unattended) !== Boolean(input.unattended)) {
+              return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                driver,
+                detail: "Unattended turns require a dedicated unattended ACP session.",
+              });
+            }
             if (turnInput.appThread.cloudBrowserRelay && !input.cloudBrowserRelay)
               return yield* relayError();
             if (input.cloudBrowserRelay) yield* requireRelayAttachment(turnInput.threadId);
+            if (input.unattended) {
+              const allowedServers = yield* readUnattendedManagedServers(turnInput.threadId);
+              unattendedAllowedMcpServerNames = new Set(
+                allowedServers.map((server) => server.name),
+              );
+            }
             yield* awaitRuntimeTeardown();
             const existing = yield* Ref.get(activeTurn);
             if (existing !== null) {
@@ -10510,11 +10653,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   const seenAppContext =
                     context.appContextOffered ??
                     (yield* Ref.get(deliveredAppContext)).get(context.nativeThreadId);
-                  const appContextEntries = unsentAcpAppContext(
-                    turnInput.appContext,
-                    seenAppContext,
-                    isNativeSlashCommand,
-                  );
+                  const appContextEntries = input.unattended
+                    ? []
+                    : unsentAcpAppContext(
+                        turnInput.appContext,
+                        seenAppContext,
+                        isNativeSlashCommand,
+                      );
                   const appContextBefore = context.appContextOffered;
                   const appContextOffered =
                     appContextEntries.length === 0

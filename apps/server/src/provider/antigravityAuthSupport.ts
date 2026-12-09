@@ -543,6 +543,111 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
   return profile;
 });
 
+const UNATTENDED_ANTIGRAVITY_AUTH_FILES = [
+  "antigravity-oauth-token",
+  "acp_token.json",
+  "installation_id",
+] as const;
+
+/**
+ * Builds an ephemeral `0o700` `GEMINI_HOME` inside the per-run temp directory for unattended
+ * launches: copies `settings.json`, links only auth token files so OAuth refresh stays intact,
+ * writes empty `config/hooks.json` and `config/mcp_config.json`, and omits all user rules/skills.
+ */
+export const prepareUnattendedAntigravityProfile = Effect.fn("prepareUnattendedAntigravityProfile")(
+  function* (input: {
+    readonly profile: AntigravityProfile;
+    readonly runtimeTempDirectory: string;
+  }): Effect.fn.Return<AntigravityProfile, AcpErrors.AcpError, FileSystem.FileSystem | Path.Path> {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const geminiHome = path.join(input.runtimeTempDirectory, "unattended-gemini-home");
+    const acpDirectory = path.join(geminiHome, "antigravity-acp");
+    const configDirectory = path.join(geminiHome, "config");
+    for (const directory of [geminiHome, acpDirectory, configDirectory]) {
+      yield* fs
+        .makeDirectory(directory, { recursive: true, mode: 0o700 })
+        .pipe(
+          Effect.mapError(() =>
+            authSupportError("The unattended Antigravity profile directory could not be created."),
+          ),
+        );
+      if (input.profile.platform !== "win32") {
+        yield* fs
+          .chmod(directory, 0o700)
+          .pipe(
+            Effect.mapError(() =>
+              authSupportError(
+                "The unattended Antigravity profile directory permissions could not be set.",
+              ),
+            ),
+          );
+      }
+    }
+    const settingsSource = path.join(input.profile.acpDirectory, "settings.json");
+    if (yield* fs.exists(settingsSource).pipe(Effect.orElseSucceed(() => false))) {
+      const settingsText = yield* fs
+        .readFileString(settingsSource)
+        .pipe(
+          Effect.mapError(() =>
+            authSupportError("Could not read Antigravity profile settings for unattended launch."),
+          ),
+        );
+      yield* fs
+        .writeFileString(path.join(acpDirectory, "settings.json"), settingsText)
+        .pipe(
+          Effect.mapError(() =>
+            authSupportError("Could not write unattended Antigravity profile settings."),
+          ),
+        );
+    }
+    for (const name of UNATTENDED_ANTIGRAVITY_AUTH_FILES) {
+      const source = path.join(input.profile.acpDirectory, name);
+      const target = path.join(acpDirectory, name);
+      if (!(yield* fs.exists(source).pipe(Effect.orElseSucceed(() => false)))) {
+        continue;
+      }
+      if (input.profile.platform === "win32") {
+        yield* fs
+          .copyFile(source, target)
+          .pipe(
+            Effect.mapError(() =>
+              authSupportError(
+                `Could not copy Antigravity auth state '${name}' for unattended run.`,
+              ),
+            ),
+          );
+      } else {
+        yield* Effect.tryPromise({
+          try: () => NodeFSP.symlink(source, target, "file"),
+          catch: () =>
+            authSupportError(`Could not link Antigravity auth state '${name}' for unattended run.`),
+        });
+      }
+    }
+    yield* fs
+      .writeFileString(path.join(configDirectory, "hooks.json"), "{}\n")
+      .pipe(
+        Effect.mapError(() =>
+          authSupportError("Could not write empty hooks config for unattended Antigravity launch."),
+        ),
+      );
+    yield* fs
+      .writeFileString(path.join(configDirectory, "mcp_config.json"), '{"mcpServers":{}}\n')
+      .pipe(
+        Effect.mapError(() =>
+          authSupportError("Could not write empty MCP config for unattended Antigravity launch."),
+        ),
+      );
+    return {
+      ...input.profile,
+      geminiHome,
+      acpDirectory,
+      tokenPath: path.join(acpDirectory, "acp_token.json"),
+    };
+  },
+);
+
 export function buildAntigravityAcpSpawnInput(input: {
   readonly installation: { readonly executablePath: string };
   readonly profile: AntigravityProfile;

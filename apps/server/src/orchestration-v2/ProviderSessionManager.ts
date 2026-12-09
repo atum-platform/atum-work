@@ -332,6 +332,7 @@ export class ProviderSessionManagerV2 extends Context.Service<
 
 interface LiveSessionEntry {
   readonly attachedThreadIds: ReadonlySet<ThreadId>;
+  readonly unattended?: true;
   readonly cloudBrowserRelay?: true;
   readonly loadedProviderThreadKeyByThread: ReadonlyMap<ThreadId, string>;
   /** null marks an unknown catalog; undefined means MCP refresh is not configured. */
@@ -3312,6 +3313,10 @@ export const layerWithOptions = (
                   if (refusal !== undefined) return yield* relayError(refusal);
                 }
                 const attached = existing.attachedThreadIds.has(input.threadId);
+                if (input.unattended !== existing.unattended || (input.unattended && !attached))
+                  return yield* relayError(
+                    "Unattended launch requires a dedicated provider session.",
+                  );
                 if (
                   input.cloudBrowserRelay !== existing.cloudBrowserRelay ||
                   (input.cloudBrowserRelay && !attached)
@@ -3385,6 +3390,7 @@ export const layerWithOptions = (
                     providerSessionId: input.providerSessionId,
                     modelSelection: input.modelSelection,
                     runtimePolicy: input.runtimePolicy,
+                    ...(input.unattended ? { unattended: true } : {}),
                     ...(input.cloudBrowserRelay ? { cloudBrowserRelay: true } : {}),
                     promptSuggestions: promptSuggestionsEnabled,
                     ...(input.resumeFromSession === undefined
@@ -3438,6 +3444,7 @@ export const layerWithOptions = (
               const exposedRuntime = decorateRuntime(runtime, eventSubscribers);
               const entry: LiveSessionEntry = {
                 attachedThreadIds: new Set([input.threadId]),
+                ...(input.unattended ? { unattended: true } : {}),
                 ...(input.cloudBrowserRelay ? { cloudBrowserRelay: true } : {}),
                 loadedProviderThreadKeyByThread: new Map(),
                 openedWithLinkedEnvironments,
@@ -3447,6 +3454,8 @@ export const layerWithOptions = (
                     ? new Map()
                     : new Map([[input.threadId, mcpCredentialId]]),
                 supportsMultipleProviderThreads:
+                  !input.unattended &&
+                  !input.cloudBrowserRelay &&
                   runtime.providerSession.capabilities.sessions
                     .supportsMultipleProviderThreadsPerSession,
                 runtime,

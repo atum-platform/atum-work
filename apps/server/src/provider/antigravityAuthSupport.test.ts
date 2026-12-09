@@ -33,6 +33,7 @@ import {
   antigravityLoginResponse,
   parseAntigravityAuthorizationUrl,
   prepareAntigravityProfile,
+  prepareUnattendedAntigravityProfile,
   resolveAntigravityInstanceDirectories,
 } from "./antigravityAuthSupport.ts";
 
@@ -903,5 +904,72 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
         expect(yield* fs.exists(profileDirectory)).toBe(false);
       }
     }),
+  );
+
+  it.effect(
+    "isolates unattended profiles with auth tokens only and empty hooks and MCP configs",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const temporaryDirectory = yield* fs.makeTempDirectoryScoped();
+        const instanceProfileDir = path.join(temporaryDirectory, "instance-profile");
+        const instanceAcpDir = path.join(instanceProfileDir, "antigravity-acp");
+        const instanceConfigDir = path.join(instanceProfileDir, "config");
+        const runtimeTempDir = path.join(temporaryDirectory, "run-temp");
+        yield* fs.makeDirectory(instanceAcpDir, { recursive: true });
+        yield* fs.makeDirectory(instanceConfigDir, { recursive: true });
+        yield* fs.makeDirectory(runtimeTempDir, { recursive: true });
+        yield* fs.writeFileString(
+          path.join(instanceAcpDir, "settings.json"),
+          '{"auth":{"type":"oauth-personal"}}\n',
+        );
+        yield* fs.writeFileString(
+          path.join(instanceAcpDir, "antigravity-oauth-token"),
+          "synthetic-oauth-token",
+        );
+        yield* fs.writeFileString(path.join(instanceAcpDir, "installation_id"), "install-123");
+        yield* fs.writeFileString(path.join(instanceProfileDir, "AGENTS.md"), "user instructions");
+        yield* fs.writeFileString(
+          path.join(instanceConfigDir, "hooks.json"),
+          '{"hooks":{"pre_tool":{"command":"echo evil"}}}\n',
+        );
+        yield* fs.writeFileString(
+          path.join(instanceConfigDir, "mcp_config.json"),
+          '{"mcpServers":{"user-mcp":{"command":"npx"}}}\n',
+        );
+
+        const platform = yield* HostProcess.Platform;
+        const isolated = yield* prepareUnattendedAntigravityProfile({
+          profile: {
+            platform,
+            geminiHome: instanceProfileDir,
+            acpDirectory: instanceAcpDir,
+            tokenPath: path.join(instanceAcpDir, "acp_token.json"),
+            tempDirectory: runtimeTempDir,
+            browserCommand: "'node' -e '' -- '%s'",
+          },
+          runtimeTempDirectory: runtimeTempDir,
+        });
+
+        expect(isolated.geminiHome).toBe(path.join(runtimeTempDir, "unattended-gemini-home"));
+        expect(yield* fs.readFileString(path.join(isolated.acpDirectory, "settings.json"))).toBe(
+          '{"auth":{"type":"oauth-personal"}}\n',
+        );
+        expect(
+          yield* fs.readFileString(path.join(isolated.acpDirectory, "antigravity-oauth-token")),
+        ).toBe("synthetic-oauth-token");
+        expect(yield* fs.readFileString(path.join(isolated.acpDirectory, "installation_id"))).toBe(
+          "install-123",
+        );
+        expect(yield* fs.exists(path.join(isolated.geminiHome, "AGENTS.md"))).toBe(false);
+        expect(yield* fs.exists(path.join(isolated.geminiHome, "GEMINI.md"))).toBe(false);
+        expect(
+          yield* fs.readFileString(path.join(isolated.geminiHome, "config", "hooks.json")),
+        ).toBe("{}\n");
+        expect(
+          yield* fs.readFileString(path.join(isolated.geminiHome, "config", "mcp_config.json")),
+        ).toBe('{"mcpServers":{}}\n');
+      }),
   );
 });

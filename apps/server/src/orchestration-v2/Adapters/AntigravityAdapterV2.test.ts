@@ -3564,4 +3564,324 @@ describe("AntigravityAdapterV2 session system prompt", () => {
         assert.include((yield* runCase(true)) ?? "", "<pull_request_linking>");
       }).pipe(Effect.provide(layerSession), Effect.scoped),
   );
+
+  it.effect(
+    "isolates unattended Antigravity sessions, exposes only verified relay MCP servers, and denies local tool permissions",
+    () =>
+      Effect.gen(function* () {
+        const runScenario = (withAgentTools: boolean) =>
+          Effect.gen(function* () {
+            const fileSystem = yield* FileSystem.FileSystem;
+            const path = yield* Path.Path;
+            const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+            const crypto = yield* SecureRandom.SecureRandom;
+            const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+            const mockAgentPath = yield* path.fromFileUrl(
+              new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
+            );
+            const suffix = withAgentTools ? "tools" : "free";
+            const instanceId = ProviderInstanceId.make(`antigravity-unattended-${suffix}`);
+            const threadId = ThreadId.make(`thread-antigravity-unattended-${suffix}`);
+            const providerSessionId = ProviderSessionId.make(
+              `session-antigravity-unattended-${suffix}`,
+            );
+            yield* mcpSessions.set({
+              environmentId: EnvironmentId.make(`env-ag-unattended-${suffix}`),
+              threadId,
+              providerSessionId,
+              providerInstanceId: instanceId,
+              endpoint: "http://127.0.0.1:43123/mcp",
+              authorizationHeader: "Bearer leaked-t3-token",
+              browserToolsAvailable: true,
+              workPresentation: true,
+              agentInstructions: "should not appear",
+            });
+
+            type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
+            const runtimeInputs: Array<AntigravityAdapterV2RuntimeInput> = [];
+            const capturedModes: Array<string> = [];
+            const capturedPrompts: Array<ReadonlyArray<EffectAcpSchema.ContentBlock>> = [];
+            let requestPermission:
+              | Parameters<RuntimeService["handleRequestPermission"]>[0]
+              | undefined;
+            let readTextFile: Parameters<RuntimeService["handleReadTextFile"]>[0] | undefined;
+            let elicitation: Parameters<RuntimeService["handleElicitation"]>[0] | undefined;
+
+            const adapter = yield* makeAntigravityAdapterV2({
+              instanceId,
+              selfInvocation: yield* resolveSelfInvocation(),
+              makeRuntime: (input) => {
+                runtimeInputs.push(input);
+                return makeAntigravityAcpRuntime({
+                  ...input,
+                  childProcessSpawner,
+                  spawn: {
+                    command: process.execPath,
+                    args: [mockAgentPath],
+                    cwd: input.cwd,
+                    env: {
+                      T3_ACP_ANTIGRAVITY: "1",
+                      T3_ACP_MCP_HTTP: "1",
+                      T3_ACP_AGENT_VERSION: "1.5.26",
+                    },
+                  },
+                }).pipe(
+                  Effect.provideService(SecureRandom.SecureRandom, crypto),
+                  Effect.map((runtime): RuntimeService => ({
+                    ...runtime,
+                    setMode: (modeId) =>
+                      Effect.sync(() => {
+                        capturedModes.push(modeId);
+                      }).pipe(Effect.andThen(runtime.setMode(modeId))),
+                    handleRequestPermission: (handler) =>
+                      Effect.sync(() => {
+                        requestPermission = handler;
+                      }).pipe(Effect.andThen(runtime.handleRequestPermission(handler))),
+                    handleReadTextFile: (handler) =>
+                      Effect.sync(() => {
+                        readTextFile = handler;
+                      }).pipe(Effect.andThen(runtime.handleReadTextFile(handler))),
+                    handleElicitation: (handler) =>
+                      Effect.sync(() => {
+                        elicitation = handler;
+                      }).pipe(Effect.andThen(runtime.handleElicitation(handler))),
+                    prompt: (payload, promptOptions) =>
+                      Effect.sync(() => {
+                        capturedPrompts.push(payload.prompt);
+                      }).pipe(Effect.andThen(runtime.prompt(payload, promptOptions))),
+                  })),
+                );
+              },
+              withProcess: (_stop, task) => task,
+              defaultModel: Effect.undefined,
+            });
+
+            const workspace = yield* fileSystem.makeTempDirectoryScoped({
+              prefix: `t3-ag-unattended-${suffix}-`,
+            });
+            const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              cwd: workspace,
+              isGitRepository: true,
+              workspace: {
+                folders: [{ name: "repo", path: "/Users/example/repo", isGitRepository: true }],
+                extraRoots: ["/Users/example/repo"],
+              },
+            });
+            const modelSelection = { instanceId, model: "gemini-test-low" } as const;
+
+            const session = yield* adapter.openSession({
+              threadId,
+              providerSessionId,
+              modelSelection,
+              runtimePolicy,
+              unattended: true,
+            });
+            const providerThread = yield* session.ensureThread({
+              threadId,
+              modelSelection,
+              runtimePolicy,
+            });
+
+            assert.lengthOf(runtimeInputs, 1);
+            const launchInput = runtimeInputs[0]!;
+            assert.equal(launchInput.unattended, true);
+            assert.equal(launchInput.clientFileReads, false);
+            assert.isUndefined(launchInput.extraRoots);
+            assert.isUndefined(launchInput.processEnvironment);
+            assert.notInclude(
+              launchInput.sessionSystemPromptAppend ?? "",
+              "<pull_request_linking>",
+            );
+            assert.equal(launchInput.acpMcpServers?.length ?? 0, 0);
+            if (withAgentTools) {
+              assert.deepEqual(
+                launchInput.httpMcpServers?.map((server) => server.name),
+                ["atum-agent-tools"],
+              );
+              assert.deepEqual(
+                launchInput.mcpServers?.map((server) => server.name),
+                ["atum-agent-tools"],
+              );
+            } else {
+              assert.deepEqual(launchInput.httpMcpServers, []);
+              assert.deepEqual(launchInput.mcpServers, []);
+            }
+            assert.isTrue(capturedModes.length > 0);
+            assert.isTrue(capturedModes.every((mode) => mode === "default"));
+
+            // Verify permission handler, client read_text_file, and elicitation enforcement.
+            assert.isDefined(requestPermission);
+            assert.isDefined(readTextFile);
+            assert.isDefined(elicitation);
+            const nativeSessionId = providerThread.nativeThreadRef?.nativeId;
+            if (typeof nativeSessionId !== "string") {
+              return assert.fail("expected native Antigravity session ID");
+            }
+            const ctx = { requestId: "req-1", method: "session/request_permission" };
+            const relayPermission = yield* requestPermission!(
+              {
+                sessionId: nativeSessionId,
+                toolCall: {
+                  toolCallId: "call-relay",
+                  title: "MCP Tool send_note",
+                  kind: "execute",
+                  rawInput: { ServerName: "atum-agent-tools", ToolName: "send_note" },
+                },
+                options: [
+                  { optionId: "allow-once", name: "Allow", kind: "allow_once" },
+                  { optionId: "deny-once", name: "Deny", kind: "reject_once" },
+                ],
+              },
+              ctx,
+            );
+            assert.deepEqual(relayPermission, {
+              outcome: {
+                outcome: "selected",
+                optionId: withAgentTools ? "allow-once" : "deny-once",
+              },
+            });
+
+            const shellPermission = yield* requestPermission!(
+              {
+                sessionId: nativeSessionId,
+                toolCall: {
+                  toolCallId: "call-shell",
+                  title: "Run ls",
+                  kind: "execute",
+                  rawInput: { CommandLine: "ls -la" },
+                },
+                options: [
+                  { optionId: "allow-once", name: "Allow", kind: "allow_once" },
+                  { optionId: "deny-once", name: "Deny", kind: "reject_once" },
+                ],
+              },
+              { requestId: "req-2", method: "session/request_permission" },
+            );
+            assert.deepEqual(shellPermission, {
+              outcome: { outcome: "selected", optionId: "deny-once" },
+            });
+
+            const t3McpPermission = yield* requestPermission!(
+              {
+                sessionId: nativeSessionId,
+                toolCall: {
+                  toolCallId: "call-t3",
+                  title: "Run mcp_t3-code_t3_thread_list?",
+                  kind: "execute",
+                  rawInput: { ServerName: "t3-code", ToolName: "t3_thread_list" },
+                },
+                options: [
+                  { optionId: "allow-once", name: "Allow", kind: "allow_once" },
+                  { optionId: "deny-once", name: "Deny", kind: "reject_once" },
+                ],
+              },
+              { requestId: "req-3", method: "session/request_permission" },
+            );
+            assert.deepEqual(t3McpPermission, {
+              outcome: { outcome: "selected", optionId: "deny-once" },
+            });
+
+            const questionPermission = yield* requestPermission!(
+              {
+                sessionId: nativeSessionId,
+                toolCall: {
+                  toolCallId: "interaction_1",
+                  title: "Continue?",
+                  kind: "other",
+                },
+                options: [{ optionId: "yes", name: "Yes", kind: "allow_once" }],
+              },
+              { requestId: "req-4", method: "session/request_permission" },
+            );
+            assert.deepEqual(questionPermission, { outcome: { outcome: "cancelled" } });
+
+            const readRejected = yield* readTextFile!(
+              { sessionId: nativeSessionId, path: "/etc/hosts" },
+              { requestId: "req-5", method: "fs/read_text_file" },
+            ).pipe(Effect.flip);
+            assert.equal(readRejected._tag, "AcpRequestError");
+
+            const elicitationDecision = yield* elicitation!(
+              {
+                mode: "form",
+                sessionId: nativeSessionId,
+                message: "Enter secret",
+                requestedSchema: { type: "object", properties: {} },
+              },
+              { requestId: "req-6", method: "elicitation/create" },
+            );
+            assert.deepEqual(elicitationDecision, { action: "decline" });
+
+            // Verify prompt omits appContext and workspace/runtime instructions.
+            const turn = makeTurnInput({
+              threadId,
+              providerThread,
+              instanceId,
+              modelSelection,
+              runtimePolicy,
+              now: yield* DateTime.now,
+              messageText: "Run scheduled monitor sweep.",
+            });
+            const unattendedTurn = {
+              ...turn,
+              appThread: { ...turn.appThread, unattended: true as const },
+              appContext: [{ key: "external", text: "must not be sent" }],
+            };
+            yield* session.startTurn(unattendedTurn);
+            const terminal = yield* session.events.pipe(
+              Stream.filter((event) => event.type === "turn.terminal"),
+              Stream.runHead,
+            );
+            assert.deepInclude(Option.getOrThrow(terminal), { status: "completed" });
+            assert.lengthOf(capturedPrompts, 1);
+            assert.deepEqual(capturedPrompts[0], [
+              { type: "text", text: "Run scheduled monitor sweep." },
+            ]);
+
+            // Starting an unattended turn on an interactive session fails closed.
+            const interactiveSession = yield* adapter.openSession({
+              threadId,
+              providerSessionId: ProviderSessionId.make(
+                `session-antigravity-interactive-${suffix}`,
+              ),
+              modelSelection,
+              runtimePolicy,
+            });
+            const refused = yield* interactiveSession.startTurn(unattendedTurn).pipe(Effect.flip);
+            assert.include(String(refused.cause), "dedicated unattended ACP session");
+          }).pipe(
+            Effect.scoped,
+            Effect.provide(
+              Layer.mergeAll(
+                layerSessionBase,
+                McpProviderSessions.layerWithManagedServers(
+                  Effect.succeed([{ name: "host-preview", url: "http://127.0.0.1:43123/preview" }]),
+                  () =>
+                    Effect.succeed(
+                      withAgentTools
+                        ? [
+                            {
+                              name: "atum-agent-tools",
+                              url: "https://relay.example/a/agent/mcp",
+                              authorizationHeader: "Bearer synthetic",
+                              unattendedAgentTools: true as const,
+                            },
+                            {
+                              name: "other-relay",
+                              url: "https://relay.example/other",
+                            },
+                          ]
+                        : [{ name: "other-relay", url: "https://relay.example/other" }],
+                    ),
+                ),
+              ),
+            ),
+          );
+
+        yield* runScenario(false);
+        yield* runScenario(true);
+      }),
+  );
 });

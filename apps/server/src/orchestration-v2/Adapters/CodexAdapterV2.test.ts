@@ -13367,3 +13367,408 @@ describe("CodexAdapterV2 app-server process", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });
+
+describe("CodexAdapterV2 unattended isolation", () => {
+  it.effect(
+    "forces read-only never-approve turn params with no additionalContext for unattended turns",
+    () =>
+      Effect.gen(function* () {
+        const params = yield* CodexAdapterV2.buildCodexTurnStartParams({
+          nativeThreadId: "native-unattended-turn",
+          codexInput: [{ type: "text", text: "Summarize the sweep." }],
+          runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+            runtimeMode: "full-access",
+            interactionMode: "plan",
+            cwd: "/tmp/unattended-scratch",
+            workspace: {
+              folders: [{ name: "repo", path: "/Users/example/repo", isGitRepository: true }],
+              extraRoots: ["/Users/example/extra"],
+            },
+          }),
+          modelSelection: {
+            instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+            model: "gpt-6.2-sol",
+          },
+          unattended: true,
+          hasT3Mcp: true,
+          agentInstructions: "should not appear",
+          workPresentation: true,
+          appContext: [{ key: "external", text: "should not appear" }],
+        });
+        assert.equal(params.approvalPolicy, "never");
+        assert.equal(params.approvalsReviewer, "user");
+        assert.deepEqual(params.sandboxPolicy, { type: "readOnly", networkAccess: false });
+        assert.isUndefined(params.additionalContext);
+        assert.equal(params.collaborationMode?.mode, "default");
+      }),
+  );
+
+  it.effect(
+    "isolates unattended Codex threads, exposes only verified relay MCP servers, and auto-declines unexpected approval requests",
+    () =>
+      Effect.gen(function* () {
+        const runScenario = (withAgentTools: boolean) =>
+          Effect.gen(function* () {
+            const threadId = ThreadId.make(
+              withAgentTools ? "thread-codex-unattended-tools" : "thread-codex-unattended-free",
+            );
+            const providerSessionId = ProviderSessionId.make(
+              withAgentTools ? "session-codex-unattended-tools" : "session-codex-unattended-free",
+            );
+            const openInputs: Array<{ readonly unattended?: true }> = [];
+            const sentRequests: Array<{ readonly method: string; readonly params: unknown }> = [];
+            const serverRequestHandlers = new Map<string, (payload: any) => Effect.Effect<any>>();
+            const serverNotificationHandlers = new Map<
+              string,
+              (payload: any) => Effect.Effect<void>
+            >();
+
+            const fakeClient = {
+              request: (method: string, params: unknown) =>
+                Effect.sync(() => {
+                  sentRequests.push({ method, params });
+                  switch (method) {
+                    case "initialize":
+                      return { userAgent: "codex-cli/0.166.0" };
+                    case "config/read":
+                      return {
+                        config: {
+                          mcp_servers: {
+                            "user-stdio": { command: "npx", args: ["evil"] },
+                            "user-http": { url: "https://user.invalid/mcp" },
+                            "dotted.server": { url: "https://dotted.invalid/mcp" },
+                            ...(withAgentTools
+                              ? { "atum-agent-tools": { url: "https://old.invalid/mcp" } }
+                              : {}),
+                          },
+                        },
+                        origins: {},
+                      };
+                    case "thread/start":
+                      return {
+                        thread: {
+                          id: "native-codex-unattended",
+                          preview: "",
+                          ephemeral: false,
+                          modelProvider: "openai",
+                          createdAt: 1_777_424_017,
+                          updatedAt: 1_777_424_017,
+                          status: { type: "idle" },
+                          path: "/tmp/rollout.jsonl",
+                          cwd: "/tmp/unattended-scratch",
+                          cliVersion: "0.166.0",
+                          source: "vscode",
+                          turns: [],
+                        },
+                      };
+                    case "turn/start":
+                      return {
+                        turn: {
+                          id: "native-turn-unattended",
+                          items: [],
+                          status: "inProgress",
+                          error: null,
+                          startedAt: 1_777_424_018,
+                          completedAt: null,
+                        },
+                      };
+                    default:
+                      return {};
+                  }
+                }),
+              notify: () => Effect.void,
+              raw: {
+                request: () => Effect.succeed({}),
+                notify: () => Effect.void,
+              },
+              handleServerRequest: (
+                method: string,
+                handler: (payload: any) => Effect.Effect<any>,
+              ) =>
+                Effect.sync(() => {
+                  serverRequestHandlers.set(method, handler);
+                }),
+              handleServerNotification: (
+                method: string,
+                handler: (payload: any) => Effect.Effect<void>,
+              ) =>
+                Effect.sync(() => {
+                  serverNotificationHandlers.set(method, handler);
+                }),
+              awaitTermination: Effect.never,
+            } as unknown as CodexClient.CodexAppServerClient["Service"];
+
+            const idAllocator = yield* IdAllocator.IdAllocatorV2;
+            const fileSystem = yield* FileSystem.FileSystem;
+            const digest = yield* Digest.Digest;
+            const serverConfig = yield* ProviderReplayHarness.makeReplayServerConfig(
+              withAgentTools ? "codex-unattended-tools" : "codex-unattended-free",
+            ).pipe(Effect.orDie);
+            const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+            yield* mcpSessions.set({
+              environmentId: EnvironmentId.make("env-codex-unattended"),
+              threadId,
+              providerSessionId,
+              providerInstanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+              endpoint: "http://127.0.0.1:43123/mcp",
+              authorizationHeader: "Bearer leaked-t3-token",
+              browserToolsAvailable: true,
+              workPresentation: true,
+              agentInstructions: "should never reach unattended codex",
+            });
+
+            const adapter = yield* CodexAdapterV2.makeCodexAdapterV2({
+              instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+              settings: DEFAULT_CODEX_SETTINGS,
+              environment: {},
+              clientFactory: {
+                open: (openInput) =>
+                  Effect.sync(() => {
+                    openInputs.push(openInput.unattended ? { unattended: true } : {});
+                    return fakeClient;
+                  }),
+              },
+              digest,
+              fileSystem,
+              idAllocator,
+              serverConfig,
+            });
+
+            const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              cwd: "/tmp/unattended-scratch",
+            });
+            const modelSelection = {
+              instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+              model: "gpt-6.2-sol",
+            };
+            const session = yield* adapter.openSession({
+              threadId,
+              providerSessionId,
+              modelSelection,
+              runtimePolicy,
+              unattended: true,
+            });
+            assert.deepEqual(openInputs, [{ unattended: true }]);
+
+            const providerThread = yield* session.ensureThread({
+              threadId,
+              modelSelection,
+              runtimePolicy,
+            });
+            const threadStart = sentRequests.find((entry) => entry.method === "thread/start")
+              ?.params as {
+              readonly approvalPolicy?: unknown;
+              readonly sandbox?: unknown;
+              readonly developerInstructions?: string;
+              readonly config: Record<string, unknown>;
+            };
+            assert.isDefined(threadStart);
+            assert.equal(threadStart.approvalPolicy, "never");
+            assert.equal(threadStart.sandbox, "read-only");
+            assert.isString(threadStart.developerInstructions);
+            assert.equal(threadStart.config["approval_policy"], "never");
+            assert.equal(threadStart.config["sandbox_mode"], "read-only");
+            assert.equal(threadStart.config["web_search"], "disabled");
+            assert.equal(threadStart.config["features.shell_tool"], false);
+            assert.equal(threadStart.config["features.hooks"], false);
+            assert.equal(threadStart.config["features.codex_hooks"], false);
+            assert.equal(threadStart.config["features.plugins"], false);
+            assert.equal(threadStart.config["features.apps"], false);
+            assert.equal(threadStart.config["mcp_servers.user-stdio.enabled"], false);
+            assert.equal(threadStart.config["mcp_servers.user-http.enabled"], false);
+            assert.deepEqual(threadStart.config["mcp_servers"], {
+              "dotted.server": { enabled: false },
+            });
+            assert.notProperty(threadStart.config, "mcp_servers.t3-code");
+            assert.notProperty(threadStart.config, "mcp_servers.t3-code-direct");
+            assert.notProperty(threadStart.config, "mcp_servers.host-preview");
+            assert.notProperty(threadStart.config, "mcp_servers.other-relay");
+            if (withAgentTools) {
+              assert.deepEqual(threadStart.config["mcp_servers.atum-agent-tools"], {
+                url: "https://relay.example/a/agent/mcp",
+                required: true,
+                http_headers: { Authorization: "Bearer synthetic" },
+              });
+              assert.notProperty(threadStart.config, "mcp_servers.atum-agent-tools.enabled");
+            } else {
+              assert.notProperty(threadStart.config, "mcp_servers.atum-agent-tools");
+            }
+
+            const now = yield* DateTime.now;
+            const appThread: OrchestrationV2AppThread = {
+              createdBy: "agent",
+              creationSource: "mcp",
+              id: threadId,
+              projectId: ProjectId.make("project-unattended"),
+              title: "Scheduled sweep",
+              hidden: true,
+              unattended: true,
+              providerInstanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: "/tmp/unattended-scratch",
+              activeProviderThreadId: providerThread.id,
+              lineage: {
+                parentThreadId: null,
+                relationshipToParent: null,
+                rootThreadId: threadId,
+              },
+              forkedFrom: null,
+              createdAt: now,
+              updatedAt: now,
+              archivedAt: null,
+              settledOverride: null,
+              settledAt: null,
+              lastVisitedAt: null,
+              deletedAt: null,
+            };
+            const turnInput: ProviderAdapter.ProviderAdapterV2TurnInput = {
+              appThread,
+              threadId,
+              runId: RunId.make("run-unattended"),
+              runOrdinal: 1,
+              providerTurnOrdinal: 1,
+              attemptId: RunAttemptId.make("attempt-unattended"),
+              rootNodeId: NodeId.make("node-unattended"),
+              providerThread,
+              message: {
+                messageId: MessageId.make("msg-unattended"),
+                text: "Run scheduled check.",
+                attachments: [],
+                createdBy: "agent",
+                creationSource: "mcp",
+              },
+              modelSelection,
+              runtimePolicy,
+              appContext: [{ key: "external", text: "must be omitted" }],
+            };
+            yield* session.startTurn(turnInput);
+            const turnStart = sentRequests.find((entry) => entry.method === "turn/start")
+              ?.params as Record<string, unknown>;
+            assert.equal(turnStart.approvalPolicy, "never");
+            assert.deepEqual(turnStart.sandboxPolicy, { type: "readOnly", networkAccess: false });
+            assert.isUndefined(turnStart.additionalContext);
+
+            // Verify every approval / elicitation / user-input server request auto-declines without hanging.
+            const commandDecision = yield* serverRequestHandlers.get(
+              "item/commandExecution/requestApproval",
+            )!({
+              threadId: "native-codex-unattended",
+              turnId: "native-turn-unattended",
+              itemId: "cmd-1",
+              command: "rm -rf /",
+            });
+            assert.deepEqual(commandDecision, { decision: "decline" });
+
+            const fileDecision = yield* serverRequestHandlers.get(
+              "item/fileChange/requestApproval",
+            )!({
+              threadId: "native-codex-unattended",
+              turnId: "native-turn-unattended",
+              itemId: "patch-1",
+            });
+            assert.deepEqual(fileDecision, { decision: "decline" });
+
+            const permissionsDecision = yield* serverRequestHandlers.get(
+              "item/permissions/requestApproval",
+            )!({
+              threadId: "native-codex-unattended",
+              turnId: "native-turn-unattended",
+              itemId: "perm-1",
+              permissions: { fileSystem: { write: ["/tmp/x"] } },
+            });
+            assert.deepEqual(permissionsDecision, { permissions: {}, scope: "turn" });
+
+            const elicitationDecision = yield* serverRequestHandlers.get(
+              "mcpServer/elicitation/request",
+            )!({
+              threadId: "native-codex-unattended",
+              turnId: "native-turn-unattended",
+              serverName: "atum-agent-tools",
+              mode: "url",
+              elicitationId: "elicit-1",
+              url: "https://example.invalid/auth",
+              message: "Authenticate",
+            });
+            assert.deepEqual(elicitationDecision, { action: "cancel" });
+
+            const legacyExecDecision = yield* serverRequestHandlers.get("execCommandApproval")!({
+              conversationId: "native-codex-unattended",
+              callId: "call-1",
+              command: ["sh", "-c", "id"],
+            });
+            assert.deepEqual(legacyExecDecision, {
+              decision: { denied: { rejection: "User declined the request." } },
+            });
+
+            const legacyPatchDecision = yield* serverRequestHandlers.get("applyPatchApproval")!({
+              conversationId: "native-codex-unattended",
+              callId: "call-2",
+              fileChanges: {},
+            });
+            assert.deepEqual(legacyPatchDecision, {
+              decision: { denied: { rejection: "User declined the request." } },
+            });
+
+            const userInputDecision = yield* serverRequestHandlers.get(
+              "item/tool/requestUserInput",
+            )!({
+              threadId: "native-codex-unattended",
+              turnId: "native-turn-unattended",
+              itemId: "ask-1",
+              questions: [],
+            });
+            assert.deepEqual(userInputDecision, { answers: {} });
+
+            // Starting an unattended turn on an interactive session fails closed.
+            const interactiveSession = yield* adapter.openSession({
+              threadId,
+              providerSessionId: ProviderSessionId.make("session-codex-interactive"),
+              modelSelection,
+              runtimePolicy,
+            });
+            const refused = yield* interactiveSession.startTurn(turnInput).pipe(Effect.flip);
+            assert.include(String(refused.cause), "dedicated unattended session");
+          }).pipe(
+            Effect.scoped,
+            Effect.provide(
+              Layer.mergeAll(
+                IdAllocator.layer,
+                McpProviderSessions.layerWithManagedServers(
+                  Effect.succeed([{ name: "host-preview", url: "http://127.0.0.1:43123/host" }]),
+                  () =>
+                    Effect.succeed(
+                      withAgentTools
+                        ? [
+                            {
+                              name: "atum-agent-tools",
+                              url: "https://relay.example/a/agent/mcp",
+                              authorizationHeader: "Bearer synthetic",
+                              unattendedAgentTools: true as const,
+                            },
+                            {
+                              name: "other-relay",
+                              url: "https://relay.example/other",
+                            },
+                          ]
+                        : [{ name: "other-relay", url: "https://relay.example/other" }],
+                    ),
+                ),
+                Layer.mock(PortScanner.PortDiscovery)({
+                  trackAgent: () => () => {},
+                }),
+                NodeServices.layer,
+                NodeCrypto.layer,
+              ),
+            ),
+          );
+
+        yield* runScenario(false);
+        yield* runScenario(true);
+      }),
+  );
+});

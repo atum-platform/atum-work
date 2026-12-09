@@ -24,13 +24,11 @@ import * as ProjectStore from "./ProjectStore.ts";
 export function unattendedProviderRefusal(driver: ProviderDriverKind | undefined) {
   switch (driver) {
     case "claudeAgent":
-      return undefined;
     case "codex":
-      return "Codex unattended launch is disabled because the app-server cannot disable all local tools, including model-provided apply_patch.";
     case "antigravity":
-      return "Antigravity CLI unattended launch is disabled because the ACP client cannot enforce relay-only access to tools the CLI can run without requesting permission.";
+      return undefined;
     default:
-      return "Unattended launch requires a provider with verified isolation. Currently only Claude supports it.";
+      return "Unattended launch requires a provider with verified isolation. Supported providers are Claude, Codex, and Antigravity.";
   }
 }
 

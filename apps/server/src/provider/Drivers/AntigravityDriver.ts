@@ -46,6 +46,7 @@ import {
   buildAntigravityAcpSpawnInput,
   isAntigravitySignInRequiredError,
   prepareAntigravityProfile,
+  prepareUnattendedAntigravityProfile,
   resolveAntigravityInstanceDirectories,
   type AntigravityAuthConfig,
 } from "../antigravityAuthSupport.ts";
@@ -227,6 +228,7 @@ export const AntigravityDriver: ProviderDriver<
     const prepareSpawn = Effect.fn("AntigravityDriver.prepareSpawn")(function* (
       cwd: string,
       baseEnv: NodeJS.ProcessEnv,
+      unattended?: true,
     ): Effect.fn.Return<
       {
         readonly executable: AntigravityInstallation.AntigravityExecutable;
@@ -298,11 +300,20 @@ export const AntigravityDriver: ProviderDriver<
               ),
             ),
       );
+      const effectiveProfile = unattended
+        ? yield* prepareUnattendedAntigravityProfile({
+            profile,
+            runtimeTempDirectory,
+          }).pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+          )
+        : profile;
       return {
         executable,
         spawn: buildAntigravityAcpSpawnInput({
           installation: executable,
-          profile,
+          profile: effectiveProfile,
           cwd,
           baseEnv,
           auth,
@@ -323,9 +334,10 @@ export const AntigravityDriver: ProviderDriver<
       const { processEnvironment: threadEnvironment, ...runtimeInput } = input;
       const { executable, spawn } = yield* prepareSpawn(
         runtimeInput.cwd,
-        threadEnvironment === undefined
+        runtimeInput.unattended || threadEnvironment === undefined
           ? processEnvironment
           : { ...processEnvironment, ...threadEnvironment },
+        runtimeInput.unattended,
       );
       const runtime = yield* makeAntigravityAcpRuntime({
         ...runtimeInput,

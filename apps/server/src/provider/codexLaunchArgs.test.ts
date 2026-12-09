@@ -3,9 +3,11 @@ import * as NodeAssert from "node:assert/strict";
 import { describe, it } from "vite-plus/test";
 
 import {
+  CODEX_UNATTENDED_APP_SERVER_CONFIG,
   codexAppServerArgs,
   codexExecLaunchArgs,
   codexMcpListLaunchArgs,
+  codexUnattendedAppServerArgs,
   resolveCodexLaunchArgs,
 } from "./codexLaunchArgs.ts";
 
@@ -41,6 +43,22 @@ describe("codexAppServerArgs", () => {
       "thread_unload_delay_secs=0",
       ...row.expected,
     ]);
+  });
+
+  it("hardens unattended app-server launches without user launch args", () => {
+    const args = codexUnattendedAppServerArgs();
+    NodeAssert.equal(args[0], "app-server");
+    NodeAssert.ok(args.includes('approval_policy="never"'));
+    NodeAssert.ok(args.includes('sandbox_mode="read-only"'));
+    NodeAssert.ok(args.includes('web_search="disabled"'));
+    NodeAssert.ok(args.includes("features.shell_tool=false"));
+    NodeAssert.ok(args.includes("features.unified_exec=false"));
+    NodeAssert.ok(args.includes("features.hooks=false"));
+    NodeAssert.ok(args.includes("features.codex_hooks=false"));
+    NodeAssert.ok(args.includes("features.apps=false"));
+    NodeAssert.ok(args.includes("features.plugins=false"));
+    NodeAssert.ok(args.includes("features.connectors=false"));
+    NodeAssert.equal(args.length, 3 + Object.keys(CODEX_UNATTENDED_APP_SERVER_CONFIG).length * 2);
   });
 });
 

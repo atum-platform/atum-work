@@ -1408,17 +1408,23 @@ it.live("admits only isolated unattended launches from a scheduled forward clien
         },
       ],
     } as const;
-    for (const [driver, reason] of [
-      ["codex", "Codex"],
-      ["antigravity", "Antigravity CLI"],
-      ["cursor", "Claude"],
-    ] as const) {
-      const refused = yield* launchWith(driver, "owner_schedule", withAgentTools);
-      expect(refused.result).toMatchObject({
-        code: "invalid_request",
-        message: expect.stringContaining(reason),
-      });
-      expect(refused.launched).toEqual([]);
+    const refused = yield* launchWith("cursor", "owner_schedule", withAgentTools);
+    expect(refused.result).toMatchObject({
+      code: "invalid_request",
+      message: expect.stringContaining("verified isolation"),
+    });
+    expect(refused.launched).toEqual([]);
+
+    for (const driver of ["claudeAgent", "codex", "antigravity"] as const) {
+      const toolFree = yield* launchWith(driver, "owner_schedule");
+      expect(toolFree.result).toHaveProperty("threadId");
+      expect(toolFree.launched).toHaveLength(1);
+      expect(toolFree.launched[0]).toMatchObject({ hidden: true, unattended: true });
+
+      const attachedDriver = yield* launchWith(driver, "owner_schedule", withAgentTools);
+      expect(attachedDriver.result).toHaveProperty("threadId");
+      expect(attachedDriver.launched).toHaveLength(1);
+      expect(attachedDriver.launched[0]).toMatchObject({ hidden: true, unattended: true });
     }
     for (const audience of [undefined, "owner_dm"] as const) {
       const untrusted = yield* launchWith("claudeAgent", audience, withAgentTools);
