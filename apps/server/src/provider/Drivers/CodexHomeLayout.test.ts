@@ -622,6 +622,26 @@ it.layer(NodeServices.layer)("CodexHomeLayout", (it) => {
           expect(yield* fileSystem.exists(isolatedCas)).toBe(false);
           expect(clobberWrites).toEqual([]);
           expect(storedKeyring).toBe(concurrentNewerPayload);
+
+          // 4. An empty/credential-less JSON object (`{}`) never overwrites valid keyring credentials.
+          storedKeyring = initialPayload;
+          const emptyWrites: Array<string> = [];
+          const emptyScope = yield* Scope.make();
+          const isolatedEmpty = yield* prepareUnattendedCodexHome({
+            sourceHomePath: sourceHome,
+            runtimeTempRoot,
+            readKeyringSecret: () => Effect.sync(() => storedKeyring),
+            writeKeyringSecret: (entry) =>
+              Effect.sync(() => {
+                emptyWrites.push(entry.secret);
+                storedKeyring = entry.secret;
+              }),
+          }).pipe(Effect.provideService(Scope.Scope, emptyScope));
+          yield* fileSystem.writeFileString(path.join(isolatedEmpty, "auth.json"), "{}");
+          yield* Scope.close(emptyScope, Exit.void);
+          expect(yield* fileSystem.exists(isolatedEmpty)).toBe(false);
+          expect(emptyWrites).toEqual([]);
+          expect(storedKeyring).toBe(initialPayload);
         }),
     );
 

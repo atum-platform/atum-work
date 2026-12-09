@@ -516,9 +516,30 @@ function parseCodexCredentialsStoreMode(
 }
 
 const CodexAuthPayload = Schema.Struct({
+  OPENAI_API_KEY: Schema.optional(Schema.NullOr(Schema.String)),
+  tokens: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        access_token: Schema.optional(Schema.NullOr(Schema.String)),
+        refresh_token: Schema.optional(Schema.NullOr(Schema.String)),
+      }),
+    ),
+  ),
   last_refresh: Schema.optional(Schema.NullOr(Schema.String)),
 });
 const decodeCodexAuthPayload = Schema.decodeUnknownOption(Schema.fromJsonString(CodexAuthPayload));
+
+function hasCodexAuthCredentials(payload: typeof CodexAuthPayload.Type): boolean {
+  if (typeof payload.OPENAI_API_KEY === "string" && payload.OPENAI_API_KEY.trim().length > 0) {
+    return true;
+  }
+  const tokens = payload.tokens;
+  if (tokens === null || tokens === undefined) return false;
+  return (
+    (typeof tokens.refresh_token === "string" && tokens.refresh_token.trim().length > 0) ||
+    (typeof tokens.access_token === "string" && tokens.access_token.trim().length > 0)
+  );
+}
 
 function codexAuthLastRefreshMs(payload: string): number | undefined {
   const parsed = decodeCodexAuthPayload(payload);
@@ -631,7 +652,8 @@ export const prepareUnattendedCodexHome = Effect.fn("CodexHomeLayout.prepareUnat
       ) {
         return;
       }
-      if (Option.isNone(decodeCodexAuthPayload(updatedPayload))) {
+      const decodedUpdated = decodeCodexAuthPayload(updatedPayload);
+      if (Option.isNone(decodedUpdated) || !hasCodexAuthCredentials(decodedUpdated.value)) {
         return;
       }
       const currentKeyring = yield* readKeyring({
