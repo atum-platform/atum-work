@@ -1,3 +1,4 @@
+import * as NodeUtil from "node:util";
 import { pipe } from "effect/Function";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import { brokenRuntimeError } from "../../provider/providerCompatibility.ts";
@@ -889,6 +890,8 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
     readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
     readonly modelSelection: ModelSelection;
     readonly unattended?: true;
+    /** Unattended run with verified `unattendedAgentTools` servers attached. */
+    readonly unattendedAgentTools?: true;
     readonly agentInstructions?: string | undefined;
     readonly workPresentation?: boolean | undefined;
     readonly hasT3Mcp?: boolean;
@@ -905,7 +908,7 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
   }) {
     const runtimeModeDefaults = codexRuntimeModeTurnDefaults(input.runtimePolicy.runtimeMode);
     const approvalPolicy = input.unattended
-      ? ("never" as const)
+      ? codexUnattendedApprovalPolicy(input.unattendedAgentTools === true)
       : input.runtimePolicy.approvalPolicy === undefined
         ? runtimeModeDefaults.approvalPolicy
         : yield* decodeTurnApprovalPolicy(input.runtimePolicy.approvalPolicy);
@@ -1673,6 +1676,89 @@ const CODEX_UNATTENDED_THREAD_CONFIG = {
   mcp_optional_startup_grace_ms: 10_000,
 } as const;
 
+/**
+ * Codex asks before MCP tools that do not declare `readOnlyHint`, and `never` rejects those calls
+ * before the client sees them. Tool-attached unattended runs therefore surface only MCP
+ * elicitations, which the adapter accepts once for verified agent-tool servers; command, sandbox,
+ * permission, rule, and skill prompts stay auto-rejected by Codex.
+ */
+export const CODEX_UNATTENDED_AGENT_TOOLS_APPROVAL_POLICY = {
+  granular: {
+    mcp_elicitations: true,
+    request_permissions: false,
+    rules: false,
+    sandbox_approval: false,
+    skill_approval: false,
+  },
+} as const;
+
+function codexUnattendedApprovalPolicy(agentToolsAttached: boolean) {
+  return agentToolsAttached ? CODEX_UNATTENDED_AGENT_TOOLS_APPROVAL_POLICY : ("never" as const);
+}
+
+/** An unattended MCP tool call Codex has started but not yet approved. */
+export interface UnattendedPendingMcpToolCall {
+  readonly threadId: string;
+  readonly turnId: string;
+  readonly server: string;
+  readonly tool: string;
+  readonly arguments: unknown;
+}
+
+const isPlainObject = (value: unknown): value is object =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+
+/**
+ * Returns the started, unapproved call this unattended prompt approves, or `undefined` to cancel.
+ * Servers can forward byte-identical copies of Codex's approval; Codex starts the item before
+ * asking and runs the tool after, so each call approves once, matched by server, tool, and args.
+ */
+export function matchUnattendedMcpToolApproval(
+  payload: CodexSchema.McpServerElicitationRequestParams,
+  allowedServers: ReadonlySet<string> | undefined,
+  pendingCalls: Iterable<UnattendedPendingMcpToolCall>,
+): UnattendedPendingMcpToolCall | undefined {
+  const meta = payload._meta;
+  if (
+    allowedServers === undefined ||
+    !allowedServers.has(payload.serverName) ||
+    payload.mode !== "form" ||
+    typeof payload.turnId !== "string" ||
+    payload.turnId.length === 0 ||
+    !isPlainObject(meta) ||
+    Reflect.get(meta, "codex_approval_kind") !== "mcp_tool_call" ||
+    !isPlainObject(payload.requestedSchema)
+  ) {
+    return undefined;
+  }
+  // Codex's approval form is exactly `{ type: "object", properties: {} }`.
+  const properties: unknown = Reflect.get(payload.requestedSchema, "properties");
+  const required: unknown = Reflect.get(payload.requestedSchema, "required");
+  if (
+    Reflect.get(payload.requestedSchema, "type") !== "object" ||
+    (properties !== undefined &&
+      (!isPlainObject(properties) || Object.keys(properties).length > 0)) ||
+    (required !== undefined && (!Array.isArray(required) || required.length > 0))
+  ) {
+    return undefined;
+  }
+  const toolName = Reflect.get(meta, "tool_name");
+  const toolParams = Reflect.get(meta, "tool_params");
+  for (const call of pendingCalls) {
+    if (
+      call.threadId === payload.threadId &&
+      call.turnId === payload.turnId &&
+      call.server === payload.serverName &&
+      call.tool === toolName &&
+      // A call with empty arguments starts with `null` and its approval omits `tool_params`.
+      NodeUtil.isDeepStrictEqual(call.arguments ?? null, toolParams ?? null)
+    ) {
+      return call;
+    }
+  }
+  return undefined;
+}
+
 const CODEX_UNATTENDED_TOOL_FREE_INSTRUCTIONS =
   "Draft only from the evidence supplied in the user's message. Do not invoke local tools, read or write files, or run commands.";
 const CODEX_UNATTENDED_AGENT_TOOLS_INSTRUCTIONS =
@@ -1716,7 +1802,7 @@ function codexThreadRuntimeParams(input: {
 }): {
   readonly cwd?: string;
   readonly model?: string;
-  readonly approvalPolicy?: "never";
+  readonly approvalPolicy?: ReturnType<typeof codexUnattendedApprovalPolicy>;
   readonly sandbox?: "read-only";
   readonly developerInstructions?: string;
   readonly config: Readonly<Record<string, Schema.Json>>;
@@ -1726,7 +1812,8 @@ function codexThreadRuntimeParams(input: {
     return {
       ...(input.runtimePolicy?.cwd == null ? {} : { cwd: input.runtimePolicy.cwd }),
       ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
-      approvalPolicy: "never",
+      // Overrides the config's fail-closed `approval_policy = "never"` (verified on codex 0.173).
+      approvalPolicy: codexUnattendedApprovalPolicy(allowedServers.length > 0),
       sandbox: "read-only",
       developerInstructions:
         allowedServers.length > 0
@@ -2468,6 +2555,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               return Effect.void;
             }),
           );
+        // Verified unattended agent-tool servers configured on each app thread, the only servers
+        // whose Codex tool-call approvals an unattended run may accept.
+        const unattendedAgentToolServers = new Map<ThreadId, ReadonlySet<string>>();
         const readThreadRuntimeParams = Effect.fn("CodexAdapterV2.readThreadRuntimeParams")(
           function* (params: {
             readonly threadId: ThreadId | null;
@@ -2481,11 +2571,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   ? Effect.succeed({ host: [], relay: [] })
                   : mcpSessions.readManagedServerGroupsForThread(params.threadId),
               ]);
+              const managedMcpServers = relay.filter((server) => server.unattendedAgentTools);
+              if (params.threadId !== null) {
+                unattendedAgentToolServers.set(
+                  params.threadId,
+                  new Set(managedMcpServers.map((server) => server.name)),
+                );
+              }
               return codexThreadRuntimeParams({
                 threadId: params.threadId,
                 unattended: true,
                 mcpSession: undefined,
-                managedMcpServers: relay.filter((server) => server.unattendedAgentTools),
+                managedMcpServers,
                 ...(params.modelSelection === undefined
                   ? {}
                   : { modelSelection: params.modelSelection }),
@@ -6577,11 +6674,61 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           }).pipe(Effect.orDie),
         );
 
+        // Notifications are handled inline in wire order, so a call's `item/started` is recorded
+        // before Codex's approval request for it is dispatched.
+        const unattendedPendingMcpToolCalls = new Map<string, UnattendedPendingMcpToolCall>();
+        if (input.unattended) {
+          yield* client.handleServerNotification("item/started", (payload) =>
+            Effect.sync(() => {
+              if (payload.item.type !== "mcpToolCall") return;
+              unattendedPendingMcpToolCalls.set(`${payload.threadId}\n${payload.item.id}`, {
+                threadId: payload.threadId,
+                turnId: payload.turnId,
+                server: payload.item.server,
+                tool: payload.item.tool,
+                arguments: payload.item.arguments,
+              });
+            }),
+          );
+          yield* client.handleServerNotification("item/completed", (payload) =>
+            Effect.sync(() => {
+              unattendedPendingMcpToolCalls.delete(`${payload.threadId}\n${payload.item.id}`);
+            }),
+          );
+        }
+
         yield* client.handleServerRequest("mcpServer/elicitation/request", (payload) =>
           Effect.gen(function* () {
             if (input.unattended) {
+              // Codex binds its tool approvals to a turn; never fall back to a thread lookup.
+              const context =
+                typeof payload.turnId === "string" && payload.turnId.length > 0
+                  ? yield* awaitActiveTurn(payload.turnId)
+                  : undefined;
+              const approved = matchUnattendedMcpToolApproval(
+                payload,
+                context === undefined ||
+                  context.providerThread.nativeThreadRef?.nativeId !== payload.threadId
+                  ? undefined
+                  : unattendedAgentToolServers.get(context.input.threadId),
+                unattendedPendingMcpToolCalls.values(),
+              );
+              if (approved === undefined) {
+                yield* Effect.logWarning("Cancelled an unattended MCP elicitation.", {
+                  serverName: payload.serverName,
+                  mode: payload.mode,
+                });
+                return {
+                  action: "cancel",
+                } satisfies CodexSchema.McpServerElicitationRequestResponse;
+              }
+              // Single use: the call cannot be approved again, and nothing persists.
+              for (const [key, call] of unattendedPendingMcpToolCalls) {
+                if (call === approved) unattendedPendingMcpToolCalls.delete(key);
+              }
               return {
-                action: "cancel",
+                action: "accept",
+                content: {},
               } satisfies CodexSchema.McpServerElicitationRequestResponse;
             }
             const acceptance = toMcpElicitationResponse(payload, "accept");
@@ -8126,6 +8273,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               runtimePolicy: turnInput.runtimePolicy,
               modelSelection: turnInput.modelSelection,
               ...(unattended ? { unattended: true } : {}),
+              ...(unattended && (unattendedAgentToolServers.get(turnInput.threadId)?.size ?? 0) > 0
+                ? { unattendedAgentTools: true }
+                : {}),
               hasT3Mcp: mcpSession !== undefined,
               agentFeedback: unattended ? "off" : (turnInput.agentFeedback ?? "off"),
               agentInstructions: unattended ? undefined : mcpSession?.agentInstructions,
