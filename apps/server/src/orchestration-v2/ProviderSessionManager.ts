@@ -1614,14 +1614,16 @@ export const layerWithOptions = (
 
       // Scope close can wedge on a misbehaving adapter finalizer (e.g. a
       // provider process that never yields its message stream).
-      const closeScopeWithin = Effect.fn("ProviderSessionManager.closeScopeWithin")(function* (
-        scope: Scope.Closeable,
-        annotations: { readonly providerSessionId?: ProviderSessionId; readonly reason: string },
-      ) {
-        const closeFiber = yield* Scope.close(scope, Exit.void).pipe(
+      const startScopeClose = (scope: Scope.Closeable) =>
+        Scope.close(scope, Exit.void).pipe(
           Effect.exit,
           Effect.forkDetach({ startImmediately: true }),
         );
+
+      const awaitScopeCloseWithin = Effect.fn("ProviderSessionManager.closeScopeWithin")(function* (
+        closeFiber: Fiber.Fiber<Exit.Exit<void>>,
+        annotations: { readonly providerSessionId?: ProviderSessionId; readonly reason: string },
+      ) {
         const closeExit = yield* Fiber.join(closeFiber).pipe(
           Effect.timeoutOption(RELEASE_SCOPE_CLOSE_TIMEOUT_MS),
         );
@@ -1647,6 +1649,16 @@ export const layerWithOptions = (
         }
         return closeExit;
       });
+
+      const closeScopeWithin = (
+        scope: Scope.Closeable,
+        annotations: { readonly providerSessionId?: ProviderSessionId; readonly reason: string },
+      ) =>
+        Effect.uninterruptibleMask((restore) =>
+          startScopeClose(scope).pipe(
+            Effect.flatMap((closeFiber) => restore(awaitScopeCloseWithin(closeFiber, annotations))),
+          ),
+        );
 
       const releaseEntry = (input: {
         readonly providerSessionId: ProviderSessionId;
@@ -1703,11 +1715,23 @@ export const layerWithOptions = (
                         input.detachedThreadId,
                       );
                     }
-                    scopeCloseStarted = true;
-                    const closeExit = yield* closeScopeWithin(entry.scope, {
-                      providerSessionId: input.providerSessionId,
-                      reason: input.reason,
-                    });
+                    const closeExit = yield* Effect.uninterruptibleMask((restore) =>
+                      startScopeClose(entry.scope).pipe(
+                        Effect.tap(() =>
+                          Effect.sync(() => {
+                            scopeCloseStarted = true;
+                          }),
+                        ),
+                        Effect.flatMap((closeFiber) =>
+                          restore(
+                            awaitScopeCloseWithin(closeFiber, {
+                              providerSessionId: input.providerSessionId,
+                              reason: input.reason,
+                            }),
+                          ),
+                        ),
+                      ),
+                    );
                     const records = {
                       entry,
                       reason: input.reason,
