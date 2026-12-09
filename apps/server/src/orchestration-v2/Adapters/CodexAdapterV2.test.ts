@@ -13433,7 +13433,7 @@ describe("CodexAdapterV2 unattended isolation", () => {
     assert.isUndefined(match(approval, allowed, []));
     // No allowlist (tool-free run, unknown thread) or a server outside it.
     assert.isUndefined(
-      CodexAdapterV2.matchUnattendedMcpToolApproval(approval, undefined, [pending]),
+      CodexAdapterV2.matchUnattendedMcpToolApproval(approval as never, undefined, [pending]),
     );
     assert.isUndefined(match(approval, new Set()));
     assert.isUndefined(

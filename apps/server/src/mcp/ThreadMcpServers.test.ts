@@ -885,6 +885,7 @@ it.live("blocks server-to-client requests on unattended agent-tool routes", () =
           const next = (index: number) => {
             if (index === parts.length) return void response.end();
             response.write(parts[index]);
+            // @effect-diagnostics-next-line globalTimers:off -- Raw Node HTTP fixture paces TCP chunks.
             setTimeout(() => next(index + 1), 15);
           };
           next(0);
