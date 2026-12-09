@@ -577,6 +577,72 @@ export const layerWithOptions = (
           }),
       );
       const sessions = yield* Ref.make(new Map<string, LiveSessionEntry>());
+      // REQ-PROVIDER-AUTO-UPDATE-01: each busy turn holds its installation until it settles, so an
+      // update never replaces a binary a turn is running on. A lease lives as long as its key in
+      // the owning runtime's `busyTurns`; once the entry is removed, until its session scope has
+      // closed (the adapter's provider process is gone). `settleTurnLeases` closes the rest.
+      const turnLeases = new Map<
+        ProviderAdapter.ProviderAdapterV2SessionRuntime,
+        Map<string, Scope.Closeable>
+      >();
+      const sessionScopeByRuntime = new WeakMap<
+        ProviderAdapter.ProviderAdapterV2SessionRuntime,
+        Scope.Closeable
+      >();
+      const closedSessionScopes = new WeakSet<Scope.Closeable>();
+      const settleTurnLeases = Effect.gen(function* () {
+        const busyByRuntime = new Map<
+          ProviderAdapter.ProviderAdapterV2SessionRuntime,
+          ReadonlySet<string>
+        >();
+        for (const entry of (yield* Ref.get(sessions)).values()) {
+          busyByRuntime.set(entry.runtime, entry.busyTurns);
+        }
+        const settled: Array<Scope.Closeable> = [];
+        for (const [runtime, leases] of turnLeases) {
+          const busyTurns = busyByRuntime.get(runtime);
+          if (busyTurns === undefined) {
+            // A removed entry's turns end with its provider process, not with the removal.
+            const sessionScope = sessionScopeByRuntime.get(runtime);
+            if (sessionScope !== undefined && !closedSessionScopes.has(sessionScope)) continue;
+          }
+          for (const [turnKey, lease] of leases) {
+            if (busyTurns?.has(turnKey) === true) continue;
+            leases.delete(turnKey);
+            settled.push(lease);
+          }
+          if (leases.size === 0) turnLeases.delete(runtime);
+        }
+        yield* Effect.forEach(settled, (lease) => Scope.close(lease, Exit.void), {
+          discard: true,
+        });
+      });
+      const keepTurnLease = (
+        runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime,
+        turnKey: string,
+        lease: Scope.Closeable,
+      ) =>
+        Effect.suspend(() => {
+          const leases = turnLeases.get(runtime) ?? new Map<string, Scope.Closeable>();
+          const replaced = leases.get(turnKey);
+          leases.set(turnKey, lease);
+          turnLeases.set(runtime, leases);
+          return (
+            replaced === undefined || replaced === lease
+              ? Effect.void
+              : Scope.close(replaced, Exit.void)
+          ).pipe(
+            // The entry can be released between markBusy and here.
+            Effect.andThen(settleTurnLeases),
+          );
+        });
+      yield* Effect.addFinalizer(() =>
+        Effect.forEach(
+          Array.from(turnLeases.values()).flatMap((leases) => Array.from(leases.values())),
+          (lease) => Scope.close(lease, Exit.void),
+          { discard: true },
+        ).pipe(Effect.andThen(Effect.sync(() => turnLeases.clear()))),
+      );
       // Retry per released entry; reusing ids must not lose cleanup for earlier threads.
       const releaseRecordRetries = yield* FiberSet.make();
       const nextSubscriberId = yield* Ref.make(0);
@@ -1536,6 +1602,9 @@ export const layerWithOptions = (
             candidate.requestEventPermit.withPermits(1),
           );
           if (outcome === "changed") return yield* removeLiveEntry(input);
+          // A kept entry may have dropped the caller's own turns; a removed entry's turns settle
+          // when its session scope finishes closing.
+          yield* settleTurnLeases;
           return [
             outcome === "removed" ? Option.some(candidate) : Option.none<LiveSessionEntry>(),
             releasedAt,
@@ -1545,14 +1614,16 @@ export const layerWithOptions = (
 
       // Scope close can wedge on a misbehaving adapter finalizer (e.g. a
       // provider process that never yields its message stream).
-      const closeScopeWithin = Effect.fn("ProviderSessionManager.closeScopeWithin")(function* (
-        scope: Scope.Closeable,
-        annotations: { readonly providerSessionId?: ProviderSessionId; readonly reason: string },
-      ) {
-        const closeFiber = yield* Scope.close(scope, Exit.void).pipe(
+      const startScopeClose = (scope: Scope.Closeable) =>
+        Scope.close(scope, Exit.void).pipe(
           Effect.exit,
           Effect.forkDetach({ startImmediately: true }),
         );
+
+      const awaitScopeCloseWithin = Effect.fn("ProviderSessionManager.closeScopeWithin")(function* (
+        closeFiber: Fiber.Fiber<Exit.Exit<void>>,
+        annotations: { readonly providerSessionId?: ProviderSessionId; readonly reason: string },
+      ) {
         const closeExit = yield* Fiber.join(closeFiber).pipe(
           Effect.timeoutOption(RELEASE_SCOPE_CLOSE_TIMEOUT_MS),
         );
@@ -1579,6 +1650,16 @@ export const layerWithOptions = (
         return closeExit;
       });
 
+      const closeScopeWithin = (
+        scope: Scope.Closeable,
+        annotations: { readonly providerSessionId?: ProviderSessionId; readonly reason: string },
+      ) =>
+        Effect.uninterruptibleMask((restore) =>
+          startScopeClose(scope).pipe(
+            Effect.flatMap((closeFiber) => restore(awaitScopeCloseWithin(closeFiber, annotations))),
+          ),
+        );
+
       const releaseEntry = (input: {
         readonly providerSessionId: ProviderSessionId;
         readonly reason: ProviderSessionReleaseReason;
@@ -1591,109 +1672,147 @@ export const layerWithOptions = (
         readonly gracefulSubscribers?: boolean;
         readonly eventStreamCause?: Cause.Cause<ProviderAdapter.ProviderAdapterV2Error>;
       }) =>
-        Effect.acquireUseRelease(
-          removeLiveEntry(input),
-          ([entry, releasedAt]) =>
-            Option.match(entry, {
-              onNone: () => Effect.void,
-              onSome: (entry) =>
-                Effect.gen(function* () {
-                  const detachedThread =
-                    input.detachedThreadId === undefined
-                      ? {}
-                      : { detachedThreadId: input.detachedThreadId };
-                  const releasedProviderThreads = yield* readReleasedProviderThreads({
-                    entry,
-                    reason: input.reason,
-                    ...detachedThread,
-                  });
-                  if (input.cancelIdleFiber !== false) {
-                    yield* cancelIdleFiber(entry.idleFiber);
-                  }
-                  // Queued events can persist tool calls after the release-time scan.
-                  const afterDrain = Effect.forEach(
-                    releasedProviderThreads,
-                    (thread) =>
-                      writeReleasedToolCallEvents(thread, releasedAt).pipe(
-                        Effect.andThen(writeReleasedSubagentEvents(thread, releasedAt)),
-                      ),
-                    { discard: true },
-                  ).pipe(logReleaseFailure(input.providerSessionId));
-                  if (input.gracefulSubscribers === true) {
-                    yield* endSubscribers(entry, afterDrain);
-                  } else if (input.reason === "server_shutdown") {
-                    yield* interruptSubscribers(entry);
-                  } else {
-                    yield* failSubscribers(
+        Effect.suspend(() => {
+          let scopeCloseStarted = false;
+          return Effect.acquireUseRelease(
+            removeLiveEntry(input),
+            ([entry, releasedAt]) =>
+              Option.match(entry, {
+                onNone: () => Effect.void,
+                onSome: (entry) =>
+                  Effect.gen(function* () {
+                    const detachedThread =
+                      input.detachedThreadId === undefined
+                        ? {}
+                        : { detachedThreadId: input.detachedThreadId };
+                    const releasedProviderThreads = yield* readReleasedProviderThreads({
                       entry,
-                      input.detail ?? `Provider session released: ${input.reason}.`,
-                      afterDrain,
-                      input.eventStreamCause,
-                      input.detachedThreadId,
-                    );
-                  }
-                  const closeExit = yield* closeScopeWithin(entry.scope, {
-                    providerSessionId: input.providerSessionId,
-                    reason: input.reason,
-                  });
-                  const records = {
-                    entry,
-                    reason: input.reason,
-                    ...(input.detail === undefined ? {} : { detail: input.detail }),
-                    releasedProviderThreads,
-                    releasedAt,
-                    ...detachedThread,
-                  };
-                  const recorded = yield* Effect.exit(
-                    writeReleaseRecords({ ...records, replaced: false }),
-                  );
-                  if (Exit.isFailure(recorded)) {
-                    yield* retryReleaseRecords(records);
-                    return yield* recorded;
-                  }
-                  if (Option.isSome(closeExit) && Exit.isFailure(closeExit.value)) {
-                    return yield* Effect.failCause(closeExit.value.cause);
-                  }
-                }).pipe(
-                  withMetrics({
-                    counter: providerSessionsTotal,
-                    attributes: {
-                      provider: entry.runtime.driver,
-                      operation: "release",
                       reason: input.reason,
-                    },
-                  }),
-                ),
-            }),
-          ([entry]) =>
-            Option.match(entry, {
-              onNone: () => Effect.void,
-              onSome: (entry) =>
-                // Revoke recorded credentials after process death, except those held by live replacements.
-                Ref.get(sessions).pipe(
-                  Effect.flatMap((current) =>
-                    Effect.forEach(
-                      entry.mcpCredentialIdByThread,
-                      ([threadId, mcpCredentialId]) => {
-                        // Only holders of this credential may prevent its revocation; stale credentials must not leak it.
-                        const heldElsewhere =
-                          isMcpCredentialReserved(threadId, mcpCredentialId) ||
-                          Array.from(current.values()).some(
-                            (other) =>
-                              other !== entry &&
-                              (other.attachedThreadIds.has(threadId) ||
-                                other.mcpCredentialIdByThread.get(threadId) === mcpCredentialId),
-                          );
-                        return heldElsewhere
-                          ? Effect.void
-                          : clearMcpSession(threadId, mcpCredentialId);
-                      },
+                      ...detachedThread,
+                    });
+                    if (input.cancelIdleFiber !== false) {
+                      yield* cancelIdleFiber(entry.idleFiber);
+                    }
+                    // Queued events can persist tool calls after the release-time scan.
+                    const afterDrain = Effect.forEach(
+                      releasedProviderThreads,
+                      (thread) =>
+                        writeReleasedToolCallEvents(thread, releasedAt).pipe(
+                          Effect.andThen(writeReleasedSubagentEvents(thread, releasedAt)),
+                        ),
                       { discard: true },
+                    ).pipe(logReleaseFailure(input.providerSessionId));
+                    if (input.gracefulSubscribers === true) {
+                      yield* endSubscribers(entry, afterDrain);
+                    } else if (input.reason === "server_shutdown") {
+                      yield* interruptSubscribers(entry);
+                    } else {
+                      yield* failSubscribers(
+                        entry,
+                        input.detail ?? `Provider session released: ${input.reason}.`,
+                        afterDrain,
+                        input.eventStreamCause,
+                        input.detachedThreadId,
+                      );
+                    }
+                    const closeExit = yield* Effect.uninterruptibleMask((restore) =>
+                      startScopeClose(entry.scope).pipe(
+                        Effect.tap(() =>
+                          Effect.sync(() => {
+                            scopeCloseStarted = true;
+                          }),
+                        ),
+                        Effect.flatMap((closeFiber) =>
+                          restore(
+                            awaitScopeCloseWithin(closeFiber, {
+                              providerSessionId: input.providerSessionId,
+                              reason: input.reason,
+                            }),
+                          ),
+                        ),
+                      ),
+                    );
+                    const records = {
+                      entry,
+                      reason: input.reason,
+                      ...(input.detail === undefined ? {} : { detail: input.detail }),
+                      releasedProviderThreads,
+                      releasedAt,
+                      ...detachedThread,
+                    };
+                    const recorded = yield* Effect.exit(
+                      writeReleaseRecords({ ...records, replaced: false }),
+                    );
+                    if (Exit.isFailure(recorded)) {
+                      yield* retryReleaseRecords(records);
+                      return yield* recorded;
+                    }
+                    if (Option.isSome(closeExit) && Exit.isFailure(closeExit.value)) {
+                      return yield* Effect.failCause(closeExit.value.cause);
+                    }
+                  }).pipe(
+                    withMetrics({
+                      counter: providerSessionsTotal,
+                      attributes: {
+                        provider: entry.runtime.driver,
+                        operation: "release",
+                        reason: input.reason,
+                      },
+                    }),
+                  ),
+              }),
+            ([entry]) =>
+              Option.match(entry, {
+                onNone: () => Effect.void,
+                onSome: (entry) =>
+                  // Ensure the removed session's scope still closes (and releases its turn leases
+                  // after adapter teardown) even if release is interrupted before `closeScopeWithin`.
+                  (scopeCloseStarted
+                    ? Effect.void
+                    : (input.cancelIdleFiber === false
+                        ? Effect.void
+                        : cancelIdleFiber(entry.idleFiber)
+                      ).pipe(
+                        Effect.andThen(
+                          closeScopeWithin(entry.scope, {
+                            providerSessionId: input.providerSessionId,
+                            reason: input.reason,
+                          }),
+                        ),
+                        Effect.asVoid,
+                        Effect.ignore,
+                      )
+                  ).pipe(
+                    // Revoke recorded credentials after process death, except those held by live replacements.
+                    Effect.andThen(
+                      Ref.get(sessions).pipe(
+                        Effect.flatMap((current) =>
+                          Effect.forEach(
+                            entry.mcpCredentialIdByThread,
+                            ([threadId, mcpCredentialId]) => {
+                              // Only holders of this credential may prevent its revocation; stale credentials must not leak it.
+                              const heldElsewhere =
+                                isMcpCredentialReserved(threadId, mcpCredentialId) ||
+                                Array.from(current.values()).some(
+                                  (other) =>
+                                    other !== entry &&
+                                    (other.attachedThreadIds.has(threadId) ||
+                                      other.mcpCredentialIdByThread.get(threadId) ===
+                                        mcpCredentialId),
+                                );
+                              return heldElsewhere
+                                ? Effect.void
+                                : clearMcpSession(threadId, mcpCredentialId);
+                            },
+                            { discard: true },
+                          ),
+                        ),
+                      ),
                     ),
                   ),
-                ),
-            }),
-        ).pipe(
+              }),
+          );
+        }).pipe(
           Effect.catchCause((cause) =>
             Effect.fail(
               new ProviderSessionReleaseError({
@@ -2129,6 +2248,7 @@ export const layerWithOptions = (
               });
               return updated;
             });
+            yield* settleTurnLeases;
             yield* scheduleIdleReleaseInternal(providerSessionId);
             yield* scheduleThreadUnload(providerSessionId, providerThreadId);
           }),
@@ -2744,59 +2864,81 @@ export const layerWithOptions = (
                   providerThread: input.providerThread,
                 }),
               ),
+              // Existing sessions start turns here too, so this is where a turn takes its share of
+              // the installation: it waits while an update runs or waits, and the update waits for it.
               Effect.andThen(
-                Effect.acquireUseRelease(
-                  markBusy(
-                    providerSessionId,
-                    busyTurnKey(input.providerThread.id, input.runOrdinal),
-                    runtime,
-                  ).pipe(
-                    Effect.catchCause((cause) =>
-                      Effect.logWarning("orchestration-v2.driver-session.activity-failed", {
-                        providerSessionId,
-                        cause,
-                      }).pipe(Effect.as(true)),
-                    ),
-                    // A release between attach and markBusy leaves nothing to mark: fail the
-                    // start instead of running it on a runtime being torn down.
-                    Effect.flatMap((marked) =>
-                      marked
-                        ? Effect.void
-                        : Effect.fail(
-                            new ProviderAdapter.ProviderAdapterTurnStartError({
-                              driver: runtime.driver,
-                              threadId: input.threadId,
-                              providerThreadId: input.providerThread.id,
-                              runId: input.runId,
-                              cause: "The provider session was released while the turn started.",
-                            }),
+                Scope.make().pipe(
+                  Effect.flatMap((lease) =>
+                    installationGate.hold(runtime.instanceId).pipe(
+                      Effect.provideService(Scope.Scope, lease),
+                      Effect.andThen(
+                        Effect.acquireUseRelease(
+                          markBusy(
+                            providerSessionId,
+                            busyTurnKey(input.providerThread.id, input.runOrdinal),
+                            runtime,
+                          ).pipe(
+                            Effect.catchCause((cause) =>
+                              Effect.logWarning("orchestration-v2.driver-session.activity-failed", {
+                                providerSessionId,
+                                cause,
+                              }).pipe(Effect.as(true)),
+                            ),
+                            // A release between attach and markBusy leaves nothing to mark: fail the
+                            // start instead of running it on a runtime being torn down.
+                            Effect.flatMap((marked) =>
+                              marked
+                                ? keepTurnLease(
+                                    runtime,
+                                    busyTurnKey(input.providerThread.id, input.runOrdinal),
+                                    lease,
+                                  )
+                                : Effect.fail(
+                                    new ProviderAdapter.ProviderAdapterTurnStartError({
+                                      driver: runtime.driver,
+                                      threadId: input.threadId,
+                                      providerThreadId: input.providerThread.id,
+                                      runId: input.runId,
+                                      cause:
+                                        "The provider session was released while the turn started.",
+                                    }),
+                                  ),
+                            ),
                           ),
+                          () =>
+                            agentFeedbackMode.pipe(
+                              Effect.flatMap((agentFeedback) =>
+                                runtime.startTurn({ ...input, agentFeedback }),
+                              ),
+                              turnMetrics("send", input.modelSelection.model),
+                            ),
+                          (_, exit) =>
+                            Exit.isFailure(exit)
+                              ? observeActivity(
+                                  providerSessionId,
+                                  markIdle(
+                                    providerSessionId,
+                                    input.providerThread.id,
+                                    input.runOrdinal,
+                                  ),
+                                ).pipe(
+                                  // A failed start can leave its native thread gone (Claude rejecting a
+                                  // resume), so the next start must ask the adapter to resume it again.
+                                  Effect.andThen(
+                                    forgetProviderThreadLoaded({
+                                      providerSessionId,
+                                      threadId: input.threadId,
+                                      runtime,
+                                    }),
+                                  ),
+                                )
+                              : Effect.void,
+                        ),
+                      ),
+                      // A start that fails or is stopped may never reach turn.terminal.
+                      Effect.onError(() => Scope.close(lease, Exit.void)),
                     ),
                   ),
-                  () =>
-                    agentFeedbackMode.pipe(
-                      Effect.flatMap((agentFeedback) =>
-                        runtime.startTurn({ ...input, agentFeedback }),
-                      ),
-                      turnMetrics("send", input.modelSelection.model),
-                    ),
-                  (_, exit) =>
-                    Exit.isFailure(exit)
-                      ? observeActivity(
-                          providerSessionId,
-                          markIdle(providerSessionId, input.providerThread.id, input.runOrdinal),
-                        ).pipe(
-                          // A failed start can leave its native thread gone (Claude rejecting a
-                          // resume), so the next start must ask the adapter to resume it again.
-                          Effect.andThen(
-                            forgetProviderThreadLoaded({
-                              providerSessionId,
-                              threadId: input.threadId,
-                              runtime,
-                            }),
-                          ),
-                        )
-                      : Effect.void,
                 ),
               ),
             ),
@@ -3381,6 +3523,15 @@ export const layerWithOptions = (
               // Added before the adapter's finalizers so it runs after them: the pump drains shutdown events first.
               const sessionClosed = yield* Deferred.make<void>();
               yield* Scope.addFinalizer(sessionScope, Deferred.done(sessionClosed, Exit.void));
+              // Also before the adapter's finalizers: turn leases outlive the provider process,
+              // whether the scope closes on time, late, or with a failed finalizer.
+              yield* Scope.addFinalizer(
+                sessionScope,
+                Effect.suspend(() => {
+                  closedSessionScopes.add(sessionScope);
+                  return settleTurnLeases;
+                }),
+              );
               yield* agentScope.clear(input.threadId);
               const runtime = yield* installationGate
                 .execute(
@@ -3442,6 +3593,7 @@ export const layerWithOptions = (
                 ReadonlyMap<number, Queue.Queue<ProviderSessionEventSignal, Cause.Done>>
               >(new Map());
               const exposedRuntime = decorateRuntime(runtime, eventSubscribers);
+              sessionScopeByRuntime.set(runtime, sessionScope);
               const entry: LiveSessionEntry = {
                 attachedThreadIds: new Set([input.threadId]),
                 ...(input.unattended ? { unattended: true } : {}),
