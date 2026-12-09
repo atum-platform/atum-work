@@ -46,6 +46,7 @@ import {
   buildAntigravityAcpSpawnInput,
   isAntigravitySignInRequiredError,
   prepareAntigravityProfile,
+  prepareUnattendedAntigravityProfile,
   resolveAntigravityInstanceDirectories,
   type AntigravityAuthConfig,
 } from "../antigravityAuthSupport.ts";
@@ -53,6 +54,7 @@ import {
   antigravityModelOptions,
   antigravitySessionMode,
   antigravityThinkingConfig,
+  antigravityUnattendedVersionRefusal,
   makeAntigravityAcpRuntime,
   type AntigravityAcpRuntimeInput,
 } from "../acp/AntigravityAcpSupport.ts";
@@ -227,6 +229,7 @@ export const AntigravityDriver: ProviderDriver<
     const prepareSpawn = Effect.fn("AntigravityDriver.prepareSpawn")(function* (
       cwd: string,
       baseEnv: NodeJS.ProcessEnv,
+      unattended?: { readonly allowedMcpServerNames: ReadonlyArray<string> },
     ): Effect.fn.Return<
       {
         readonly executable: AntigravityInstallation.AntigravityExecutable;
@@ -298,11 +301,22 @@ export const AntigravityDriver: ProviderDriver<
               ),
             ),
       );
+      const effectiveProfile = unattended
+        ? yield* prepareUnattendedAntigravityProfile({
+            profile,
+            auth,
+            allowedMcpServerNames: unattended.allowedMcpServerNames,
+            runtimeTempDirectory,
+          }).pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+          )
+        : profile;
       return {
         executable,
         spawn: buildAntigravityAcpSpawnInput({
           installation: executable,
-          profile,
+          profile: effectiveProfile,
           cwd,
           baseEnv,
           auth,
@@ -321,11 +335,23 @@ export const AntigravityDriver: ProviderDriver<
       // `buildAntigravityAcpSpawnInput` sets `extendEnv: false`, so thread variables only reach the
       // agent's shell through `baseEnv`.
       const { processEnvironment: threadEnvironment, ...runtimeInput } = input;
+      const allowedUnattendedMcpServerNames = runtimeInput.unattended
+        ? Array.from(
+            new Set(
+              [...(runtimeInput.httpMcpServers ?? []), ...(runtimeInput.mcpServers ?? [])]
+                .map((server) => server.name)
+                .filter((name): name is string => typeof name === "string"),
+            ),
+          )
+        : [];
       const { executable, spawn } = yield* prepareSpawn(
         runtimeInput.cwd,
-        threadEnvironment === undefined
+        runtimeInput.unattended || threadEnvironment === undefined
           ? processEnvironment
           : { ...processEnvironment, ...threadEnvironment },
+        runtimeInput.unattended
+          ? { allowedMcpServerNames: allowedUnattendedMcpServerNames }
+          : undefined,
       );
       const runtime = yield* makeAntigravityAcpRuntime({
         ...runtimeInput,
@@ -337,6 +363,15 @@ export const AntigravityDriver: ProviderDriver<
       // A custom or PATH executable has no version until it answers initialize.
       const startCompatible = Effect.fn("AntigravityDriver.startCompatible")(function* () {
         const version = (yield* runtime.initialize()).agentInfo?.version;
+        if (runtimeInput.unattended) {
+          const unattendedVersionRefusal = antigravityUnattendedVersionRefusal(version);
+          if (unattendedVersionRefusal !== undefined) {
+            return yield* new AcpErrors.AcpTransportError({
+              detail: unattendedVersionRefusal,
+              cause: unattendedVersionRefusal,
+            });
+          }
+        }
         const advisory = version ? yield* installation.compatibility(version) : undefined;
         const refused =
           version &&

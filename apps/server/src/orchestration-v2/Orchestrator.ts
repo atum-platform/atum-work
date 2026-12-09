@@ -1790,10 +1790,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly adapter: ProviderAdapter.ProviderAdapterV2["Service"];
     readonly providerInstanceId: ProviderInstanceId;
     readonly threadId: ThreadId;
+    readonly dedicated?: boolean;
   }) =>
     input.adapter.getCapabilities().pipe(
       Effect.flatMap((capabilities) =>
-        capabilities.sessions.supportsMultipleProviderThreadsPerSession
+        input.dedicated !== true && capabilities.sessions.supportsMultipleProviderThreadsPerSession
           ? Effect.succeed(
               idAllocator.derive.providerSession({
                 providerInstanceId: input.providerInstanceId,
@@ -3100,6 +3101,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               adapter,
               providerInstanceId: queuedRun.providerInstanceId,
               threadId,
+              dedicated: Boolean(
+                projection.thread.unattended || projection.thread.cloudBrowserRelay,
+              ),
             }),
           ),
           Effect.mapError(
@@ -6842,6 +6846,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             adapter: targetAdapter,
             providerInstanceId: input.modelSelection.instanceId,
             threadId: input.command.threadId,
+            dedicated: Boolean(
+              input.projection.thread.unattended || input.projection.thread.cloudBrowserRelay,
+            ),
           }),
         ));
       const targetProviderThreadBase: OrchestrationV2ProviderThread =
@@ -8675,6 +8682,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             adapter,
             providerInstanceId: modelSelection.instanceId,
             threadId: command.threadId,
+            dedicated: Boolean(projection.thread.unattended || projection.thread.cloudBrowserRelay),
           }),
         ));
       const providerThreadId =
@@ -9126,6 +9134,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           adapter,
           providerInstanceId: modelSelection.instanceId,
           threadId: command.threadId,
+          dedicated: Boolean(projection.thread.unattended || projection.thread.cloudBrowserRelay),
         }),
       ));
     const existingProviderSession = projection.providerSessions.find(

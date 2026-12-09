@@ -32,7 +32,10 @@ import type { AcpSessionModeState } from "@t3tools/provider-acp/server/runtimeMo
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { T3_MCP_TOOL_NAMES } from "@t3tools/shared/t3McpToolPresentation";
 import packageJson from "../../../package.json" with { type: "json" };
-import { normalizeAntigravitySessionUpdate } from "./AntigravityProtocol.ts";
+import {
+  isAntigravityUserInputRequest,
+  normalizeAntigravitySessionUpdate,
+} from "./AntigravityProtocol.ts";
 
 export interface AntigravityAcpRuntimeInput extends Omit<
   AcpSessionRuntime.AcpSessionRuntimeOptions,
@@ -56,6 +59,7 @@ export interface AntigravityAcpRuntimeInput extends Omit<
   readonly runtimeVersion?: string | null;
   /** Conversational sessions only; helpers and probes leave the system prompt untouched. */
   readonly sessionSystemPromptAppend?: string;
+  readonly unattended?: true;
   readonly authMethod?: AntigravityAuthMethod;
 }
 
@@ -76,6 +80,26 @@ function compareVersions(left: ReadonlyArray<number>, right: ReadonlyArray<numbe
 const OPEN_MODEL_ACCESS_RELEASE = [1, 5, 1] as const;
 // `agy acp` 1.5.0 steers a running turn with the next prompt; the 1.4 harness queues it.
 const PROMPT_STEERING_RELEASE = [1, 5, 0] as const;
+// `agy acp` 1.5.8 includes MCP server identity in ACP permission prompts and enforces `mcp(...)`
+// permission rules for eager MCP tools and subagent browser tools.
+const UNATTENDED_MIN_RELEASE = [1, 5, 8] as const;
+const ANTIGRAVITY_UNATTENDED_MIN_VERSION = "1.5.8" as const;
+
+export function antigravitySupportsUnattended(version: string | null | undefined): boolean {
+  const parsed = parseAntigravityVersion(version);
+  return parsed !== undefined && compareVersions(parsed, UNATTENDED_MIN_RELEASE) >= 0;
+}
+
+export function antigravityUnattendedVersionRefusal(
+  version: string | null | undefined,
+): string | undefined {
+  if (antigravitySupportsUnattended(version)) return undefined;
+  const normalized = version?.trim();
+  if (normalized) {
+    return `Unattended Antigravity launch requires Antigravity ${ANTIGRAVITY_UNATTENDED_MIN_VERSION} or newer (found ${normalized}), because older runtimes omit MCP server identity and ignore eager MCP permission rules.`;
+  }
+  return `Unattended Antigravity launch requires Antigravity ${ANTIGRAVITY_UNATTENDED_MIN_VERSION} or newer, but the runtime did not report a version.`;
+}
 
 export const antigravitySteersWithPrompt = (
   initializeResult: EffectAcpSchema.InitializeResponse,
@@ -204,6 +228,95 @@ function isAntigravityT3McpRequest(request: EffectAcpSchema.RequestPermissionReq
   if (typeof rawInput?.CommandLine === "string") return false;
   const tool = ANTIGRAVITY_T3_MCP_TITLE.exec(request.toolCall.title?.trim() ?? "")?.groups?.tool;
   return tool !== undefined && T3_MCP_TOOL_NAMES.has(tool);
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+
+const ANTIGRAVITY_UNATTENDED_DENIED_TOOL_KINDS = new Set([
+  "edit",
+  "delete",
+  "move",
+  "read",
+  "search",
+  "fetch",
+]);
+
+function isAntigravityAllowedMcpRequest(
+  allowedServerNames: ReadonlySet<string>,
+  request: EffectAcpSchema.RequestPermissionRequest,
+): boolean {
+  if (allowedServerNames.size === 0) return false;
+  if (isAntigravityUserInputRequest(request)) return false;
+  const toolKind = request.toolCall.kind;
+  if (toolKind != null && ANTIGRAVITY_UNATTENDED_DENIED_TOOL_KINDS.has(toolKind)) {
+    return false;
+  }
+  if ((request.toolCall.locations?.length ?? 0) > 0) return false;
+  const rawInput = unknownRecord(request.toolCall.rawInput);
+  if (
+    typeof rawInput?.CommandLine === "string" ||
+    typeof rawInput?.command === "string" ||
+    typeof rawInput?.command_line === "string" ||
+    typeof rawInput?.commandLine === "string"
+  ) {
+    return false;
+  }
+  const toolMeta = unknownRecord(request.toolCall._meta);
+  if (toolMeta?.is_mcp_tool_call === false) return false;
+  const metaServer =
+    toolMeta?.serverName ?? toolMeta?.server_name ?? toolMeta?.mcpServer ?? toolMeta?.mcp_server;
+  const metaTool =
+    toolMeta?.toolName ?? toolMeta?.tool_name ?? toolMeta?.mcpTool ?? toolMeta?.mcp_tool;
+  if (metaServer !== undefined) {
+    if (typeof metaServer !== "string" || !allowedServerNames.has(metaServer)) {
+      return false;
+    }
+    if (
+      rawInput?.ServerName !== undefined &&
+      (typeof rawInput.ServerName !== "string" || rawInput.ServerName !== metaServer)
+    ) {
+      return false;
+    }
+    const resolvedTool = metaTool ?? rawInput?.ToolName;
+    if (resolvedTool !== undefined) {
+      return typeof resolvedTool === "string" && resolvedTool.trim().length > 0;
+    }
+    return true;
+  }
+  if (rawInput?.ServerName !== undefined) {
+    return (
+      typeof rawInput.ServerName === "string" &&
+      allowedServerNames.has(rawInput.ServerName) &&
+      typeof rawInput.ToolName === "string" &&
+      rawInput.ToolName.trim().length > 0
+    );
+  }
+  // Eager MCP tools on agy >= 1.5.8 send exact `Run mcp_<server>_<tool>?` without rawInput.ServerName.
+  // Require the exact verified server name (no normalized or loose display-title fallback).
+  const title = request.toolCall.title?.trim() ?? "";
+  for (const serverName of allowedServerNames) {
+    const pattern = new RegExp(`^Run mcp_${escapeRegExp(serverName)}_[A-Za-z0-9_.:-]+\\??$`, "u");
+    if (pattern.test(title)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Unattended Antigravity sessions deny all native tools, prompts, and unverified MCP servers.
+ * When a verified `unattendedAgentTools` relay is attached, only calls explicitly targeting that
+ * server are approved.
+ */
+export function antigravityUnattendedPermissionDisposition(input: {
+  readonly allowedMcpServerNames: ReadonlySet<string>;
+  readonly request: EffectAcpSchema.RequestPermissionRequest;
+}): "allow" | "deny" {
+  return isAntigravityAllowedMcpRequest(input.allowedMcpServerNames, input.request)
+    ? "allow"
+    : "deny";
 }
 
 export function antigravityPermissionDisposition(

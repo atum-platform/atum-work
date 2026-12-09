@@ -1318,6 +1318,7 @@ it.live("admits only isolated unattended launches from a scheduled forward clien
       audience?: ForwardGrant["audience"],
       overrides: Readonly<Record<string, Schema.Json | undefined>> = {},
       retries: ReadonlyArray<typeof overrides> = [],
+      version: string | null = null,
     ) {
       const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
       const instanceId = ProviderInstanceId.make("test-provider");
@@ -1335,7 +1336,7 @@ it.live("admits only isolated unattended launches from a scheduled forward clien
             enabled: true,
             installed: true,
             status: "ready",
-            version: null,
+            version,
             auth: { status: "authenticated" },
             checkedAt: "2026-01-01T00:00:00Z",
             models: [{ slug: model, name: model, isCustom: false, capabilities: null }],
@@ -1408,17 +1409,46 @@ it.live("admits only isolated unattended launches from a scheduled forward clien
         },
       ],
     } as const;
-    for (const [driver, reason] of [
-      ["codex", "Codex"],
-      ["antigravity", "Antigravity CLI"],
-      ["cursor", "Claude"],
-    ] as const) {
-      const refused = yield* launchWith(driver, "owner_schedule", withAgentTools);
-      expect(refused.result).toMatchObject({
-        code: "invalid_request",
-        message: expect.stringContaining(reason),
-      });
-      expect(refused.launched).toEqual([]);
+    const refused = yield* launchWith("cursor", "owner_schedule", withAgentTools);
+    expect(refused.result).toMatchObject({
+      code: "invalid_request",
+      message: expect.stringContaining("verified isolation"),
+    });
+    expect(refused.launched).toEqual([]);
+
+    const refusedOldAntigravity = yield* launchWith(
+      "antigravity",
+      "owner_schedule",
+      withAgentTools,
+      [],
+      "1.5.7",
+    );
+    expect(refusedOldAntigravity.result).toMatchObject({
+      code: "invalid_request",
+      message: expect.stringContaining("1.5.8"),
+    });
+    expect(refusedOldAntigravity.launched).toEqual([]);
+
+    const admittedModernAntigravity = yield* launchWith(
+      "antigravity",
+      "owner_schedule",
+      withAgentTools,
+      [],
+      "1.5.26",
+    );
+    expect(admittedModernAntigravity.result).toHaveProperty("threadId");
+    expect(admittedModernAntigravity.launched).toHaveLength(1);
+
+    for (const driver of ["claudeAgent", "codex", "antigravity"] as const) {
+      const toolFree = yield* launchWith(driver, "owner_schedule");
+      expect(toolFree.result).toHaveProperty("threadId");
+      expect(toolFree.launched).toHaveLength(1);
+      expect(toolFree.launched[0]).toMatchObject({ hidden: true, unattended: true });
+
+      const attachedDriver = yield* launchWith(driver, "owner_schedule", withAgentTools);
+      expect(attachedDriver.result).toHaveProperty("threadId");
+      expect(attachedDriver.launched).toHaveLength(1);
+      expect(attachedDriver.launched[0]).toMatchObject({ hidden: true, unattended: true });
     }
     for (const audience of [undefined, "owner_dm"] as const) {
       const untrusted = yield* launchWith("claudeAgent", audience, withAgentTools);

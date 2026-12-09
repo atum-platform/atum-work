@@ -500,6 +500,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
     readonly spawnBeforeOpen?: boolean;
     readonly scopeCloseReached?: Deferred.Deferred<void>;
     readonly eventStreamsEnded?: Queue.Queue<ProviderSessionId>;
+    readonly driver?: ProviderDriverKind;
   } = {},
 ) {
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
@@ -522,7 +523,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
   );
   return ProviderAdapter.ProviderAdapterV2.of({
     instanceId: ProviderInstanceId.make("codex"),
-    driver: CODEX_DRIVER,
+    driver: options.driver ?? CODEX_DRIVER,
     getCapabilities: () => Effect.succeed(options.capabilities ?? CodexCapabilities),
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
     openSession: (input) =>
@@ -570,7 +571,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
 
         return {
           instanceId: ProviderInstanceId.make("codex"),
-          driver: CODEX_DRIVER,
+          driver: options.driver ?? CODEX_DRIVER,
           providerSessionId: input.providerSessionId,
           ...(options.normalizeThreadLoadModelSelection === undefined
             ? {}
@@ -746,13 +747,8 @@ function layerTest(input: {
       ...(input.eventStreamsEnded === undefined
         ? {}
         : { eventStreamsEnded: input.eventStreamsEnded }),
-    }).pipe(
-      Effect.map((adapter) =>
-        ProviderAdapterRegistry.layerSingle(
-          input.driver === undefined ? adapter : { ...adapter, driver: input.driver },
-        ),
-      ),
-    ),
+      ...(input.driver === undefined ? {} : { driver: input.driver }),
+    }).pipe(Effect.map((adapter) => ProviderAdapterRegistry.layerSingle(adapter))),
   );
   const mcpLayer = input.mcpLayer ?? McpProviderSessions.layer;
   const layerConfiguredMcpRegistry =
@@ -1075,41 +1071,158 @@ function makePendingRuntimeRequestEvents(input: {
   });
 }
 
-it.effect("refuses unattended Codex sessions before spawning or reusing the runtime", () =>
-  Effect.gen(function* () {
-    const state = yield* Ref.make(emptyState);
-    yield* Effect.gen(function* () {
-      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
-      const allocator = yield* IdAllocator.IdAllocatorV2;
-      const eventSink = yield* EventSink.EventSinkV2;
-      const threadId = ThreadId.make("thread:unattended-codex");
-      const providerSessionId = yield* allocator.allocate.providerSession({
-        providerInstanceId: modelSelection.instanceId,
-        threadId,
-      });
-      const input = { threadId, providerSessionId, modelSelection, runtimePolicy };
-      yield* eventSink.write({
-        events: [
-          yield* makeThreadCreatedEvent({
-            idAllocator: allocator,
+it.effect(
+  "enforces dedicated unattended sessions for verified drivers and refuses unverified ones",
+  () =>
+    Effect.gen(function* () {
+      for (const driver of ["codex", "antigravity", "claudeAgent"] as const) {
+        const state = yield* Ref.make(emptyState);
+        const mcpConfigs = yield* Ref.make<
+          ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
+        >([]);
+        yield* Effect.gen(function* () {
+          const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+          const allocator = yield* IdAllocator.IdAllocatorV2;
+          const eventSink = yield* EventSink.EventSinkV2;
+          const threadId = ThreadId.make(`thread:interactive-${driver}`);
+          const unattendedThreadId = ThreadId.make(`thread:unattended-${driver}`);
+          const otherThreadId = ThreadId.make(`thread:unattended-${driver}-other`);
+          const interactiveSessionId = yield* allocator.allocate.providerSession({
+            providerInstanceId: modelSelection.instanceId,
             threadId,
-            now: yield* DateTime.now,
+          });
+          const unattendedSessionId = yield* allocator.allocate.providerSession({
+            providerInstanceId: modelSelection.instanceId,
+            threadId: unattendedThreadId,
+          });
+          yield* eventSink.write({
+            events: [
+              yield* makeThreadCreatedEvent({
+                idAllocator: allocator,
+                threadId,
+                now: yield* DateTime.now,
+              }),
+              yield* makeThreadCreatedEvent({
+                idAllocator: allocator,
+                threadId: unattendedThreadId,
+                now: yield* DateTime.now,
+              }),
+              yield* makeThreadCreatedEvent({
+                idAllocator: allocator,
+                threadId: otherThreadId,
+                now: yield* DateTime.now,
+              }),
+            ],
+          });
+          const interactive = yield* manager.open({
+            threadId,
+            providerSessionId: interactiveSessionId,
+            modelSelection,
+            runtimePolicy,
+          });
+          const reusedInteractive = yield* manager
+            .open({
+              threadId,
+              providerSessionId: interactiveSessionId,
+              modelSelection,
+              runtimePolicy,
+              unattended: true,
+            })
+            .pipe(Effect.flip);
+          assert.instanceOf(reusedInteractive, ProviderSessionManager.ProviderSessionOpenError);
+          assert.include(String(reusedInteractive.cause), "dedicated provider session");
+          assert.strictEqual(
+            yield* manager.open({
+              threadId,
+              providerSessionId: interactiveSessionId,
+              modelSelection,
+              runtimePolicy,
+            }),
+            interactive,
+          );
+
+          const dedicated = yield* manager.open({
+            threadId: unattendedThreadId,
+            providerSessionId: unattendedSessionId,
+            modelSelection,
+            runtimePolicy,
+            unattended: true,
+          });
+          assert.strictEqual(
+            yield* manager.open({
+              threadId: unattendedThreadId,
+              providerSessionId: unattendedSessionId,
+              modelSelection,
+              runtimePolicy,
+              unattended: true,
+            }),
+            dedicated,
+          );
+          const sharedWithOther = yield* manager
+            .open({
+              threadId: otherThreadId,
+              providerSessionId: unattendedSessionId,
+              modelSelection,
+              runtimePolicy,
+              unattended: true,
+            })
+            .pipe(Effect.flip);
+          assert.instanceOf(sharedWithOther, ProviderSessionManager.ProviderSessionOpenError);
+          assert.include(String(sharedWithOther.cause), "dedicated provider session");
+          assert.equal((yield* Ref.get(state)).openCount, 2);
+          // Interactive open issues a T3 MCP config; unattended open does not.
+          assert.isUndefined((yield* Ref.get(mcpConfigs))[1]);
+        }).pipe(
+          Effect.provide(
+            layerTest({
+              state,
+              mcpConfigs,
+              driver: ProviderDriverKind.make(driver),
+            }),
+          ),
+        );
+      }
+
+      const unverifiedState = yield* Ref.make(emptyState);
+      yield* Effect.gen(function* () {
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const allocator = yield* IdAllocator.IdAllocatorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const threadId = ThreadId.make("thread:unattended-cursor");
+        const providerSessionId = yield* allocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        const input = { threadId, providerSessionId, modelSelection, runtimePolicy };
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({
+              idAllocator: allocator,
+              threadId,
+              now: yield* DateTime.now,
+            }),
+          ],
+        });
+        const unattended = manager.open({ ...input, unattended: true }).pipe(Effect.flip);
+        const fresh = yield* unattended;
+        assert.instanceOf(fresh, ProviderSessionManager.ProviderSessionOpenError);
+        assert.include(String(fresh.cause), "verified isolation");
+        assert.equal((yield* Ref.get(unverifiedState)).openCount, 0);
+        const interactive = yield* manager.open(input);
+        const reused = yield* unattended;
+        assert.instanceOf(reused, ProviderSessionManager.ProviderSessionOpenError);
+        assert.include(String(reused.cause), "verified isolation");
+        assert.strictEqual(yield* manager.open(input), interactive);
+        assert.equal((yield* Ref.get(unverifiedState)).openCount, 1);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state: unverifiedState,
+            driver: ProviderDriverKind.make("cursor"),
           }),
-        ],
-      });
-      const unattended = manager.open({ ...input, unattended: true }).pipe(Effect.flip);
-      const fresh = yield* unattended;
-      assert.instanceOf(fresh, ProviderSessionManager.ProviderSessionOpenError);
-      assert.include(String(fresh.cause), "apply_patch");
-      assert.equal((yield* Ref.get(state)).openCount, 0);
-      const interactive = yield* manager.open(input);
-      const reused = yield* unattended;
-      assert.instanceOf(reused, ProviderSessionManager.ProviderSessionOpenError);
-      assert.include(String(reused.cause), "apply_patch");
-      assert.strictEqual(yield* manager.open(input), interactive);
-      assert.equal((yield* Ref.get(state)).openCount, 1);
-    }).pipe(Effect.provide(layerTest({ state })));
-  }),
+        ),
+      );
+    }),
 );
 
 it.effect("ProviderSessionManagerV2 opens independent sessions concurrently", () =>
