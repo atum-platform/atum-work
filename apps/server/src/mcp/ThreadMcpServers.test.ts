@@ -942,3 +942,29 @@ it.live("blocks server-to-client requests on unattended agent-tool routes", () =
     }).pipe(Effect.provide(ThreadMcpServers.layer(new Set([origin]))));
   }).pipe(Effect.scoped),
 );
+
+it("caps whole unfinished SSE events including empty data lines, headers, comments, and partial chunks", () => {
+  const emitted: Array<string> = [];
+  // Empty `data:` lines carry 0-length values but must still count framing bytes toward the cap.
+  const emptyData = ThreadMcpServers.makeUnattendedSseFilter((event) => emitted.push(event), 32);
+  expect(emptyData.push(Buffer.from("data:\n".repeat(6)))).toBe(false);
+  expect(emitted).toEqual([]);
+
+  // Oversized non-data framing fields and comments without a blank-line terminator fail closed.
+  const framing = ThreadMcpServers.makeUnattendedSseFilter((event) => emitted.push(event), 32);
+  expect(framing.push(Buffer.from("event: message\nid: 1234567890\n: pad\n"))).toBe(false);
+
+  // Combined buffered lines + partial trailing line must stay within the cap.
+  const partial = ThreadMcpServers.makeUnattendedSseFilter((event) => emitted.push(event), 32);
+  expect(partial.push(Buffer.from("event: message\n"))).toBe(true);
+  expect(partial.push(Buffer.from("data: 123456789012345678"))).toBe(false);
+
+  // Completed events reset the counter, so sequential valid events exceed maxBytes cumulatively.
+  const sequential = ThreadMcpServers.makeUnattendedSseFilter((event) => emitted.push(event), 48);
+  const ev1 = 'data: {"jsonrpc":"2.0","id":1,"result":1}\n\n';
+  const ev2 = 'data: {"jsonrpc":"2.0","id":2,"result":2}\n\n';
+  expect(sequential.push(Buffer.from(ev1))).toBe(true);
+  expect(sequential.push(Buffer.from(ev2))).toBe(true);
+  expect(sequential.end()).toBe(true);
+  expect(emitted).toEqual([ev1, ev2]);
+});

@@ -167,7 +167,10 @@ const allowedUnattendedPayload = (text: string): { readonly value: unknown } | u
  * and emits only canonical events it has inspected, never upstream bytes, so no framing the
  * client parses differently can carry a request past the check. Returns false to fail closed.
  */
-const makeUnattendedSseFilter = (emit: (event: string) => void) => {
+export const makeUnattendedSseFilter = (
+  emit: (event: string) => void,
+  maxBytes = UNATTENDED_MAX_MESSAGE_BYTES,
+) => {
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
   let pending = "";
   let data: Array<string> = [];
@@ -189,19 +192,19 @@ const makeUnattendedSseFilter = (emit: (event: string) => void) => {
     retry = undefined;
     return allowed;
   };
-  const line = (text: string): boolean => {
+  const line = (text: string, eolBytes: number): boolean => {
     if (text === "") return dispatch();
+    size += Buffer.byteLength(text, "utf8") + eolBytes;
+    if (size > maxBytes) return false;
     if (text.startsWith(":")) return true;
     const colon = text.indexOf(":");
     const name = colon === -1 ? text : text.slice(0, colon);
     const value = colon === -1 ? "" : text.slice(colon + 1).replace(/^ /, "");
-    if (name === "data") {
-      size += value.length;
-      data.push(value);
-    } else if (name === "event") type = value;
+    if (name === "data") data.push(value);
+    else if (name === "event") type = value;
     else if (name === "id" && !value.includes("\0")) id = value;
     else if (name === "retry" && /^\d+$/.test(value)) retry = value;
-    return size <= UNATTENDED_MAX_MESSAGE_BYTES;
+    return true;
   };
   const feed = (text: string, final: boolean): boolean => {
     pending += text;
@@ -212,12 +215,13 @@ const makeUnattendedSseFilter = (emit: (event: string) => void) => {
       const end = cr === -1 || (lf !== -1 && lf < cr) ? lf : cr;
       // A chunk-final `\r` may be the first half of `\r\n`.
       if (end === -1 || (end === pending.length - 1 && pending[end] === "\r" && !final)) break;
-      const ok = line(pending.slice(start, end));
-      start = end + (pending[end] === "\r" && pending[end + 1] === "\n" ? 2 : 1);
+      const eolBytes = pending[end] === "\r" && pending[end + 1] === "\n" ? 2 : 1;
+      const ok = line(pending.slice(start, end), eolBytes);
+      start = end + eolBytes;
       if (!ok) return false;
     }
     pending = pending.slice(start);
-    return pending.length <= UNATTENDED_MAX_MESSAGE_BYTES;
+    return size + Buffer.byteLength(pending, "utf8") <= maxBytes;
   };
   const decode = (chunk?: Buffer): string | undefined => {
     try {
