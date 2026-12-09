@@ -13369,7 +13369,111 @@ describe("CodexAdapterV2 app-server process", () => {
   );
 });
 
+const UNATTENDED_AGENT_TOOLS_APPROVAL_POLICY = {
+  granular: {
+    mcp_elicitations: true,
+    request_permissions: false,
+    rules: false,
+    sandbox_approval: false,
+    skill_approval: false,
+  },
+};
+
+// Shape captured from codex-cli 0.173.0-alpha.4.1 for a tool annotated destructive/open-world.
+const codexMcpToolApprovalElicitation = (serverName: string) =>
+  ({
+    threadId: "native-codex-unattended",
+    turnId: "native-turn-unattended",
+    serverName,
+    mode: "form",
+    _meta: {
+      codex_approval_kind: "mcp_tool_call",
+      persist: ["session", "always"],
+      tool_name: "read_file",
+      tool_annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+      tool_description: "Read a file",
+      tool_params: {},
+      tool_params_display: [],
+    },
+    message: `Allow the ${serverName} MCP server to run tool "read_file"?`,
+    requestedSchema: { type: "object", properties: {} },
+  }) as const;
+
 describe("CodexAdapterV2 unattended isolation", () => {
+  it("accepts only single-use Codex tool-call approvals for allowlisted unattended servers", () => {
+    const allowed = new Set(["atum-agent-tools"]);
+    const approval = codexMcpToolApprovalElicitation("atum-agent-tools");
+    assert.deepEqual(CodexAdapterV2.unattendedMcpElicitationResponse(approval, allowed), {
+      action: "accept",
+      content: {},
+    });
+    // No allowlist (tool-free run or unknown thread) and empty allowlists cancel.
+    assert.deepEqual(CodexAdapterV2.unattendedMcpElicitationResponse(approval, undefined), {
+      action: "cancel",
+    });
+    assert.deepEqual(CodexAdapterV2.unattendedMcpElicitationResponse(approval, new Set()), {
+      action: "cancel",
+    });
+    assert.deepEqual(
+      CodexAdapterV2.unattendedMcpElicitationResponse(
+        codexMcpToolApprovalElicitation("other-relay"),
+        allowed,
+      ),
+      { action: "cancel" },
+    );
+    // Non-approval prompts from an allowed server cancel.
+    for (const payload of [
+      { ...approval, _meta: { ...approval._meta, codex_approval_kind: "ordinary_form" } },
+      { ...approval, _meta: undefined },
+      { ...approval, _meta: ["mcp_tool_call"] },
+      {
+        ...approval,
+        requestedSchema: {
+          type: "object",
+          properties: { password: { type: "string" } },
+          required: ["password"],
+        },
+      },
+      {
+        threadId: approval.threadId,
+        serverName: "atum-agent-tools",
+        mode: "url",
+        elicitationId: "elicit-url",
+        url: "https://example.invalid/consent",
+        message: "Open this page",
+        _meta: approval._meta,
+      },
+    ]) {
+      assert.deepEqual(CodexAdapterV2.unattendedMcpElicitationResponse(payload as never, allowed), {
+        action: "cancel",
+      });
+    }
+  });
+
+  it.effect("uses granular MCP-only approvals for tool-attached unattended turns", () =>
+    Effect.gen(function* () {
+      const params = yield* CodexAdapterV2.buildCodexTurnStartParams({
+        nativeThreadId: "native-unattended-turn",
+        codexInput: [{ type: "text", text: "Run the scheduled job." }],
+        runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: "/tmp/unattended-scratch",
+        }),
+        modelSelection: {
+          instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+          model: "gpt-6.2-sol",
+        },
+        unattended: true,
+        unattendedAgentTools: true,
+      });
+      assert.deepEqual(params.approvalPolicy, UNATTENDED_AGENT_TOOLS_APPROVAL_POLICY);
+      assert.equal(params.approvalsReviewer, "user");
+      assert.deepEqual(params.sandboxPolicy, { type: "readOnly", networkAccess: false });
+      assert.isUndefined(params.additionalContext);
+    }),
+  );
+
   it.effect(
     "forces read-only never-approve turn params with no additionalContext for unattended turns",
     () =>
@@ -13632,7 +13736,11 @@ describe("CodexAdapterV2 unattended isolation", () => {
               readonly config: Record<string, unknown>;
             };
             assert.isDefined(threadStart);
-            assert.equal(threadStart.approvalPolicy, "never");
+            // Explicit thread/start and turn/start approval policies override the config default.
+            assert.deepEqual(
+              threadStart.approvalPolicy,
+              withAgentTools ? UNATTENDED_AGENT_TOOLS_APPROVAL_POLICY : "never",
+            );
             assert.equal(threadStart.sandbox, "read-only");
             assert.isString(threadStart.developerInstructions);
             assert.equal(threadStart.config["approval_policy"], "never");
@@ -13711,7 +13819,11 @@ describe("CodexAdapterV2 unattended isolation", () => {
             yield* session.startTurn(turnInput);
             const turnStart = sentRequests.find((entry) => entry.method === "turn/start")
               ?.params as Record<string, unknown>;
-            assert.equal(turnStart.approvalPolicy, "never");
+            assert.deepEqual(
+              turnStart.approvalPolicy,
+              withAgentTools ? UNATTENDED_AGENT_TOOLS_APPROVAL_POLICY : "never",
+            );
+            assert.equal(turnStart.approvalsReviewer, "user");
             assert.deepEqual(turnStart.sandboxPolicy, { type: "readOnly", networkAccess: false });
             assert.isUndefined(turnStart.additionalContext);
 
@@ -13757,6 +13869,43 @@ describe("CodexAdapterV2 unattended isolation", () => {
               message: "Authenticate",
             });
             assert.deepEqual(elicitationDecision, { action: "cancel" });
+
+            const elicit = serverRequestHandlers.get("mcpServer/elicitation/request")!;
+            // Codex's own tool-call approval for a verified agent-tool server is accepted once.
+            const toolApproval = (serverName: string, threadIdOverride?: string) =>
+              elicit({
+                ...codexMcpToolApprovalElicitation(serverName),
+                threadId: threadIdOverride ?? "native-codex-unattended",
+                turnId: "native-turn-unattended",
+              });
+            assert.deepEqual(
+              yield* toolApproval("atum-agent-tools"),
+              withAgentTools ? { action: "accept", content: {} } : { action: "cancel" },
+            );
+            // Servers outside the verified allowlist are cancelled.
+            assert.deepEqual(yield* toolApproval("other-relay"), { action: "cancel" });
+            assert.deepEqual(yield* toolApproval("host-preview"), { action: "cancel" });
+            // A prompt on a thread this session does not own is cancelled.
+            assert.deepEqual(yield* toolApproval("atum-agent-tools", "native-other-thread"), {
+              action: "cancel",
+            });
+            // Forms the allowed server sends itself are not tool approvals.
+            assert.deepEqual(
+              yield* elicit({
+                threadId: "native-codex-unattended",
+                turnId: "native-turn-unattended",
+                serverName: "atum-agent-tools",
+                mode: "form",
+                _meta: null,
+                message: "Enter your password",
+                requestedSchema: {
+                  type: "object",
+                  properties: { password: { type: "string" } },
+                  required: ["password"],
+                },
+              }),
+              { action: "cancel" },
+            );
 
             const legacyExecDecision = yield* serverRequestHandlers.get("execCommandApproval")!({
               conversationId: "native-codex-unattended",
