@@ -31,6 +31,7 @@ import {
   antigravityRuntimeModeForSessionMode,
   antigravitySteersWithPrompt,
   antigravityUnattendedPermissionDisposition,
+  antigravityUnattendedVersionRefusal,
   applyAntigravityAcpModelSelection,
   buildAntigravityPrompt,
   type AntigravityAcpRuntimeInput,
@@ -219,16 +220,25 @@ export function makeAntigravityAcpAdapterFlavor(
         )
         .pipe(Effect.provideService(Scope.Scope, scope));
       if (input.unattended) {
+        const startUnattended = Effect.fn("AntigravityAdapterV2.startUnattended")(
+          function* () {
+            const initializeResult = yield* runtime.initialize();
+            const versionRefusal = antigravityUnattendedVersionRefusal(
+              initializeResult.agentInfo?.version,
+            );
+            if (versionRefusal !== undefined) {
+              return yield* new EffectAcpErrors.AcpTransportError({
+                detail: versionRefusal,
+                cause: versionRefusal,
+              });
+            }
+            return yield* runtime.start();
+          },
+          Effect.tap((started) => options.onSessionStarted?.(started, input.cwd) ?? Effect.void),
+        );
         return {
           ...runtime,
-          start: () =>
-            runtime
-              .start()
-              .pipe(
-                Effect.tap(
-                  (started) => options.onSessionStarted?.(started, input.cwd) ?? Effect.void,
-                ),
-              ),
+          start: () => startUnattended(),
         } satisfies typeof runtime;
       }
       // Repair keeps state across updates, so each runtime must have one session-update handler.

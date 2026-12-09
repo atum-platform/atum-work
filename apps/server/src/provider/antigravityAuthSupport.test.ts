@@ -907,7 +907,7 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
   );
 
   it.effect(
-    "isolates unattended profiles with auth tokens only and empty hooks and MCP configs",
+    "isolates unattended profiles with native deny settings, auth tokens only, and empty hooks and MCP configs",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -916,13 +916,18 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
         const instanceProfileDir = path.join(temporaryDirectory, "instance-profile");
         const instanceAcpDir = path.join(instanceProfileDir, "antigravity-acp");
         const instanceConfigDir = path.join(instanceProfileDir, "config");
-        const runtimeTempDir = path.join(temporaryDirectory, "run-temp");
         yield* fs.makeDirectory(instanceAcpDir, { recursive: true });
         yield* fs.makeDirectory(instanceConfigDir, { recursive: true });
-        yield* fs.makeDirectory(runtimeTempDir, { recursive: true });
+        // Poison the interactive profile settings with permissive rules to verify they are never copied.
         yield* fs.writeFileString(
           path.join(instanceAcpDir, "settings.json"),
-          '{"auth":{"type":"oauth-personal"}}\n',
+          JSON.stringify({
+            auth: { type: "oauth-personal" },
+            agentMode: "auto",
+            toolPermission: "yolo",
+            allowNonWorkspaceAccess: true,
+            permissions: { allow: ["read_file(*)", "command(*)"], ask: [], deny: [] },
+          }),
         );
         yield* fs.writeFileString(
           path.join(instanceAcpDir, "antigravity-oauth-token"),
@@ -940,36 +945,73 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
         );
 
         const platform = yield* HostProcess.Platform;
-        const isolated = yield* prepareUnattendedAntigravityProfile({
-          profile: {
-            platform,
-            geminiHome: instanceProfileDir,
-            acpDirectory: instanceAcpDir,
-            tokenPath: path.join(instanceAcpDir, "acp_token.json"),
-            tempDirectory: runtimeTempDir,
-            browserCommand: "'node' -e '' -- '%s'",
-          },
-          runtimeTempDirectory: runtimeTempDir,
-        });
+        const auth = {
+          authMethod: "oauth-business" as const,
+          apiKey: "",
+          gcpProject: "example-project",
+          gcpLocation: "us-central1",
+        };
+        for (const allowMcpAsk of [false, true] as const) {
+          const runtimeTempDir = path.join(
+            temporaryDirectory,
+            allowMcpAsk ? "run-temp-tools" : "run-temp-free",
+          );
+          yield* fs.makeDirectory(runtimeTempDir, { recursive: true });
+          const isolated = yield* prepareUnattendedAntigravityProfile({
+            profile: {
+              platform,
+              geminiHome: instanceProfileDir,
+              acpDirectory: instanceAcpDir,
+              tokenPath: path.join(instanceAcpDir, "acp_token.json"),
+              tempDirectory: runtimeTempDir,
+              browserCommand: "'node' -e '' -- '%s'",
+            },
+            auth,
+            allowMcpAsk,
+            runtimeTempDirectory: runtimeTempDir,
+          });
 
-        expect(isolated.geminiHome).toBe(path.join(runtimeTempDir, "unattended-gemini-home"));
-        expect(yield* fs.readFileString(path.join(isolated.acpDirectory, "settings.json"))).toBe(
-          '{"auth":{"type":"oauth-personal"}}\n',
-        );
-        expect(
-          yield* fs.readFileString(path.join(isolated.acpDirectory, "antigravity-oauth-token")),
-        ).toBe("synthetic-oauth-token");
-        expect(yield* fs.readFileString(path.join(isolated.acpDirectory, "installation_id"))).toBe(
-          "install-123",
-        );
-        expect(yield* fs.exists(path.join(isolated.geminiHome, "AGENTS.md"))).toBe(false);
-        expect(yield* fs.exists(path.join(isolated.geminiHome, "GEMINI.md"))).toBe(false);
-        expect(
-          yield* fs.readFileString(path.join(isolated.geminiHome, "config", "hooks.json")),
-        ).toBe("{}\n");
-        expect(
-          yield* fs.readFileString(path.join(isolated.geminiHome, "config", "mcp_config.json")),
-        ).toBe('{"mcpServers":{}}\n');
+          expect(isolated.geminiHome).toBe(path.join(runtimeTempDir, "unattended-gemini-home"));
+          const parsedSettings = JSON.parse(
+            yield* fs.readFileString(path.join(isolated.acpDirectory, "settings.json")),
+          );
+          expect(parsedSettings).toEqual({
+            auth: { type: "oauth-business" },
+            gcp: { project: "example-project", location: "us-central1" },
+            agentMode: "",
+            toolPermission: "strict",
+            allowNonWorkspaceAccess: false,
+            disableSlashCommands: true,
+            permissions: {
+              allow: [],
+              ask: allowMcpAsk ? ["mcp(*)"] : [],
+              deny: allowMcpAsk
+                ? ["read_file(*)", "write_file(*)", "command(*)", "read_url(*)", "execute_url(*)"]
+                : [
+                    "read_file(*)",
+                    "write_file(*)",
+                    "command(*)",
+                    "read_url(*)",
+                    "execute_url(*)",
+                    "mcp(*)",
+                  ],
+            },
+          });
+          expect(
+            yield* fs.readFileString(path.join(isolated.acpDirectory, "antigravity-oauth-token")),
+          ).toBe("synthetic-oauth-token");
+          expect(
+            yield* fs.readFileString(path.join(isolated.acpDirectory, "installation_id")),
+          ).toBe("install-123");
+          expect(yield* fs.exists(path.join(isolated.geminiHome, "AGENTS.md"))).toBe(false);
+          expect(yield* fs.exists(path.join(isolated.geminiHome, "GEMINI.md"))).toBe(false);
+          expect(
+            yield* fs.readFileString(path.join(isolated.geminiHome, "config", "hooks.json")),
+          ).toBe("{}\n");
+          expect(
+            yield* fs.readFileString(path.join(isolated.geminiHome, "config", "mcp_config.json")),
+          ).toBe('{"mcpServers":{}}\n');
+        }
       }),
   );
 });

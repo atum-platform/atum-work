@@ -16,17 +16,26 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import { antigravityUnattendedVersionRefusal } from "../provider/acp/AntigravityAcpSupport.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 
-export function unattendedProviderRefusal(driver: ProviderDriverKind | undefined) {
+export function unattendedProviderRefusal(
+  driver: ProviderDriverKind | undefined,
+  version?: string | null,
+) {
   switch (driver) {
     case "claudeAgent":
     case "codex":
-    case "antigravity":
       return undefined;
+    case "antigravity":
+      // When a provider version is already known, refuse runtimes below the verified 1.5.8 floor
+      // before thread creation; unknown/unprobed binaries are still gated at ACP initialize.
+      return version != null && version.trim().length > 0
+        ? antigravityUnattendedVersionRefusal(version)
+        : undefined;
     default:
       return "Unattended launch requires a provider with verified isolation. Supported providers are Claude, Codex, and Antigravity.";
   }

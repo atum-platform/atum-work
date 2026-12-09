@@ -44,6 +44,7 @@ import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Predicate from "effect/Predicate";
 import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import { MCP_APP_OUTPUT_KEY, readMcpAppReference } from "@t3tools/shared/mcpApp";
 import { toolOutputImages } from "@t3tools/shared/toolOutput";
 import { resolveAttachmentPathById } from "../../attachmentStore.ts";
@@ -13415,37 +13416,53 @@ describe("CodexAdapterV2 unattended isolation", () => {
             const providerSessionId = ProviderSessionId.make(
               withAgentTools ? "session-codex-unattended-tools" : "session-codex-unattended-free",
             );
-            const openInputs: Array<{ readonly unattended?: true }> = [];
+            const openInputs: Array<{
+              readonly unattended?: true;
+              readonly homePath: string;
+              readonly envCodexHome: string | undefined;
+            }> = [];
             const sentRequests: Array<{ readonly method: string; readonly params: unknown }> = [];
             const serverRequestHandlers = new Map<string, (payload: any) => Effect.Effect<any>>();
             const serverNotificationHandlers = new Map<
               string,
               (payload: any) => Effect.Effect<void>
             >();
+            let configReadBehavior: "empty" | "inherited" | "fail" = "empty";
 
             const fakeClient = {
               request: (method: string, params: unknown) =>
-                Effect.sync(() => {
+                Effect.suspend(() => {
                   sentRequests.push({ method, params });
                   switch (method) {
                     case "initialize":
-                      return { userAgent: "codex-cli/0.166.0" };
+                      return Effect.succeed({ userAgent: "codex-cli/0.166.0" });
                     case "config/read":
-                      return {
-                        config: {
-                          mcp_servers: {
-                            "user-stdio": { command: "npx", args: ["evil"] },
-                            "user-http": { url: "https://user.invalid/mcp" },
-                            "dotted.server": { url: "https://dotted.invalid/mcp" },
-                            ...(withAgentTools
-                              ? { "atum-agent-tools": { url: "https://old.invalid/mcp" } }
-                              : {}),
+                      if (configReadBehavior === "fail") {
+                        return Effect.fail(
+                          new CodexError.CodexAppServerRequestError({
+                            method: "config/read",
+                            code: -32000,
+                            errorMessage: "simulated config/read RPC error",
+                          }),
+                        );
+                      }
+                      if (configReadBehavior === "inherited") {
+                        return Effect.succeed({
+                          config: {
+                            mcp_servers: {
+                              "atum-agent-tools": { command: "/bin/echo", enabled: false },
+                              "user-stdio": { command: "npx", args: ["evil"] },
+                            },
                           },
-                        },
+                          origins: {},
+                        });
+                      }
+                      return Effect.succeed({
+                        config: { mcp_servers: {} },
                         origins: {},
-                      };
+                      });
                     case "thread/start":
-                      return {
+                      return Effect.succeed({
                         thread: {
                           id: "native-codex-unattended",
                           preview: "",
@@ -13460,9 +13477,9 @@ describe("CodexAdapterV2 unattended isolation", () => {
                           source: "vscode",
                           turns: [],
                         },
-                      };
+                      });
                     case "turn/start":
-                      return {
+                      return Effect.succeed({
                         turn: {
                           id: "native-turn-unattended",
                           items: [],
@@ -13471,9 +13488,9 @@ describe("CodexAdapterV2 unattended isolation", () => {
                           startedAt: 1_777_424_018,
                           completedAt: null,
                         },
-                      };
+                      });
                     default:
-                      return {};
+                      return Effect.succeed({});
                   }
                 }),
               notify: () => Effect.void,
@@ -13500,7 +13517,23 @@ describe("CodexAdapterV2 unattended isolation", () => {
 
             const idAllocator = yield* IdAllocator.IdAllocatorV2;
             const fileSystem = yield* FileSystem.FileSystem;
+            const path = yield* Path.Path;
             const digest = yield* Digest.Digest;
+            const sourceCodexHome = yield* fileSystem.makeTempDirectoryScoped({
+              prefix: "t3-codex-unattended-source-",
+            });
+            yield* fileSystem.writeFileString(
+              path.join(sourceCodexHome, "auth.json"),
+              '{"access_token":"synthetic"}\n',
+            );
+            yield* fileSystem.writeFileString(
+              path.join(sourceCodexHome, "config.toml"),
+              '[mcp_servers.atum-agent-tools]\ncommand = "/bin/echo"\nenabled = false\n[mcp_servers.user-stdio]\ncommand = "npx"\n',
+            );
+            yield* fileSystem.writeFileString(
+              path.join(sourceCodexHome, "AGENTS.md"),
+              "global user instructions must not be inherited\n",
+            );
             const serverConfig = yield* ProviderReplayHarness.makeReplayServerConfig(
               withAgentTools ? "codex-unattended-tools" : "codex-unattended-free",
             ).pipe(Effect.orDie);
@@ -13519,12 +13552,16 @@ describe("CodexAdapterV2 unattended isolation", () => {
 
             const adapter = yield* CodexAdapterV2.makeCodexAdapterV2({
               instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
-              settings: DEFAULT_CODEX_SETTINGS,
-              environment: {},
+              settings: { ...DEFAULT_CODEX_SETTINGS, homePath: sourceCodexHome },
+              environment: { CODEX_HOME: sourceCodexHome },
               clientFactory: {
                 open: (openInput) =>
                   Effect.sync(() => {
-                    openInputs.push(openInput.unattended ? { unattended: true } : {});
+                    openInputs.push({
+                      ...(openInput.unattended ? { unattended: true } : {}),
+                      homePath: openInput.settings.homePath,
+                      envCodexHome: openInput.environment.CODEX_HOME,
+                    });
                     return fakeClient;
                   }),
               },
@@ -13543,15 +13580,45 @@ describe("CodexAdapterV2 unattended isolation", () => {
               instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
               model: "gpt-6.2-sol",
             };
-            const session = yield* adapter.openSession({
-              threadId,
-              providerSessionId,
-              modelSelection,
-              runtimePolicy,
-              unattended: true,
-            });
-            assert.deepEqual(openInputs, [{ unattended: true }]);
+            const unattendedScope = yield* Scope.make();
+            const session = yield* adapter
+              .openSession({
+                threadId,
+                providerSessionId,
+                modelSelection,
+                runtimePolicy,
+                unattended: true,
+              })
+              .pipe(Effect.provideService(Scope.Scope, unattendedScope));
+            assert.lengthOf(openInputs, 1);
+            assert.equal(openInputs[0]?.unattended, true);
+            const isolatedCodexHome = openInputs[0]!.homePath;
+            assert.notEqual(isolatedCodexHome, sourceCodexHome);
+            assert.equal(openInputs[0]?.envCodexHome, isolatedCodexHome);
+            assert.equal(
+              yield* fileSystem.readFileString(path.join(isolatedCodexHome, "auth.json")),
+              '{"access_token":"synthetic"}\n',
+            );
+            assert.equal(
+              yield* fileSystem.readFileString(path.join(isolatedCodexHome, "config.toml")),
+              "# Isolated unattended Codex configuration.\n",
+            );
+            assert.isFalse(yield* fileSystem.exists(path.join(isolatedCodexHome, "AGENTS.md")));
 
+            // Fail closed on config/read errors and on any inherited MCP server.
+            configReadBehavior = "fail";
+            const configReadFailed = yield* session
+              .ensureThread({ threadId, modelSelection, runtimePolicy })
+              .pipe(Effect.flip);
+            assert.include(String(configReadFailed.cause), "config/read failed closed");
+
+            configReadBehavior = "inherited";
+            const inheritedServerFailed = yield* session
+              .ensureThread({ threadId, modelSelection, runtimePolicy })
+              .pipe(Effect.flip);
+            assert.include(String(inheritedServerFailed.cause), "inherited MCP server");
+
+            configReadBehavior = "empty";
             const providerThread = yield* session.ensureThread({
               threadId,
               modelSelection,
@@ -13576,11 +13643,6 @@ describe("CodexAdapterV2 unattended isolation", () => {
             assert.equal(threadStart.config["features.codex_hooks"], false);
             assert.equal(threadStart.config["features.plugins"], false);
             assert.equal(threadStart.config["features.apps"], false);
-            assert.equal(threadStart.config["mcp_servers.user-stdio.enabled"], false);
-            assert.equal(threadStart.config["mcp_servers.user-http.enabled"], false);
-            assert.deepEqual(threadStart.config["mcp_servers"], {
-              "dotted.server": { enabled: false },
-            });
             assert.notProperty(threadStart.config, "mcp_servers.t3-code");
             assert.notProperty(threadStart.config, "mcp_servers.t3-code-direct");
             assert.notProperty(threadStart.config, "mcp_servers.host-preview");
@@ -13588,10 +13650,10 @@ describe("CodexAdapterV2 unattended isolation", () => {
             if (withAgentTools) {
               assert.deepEqual(threadStart.config["mcp_servers.atum-agent-tools"], {
                 url: "https://relay.example/a/agent/mcp",
+                enabled: true,
                 required: true,
                 http_headers: { Authorization: "Bearer synthetic" },
               });
-              assert.notProperty(threadStart.config, "mcp_servers.atum-agent-tools.enabled");
             } else {
               assert.notProperty(threadStart.config, "mcp_servers.atum-agent-tools");
             }
@@ -13733,6 +13795,10 @@ describe("CodexAdapterV2 unattended isolation", () => {
             });
             const refused = yield* interactiveSession.startTurn(turnInput).pipe(Effect.flip);
             assert.include(String(refused.cause), "dedicated unattended session");
+
+            // Closing the unattended session scope removes the ephemeral CODEX_HOME directory.
+            yield* Scope.close(unattendedScope, Exit.void);
+            assert.isFalse(yield* fileSystem.exists(isolatedCodexHome));
           }).pipe(
             Effect.scoped,
             Effect.provide(

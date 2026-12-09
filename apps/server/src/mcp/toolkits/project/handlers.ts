@@ -637,8 +637,12 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             const registry = yield* ProviderRegistry.ProviderRegistry;
             const providers = yield* registry.getProviders;
             if (input.unattended) {
+              const targetProvider = providers.find(
+                (provider) => provider.instanceId === instanceId,
+              );
               const refusal = unattendedProviderRefusal(
-                providers.find((provider) => provider.instanceId === instanceId)?.driver,
+                targetProvider?.driver,
+                targetProvider?.version,
               );
               if (refusal !== undefined)
                 return yield* new OrchestratorMcpFailure({

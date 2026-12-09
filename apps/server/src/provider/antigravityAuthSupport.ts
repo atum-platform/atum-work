@@ -49,6 +49,40 @@ const ProfileSettingsFile = Schema.Struct({
   ),
 });
 const encodeProfileSettings = Schema.encodeSync(Schema.fromJsonString(ProfileSettingsFile));
+const UnattendedProfileSettingsFile = Schema.Struct({
+  auth: Schema.Struct({ type: Schema.String }),
+  gcp: Schema.optional(
+    Schema.Struct({
+      project: Schema.optional(Schema.String),
+      location: Schema.optional(Schema.String),
+    }),
+  ),
+  agentMode: Schema.String,
+  toolPermission: Schema.Literal("strict"),
+  allowNonWorkspaceAccess: Schema.Literal(false),
+  disableSlashCommands: Schema.Literal(true),
+  permissions: Schema.Struct({
+    allow: Schema.Array(Schema.String),
+    ask: Schema.Array(Schema.String),
+    deny: Schema.Array(Schema.String),
+  }),
+});
+const encodeUnattendedProfileSettings = Schema.encodeSync(
+  Schema.fromJsonString(UnattendedProfileSettingsFile),
+);
+
+/**
+ * Native Antigravity CLI permission deny rules applied to every unattended profile.
+ * Deny takes precedence over Ask and Allow, blocking workspace reads/writes, shell commands,
+ * and web tools inside the Antigravity runtime before any ACP fallback is reached.
+ */
+const ANTIGRAVITY_UNATTENDED_LOCAL_DENY_RULES = [
+  "read_file(*)",
+  "write_file(*)",
+  "command(*)",
+  "read_url(*)",
+  "execute_url(*)",
+] as const;
 const isAcpRequestError = Schema.is(AcpErrors.AcpRequestError);
 const isAcpTransportError = Schema.is(AcpErrors.AcpTransportError);
 
@@ -151,6 +185,37 @@ function antigravityProfileSettings(auth: AntigravityAuthConfig): string {
   return `${encodeProfileSettings({
     auth: { type: auth.authMethod },
     ...(Object.keys(gcp).length > 0 ? { gcp } : {}),
+  })}\n`;
+}
+
+/**
+ * Rebuilds `settings.json` cleanly for unattended runs without inheriting user settings or allow
+ * rules. Denies all local file, command, and URL actions natively; blocks `mcp(*)` outright for
+ * tool-free runs, or requires ACP approval via `ask: ["mcp(*)"]` when a verified
+ * `unattendedAgentTools` relay is attached.
+ */
+function antigravityUnattendedProfileSettings(
+  auth: AntigravityAuthConfig,
+  options: { readonly allowMcpAsk: boolean },
+): string {
+  const gcp = {
+    ...(auth.gcpProject ? { project: auth.gcpProject } : {}),
+    ...(auth.gcpLocation ? { location: auth.gcpLocation } : {}),
+  };
+  return `${encodeUnattendedProfileSettings({
+    auth: { type: auth.authMethod },
+    ...(Object.keys(gcp).length > 0 ? { gcp } : {}),
+    agentMode: "",
+    toolPermission: "strict",
+    allowNonWorkspaceAccess: false,
+    disableSlashCommands: true,
+    permissions: {
+      allow: [],
+      ask: options.allowMcpAsk ? ["mcp(*)"] : [],
+      deny: options.allowMcpAsk
+        ? [...ANTIGRAVITY_UNATTENDED_LOCAL_DENY_RULES]
+        : [...ANTIGRAVITY_UNATTENDED_LOCAL_DENY_RULES, "mcp(*)"],
+    },
   })}\n`;
 }
 
@@ -551,12 +616,15 @@ const UNATTENDED_ANTIGRAVITY_AUTH_FILES = [
 
 /**
  * Builds an ephemeral `0o700` `GEMINI_HOME` inside the per-run temp directory for unattended
- * launches: copies `settings.json`, links only auth token files so OAuth refresh stays intact,
- * writes empty `config/hooks.json` and `config/mcp_config.json`, and omits all user rules/skills.
+ * launches: writes hardened `settings.json` with native permission deny rules (never copying user
+ * settings or allow rules), links only auth token files so OAuth refresh stays intact, writes empty
+ * `config/hooks.json` and `config/mcp_config.json`, and omits all user rules/skills.
  */
 export const prepareUnattendedAntigravityProfile = Effect.fn("prepareUnattendedAntigravityProfile")(
   function* (input: {
     readonly profile: AntigravityProfile;
+    readonly auth: AntigravityAuthConfig;
+    readonly allowMcpAsk: boolean;
     readonly runtimeTempDirectory: string;
   }): Effect.fn.Return<AntigravityProfile, AcpErrors.AcpError, FileSystem.FileSystem | Path.Path> {
     const fs = yield* FileSystem.FileSystem;
@@ -584,20 +652,25 @@ export const prepareUnattendedAntigravityProfile = Effect.fn("prepareUnattendedA
           );
       }
     }
-    const settingsSource = path.join(input.profile.acpDirectory, "settings.json");
-    if (yield* fs.exists(settingsSource).pipe(Effect.orElseSucceed(() => false))) {
-      const settingsText = yield* fs
-        .readFileString(settingsSource)
-        .pipe(
-          Effect.mapError(() =>
-            authSupportError("Could not read Antigravity profile settings for unattended launch."),
-          ),
-        );
+    const settingsPath = path.join(acpDirectory, "settings.json");
+    yield* fs
+      .writeFileString(
+        settingsPath,
+        antigravityUnattendedProfileSettings(input.auth, { allowMcpAsk: input.allowMcpAsk }),
+      )
+      .pipe(
+        Effect.mapError(() =>
+          authSupportError("Could not write unattended Antigravity profile settings."),
+        ),
+      );
+    if (input.profile.platform !== "win32") {
       yield* fs
-        .writeFileString(path.join(acpDirectory, "settings.json"), settingsText)
+        .chmod(settingsPath, 0o600)
         .pipe(
           Effect.mapError(() =>
-            authSupportError("Could not write unattended Antigravity profile settings."),
+            authSupportError(
+              "The unattended Antigravity profile settings permissions could not be set.",
+            ),
           ),
         );
     }

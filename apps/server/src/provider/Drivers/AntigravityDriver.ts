@@ -54,6 +54,7 @@ import {
   antigravityModelOptions,
   antigravitySessionMode,
   antigravityThinkingConfig,
+  antigravityUnattendedVersionRefusal,
   makeAntigravityAcpRuntime,
   type AntigravityAcpRuntimeInput,
 } from "../acp/AntigravityAcpSupport.ts";
@@ -228,7 +229,7 @@ export const AntigravityDriver: ProviderDriver<
     const prepareSpawn = Effect.fn("AntigravityDriver.prepareSpawn")(function* (
       cwd: string,
       baseEnv: NodeJS.ProcessEnv,
-      unattended?: true,
+      unattended?: { readonly allowMcpAsk: boolean },
     ): Effect.fn.Return<
       {
         readonly executable: AntigravityInstallation.AntigravityExecutable;
@@ -303,6 +304,8 @@ export const AntigravityDriver: ProviderDriver<
       const effectiveProfile = unattended
         ? yield* prepareUnattendedAntigravityProfile({
             profile,
+            auth,
+            allowMcpAsk: unattended.allowMcpAsk,
             runtimeTempDirectory,
           }).pipe(
             Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -332,12 +335,16 @@ export const AntigravityDriver: ProviderDriver<
       // `buildAntigravityAcpSpawnInput` sets `extendEnv: false`, so thread variables only reach the
       // agent's shell through `baseEnv`.
       const { processEnvironment: threadEnvironment, ...runtimeInput } = input;
+      const hasUnattendedAgentTools =
+        runtimeInput.unattended === true &&
+        ((runtimeInput.httpMcpServers?.length ?? 0) > 0 ||
+          (runtimeInput.mcpServers?.length ?? 0) > 0);
       const { executable, spawn } = yield* prepareSpawn(
         runtimeInput.cwd,
         runtimeInput.unattended || threadEnvironment === undefined
           ? processEnvironment
           : { ...processEnvironment, ...threadEnvironment },
-        runtimeInput.unattended,
+        runtimeInput.unattended ? { allowMcpAsk: hasUnattendedAgentTools } : undefined,
       );
       const runtime = yield* makeAntigravityAcpRuntime({
         ...runtimeInput,
@@ -349,6 +356,15 @@ export const AntigravityDriver: ProviderDriver<
       // A custom or PATH executable has no version until it answers initialize.
       const startCompatible = Effect.fn("AntigravityDriver.startCompatible")(function* () {
         const version = (yield* runtime.initialize()).agentInfo?.version;
+        if (runtimeInput.unattended) {
+          const unattendedVersionRefusal = antigravityUnattendedVersionRefusal(version);
+          if (unattendedVersionRefusal !== undefined) {
+            return yield* new AcpErrors.AcpTransportError({
+              detail: unattendedVersionRefusal,
+              cause: unattendedVersionRefusal,
+            });
+          }
+        }
         const advisory = version ? yield* installation.compatibility(version) : undefined;
         const refused =
           version &&

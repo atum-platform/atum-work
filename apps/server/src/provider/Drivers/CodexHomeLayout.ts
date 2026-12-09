@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as PlatformError from "effect/PlatformError";
 
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
@@ -466,3 +467,121 @@ export function codexContinuationIdentity(layout: CodexHomeLayout) {
     continuationKey: layout.continuationKey,
   };
 }
+
+const UNATTENDED_CODEX_AUTH_FILES = ["auth.json", "auth.lock", "auth.json.lock"] as const;
+const UNATTENDED_CODEX_EMPTY_CONFIG = "# Isolated unattended Codex configuration.\n";
+const warnCodexUnattendedTempLeftovers = Effect.logWarning(
+  "Could not remove leftover unattended Codex runtime temp files.",
+);
+
+export function codexUnattendedTempRoot(
+  path: Path.Path,
+  stateDir: string,
+  instanceId: string,
+): string {
+  return path.join(stateDir, "codex-unattended-tmp", encodeURIComponent(instanceId));
+}
+
+export function resolveCodexSourceHomePath(input: {
+  readonly path: Path.Path;
+  readonly homeDirectory: string;
+  readonly settingsHomePath?: string;
+  readonly environmentCodexHome?: string;
+}): string {
+  const configured = input.settingsHomePath?.trim() || input.environmentCodexHome?.trim();
+  return resolveHomePath(input.path, input.homeDirectory, configured);
+}
+
+/**
+ * Builds an ephemeral `0o700` `CODEX_HOME` inside a scoped per-run temp directory for unattended
+ * launches: links only auth credential/lock files so OAuth and API auth stay intact without
+ * copying user `config.toml`, global `AGENTS.md`, skills, hooks, plugins, or inherited MCP servers.
+ */
+export const prepareUnattendedCodexHome = Effect.fn("CodexHomeLayout.prepareUnattendedCodexHome")(
+  function* (input: {
+    readonly sourceHomePath: string;
+    readonly runtimeTempRoot: string;
+  }): Effect.fn.Return<
+    string,
+    PlatformError.PlatformError,
+    FileSystem.FileSystem | Path.Path | Scope.Scope
+  > {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const platform = yield* HostProcess.Platform;
+
+    yield* fileSystem.makeDirectory(input.runtimeTempRoot, { recursive: true, mode: 0o700 });
+    if (platform !== "win32") {
+      yield* fileSystem.chmod(input.runtimeTempRoot, 0o700);
+    }
+
+    const runDirectory = yield* Effect.acquireRelease(
+      fileSystem.makeTempDirectory({ directory: input.runtimeTempRoot, prefix: "run-" }),
+      (directory) =>
+        fileSystem
+          .remove(directory, { recursive: true, force: true })
+          .pipe(
+            Effect.catch(() =>
+              Effect.logWarning("Could not remove an unattended Codex runtime temp directory."),
+            ),
+          ),
+    );
+    const codexHome = path.join(runDirectory, "unattended-codex-home");
+    yield* fileSystem.makeDirectory(codexHome, { recursive: true, mode: 0o700 });
+    if (platform !== "win32") {
+      yield* fileSystem.chmod(codexHome, 0o700);
+    }
+
+    for (const name of UNATTENDED_CODEX_AUTH_FILES) {
+      const source = path.join(input.sourceHomePath, name);
+      const target = path.join(codexHome, name);
+      if (!(yield* fileSystem.exists(source).pipe(Effect.orElseSucceed(() => false)))) {
+        continue;
+      }
+      if (platform === "win32") {
+        yield* fileSystem.copyFile(source, target);
+      } else {
+        yield* fileSystem.symlink(source, target);
+      }
+    }
+
+    const configPath = path.join(codexHome, "config.toml");
+    yield* fileSystem.writeFileString(configPath, UNATTENDED_CODEX_EMPTY_CONFIG);
+    if (platform !== "win32") {
+      yield* fileSystem.chmod(configPath, 0o600);
+    }
+
+    return codexHome;
+  },
+);
+
+/**
+ * Moves leftover unattended Codex runtime temp directories aside at driver startup and returns a
+ * background cleanup effect so prior crash leftovers never accumulate.
+ */
+export const retireCodexUnattendedTempDirs = Effect.fn(
+  "CodexHomeLayout.retireCodexUnattendedTempDirs",
+)(
+  function* (tempRoot: string) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const parent = path.dirname(tempRoot);
+    const prefix = `${path.basename(tempRoot)}.old-`;
+    if (yield* fs.exists(tempRoot)) {
+      yield* fs.makeTempDirectory({ directory: parent, prefix }).pipe(
+        Effect.flatMap((retired) => fs.rename(tempRoot, path.join(retired, "runtime"))),
+        Effect.catch(() => fs.remove(tempRoot, { recursive: true, force: true })),
+      );
+    }
+    const entries = yield* fs.readDirectory(parent).pipe(Effect.orElseSucceed(() => []));
+    return Effect.forEach(
+      entries.filter((entry) => entry.startsWith(prefix)),
+      (entry) =>
+        fs
+          .remove(path.join(parent, entry), { recursive: true, force: true })
+          .pipe(Effect.catch(() => warnCodexUnattendedTempLeftovers)),
+      { discard: true },
+    );
+  },
+  Effect.catch(() => warnCodexUnattendedTempLeftovers.pipe(Effect.as(Effect.void))),
+);

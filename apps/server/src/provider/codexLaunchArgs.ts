@@ -50,10 +50,11 @@ export const CODEX_UNATTENDED_APP_SERVER_CONFIG: Readonly<Record<string, boolean
   "sandbox_workspace_write.network_access": false,
 };
 
-export const codexUnattendedAppServerArgs = () => [
+export const codexUnattendedAppServerArgs = (managedAuthLaunchArgs?: string) => [
   "app-server",
   "-c",
   "thread_unload_delay_secs=0",
+  ...(managedAuthLaunchArgs ? codexLaunchArgv(managedAuthLaunchArgs) : []),
   ...Object.entries(CODEX_UNATTENDED_APP_SERVER_CONFIG).flatMap(([key, value]) => [
     "-c",
     `${key}=${JSON.stringify(value)}`,

@@ -19,7 +19,9 @@ import {
   antigravityPermissionDisposition,
   antigravitySessionMeta,
   antigravitySessionMode,
+  antigravitySupportsUnattended,
   antigravityUnattendedPermissionDisposition,
+  antigravityUnattendedVersionRefusal,
   buildAntigravityPrompt,
 } from "./AntigravityAcpSupport.ts";
 
@@ -191,11 +193,19 @@ describe("Antigravity Auto", () => {
     const verifiedCall = request("MCP Tool send_note", {
       rawInput: { ServerName: "atum-agent-tools", ToolName: "send_note" },
     });
+    const verifiedMetaCall = request("MCP Tool send_note", {
+      _meta: { serverName: "atum-agent-tools", toolName: "send_note", is_mcp_tool_call: true },
+    });
     const verifiedTitleCall = request("Run mcp_atum-agent-tools_send_note?");
-    const normalizedTitleCall = request("Run mcp_atum_agent_tools_send_note?");
+    const looseNormalizedTitleCall = request("Run mcp_atum_agent_tools_send_note?");
 
     // Tool-free unattended denies everything, including relay-shaped calls.
-    for (const candidate of [verifiedCall, verifiedTitleCall, normalizedTitleCall]) {
+    for (const candidate of [
+      verifiedCall,
+      verifiedMetaCall,
+      verifiedTitleCall,
+      looseNormalizedTitleCall,
+    ]) {
       expect(
         antigravityUnattendedPermissionDisposition({
           allowedMcpServerNames: new Set(),
@@ -204,9 +214,9 @@ describe("Antigravity Auto", () => {
       ).toBe("deny");
     }
 
-    // Tool-attached unattended admits only calls targeting the verified relay server.
+    // Tool-attached unattended admits only structured or exact-server calls targeting the verified relay.
     const allowed = new Set(["atum-agent-tools"]);
-    for (const candidate of [verifiedCall, verifiedTitleCall, normalizedTitleCall]) {
+    for (const candidate of [verifiedCall, verifiedMetaCall, verifiedTitleCall]) {
       expect(
         antigravityUnattendedPermissionDisposition({
           allowedMcpServerNames: allowed,
@@ -215,8 +225,19 @@ describe("Antigravity Auto", () => {
       ).toBe("allow");
     }
 
-    // Reject local shell/files, spoofed titles, questions, T3 MCP, and any other MCP server.
+    // Reject local shell/files, loose normalized titles, mismatched _meta, questions, T3 MCP, and other servers.
     for (const denied of [
+      looseNormalizedTitleCall,
+      request("Run mcp_atum-agent-tools_send_note?", {
+        _meta: { serverName: "other-server", toolName: "send_note" },
+      }),
+      request("Run mcp_atum-agent-tools_send_note?", {
+        _meta: { is_mcp_tool_call: false },
+      }),
+      request("MCP Tool send_note", {
+        _meta: { serverName: "atum-agent-tools" },
+        rawInput: { ServerName: "other-server", ToolName: "send_note" },
+      }),
       request("Run ls -la", { rawInput: { CommandLine: "ls -la" } }),
       request("Run mcp_atum-agent-tools_send_note?", {
         rawInput: { CommandLine: "Run mcp_atum-agent-tools_send_note?" },
@@ -245,6 +266,17 @@ describe("Antigravity Auto", () => {
           request: denied,
         }),
       ).toBe("deny");
+    }
+  });
+
+  it("gates unattended Antigravity on version 1.5.8 or newer", () => {
+    for (const supported of ["1.5.8", "1.5.12", "1.5.26", "2.0.0"]) {
+      expect(antigravitySupportsUnattended(supported)).toBe(true);
+      expect(antigravityUnattendedVersionRefusal(supported)).toBeUndefined();
+    }
+    for (const unsupported of ["1.5.0", "1.5.7", "1.4.9", "", null, undefined]) {
+      expect(antigravitySupportsUnattended(unsupported)).toBe(false);
+      expect(antigravityUnattendedVersionRefusal(unsupported)).toContain("1.5.8");
     }
   });
 });

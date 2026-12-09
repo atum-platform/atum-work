@@ -59,6 +59,14 @@ describe("codexAppServerArgs", () => {
     NodeAssert.ok(args.includes("features.plugins=false"));
     NodeAssert.ok(args.includes("features.connectors=false"));
     NodeAssert.equal(args.length, 3 + Object.keys(CODEX_UNATTENDED_APP_SERVER_CONFIG).length * 2);
+
+    const managedArgs = codexUnattendedAppServerArgs(
+      '-c \'model_provider="openai_token_sharing"\' -c "features.shell_tool=true"',
+    );
+    const providerIndex = managedArgs.indexOf('model_provider="openai_token_sharing"');
+    const shellOffIndex = managedArgs.lastIndexOf("features.shell_tool=false");
+    NodeAssert.ok(providerIndex > 0);
+    NodeAssert.ok(shellOffIndex > managedArgs.indexOf("features.shell_tool=true"));
   });
 });
 

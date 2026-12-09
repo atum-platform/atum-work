@@ -125,8 +125,11 @@ import {
 } from "../../provider/CodexMcpElicitation.ts";
 import {
   codexHomeLaunchArgs,
+  codexUnattendedTempRoot,
   materializeCodexShadowHome,
+  prepareUnattendedCodexHome,
   resolveCodexHomeLayout,
+  resolveCodexSourceHomePath,
 } from "../../provider/Drivers/CodexHomeLayout.ts";
 import {
   boundProviderEventForLogging,
@@ -596,6 +599,18 @@ class CodexAppServerRetiredError extends Schema.TaggedError<CodexAppServerRetire
 ) {
   override get message() {
     return "Codex app-server was retired and accepts no new work.";
+  }
+}
+
+class CodexUnattendedConfigError extends Schema.TaggedError<CodexUnattendedConfigError>()(
+  "CodexUnattendedConfigError",
+  {
+    detail: Schema.String,
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message() {
+    return this.detail;
   }
 }
 
@@ -1696,7 +1711,6 @@ function codexThreadRuntimeParams(input: {
   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
   readonly managedMcpServers: ReadonlyArray<McpProviderSession.ManagedMcpServer>;
   readonly stdioMcpServers?: ReadonlyArray<string>;
-  readonly disabledMcpServers?: ReadonlyArray<string>;
   readonly modelSelection?: { readonly model: string };
   readonly runtimePolicy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
 }): {
@@ -1709,14 +1723,6 @@ function codexThreadRuntimeParams(input: {
 } {
   if (input.unattended) {
     const allowedServers = input.managedMcpServers.filter((server) => server.unattendedAgentTools);
-    const allowedNames = new Set(allowedServers.map((server) => server.name));
-    const disabledNames = (input.disabledMcpServers ?? []).filter(
-      (name) => !allowedNames.has(name),
-    );
-    const dottedDisabled = disabledNames.filter((name) => name.includes(".") || name.includes("="));
-    const simpleDisabled = disabledNames.filter(
-      (name) => !name.includes(".") && !name.includes("="),
-    );
     return {
       ...(input.runtimePolicy?.cwd == null ? {} : { cwd: input.runtimePolicy.cwd }),
       ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
@@ -1728,19 +1734,12 @@ function codexThreadRuntimeParams(input: {
           : CODEX_UNATTENDED_TOOL_FREE_INSTRUCTIONS,
       config: {
         ...CODEX_UNATTENDED_THREAD_CONFIG,
-        ...(dottedDisabled.length === 0
-          ? {}
-          : {
-              mcp_servers: Object.fromEntries(
-                dottedDisabled.map((name) => [name, { enabled: false }]),
-              ),
-            }),
-        ...Object.fromEntries(simpleDisabled.map((name) => [`mcp_servers.${name}.enabled`, false])),
         ...Object.fromEntries(
           allowedServers.map(({ name, url, authorizationHeader, toolTimeoutMs }) => [
             `mcp_servers.${name}`,
             {
               url,
+              enabled: true,
               required: true,
               ...(authorizationHeader === undefined
                 ? {}
@@ -2048,7 +2047,9 @@ export const layerAppServerClientFactory: Layer.Layer<
         const command = yield* makeCodexAppServerSpawnCommand({
           command: input.settings.binaryPath || "codex",
           args: input.unattended
-            ? codexUnattendedAppServerArgs()
+            ? codexUnattendedAppServerArgs(
+                input.settings.setupMode === "managed" ? input.settings.launchArgs : undefined,
+              )
             : codexAppServerArgs(
                 resolveCodexLaunchArgs(input.settings.launchArgs, input.environment),
               ),
@@ -2184,6 +2185,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
   adapterOptions: CodexAdapterV2Options,
 ) {
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+  const path = yield* Path.Path;
   const readMcpSession = (threadId: ThreadId | null) =>
     threadId === null ? Effect.undefined : mcpSessions.read(threadId);
   const { clientFactory, digest, fileSystem, idAllocator, serverConfig } = adapterOptions;
@@ -2215,14 +2217,51 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     }),
                 ),
               );
+        const effectiveSettings = resolvedRuntime?.config ?? adapterOptions.settings;
+        const effectiveEnvironment = resolvedRuntime?.environment ?? adapterOptions.environment;
+        const unattendedHomePath = input.unattended
+          ? yield* prepareUnattendedCodexHome({
+              sourceHomePath: resolveCodexSourceHomePath({
+                path,
+                homeDirectory: yield* HostProcess.HomeDirectory,
+                settingsHomePath: effectiveSettings.homePath,
+                ...(effectiveEnvironment.CODEX_HOME === undefined
+                  ? {}
+                  : { environmentCodexHome: effectiveEnvironment.CODEX_HOME }),
+              }),
+              runtimeTempRoot: codexUnattendedTempRoot(
+                path,
+                serverConfig.stateDir,
+                adapterOptions.instanceId,
+              ),
+            }).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+              Effect.provideService(Scope.Scope, scope),
+              Effect.mapError(
+                (cause) =>
+                  new ProviderAdapter.ProviderAdapterOpenSessionError({
+                    driver: CODEX_PROVIDER,
+                    providerSessionId: input.providerSessionId,
+                    cause,
+                  }),
+              ),
+            )
+          : undefined;
         const client = yield* clientFactory.open({
           instanceId: adapterOptions.instanceId,
           threadId: input.threadId,
           providerSessionId: input.providerSessionId,
           runtimePolicy: input.runtimePolicy,
           ...(input.unattended ? { unattended: true } : {}),
-          settings: resolvedRuntime?.config ?? adapterOptions.settings,
-          environment: resolvedRuntime?.environment ?? adapterOptions.environment,
+          settings:
+            unattendedHomePath === undefined
+              ? effectiveSettings
+              : { ...effectiveSettings, homePath: unattendedHomePath },
+          environment:
+            unattendedHomePath === undefined
+              ? effectiveEnvironment
+              : { ...effectiveEnvironment, CODEX_HOME: unattendedHomePath },
         });
         const codexZone = codexTimeZone(resolvedRuntime?.environment ?? adapterOptions.environment);
         const additionalContextByThread = yield* Ref.make(
@@ -2392,54 +2431,88 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             ),
             withAppServerDeadline("config/read"),
           );
-        const readThreadRuntimeParams = (params: {
-          readonly threadId: ThreadId | null;
-          readonly modelSelection?: { readonly model: string };
-          readonly runtimePolicy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
-        }) =>
-          input.unattended
-            ? Effect.all([
-                readConfiguredMcpServers(params.runtimePolicy?.cwd),
+        // Unattended runs fail closed on config/read errors and on any inherited MCP server.
+        const assertUnattendedNoInheritedMcpServers = (cwd: string | null | undefined) =>
+          ensureInitialized.pipe(
+            Effect.andThen(
+              client.request("config/read", {
+                ...(cwd == null ? {} : { cwd }),
+                includeLayers: false,
+              }),
+            ),
+            withAppServerDeadline("config/read"),
+            Effect.mapError(
+              (cause) =>
+                new CodexUnattendedConfigError({
+                  detail: `Unattended Codex config/read failed closed: ${cause instanceof Error ? cause.message : String(cause)}`,
+                  cause,
+                }),
+            ),
+            Effect.flatMap((response) => {
+              const rawMcpServers = response.config.mcp_servers;
+              if (
+                rawMcpServers !== undefined &&
+                rawMcpServers !== null &&
+                (typeof rawMcpServers !== "object" || Array.isArray(rawMcpServers))
+              ) {
+                return new CodexUnattendedConfigError({
+                  detail: "Unattended Codex config/read returned a malformed mcp_servers value.",
+                });
+              }
+              const inherited = codexConfiguredMcpServerNames(rawMcpServers);
+              if (inherited.length > 0) {
+                return new CodexUnattendedConfigError({
+                  detail: `Unattended Codex launch refused because inherited MCP server(s) were configured: ${inherited.join(", ")}.`,
+                });
+              }
+              return Effect.void;
+            }),
+          );
+        const readThreadRuntimeParams = Effect.fn("CodexAdapterV2.readThreadRuntimeParams")(
+          function* (params: {
+            readonly threadId: ThreadId | null;
+            readonly modelSelection?: { readonly model: string };
+            readonly runtimePolicy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
+          }) {
+            if (input.unattended) {
+              const [, { relay }] = yield* Effect.all([
+                assertUnattendedNoInheritedMcpServers(params.runtimePolicy?.cwd),
                 params.threadId === null
                   ? Effect.succeed({ host: [], relay: [] })
                   : mcpSessions.readManagedServerGroupsForThread(params.threadId),
-              ]).pipe(
-                Effect.map(([configuredMcpServers, { relay }]) =>
-                  codexThreadRuntimeParams({
-                    threadId: params.threadId,
-                    unattended: true,
-                    mcpSession: undefined,
-                    managedMcpServers: relay.filter((server) => server.unattendedAgentTools),
-                    disabledMcpServers: configuredMcpServers.all,
-                    ...(params.modelSelection === undefined
-                      ? {}
-                      : { modelSelection: params.modelSelection }),
-                    ...(params.runtimePolicy === undefined
-                      ? {}
-                      : { runtimePolicy: params.runtimePolicy }),
-                  }),
-                ),
-              )
-            : Effect.all([
-                readMcpSession(params.threadId),
-                readConfiguredMcpServers(params.runtimePolicy?.cwd),
-                mcpSessions.readManagedServersForThread(params.threadId),
-              ]).pipe(
-                Effect.map(([mcpSession, configuredMcpServers, managedMcpServers]) =>
-                  codexThreadRuntimeParams({
-                    threadId: params.threadId,
-                    mcpSession,
-                    stdioMcpServers: configuredMcpServers.stdio,
-                    managedMcpServers,
-                    ...(params.modelSelection === undefined
-                      ? {}
-                      : { modelSelection: params.modelSelection }),
-                    ...(params.runtimePolicy === undefined
-                      ? {}
-                      : { runtimePolicy: params.runtimePolicy }),
-                  }),
-                ),
-              );
+              ]);
+              return codexThreadRuntimeParams({
+                threadId: params.threadId,
+                unattended: true,
+                mcpSession: undefined,
+                managedMcpServers: relay.filter((server) => server.unattendedAgentTools),
+                ...(params.modelSelection === undefined
+                  ? {}
+                  : { modelSelection: params.modelSelection }),
+                ...(params.runtimePolicy === undefined
+                  ? {}
+                  : { runtimePolicy: params.runtimePolicy }),
+              });
+            }
+            const [mcpSession, configuredMcpServers, managedMcpServers] = yield* Effect.all([
+              readMcpSession(params.threadId),
+              readConfiguredMcpServers(params.runtimePolicy?.cwd),
+              mcpSessions.readManagedServersForThread(params.threadId),
+            ]);
+            return codexThreadRuntimeParams({
+              threadId: params.threadId,
+              mcpSession,
+              stdioMcpServers: configuredMcpServers.stdio,
+              managedMcpServers,
+              ...(params.modelSelection === undefined
+                ? {}
+                : { modelSelection: params.modelSelection }),
+              ...(params.runtimePolicy === undefined
+                ? {}
+                : { runtimePolicy: params.runtimePolicy }),
+            });
+          },
+        );
         const now = yield* DateTime.now;
         const session = providerSession({
           providerSessionId: input.providerSessionId,

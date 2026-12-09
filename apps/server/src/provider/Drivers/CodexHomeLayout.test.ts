@@ -1,16 +1,20 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 
 import { CodexSettings } from "@t3tools/contracts";
 import {
   CodexShadowHomeEntryConflictError,
   CodexShadowHomePathConflictError,
   materializeCodexShadowHome,
+  prepareUnattendedCodexHome,
   resolveCodexHomeLayout,
+  retireCodexUnattendedTempDirs,
 } from "./CodexHomeLayout.ts";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 const decodeCodexSettingsValue = Schema.decodeSync(CodexSettings);
@@ -362,6 +366,71 @@ it.layer(NodeServices.layer)("CodexHomeLayout", (it) => {
             `Cannot create Codex shadow home entry 'config.toml' because '${path.join(shadowHome, "config.toml")}' already exists and is not a symlink.`,
           );
         }),
+    );
+
+    it.effect(
+      "builds a scoped ephemeral unattended CODEX_HOME with auth links only and cleans up on close",
+      () =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const sourceHome = yield* makeTempDir("t3code-codex-unattended-src-");
+          const runtimeTempRoot = yield* makeTempDir("t3code-codex-unattended-tmp-");
+
+          yield* writeTextFile(
+            path.join(sourceHome, "auth.json"),
+            '{"access_token":"synthetic"}\n',
+          );
+          yield* writeTextFile(path.join(sourceHome, "auth.lock"), "lock");
+          yield* writeTextFile(
+            path.join(sourceHome, "config.toml"),
+            '[mcp_servers.atum-agent-tools]\ncommand = "/bin/echo"\nenabled = false\n[mcp_servers.leaked]\ncommand = "/bin/true"\n',
+          );
+          yield* writeTextFile(path.join(sourceHome, "AGENTS.md"), "global user instructions\n");
+          yield* writeTextFile(path.join(sourceHome, "skills", "custom", "SKILL.md"), "skill\n");
+
+          const runScope = yield* Scope.make();
+          const isolatedHome = yield* prepareUnattendedCodexHome({
+            sourceHomePath: sourceHome,
+            runtimeTempRoot,
+          }).pipe(Effect.provideService(Scope.Scope, runScope));
+
+          expect(isolatedHome).not.toBe(sourceHome);
+          expect(yield* fileSystem.readFileString(path.join(isolatedHome, "auth.json"))).toBe(
+            '{"access_token":"synthetic"}\n',
+          );
+          if (symlinksSupported) {
+            expect(yield* fileSystem.readLink(path.join(isolatedHome, "auth.json"))).toBe(
+              path.join(sourceHome, "auth.json"),
+            );
+          }
+          expect(yield* fileSystem.exists(path.join(isolatedHome, "auth.lock"))).toBe(true);
+          expect(yield* fileSystem.readFileString(path.join(isolatedHome, "config.toml"))).toBe(
+            "# Isolated unattended Codex configuration.\n",
+          );
+          expect(yield* fileSystem.exists(path.join(isolatedHome, "AGENTS.md"))).toBe(false);
+          expect(yield* fileSystem.exists(path.join(isolatedHome, "skills"))).toBe(false);
+
+          yield* Scope.close(runScope, Exit.void);
+          expect(yield* fileSystem.exists(isolatedHome)).toBe(false);
+          expect(yield* fileSystem.exists(path.dirname(isolatedHome))).toBe(false);
+        }),
+    );
+
+    it.effect("retires leftover unattended Codex temp directories at startup", () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const parent = yield* makeTempDir("t3code-codex-retire-");
+        const tempRoot = path.join(parent, "codex");
+        const staleFile = path.join(tempRoot, "run-stale", "unattended-codex-home", "config.toml");
+        yield* writeTextFile(staleFile, "# stale\n");
+
+        const removeRetired = yield* retireCodexUnattendedTempDirs(tempRoot);
+        expect(yield* fileSystem.exists(tempRoot)).toBe(false);
+        yield* removeRetired;
+        expect(yield* fileSystem.readDirectory(parent)).toEqual([]);
+      }),
     );
   });
 });

@@ -3743,6 +3743,24 @@ describe("AntigravityAdapterV2 session system prompt", () => {
               },
             });
 
+            // Never fall back to allow_always when allow_once is absent.
+            const allowAlwaysOnlyPermission = yield* requestPermission!(
+              {
+                sessionId: nativeSessionId,
+                toolCall: {
+                  toolCallId: "call-relay-always-only",
+                  title: "MCP Tool send_note",
+                  kind: "execute",
+                  rawInput: { ServerName: "atum-agent-tools", ToolName: "send_note" },
+                },
+                options: [{ optionId: "allow-always", name: "Allow Always", kind: "allow_always" }],
+              },
+              { requestId: "req-1b", method: "session/request_permission" },
+            );
+            assert.deepEqual(allowAlwaysOnlyPermission, {
+              outcome: { outcome: "cancelled" },
+            });
+
             const shellPermission = yield* requestPermission!(
               {
                 sessionId: nativeSessionId,
@@ -3883,5 +3901,68 @@ describe("AntigravityAdapterV2 session system prompt", () => {
         yield* runScenario(false);
         yield* runScenario(true);
       }),
+  );
+
+  it.effect(
+    "refuses unattended Antigravity sessions below version 1.5.8 during ACP initialize",
+    () =>
+      Effect.gen(function* () {
+        const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const crypto = yield* SecureRandom.SecureRandom;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const mockAgentPath = yield* path.fromFileUrl(
+          new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
+        );
+        const instanceId = ProviderInstanceId.make("antigravity-unattended-old");
+        const threadId = ThreadId.make("thread-ag-unattended-old");
+        const providerSessionId = ProviderSessionId.make("session-ag-unattended-old");
+
+        const adapter = yield* makeAntigravityAdapterV2({
+          instanceId,
+          selfInvocation: yield* resolveSelfInvocation(),
+          makeRuntime: (input) =>
+            makeAntigravityAcpRuntime({
+              ...input,
+              childProcessSpawner,
+              spawn: {
+                command: process.execPath,
+                args: [mockAgentPath],
+                cwd: input.cwd,
+                env: {
+                  T3_ACP_ANTIGRAVITY: "1",
+                  T3_ACP_MCP_HTTP: "1",
+                  T3_ACP_AGENT_VERSION: "1.5.7",
+                },
+              },
+            }).pipe(Effect.provideService(SecureRandom.SecureRandom, crypto)),
+          withProcess: (_stop, task) => task,
+          defaultModel: Effect.undefined,
+        });
+
+        const workspace = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-ag-unattended-old-",
+        });
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: workspace,
+        });
+        const modelSelection = { instanceId, model: "gemini-test-low" } as const;
+        const refused = yield* adapter
+          .openSession({
+            threadId,
+            providerSessionId,
+            modelSelection,
+            runtimePolicy,
+            unattended: true,
+          })
+          .pipe(Effect.flip);
+        assert.equal(refused._tag, "ProviderAdapterOpenSessionError");
+        assert.include(String(refused.cause), "1.5.8");
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(Layer.mergeAll(layerSessionBase, McpProviderSessions.layer)),
+      ),
   );
 });

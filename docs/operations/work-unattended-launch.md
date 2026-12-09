@@ -63,9 +63,18 @@ MCP session provisioning, and isolates each supported provider as follows:
 ### Codex (`codex`)
 
 - Spawns a **dedicated** `codex app-server` process per unattended thread
-  (never reusing the shared interactive app-server), omitting user
-  `launchArgs` and applying trailing hardened `-c` overrides while preserving
-  `CODEX_HOME` for OAuth/API authentication.
+  (never reusing the shared interactive app-server) inside an **ephemeral
+  per-run `0o700` `CODEX_HOME`** (`unattended-codex-home` under the per-instance
+  `codex-unattended-tmp` directory, removed when the session closes and swept on
+  driver startup).
+- The ephemeral `CODEX_HOME` links only auth credential/lock files (`auth.json`,
+  `auth.lock`, `auth.json.lock` when present) so OAuth and API auth stay intact,
+  and writes a clean empty `config.toml` (`0o600`), excluding user
+  `config.toml`, global `AGENTS.md`, skills, hooks, plugins, and inherited MCP
+  servers.
+- Omits user `launchArgs` and applies trailing hardened `-c` overrides (for
+  managed Codex instances, preserves only the generated token-sharing auth
+  provider flags before the trailing unattended overrides).
 - Forces `approval_policy="never"`, `sandbox_mode="read-only"`,
   `web_search="disabled"`, `tools.update_plan.enabled=false`, and disables
   local/extension features (`shell_tool`, `unified_exec`, `view_image`,
@@ -73,11 +82,12 @@ MCP session provisioning, and isolates each supported provider as follows:
   `plugins`, `hooks`, `codex_hooks`, `memories`, `browser_use`, `computer_use`,
   `image_generation`, `skill_search`, `skip_host_skill_discovery=true`,
   `sandbox_workspace_write.network_access=false`).
-- On `thread/start` and `thread/resume`, reads all configured MCP servers from
-  `config/read` and explicitly disables every user/workspace server
-  (`enabled: false`, including dotted server names), omits T3 and host MCP
+- On `thread/start` and `thread/resume`, runs `config/read` **fail-closed**:
+  any RPC/decode error or any unexpected inherited `mcp_servers` entry aborts
+  thread launch instead of falling back or merging. Omits T3 and host MCP
   servers, and exposes only the verified `atum-agent-tools` relay server (with
-  `required: true`) when `unattendedAgentTools: true` is attached.
+  explicit `enabled: true` and `required: true`) when
+  `unattendedAgentTools: true` is attached.
 - On `turn/start`, forces `approvalPolicy: "never"`, `approvalsReviewer: "user"`,
   `sandboxPolicy: { type: "readOnly", networkAccess: false }` (blocking
   writes, including model-registered `apply_patch`, under the OS read-only
@@ -88,13 +98,32 @@ MCP session provisioning, and isolates each supported provider as follows:
 
 ### Antigravity (`antigravity`)
 
+- Requires Antigravity **`>= 1.5.8`**, enforced both at `t3_thread_launch`
+  preflight when the provider version is known and fail-closed on the live ACP
+  `initialize` response (`agentInfo.version`) before `session/new`. Older
+  runtimes (`< 1.5.8`) omit MCP server identity in ACP permission prompts and
+  ignore `mcp(...)` permission rules for eager MCP tools and subagent browser
+  tools.
 - Spawns a dedicated `antigravity acp` process with an **ephemeral per-run
   `0o700` `GEMINI_HOME`** (`unattended-gemini-home` inside the per-run temp
-  directory) that copies `settings.json`, links only auth token files
-  (`antigravity-oauth-token`, `acp_token.json`, `installation_id`) so OAuth
-  authentication remains intact, writes empty `config/hooks.json` (`{}`) and
-  `config/mcp_config.json` (`{"mcpServers":{}}`), and omits all user
-  `AGENTS.md`, `GEMINI.md`, and skills.
+  directory) that links only auth token files (`antigravity-oauth-token`,
+  `acp_token.json`, `installation_id`) so OAuth authentication remains intact,
+  writes empty `config/hooks.json` (`{}`) and `config/mcp_config.json`
+  (`{"mcpServers":{}}`), and omits all user `AGENTS.md`, `GEMINI.md`, and
+  skills.
+- Rebuilds `antigravity-acp/settings.json` (`0o600`) cleanly from auth config
+  only (never copying user settings or allow rules) with native CLI permission
+  isolation:
+  - `agentMode: ""`, `toolPermission: "strict"`,
+    `allowNonWorkspaceAccess: false`, `disableSlashCommands: true`.
+  - Tool-free runs: `permissions: { allow: [], ask: [], deny: ["read_file(*)",
+    "write_file(*)", "command(*)", "read_url(*)", "execute_url(*)", "mcp(*)"] }`.
+  - Tool-attached runs (`unattendedAgentTools: true`):
+    `permissions: { allow: [], ask: ["mcp(*)"], deny: ["read_file(*)",
+    "write_file(*)", "command(*)", "read_url(*)", "execute_url(*)"] }`.
+  - Because native Antigravity precedence is `Deny > Ask > Allow`, all local
+    workspace reads/writes, shell commands, and URL actions are blocked inside
+    the CLI before any ACP fallback is reached, while MCP calls must prompt ACP.
 - Forces ACP session mode to `"default"` (locked against `yolo`, `auto_edit`,
   `auto`, and model-selection mode overrides), sets `clientFileReads: false`
   and `terminal: false` in `clientCapabilities`, and wires rejecting handlers
@@ -105,24 +134,29 @@ MCP session provisioning, and isolates each supported provider as follows:
   attached, omitting T3, host, and non-unattended relay servers.
 - In the ACP permission handler, never prompts the user: denies all native
   tools, shell commands, filesystem edits/reads/locations, `interaction_*`
-  questions, T3 MCP calls, and unverified MCP servers; allows only calls
-  explicitly targeting the verified `unattendedAgentTools` server (using
-  `allow_once` preference).
+  questions, T3 MCP calls, and unverified MCP servers; allows only calls with
+  verified structured server identity (`_meta` / `rawInput.ServerName` +
+  `ToolName`) or exact-server eager MCP title (`Run mcp_<exact-server>_<tool>?`,
+  without loose normalized title matching), strictly selecting `allow_once`
+  only (failing closed to `cancelled` if `allow_once` is not offered).
 - Omits `appContext`, workspace instructions, and PR linking instructions,
   sending only the plain prompt and a concise unattended system-prompt append.
-- Note on CLI-native read boundary: Antigravity runs in the thread's empty
-  scratch folder under an isolated ephemeral `GEMINI_HOME`; operations that the
-  CLI requests permission for are strictly mediated by the ACP permission
-  handler above, and client-side `fs/*` / `terminal/*` capabilities are
-  disabled and rejected.
 
 ## Local Verification
 
 Local Claude verification used the pinned Claude Agent SDK 0.3.321 and Claude
 Code 2.1.321 against a loopback Anthropic API fixture (zero paid model calls).
-Codex and Antigravity isolation boundaries are verified by unit and protocol
-adapter tests covering dedicated session enforcement, hardened CLI/config
-overrides, MCP allowlisting/disabling, read-only sandbox & default-mode
-enforcement, ephemeral `GEMINI_HOME` profile isolation, and non-interactive
-auto-refusal of unexpected approval, filesystem, elicitation, and user-input
-requests.
+Codex and Antigravity isolation boundaries are verified by:
+
+- Unit and protocol adapter tests covering dedicated session enforcement,
+  ephemeral `CODEX_HOME` and `GEMINI_HOME` profile isolation and cleanup,
+  fail-closed Codex `config/read`, hardened CLI/config overrides, native
+  Antigravity `permissions.deny` settings, Antigravity `>= 1.5.8` version
+  gating, strict structured MCP identity + `allow_once`-only enforcement, and
+  non-interactive auto-refusal of unexpected approval, filesystem, elicitation,
+  and user-input requests.
+- Read-only CLI probes (zero paid model calls) verifying real `codex app-server`
+  (`0.173.0-alpha.4.1`) against an ephemeral `unattended-codex-home` returns
+  empty `mcp_servers: {}` and zero leaked source `config.toml`/`AGENTS.md`, and
+  real `antigravity acp` (`1.5.26`) accepts both tool-free and tool-attached
+  unattended `settings.json` profiles with native `permissions.deny` cleanly.

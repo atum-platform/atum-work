@@ -80,6 +80,26 @@ function compareVersions(left: ReadonlyArray<number>, right: ReadonlyArray<numbe
 const OPEN_MODEL_ACCESS_RELEASE = [1, 5, 1] as const;
 // `agy acp` 1.5.0 steers a running turn with the next prompt; the 1.4 harness queues it.
 const PROMPT_STEERING_RELEASE = [1, 5, 0] as const;
+// `agy acp` 1.5.8 includes MCP server identity in ACP permission prompts and enforces `mcp(...)`
+// permission rules for eager MCP tools and subagent browser tools.
+const UNATTENDED_MIN_RELEASE = [1, 5, 8] as const;
+const ANTIGRAVITY_UNATTENDED_MIN_VERSION = "1.5.8" as const;
+
+export function antigravitySupportsUnattended(version: string | null | undefined): boolean {
+  const parsed = parseAntigravityVersion(version);
+  return parsed !== undefined && compareVersions(parsed, UNATTENDED_MIN_RELEASE) >= 0;
+}
+
+export function antigravityUnattendedVersionRefusal(
+  version: string | null | undefined,
+): string | undefined {
+  if (antigravitySupportsUnattended(version)) return undefined;
+  const normalized = version?.trim();
+  if (normalized) {
+    return `Unattended Antigravity launch requires Antigravity ${ANTIGRAVITY_UNATTENDED_MIN_VERSION} or newer (found ${normalized}), because older runtimes omit MCP server identity and ignore eager MCP permission rules.`;
+  }
+  return `Unattended Antigravity launch requires Antigravity ${ANTIGRAVITY_UNATTENDED_MIN_VERSION} or newer, but the runtime did not report a version.`;
+}
 
 export const antigravitySteersWithPrompt = (
   initializeResult: EffectAcpSchema.InitializeResponse,
@@ -243,6 +263,28 @@ function isAntigravityAllowedMcpRequest(
   ) {
     return false;
   }
+  const toolMeta = unknownRecord(request.toolCall._meta);
+  if (toolMeta?.is_mcp_tool_call === false) return false;
+  const metaServer =
+    toolMeta?.serverName ?? toolMeta?.server_name ?? toolMeta?.mcpServer ?? toolMeta?.mcp_server;
+  const metaTool =
+    toolMeta?.toolName ?? toolMeta?.tool_name ?? toolMeta?.mcpTool ?? toolMeta?.mcp_tool;
+  if (metaServer !== undefined) {
+    if (typeof metaServer !== "string" || !allowedServerNames.has(metaServer)) {
+      return false;
+    }
+    if (
+      rawInput?.ServerName !== undefined &&
+      (typeof rawInput.ServerName !== "string" || rawInput.ServerName !== metaServer)
+    ) {
+      return false;
+    }
+    const resolvedTool = metaTool ?? rawInput?.ToolName;
+    if (resolvedTool !== undefined) {
+      return typeof resolvedTool === "string" && resolvedTool.trim().length > 0;
+    }
+    return true;
+  }
   if (rawInput?.ServerName !== undefined) {
     return (
       typeof rawInput.ServerName === "string" &&
@@ -251,14 +293,11 @@ function isAntigravityAllowedMcpRequest(
       rawInput.ToolName.trim().length > 0
     );
   }
+  // Eager MCP tools on agy >= 1.5.8 send exact `Run mcp_<server>_<tool>?` without rawInput.ServerName.
+  // Require the exact verified server name (no normalized or loose display-title fallback).
   const title = request.toolCall.title?.trim() ?? "";
   for (const serverName of allowedServerNames) {
-    const normalized = serverName.replaceAll("-", "_");
-    const prefixes =
-      normalized === serverName
-        ? [escapeRegExp(serverName)]
-        : [escapeRegExp(serverName), escapeRegExp(normalized)];
-    const pattern = new RegExp(`^Run mcp_(?:${prefixes.join("|")})_[A-Za-z0-9_.:-]+\\??$`, "u");
+    const pattern = new RegExp(`^Run mcp_${escapeRegExp(serverName)}_[A-Za-z0-9_.:-]+\\??$`, "u");
     if (pattern.test(title)) {
       return true;
     }

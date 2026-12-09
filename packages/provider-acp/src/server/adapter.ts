@@ -7686,7 +7686,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   }) ?? "deny";
                 const optionId =
                   unattendedDisposition === "allow"
-                    ? selectAutoApprovedPermissionOption(answerableParams)
+                    ? // Unattended approvals strictly select allow_once; never persist allow_always.
+                      selectPermissionOptionId(answerableParams, "accept")
                     : selectPermissionOptionId(answerableParams, "decline");
                 const response =
                   optionId === undefined
