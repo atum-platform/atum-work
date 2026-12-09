@@ -13380,7 +13380,7 @@ const UNATTENDED_AGENT_TOOLS_APPROVAL_POLICY = {
 };
 
 // Shape captured from codex-cli 0.173.0-alpha.4.1 for a tool annotated destructive/open-world.
-const codexMcpToolApprovalElicitation = (serverName: string) =>
+const codexMcpToolApprovalElicitation = (serverName: string, toolParams: unknown = {}) =>
   ({
     threadId: "native-codex-unattended",
     turnId: "native-turn-unattended",
@@ -13392,7 +13392,7 @@ const codexMcpToolApprovalElicitation = (serverName: string) =>
       tool_name: "read_file",
       tool_annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
       tool_description: "Read a file",
-      tool_params: {},
+      tool_params: toolParams,
       tool_params_display: [],
     },
     message: `Allow the ${serverName} MCP server to run tool "read_file"?`,
@@ -13400,42 +13400,79 @@ const codexMcpToolApprovalElicitation = (serverName: string) =>
   }) as const;
 
 describe("CodexAdapterV2 unattended isolation", () => {
-  it("accepts only single-use Codex tool-call approvals for allowlisted unattended servers", () => {
+  it("matches unattended MCP approvals only to started calls on allowlisted servers", () => {
     const allowed = new Set(["atum-agent-tools"]);
-    const approval = codexMcpToolApprovalElicitation("atum-agent-tools");
-    assert.deepEqual(CodexAdapterV2.unattendedMcpElicitationResponse(approval, allowed), {
-      action: "accept",
-      content: {},
-    });
-    // No allowlist (tool-free run or unknown thread) and empty allowlists cancel.
-    assert.deepEqual(CodexAdapterV2.unattendedMcpElicitationResponse(approval, undefined), {
-      action: "cancel",
-    });
-    assert.deepEqual(CodexAdapterV2.unattendedMcpElicitationResponse(approval, new Set()), {
-      action: "cancel",
-    });
-    assert.deepEqual(
-      CodexAdapterV2.unattendedMcpElicitationResponse(
-        codexMcpToolApprovalElicitation("other-relay"),
-        allowed,
-      ),
-      { action: "cancel" },
+    const args = { path: "notes/a b.md", opts: { limit: 3, tags: ["x"], deep: { n: null } } };
+    const approval = codexMcpToolApprovalElicitation("atum-agent-tools", args);
+    const pending: CodexAdapterV2.UnattendedPendingMcpToolCall = {
+      threadId: approval.threadId,
+      turnId: approval.turnId,
+      server: "atum-agent-tools",
+      tool: "read_file",
+      arguments: structuredClone(args),
+    };
+    const match = (payload: unknown, servers = allowed, calls = [pending]) =>
+      CodexAdapterV2.matchUnattendedMcpToolApproval(payload as never, servers, calls);
+    assert.strictEqual(match(approval), pending);
+    assert.strictEqual(match({ ...approval, requestedSchema: { type: "object" } }), pending);
+    assert.strictEqual(
+      match({ ...approval, requestedSchema: { type: "object", properties: {}, required: [] } }),
+      pending,
     );
-    // Non-approval prompts from an allowed server cancel.
+    // No started call behind the prompt: a relay-sent copy of Codex's approval.
+    assert.isUndefined(match(approval, allowed, []));
+    // No allowlist (tool-free run, unknown thread) or a server outside it.
+    assert.isUndefined(
+      CodexAdapterV2.matchUnattendedMcpToolApproval(approval, undefined, [pending]),
+    );
+    assert.isUndefined(match(approval, new Set()));
+    assert.isUndefined(
+      match(codexMcpToolApprovalElicitation("other-relay", args), allowed, [
+        { ...pending, server: "other-relay" },
+      ]),
+    );
+    // The prompt must name the started call's turn, thread, tool, and exact arguments.
+    for (const payload of [
+      { ...approval, turnId: undefined },
+      { ...approval, turnId: null },
+      { ...approval, turnId: "" },
+      { ...approval, turnId: "native-turn-other" },
+      { ...approval, threadId: "native-thread-other" },
+      { ...approval, _meta: { ...approval._meta, tool_name: "terminal" } },
+      { ...approval, _meta: { ...approval._meta, tool_params: { path: "notes/a b.md" } } },
+      { ...approval, _meta: { ...approval._meta, tool_params: undefined } },
+    ]) {
+      assert.isUndefined(match(payload));
+    }
+    // Only Codex's empty approval form; forms with fields, defaults, or required keys cancel.
     for (const payload of [
       { ...approval, _meta: { ...approval._meta, codex_approval_kind: "ordinary_form" } },
       { ...approval, _meta: undefined },
+      { ...approval, _meta: null },
       { ...approval, _meta: ["mcp_tool_call"] },
+      { ...approval, requestedSchema: { type: "string" } },
+      { ...approval, requestedSchema: { properties: {} } },
+      { ...approval, requestedSchema: null },
+      { ...approval, requestedSchema: { type: "object", properties: [] } },
       {
         ...approval,
         requestedSchema: {
           type: "object",
-          properties: { password: { type: "string" } },
-          required: ["password"],
+          properties: { approve: { type: "boolean", default: true } },
         },
       },
       {
+        ...approval,
+        requestedSchema: {
+          type: "object",
+          properties: { decision: { type: "string", enum: ["accept"], default: "accept" } },
+          required: ["decision"],
+        },
+      },
+      { ...approval, requestedSchema: { type: "object", properties: {}, required: ["x"] } },
+      {
         threadId: approval.threadId,
+        turnId: approval.turnId,
         serverName: "atum-agent-tools",
         mode: "url",
         elicitationId: "elicit-url",
@@ -13444,9 +13481,7 @@ describe("CodexAdapterV2 unattended isolation", () => {
         _meta: approval._meta,
       },
     ]) {
-      assert.deepEqual(CodexAdapterV2.unattendedMcpElicitationResponse(payload as never, allowed), {
-        action: "cancel",
-      });
+      assert.isUndefined(match(payload));
     }
   });
 
@@ -13529,8 +13564,13 @@ describe("CodexAdapterV2 unattended isolation", () => {
             const serverRequestHandlers = new Map<string, (payload: any) => Effect.Effect<any>>();
             const serverNotificationHandlers = new Map<
               string,
-              (payload: any) => Effect.Effect<void>
+              Array<(payload: any) => Effect.Effect<void>>
             >();
+            // Like the real client: every handler for a method runs, in registration order.
+            const emitNotification = (method: string, payload: unknown) =>
+              Effect.forEach(serverNotificationHandlers.get(method) ?? [], (handler) =>
+                handler(payload),
+              );
             let configReadBehavior: "empty" | "inherited" | "fail" = "empty";
 
             const fakeClient = {
@@ -13614,7 +13654,10 @@ describe("CodexAdapterV2 unattended isolation", () => {
                 handler: (payload: any) => Effect.Effect<void>,
               ) =>
                 Effect.sync(() => {
-                  serverNotificationHandlers.set(method, handler);
+                  serverNotificationHandlers.set(method, [
+                    ...(serverNotificationHandlers.get(method) ?? []),
+                    handler,
+                  ]);
                 }),
               awaitTermination: Effect.never,
             } as unknown as CodexClient.CodexAppServerClient["Service"];
@@ -13871,25 +13914,57 @@ describe("CodexAdapterV2 unattended isolation", () => {
             assert.deepEqual(elicitationDecision, { action: "cancel" });
 
             const elicit = serverRequestHandlers.get("mcpServer/elicitation/request")!;
-            // Codex's own tool-call approval for a verified agent-tool server is accepted once.
-            const toolApproval = (serverName: string, threadIdOverride?: string) =>
-              elicit({
-                ...codexMcpToolApprovalElicitation(serverName),
-                threadId: threadIdOverride ?? "native-codex-unattended",
+            // Codex emits `item/started` for an MCP call before asking to approve it.
+            const startMcpCall = (itemId: string, server: string) =>
+              emitNotification("item/started", {
+                threadId: "native-codex-unattended",
                 turnId: "native-turn-unattended",
+                startedAtMs: 1_777_424_019_000,
+                item: {
+                  type: "mcpToolCall",
+                  id: itemId,
+                  server,
+                  tool: "read_file",
+                  status: "inProgress",
+                  arguments: { path: "notes.md" },
+                  result: null,
+                  error: null,
+                  durationMs: null,
+                },
               });
+            const toolApproval = (
+              serverName: string,
+              overrides: { readonly threadId?: string; readonly turnId?: string | null } = {},
+            ) =>
+              elicit({
+                ...codexMcpToolApprovalElicitation(serverName, { path: "notes.md" }),
+                threadId: overrides.threadId ?? "native-codex-unattended",
+                turnId:
+                  overrides.turnId === undefined ? "native-turn-unattended" : overrides.turnId,
+              });
+            // A prompt with no started call behind it (a relay-sent copy) is cancelled.
+            assert.deepEqual(yield* toolApproval("atum-agent-tools"), { action: "cancel" });
+            yield* startMcpCall("mcp-call-1", "atum-agent-tools");
+            // Omitted turn IDs and other threads are cancelled without consuming the call.
+            assert.deepEqual(yield* toolApproval("atum-agent-tools", { turnId: null }), {
+              action: "cancel",
+            });
+            assert.deepEqual(
+              yield* toolApproval("atum-agent-tools", { threadId: "native-other-thread" }),
+              { action: "cancel" },
+            );
+            // Codex's own approval for the started call on a verified server is accepted once.
             assert.deepEqual(
               yield* toolApproval("atum-agent-tools"),
               withAgentTools ? { action: "accept", content: {} } : { action: "cancel" },
             );
-            // Servers outside the verified allowlist are cancelled.
+            // A byte-identical copy sent while the approved call runs is cancelled.
+            assert.deepEqual(yield* toolApproval("atum-agent-tools"), { action: "cancel" });
+            // Servers outside the verified allowlist are cancelled even with a started call.
+            yield* startMcpCall("mcp-call-2", "other-relay");
             assert.deepEqual(yield* toolApproval("other-relay"), { action: "cancel" });
-            assert.deepEqual(yield* toolApproval("host-preview"), { action: "cancel" });
-            // A prompt on a thread this session does not own is cancelled.
-            assert.deepEqual(yield* toolApproval("atum-agent-tools", "native-other-thread"), {
-              action: "cancel",
-            });
             // Forms the allowed server sends itself are not tool approvals.
+            yield* startMcpCall("mcp-call-3", "atum-agent-tools");
             assert.deepEqual(
               yield* elicit({
                 threadId: "native-codex-unattended",
@@ -13906,6 +13981,24 @@ describe("CodexAdapterV2 unattended isolation", () => {
               }),
               { action: "cancel" },
             );
+            // A completed call can no longer be approved.
+            yield* emitNotification("item/completed", {
+              threadId: "native-codex-unattended",
+              turnId: "native-turn-unattended",
+              completedAtMs: 1_777_424_020_000,
+              item: {
+                type: "mcpToolCall",
+                id: "mcp-call-3",
+                server: "atum-agent-tools",
+                tool: "read_file",
+                status: "completed",
+                arguments: { path: "notes.md" },
+                result: { content: [] },
+                error: null,
+                durationMs: 1,
+              },
+            });
+            assert.deepEqual(yield* toolApproval("atum-agent-tools"), { action: "cancel" });
 
             const legacyExecDecision = yield* serverRequestHandlers.get("execCommandApproval")!({
               conversationId: "native-codex-unattended",

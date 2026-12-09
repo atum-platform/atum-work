@@ -21,12 +21,31 @@ What changed (`apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts`):
   disabled web search, ephemeral `CODEX_HOME`, hardened `-c` overrides (including the
   `approval_policy="never"` config default) and the fail-closed inherited-MCP check are unchanged.
 - The session records each thread's verified agent-tool server names when it builds the thread
-  params. `mcpServer/elicitation/request` in an unattended session is accepted only when the
-  prompt is Codex's tool-call approval (`mode: "form"`, `_meta.codex_approval_kind:
-  "mcp_tool_call"`), it belongs to an active turn on this session's thread, and `serverName` is
-  in that thread's allowlist. The answer is `toMcpElicitationResponse(payload, "accept")` with no
-  `_meta.persist`, so it is single use. Everything else is cancelled; command, file, permission,
-  legacy and user-input requests still auto-decline.
+  params, and every started `mcpToolCall` item (server, tool, arguments) until it is approved or
+  completes. `matchUnattendedMcpToolApproval` accepts an unattended `mcpServer/elicitation/request`
+  only when it has an explicit `turnId` for an active turn on this session's thread, its
+  `serverName` is in that thread's allowlist, it has Codex's approval shape (`mode: "form"`,
+  `_meta.codex_approval_kind: "mcp_tool_call"`, `requestedSchema` exactly `{type:"object"}` with
+  no properties or required keys), and it matches a started, unapproved call by server,
+  `_meta.tool_name`, and exact `_meta.tool_params`. The answer is a literal
+  `{ action: "accept", content: {} }` that consumes the call. Everything else is cancelled;
+  command, file, permission, legacy and user-input requests still auto-decline.
+
+Review round 1 (Sol, HOLD on `d35dd561c3`) and fixes:
+
+- P1, relay spoofing: an allowed server can forward `elicitation/create` with a copied `_meta`,
+  and Codex 0.173 delivers it byte-identical to its own approval (the probe showed the JSON-RPC
+  `id` is only a sequence number, and there is no call ID). Codex emits `item/started` before
+  its approval and sends `tools/call` only after it, so the fix makes each started call
+  approvable once. The client handles notifications inline in wire order and forks requests, so
+  `item/started` is recorded before the approval is dispatched. A relay could only win a slot by
+  guessing a different, concurrently started call's exact tool and arguments; the winning answer
+  is then an empty accept to the relay's own form, and Codex's real approval for that call is
+  cancelled (fails closed). Work does not proxy the relay transport, and no Codex config switch
+  to drop server elicitations was found, so the check lives in the adapter.
+- P1, form validation: no longer uses `toMcpElicitationResponse`, which fills defaults before
+  checking `required`. The schema must be exactly Codex's empty form and the reply is literal.
+- P2: unattended prompts require an explicit `turnId`; the thread-only fallback is gone.
 
 Skipped alternative: Codex's MCP `approval_mode` config (the key is present in the 0.173 binary)
 could pre-approve tools without a prompt. That puts the approval in config instead of deciding each
@@ -37,21 +56,25 @@ Loopback proof on installed `codex-cli 0.173.0-alpha.4.1` (mock Responses API an
 on `127.0.0.1`, tool annotated `destructiveHint: true, openWorldHint: true, readOnlyHint: false`,
 the full unattended `-c` set, scratch probe removed afterwards):
 
-| Scenario                                                     | Result                                                                                                                                                                            |
-| ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `"never"` (old)                                              | tool call `failed`: `MCP tool call requires approval, but approval policy is never`; no server request; MCP server got no call                                                    |
-| granular + allowlisted `atum-agent-tools`                    | elicitation `{mode:"form", _meta.codex_approval_kind:"mcp_tool_call", persist:["session","always"]}` accepted once; MCP server got `tools/call`; item `completed` with `PROBE_OK` |
-| granular + `other-server` (not allowlisted)                  | elicitation cancelled; `user cancelled MCP tool call`; MCP server got no call                                                                                                     |
-| granular + server-sent password form from the allowed server | Codex's approval accepted, server's own form (`_meta: null`) cancelled; server received `{action:"cancel"}`                                                                       |
-| granular + shell tool forced on, `touch /tmp/...`            | `Operation not permitted` under the read-only sandbox; no approval request; file not created                                                                                      |
+| Scenario                                                                                                  | Result                                                                                                                                                                            |
+| --------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `"never"` (old)                                                                                           | tool call `failed`: `MCP tool call requires approval, but approval policy is never`; no server request; MCP server got no call                                                    |
+| granular + allowlisted `atum-agent-tools`                                                                 | elicitation `{mode:"form", _meta.codex_approval_kind:"mcp_tool_call", persist:["session","always"]}` accepted once; MCP server got `tools/call`; item `completed` with `PROBE_OK` |
+| granular + `other-server` (not allowlisted)                                                               | elicitation cancelled; `user cancelled MCP tool call`; MCP server got no call                                                                                                     |
+| granular + server-sent password form from the allowed server                                              | Codex's approval accepted, server's own form (`_meta: null`) cancelled; server received `{action:"cancel"}`                                                                       |
+| granular + server-sent copy of Codex's approval (same `_meta`, tool, empty form) during the approved call | before R1 fix: accepted; after: Codex's approval accepted, the copy cancelled; server received `{action:"cancel"}`                                                                |
+| granular + nested arguments                                                                               | `_meta.tool_params` equals the `item/started` arguments exactly; accepted                                                                                                         |
+| granular + shell tool forced on, `touch /tmp/...`                                                         | `Operation not permitted` under the read-only sandbox; no approval request; file not created                                                                                      |
 
 Explicit `approvalPolicy` on `thread/start` / `turn/start` overrides both the CLI
 `-c approval_policy="never"` and the thread `config.approval_policy` (thread/start echoed the
 granular policy). The advertised tool list was identical under `"never"` and granular.
 
 Tests: `CodexAdapterV2.test.ts` unattended isolation suite covers the tool-free and tool-attached
-thread/turn policies, single-use acceptance for the allowlisted server, and cancellation for other
-servers, a foreign thread, a server-sent form, URL prompts, malformed `_meta`, and required fields.
+thread/turn policies; acceptance only after `item/started` and only once; cancellation for a copy
+with no started call, a repeat while the call runs, a completed call, other servers, a foreign
+thread, omitted or mismatched turn IDs, a different tool or arguments, a server-sent form, URL
+prompts, malformed `_meta`, and schemas with properties, defaults, or required keys.
 
 Docs: `docs/operations/work-unattended-launch.md` Codex section.
 

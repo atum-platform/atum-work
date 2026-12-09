@@ -119,12 +119,27 @@ MCP session provisioning, and isolates each supported provider as follows:
   writes, including model-registered `apply_patch`, under the OS read-only
   sandbox), `collaborationMode.mode: "default"`, and omits all
   `additionalContext` (`t3Context`, `workspaceContext`, `appContext`).
-- Accepts an `mcpServer/elicitation/request` only when it is Codex's own MCP
-  tool-call approval (`mode: "form"`, `_meta.codex_approval_kind:
-  "mcp_tool_call"`) for an active turn on this session's thread, and the
-  `serverName` is one of that thread's verified `unattendedAgentTools` servers.
-  The answer is a single-use `accept` without `_meta.persist`, so no approval is
-  remembered for the session or across runs.
+- Accepts an `mcpServer/elicitation/request` only when all of these hold:
+  - it names an explicit `turnId` that is an active turn on this session's
+    thread (no thread-only fallback);
+  - `serverName` is one of that thread's verified `unattendedAgentTools`
+    servers;
+  - it has Codex's approval shape: `mode: "form"`,
+    `_meta.codex_approval_kind: "mcp_tool_call"`, and a `requestedSchema` of
+    exactly `{ type: "object" }` with no properties and no required keys;
+  - it matches a started, not yet approved `mcpToolCall` item on that turn by
+    server, tool (`_meta.tool_name`), and exact arguments (`_meta.tool_params`).
+
+  The answer is a literal `{ action: "accept", content: {} }` without
+  `_meta.persist`, and it consumes the started call, so each call is approved at
+  most once and nothing is remembered for the session or across runs.
+
+- An allowed server can forward its own `elicitation/create` with a copied
+  `_meta`, and Codex delivers it byte-identical to its own approval. Codex emits
+  `item/started` for a call before asking to approve it and sends `tools/call`
+  only after approval, so a copy sent while a call runs finds that call already
+  approved and is cancelled. Notifications are handled inline in wire order, so
+  `item/started` is always recorded before the approval request is dispatched.
 - Auto-declines/cancels every other approval, permission, elicitation
   (including URL and form prompts sent by the allowed server itself, and any
   server outside the allowlist), and user-input server request without waiting
@@ -133,7 +148,8 @@ MCP session provisioning, and isolates each supported provider as follows:
   and a loopback HTTP MCP server whose tool advertises
   `destructiveHint: true, openWorldHint: true, readOnlyHint: false`: `"never"`
   reproduces the rejection; the granular policy plus the allowlist check runs
-  the allowed tool, cancels other servers and server-sent forms, and a shell
+  the allowed tool, cancels other servers, server-sent forms, and a
+  server-sent copy of Codex's approval `_meta` and form, and a shell
   write under the read-only sandbox fails with `Operation not permitted` and no
   approval prompt.
 
