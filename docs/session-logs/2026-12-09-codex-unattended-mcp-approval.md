@@ -47,6 +47,31 @@ Review round 1 (Sol, HOLD on `d35dd561c3`) and fixes:
   checking `required`. The schema must be exactly Codex's empty form and the reply is literal.
 - P2: unattended prompts require an explicit `turnId`; the thread-only fallback is gone.
 
+Review round 2 (Sol, HOLD on `e9113a0564`) and fixes:
+
+- P1, open slots on read-only calls: read-only tools run without a Codex approval, so their
+  started slot stayed open while the relay handled the call. The relay connection already runs
+  through Work's loopback proxy (`ThreadMcpServers.ts`), so unattended routes now inspect traffic
+  there. They request identity encoding (other encodings get `502`), strip
+  `capabilities.elicitation` from `initialize`, and fail closed on any server-to-client request
+  except `ping`, or on malformed JSON-RPC, in JSON bodies and in POST or GET SSE events. The
+  adapter slot check stays as defense in depth.
+- P1, empty arguments: with `arguments: ""` Codex starts the item with `arguments: null` and its
+  approval omits `tool_params`; the matcher now treats `null` and a missing value as equal (`{}`
+  and non-empty objects stay distinct).
+
+Real-binary proof through `ThreadMcpServers` (temporary vitest probe, removed): a mock relay
+serving read-only `list_notes`, which injects a spoofed `elicitation/create`
+(`codex_approval_kind: "mcp_tool_call"`, empty form) during `tools/call`.
+
+| Path                                         | Result                                                                                                                                      |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| Codex direct to relay (control)              | Codex advertises `elicitation: {form, url}`; the spoof reaches the client as `mcpServer/elicitation/request` identical to a native approval |
+| Through the proxy, `list_notes` + spoof      | relay sees `initialize` capabilities `{}`; the spoof is cut at the proxy; the client gets no server request; the call fails visibly         |
+| Through the proxy, clean read-only call      | completes; SSE progress notification and result pass through                                                                                |
+| Through the proxy, destructive call          | Codex's native approval reaches the client, is accepted, and the call completes                                                             |
+| Zero-argument tool, `arguments: ""` / `"{}"` | item `null` + no `tool_params` / `{}` + `{}`; both accepted once                                                                            |
+
 Skipped alternative: Codex's MCP `approval_mode` config (the key is present in the 0.173 binary)
 could pre-approve tools without a prompt. That puts the approval in config instead of deciding each
 call, and removes the adapter's per-request allowlist check. The granular policy is already proven
@@ -75,6 +100,12 @@ thread/turn policies; acceptance only after `item/started` and only once; cancel
 with no started call, a repeat while the call runs, a completed call, other servers, a foreign
 thread, omitted or mismatched turn IDs, a different tool or arguments, a server-sent form, URL
 prompts, malformed `_meta`, and schemas with properties, defaults, or required keys.
+
+Proxy tests: `ThreadMcpServers.test.ts` covers stripping `capabilities.elicitation` (single and
+batch), identity encoding, unchanged pass-through of responses, notifications, `ping`, and `202`,
+and fail-closed handling of `elicitation/create`, batches containing one, `sampling/createMessage`,
+non-object and malformed JSON, `gzip`, and split, CRLF, multi-line, and malformed SSE events on
+POST and GET.
 
 Docs: `docs/operations/work-unattended-launch.md` Codex section.
 

@@ -129,12 +129,147 @@ function pickHeaders(headers: NodeHttp.IncomingHttpHeaders, names: ReadonlyArray
   );
 }
 
+// Unattended routes buffer one JSON body or SSE event at a time to inspect it.
+const UNATTENDED_MAX_MESSAGE_BYTES = 32 * 1024 * 1024;
+
+const isPlainObject = (value: unknown): value is object =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+
+const jsonRpcMessages = (text: string): ReadonlyArray<unknown> | undefined => {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return Array.isArray(parsed) ? parsed : [parsed];
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * Unattended runs answer no server-to-client request except `ping`: an `elicitation/create` could
+ * otherwise reach Codex looking like its own tool approval. Malformed payloads fail closed too.
+ */
+const unattendedRelayPayloadAllowed = (text: string): boolean => {
+  const messages = jsonRpcMessages(text);
+  return (
+    messages !== undefined &&
+    messages.length > 0 &&
+    messages.every(
+      (message) =>
+        isPlainObject(message) &&
+        !(
+          typeof Reflect.get(message, "method") === "string" &&
+          Object.hasOwn(message, "id") &&
+          Reflect.get(message, "method") !== "ping"
+        ),
+    )
+  );
+};
+
+const unattendedSseEventAllowed = (event: string): boolean => {
+  const data = event
+    .split(/\r\n|\r|\n/)
+    .filter((line) => line === "data" || line.startsWith("data:"))
+    .map((line) => line.slice(5).replace(/^ /, ""));
+  return (
+    data.length === 0 || data.join("\n") === "" || unattendedRelayPayloadAllowed(data.join("\n"))
+  );
+};
+
+// Compliant servers then never try an elicitation on an unattended route.
+const withoutElicitationCapability = (body: Buffer): Buffer => {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body.toString("utf8"));
+  } catch {
+    return body;
+  }
+  let changed = false;
+  for (const message of Array.isArray(parsed) ? parsed : [parsed]) {
+    if (!isPlainObject(message) || Reflect.get(message, "method") !== "initialize") continue;
+    const params: unknown = Reflect.get(message, "params");
+    const capabilities: unknown = isPlainObject(params)
+      ? Reflect.get(params, "capabilities")
+      : undefined;
+    if (isPlainObject(capabilities) && Object.hasOwn(capabilities, "elicitation")) {
+      Reflect.deleteProperty(capabilities, "elicitation");
+      changed = true;
+    }
+  }
+  return changed ? Buffer.from(JSON.stringify(parsed)) : body;
+};
+
+function forwardInspectedResponse(
+  incoming: NodeHttp.IncomingMessage,
+  response: NodeHttp.ServerResponse,
+  status: number,
+  headers: Record<string, string>,
+) {
+  const fail = () => {
+    incoming.destroy();
+    if (response.headersSent) response.destroy();
+    else response.writeHead(502).end();
+  };
+  const encoding = incoming.headers["content-encoding"];
+  if (encoding !== undefined && encoding.toLowerCase() !== "identity") return fail();
+  const { "content-encoding": _encoding, ...plainHeaders } = headers;
+  const contentType = (incoming.headers["content-type"] ?? "").split(";")[0]!.trim().toLowerCase();
+  incoming.on("error", () => response.destroy());
+  if (contentType === "text/event-stream") {
+    response.writeHead(status, plainHeaders);
+    incoming.setEncoding("utf8");
+    let pending = "";
+    incoming.on("data", (chunk: string) => {
+      pending += chunk;
+      if (pending.length > UNATTENDED_MAX_MESSAGE_BYTES) return fail();
+      for (
+        let boundary = /\r\n\r\n|\n\n|\r\r/.exec(pending);
+        boundary !== null;
+        boundary = /\r\n\r\n|\n\n|\r\r/.exec(pending)
+      ) {
+        const end = boundary.index + boundary[0].length;
+        const event = pending.slice(0, end);
+        pending = pending.slice(end);
+        if (!unattendedSseEventAllowed(event)) return fail();
+        if (!response.write(event)) {
+          incoming.pause();
+          response.once("drain", () => incoming.resume());
+        }
+      }
+    });
+    incoming.on("end", () => {
+      if (pending !== "" && !unattendedSseEventAllowed(pending)) return fail();
+      response.end(pending);
+    });
+    return;
+  }
+  const chunks: Buffer[] = [];
+  let size = 0;
+  incoming.on("data", (chunk: Buffer) => {
+    size += chunk.length;
+    if (size > UNATTENDED_MAX_MESSAGE_BYTES) return fail();
+    chunks.push(chunk);
+  });
+  incoming.on("end", () => {
+    const body = Buffer.concat(chunks);
+    if (body.length === 0) return response.writeHead(status, plainHeaders).end();
+    // Only a JSON-RPC body is forwarded; any other body is dropped with its status.
+    if (contentType !== "application/json") {
+      const { "content-type": _type, ...bodyless } = plainHeaders;
+      return response.writeHead(status, bodyless).end();
+    }
+    if (!unattendedRelayPayloadAllowed(body.toString("utf8"))) return fail();
+    response.writeHead(status, plainHeaders).end(body);
+  });
+}
+
 // Only MCP transport headers cross this boundary. In particular, redirects never reach the client.
 function forward(
   request: NodeHttp.IncomingMessage,
   response: NodeHttp.ServerResponse,
   entry: Registration,
+  body?: Buffer,
 ) {
+  const inspected = entry.provider.unattendedAgentTools === true;
   const transport = entry.target.protocol === "https:" ? NodeHttps : NodeHttp;
   const upstream = transport.request(
     entry.target,
@@ -153,6 +288,8 @@ function forward(
           "mcp-session-id",
           "last-event-id",
         ]),
+        ...(inspected ? { "accept-encoding": "identity" } : {}),
+        ...(body === undefined ? {} : { "content-length": String(body.length) }),
         authorization: Redacted.value(entry.authorization),
       },
     },
@@ -163,16 +300,15 @@ function forward(
         response.writeHead(502).end();
         return;
       }
-      response.writeHead(
-        status,
-        pickHeaders(incoming.headers, [
-          "content-type",
-          "content-encoding",
-          "mcp-protocol-version",
-          "mcp-session-id",
-          "retry-after",
-        ]),
-      );
+      const headers = pickHeaders(incoming.headers, [
+        "content-type",
+        "content-encoding",
+        "mcp-protocol-version",
+        "mcp-session-id",
+        "retry-after",
+      ]);
+      if (inspected) return forwardInspectedResponse(incoming, response, status, headers);
+      response.writeHead(status, headers);
       incoming.on("error", () => response.destroy());
       incoming.pipe(response);
     },
@@ -188,7 +324,29 @@ function forward(
       upstream.destroy();
     }
   });
-  request.pipe(upstream);
+  if (body === undefined) request.pipe(upstream);
+  else upstream.end(body);
+}
+
+// Unattended POST bodies are read whole so `initialize` can drop the elicitation capability.
+function forwardRoute(
+  request: NodeHttp.IncomingMessage,
+  response: NodeHttp.ServerResponse,
+  entry: Registration,
+) {
+  if (entry.provider.unattendedAgentTools !== true || request.method !== "POST")
+    return forward(request, response, entry);
+  const chunks: Buffer[] = [];
+  let size = 0;
+  request.on("data", (chunk: Buffer) => {
+    size += chunk.length;
+    if (size <= UNATTENDED_MAX_MESSAGE_BYTES) chunks.push(chunk);
+  });
+  request.on("end", () => {
+    if (size > UNATTENDED_MAX_MESSAGE_BYTES) response.writeHead(413).end();
+    else forward(request, response, entry, withoutElicitationCapability(Buffer.concat(chunks)));
+  });
+  request.on("error", () => response.destroy());
 }
 
 export const layer = (origins: ReadonlySet<string>) =>
@@ -216,7 +374,7 @@ export const layer = (origins: ReadonlySet<string>) =>
                   res.writeHead(404).end();
                   return;
                 }
-                forward(req, res, route);
+                forwardRoute(req, res, route);
               });
               listening.once("error", reject);
               listening.listen(0, "127.0.0.1", () => resolve(listening));

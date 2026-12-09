@@ -13419,6 +13419,16 @@ describe("CodexAdapterV2 unattended isolation", () => {
       match({ ...approval, requestedSchema: { type: "object", properties: {}, required: [] } }),
       pending,
     );
+    // Empty arguments: Codex starts the item with `null` and omits `tool_params` (codex 0.173).
+    const noArgs = { ...pending, arguments: null };
+    const noParamsApproval = {
+      ...approval,
+      _meta: { ...approval._meta, tool_params: undefined },
+    };
+    assert.strictEqual(match(noParamsApproval, allowed, [noArgs]), noArgs);
+    assert.isUndefined(match(noParamsApproval, allowed, [{ ...pending, arguments: { x: 1 } }]));
+    assert.isUndefined(match(noParamsApproval, allowed, [{ ...pending, arguments: {} }]));
+    assert.isUndefined(match(approval, allowed, [noArgs]));
     // No started call behind the prompt: a relay-sent copy of Codex's approval.
     assert.isUndefined(match(approval, allowed, []));
     // No allowlist (tool-free run, unknown thread) or a server outside it.

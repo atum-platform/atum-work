@@ -1750,7 +1750,8 @@ export function matchUnattendedMcpToolApproval(
       call.turnId === payload.turnId &&
       call.server === payload.serverName &&
       call.tool === toolName &&
-      NodeUtil.isDeepStrictEqual(call.arguments, toolParams)
+      // A call with empty arguments starts with `null` and its approval omits `tool_params`.
+      NodeUtil.isDeepStrictEqual(call.arguments ?? null, toolParams ?? null)
     ) {
       return call;
     }

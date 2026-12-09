@@ -135,11 +135,27 @@ MCP session provisioning, and isolates each supported provider as follows:
   most once and nothing is remembered for the session or across runs.
 
 - An allowed server can forward its own `elicitation/create` with a copied
-  `_meta`, and Codex delivers it byte-identical to its own approval. Codex emits
-  `item/started` for a call before asking to approve it and sends `tools/call`
-  only after approval, so a copy sent while a call runs finds that call already
-  approved and is cancelled. Notifications are handled inline in wire order, so
-  `item/started` is always recorded before the approval request is dispatched.
+  `_meta`, and Codex delivers it byte-identical to its own approval. Read-only
+  tools run without an approval, so their started slot stays open while they
+  run. The primary boundary is therefore Work's loopback proxy
+  (`apps/server/src/mcp/ThreadMcpServers.ts`), which already fronts every
+  `unattendedAgentTools` relay. On those routes it:
+  - asks the relay for `accept-encoding: identity` and answers `502` to any
+    other `content-encoding`;
+  - removes `params.capabilities.elicitation` from `initialize` (single or
+    batch);
+  - inspects every JSON body and every SSE event (POST and GET, buffered to the
+    blank-line delimiter, 32 MiB cap) and fails closed (`502`, or a cut stream
+    once SSE has started) on any server-to-client request other than `ping`,
+    including `elicitation/*` and `sampling/*`, and on malformed JSON-RPC;
+  - forwards responses, notifications, `ping`, and empty `202`/`204` replies
+    unchanged, and drops any other body.
+- The adapter check is defense in depth. Codex emits `item/started` for a call
+  before asking to approve it and sends `tools/call` only after approval, so a
+  copy sent while an approved call runs is cancelled. Notifications are handled
+  inline in wire order, so `item/started` is always recorded before the approval
+  request is dispatched. A call with empty arguments starts with
+  `arguments: null` and its approval omits `tool_params`; the two match.
 - Auto-declines/cancels every other approval, permission, elicitation
   (including URL and form prompts sent by the allowed server itself, and any
   server outside the allowlist), and user-input server request without waiting
