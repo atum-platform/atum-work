@@ -135,24 +135,20 @@ const UNATTENDED_MAX_MESSAGE_BYTES = 32 * 1024 * 1024;
 const isPlainObject = (value: unknown): value is object =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 
-const jsonRpcMessages = (text: string): ReadonlyArray<unknown> | undefined => {
+/**
+ * Unattended runs answer no server-to-client request except `ping`: an `elicitation/create` could
+ * otherwise reach Codex looking like its own tool approval. Returns the parsed payload to forward,
+ * or `undefined` to fail closed, including on malformed JSON-RPC.
+ */
+const allowedUnattendedPayload = (text: string): { readonly value: unknown } | undefined => {
+  let value: unknown;
   try {
-    const parsed: unknown = JSON.parse(text);
-    return Array.isArray(parsed) ? parsed : [parsed];
+    value = JSON.parse(text);
   } catch {
     return undefined;
   }
-};
-
-/**
- * Unattended runs answer no server-to-client request except `ping`: an `elicitation/create` could
- * otherwise reach Codex looking like its own tool approval. Malformed payloads fail closed too.
- */
-const unattendedRelayPayloadAllowed = (text: string): boolean => {
-  const messages = jsonRpcMessages(text);
-  return (
-    messages !== undefined &&
-    messages.length > 0 &&
+  const messages = Array.isArray(value) ? value : [value];
+  return messages.length > 0 &&
     messages.every(
       (message) =>
         isPlainObject(message) &&
@@ -162,17 +158,85 @@ const unattendedRelayPayloadAllowed = (text: string): boolean => {
           Reflect.get(message, "method") !== "ping"
         ),
     )
-  );
+    ? { value }
+    : undefined;
 };
 
-const unattendedSseEventAllowed = (event: string): boolean => {
-  const data = event
-    .split(/\r\n|\r|\n/)
-    .filter((line) => line === "data" || line.startsWith("data:"))
-    .map((line) => line.slice(5).replace(/^ /, ""));
-  return (
-    data.length === 0 || data.join("\n") === "" || unattendedRelayPayloadAllowed(data.join("\n"))
-  );
+/**
+ * Decodes an unattended SSE stream per WHATWG (leading BOM, `\r\n` / `\n` / `\r` across chunks)
+ * and emits only canonical events it has inspected, never upstream bytes, so no framing the
+ * client parses differently can carry a request past the check. Returns false to fail closed.
+ */
+const makeUnattendedSseFilter = (emit: (event: string) => void) => {
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
+  let pending = "";
+  let data: Array<string> = [];
+  let size = 0;
+  let type: string | undefined;
+  let id: string | undefined;
+  let retry: string | undefined;
+  const dispatch = (): boolean => {
+    const fields = `${type === undefined ? "" : `event: ${type}\n`}${id === undefined ? "" : `id: ${id}\n`}${retry === undefined ? "" : `retry: ${retry}\n`}`;
+    const payload = data.length === 0 ? undefined : allowedUnattendedPayload(data.join("\n"));
+    const allowed = data.length === 0 || payload !== undefined;
+    if (payload !== undefined) emit(`${fields}data: ${JSON.stringify(payload.value)}\n\n`);
+    // A data-less event only carries its ID; comments and keepalives are dropped.
+    else if (allowed && id !== undefined) emit(`id: ${id}\n\n`);
+    data = [];
+    size = 0;
+    type = undefined;
+    id = undefined;
+    retry = undefined;
+    return allowed;
+  };
+  const line = (text: string): boolean => {
+    if (text === "") return dispatch();
+    if (text.startsWith(":")) return true;
+    const colon = text.indexOf(":");
+    const name = colon === -1 ? text : text.slice(0, colon);
+    const value = colon === -1 ? "" : text.slice(colon + 1).replace(/^ /, "");
+    if (name === "data") {
+      size += value.length;
+      data.push(value);
+    } else if (name === "event") type = value;
+    else if (name === "id" && !value.includes("\0")) id = value;
+    else if (name === "retry" && /^\d+$/.test(value)) retry = value;
+    return size <= UNATTENDED_MAX_MESSAGE_BYTES;
+  };
+  const feed = (text: string, final: boolean): boolean => {
+    pending += text;
+    let start = 0;
+    for (;;) {
+      const lf = pending.indexOf("\n", start);
+      const cr = pending.indexOf("\r", start);
+      const end = cr === -1 || (lf !== -1 && lf < cr) ? lf : cr;
+      // A chunk-final `\r` may be the first half of `\r\n`.
+      if (end === -1 || (end === pending.length - 1 && pending[end] === "\r" && !final)) break;
+      const ok = line(pending.slice(start, end));
+      start = end + (pending[end] === "\r" && pending[end + 1] === "\n" ? 2 : 1);
+      if (!ok) return false;
+    }
+    pending = pending.slice(start);
+    return pending.length <= UNATTENDED_MAX_MESSAGE_BYTES;
+  };
+  const decode = (chunk?: Buffer): string | undefined => {
+    try {
+      return chunk === undefined ? decoder.decode() : decoder.decode(chunk, { stream: true });
+    } catch {
+      return undefined;
+    }
+  };
+  return {
+    push: (chunk: Buffer) => {
+      const text = decode(chunk);
+      return text !== undefined && feed(text, false);
+    },
+    // An event cut off by the end of the stream is discarded, as WHATWG specifies.
+    end: () => {
+      const text = decode();
+      return text !== undefined && feed(text, true);
+    },
+  };
 };
 
 // Compliant servers then never try an elicitation on an unattended route.
@@ -216,29 +280,18 @@ function forwardInspectedResponse(
   incoming.on("error", () => response.destroy());
   if (contentType === "text/event-stream") {
     response.writeHead(status, plainHeaders);
-    incoming.setEncoding("utf8");
-    let pending = "";
-    incoming.on("data", (chunk: string) => {
-      pending += chunk;
-      if (pending.length > UNATTENDED_MAX_MESSAGE_BYTES) return fail();
-      for (
-        let boundary = /\r\n\r\n|\n\n|\r\r/.exec(pending);
-        boundary !== null;
-        boundary = /\r\n\r\n|\n\n|\r\r/.exec(pending)
-      ) {
-        const end = boundary.index + boundary[0].length;
-        const event = pending.slice(0, end);
-        pending = pending.slice(end);
-        if (!unattendedSseEventAllowed(event)) return fail();
-        if (!response.write(event)) {
-          incoming.pause();
-          response.once("drain", () => incoming.resume());
-        }
+    const filter = makeUnattendedSseFilter((event) => {
+      if (!response.write(event)) {
+        incoming.pause();
+        response.once("drain", () => incoming.resume());
       }
     });
+    incoming.on("data", (chunk: Buffer) => {
+      if (!filter.push(chunk)) fail();
+    });
     incoming.on("end", () => {
-      if (pending !== "" && !unattendedSseEventAllowed(pending)) return fail();
-      response.end(pending);
+      if (filter.end()) response.end();
+      else fail();
     });
     return;
   }
@@ -257,8 +310,15 @@ function forwardInspectedResponse(
       const { "content-type": _type, ...bodyless } = plainHeaders;
       return response.writeHead(status, bodyless).end();
     }
-    if (!unattendedRelayPayloadAllowed(body.toString("utf8"))) return fail();
-    response.writeHead(status, plainHeaders).end(body);
+    let text: string;
+    try {
+      text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(body);
+    } catch {
+      return fail();
+    }
+    const payload = allowedUnattendedPayload(text);
+    if (payload === undefined) return fail();
+    response.writeHead(status, plainHeaders).end(JSON.stringify(payload.value));
   });
 }
 

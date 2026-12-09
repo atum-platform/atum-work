@@ -60,6 +60,19 @@ Review round 2 (Sol, HOLD on `e9113a0564`) and fixes:
   approval omits `tool_params`; the matcher now treats `null` and a missing value as equal (`{}`
   and non-empty objects stay distinct).
 
+Review round 3 (Sol, HOLD on `e9a2818f49`) and fix:
+
+- P1, SSE framing: the splitter kept a leading UTF-8 BOM, so `\uFEFFdata:` skipped inspection
+  while the client strips the BOM and parses it, and mixed line endings could merge events. The
+  proxy now decodes strict UTF-8 with `TextDecoder` (BOM stripped, invalid bytes fail closed),
+  parses SSE per WHATWG with `\r\n` / `\n` / `\r` across chunk boundaries, and forwards only
+  canonical re-serialized events and JSON bodies, never upstream bytes, so a framing the client
+  reads differently cannot carry a request past the check. `eventsource-parser` is only a
+  transitive dependency here, so a small decoder lives in `ThreadMcpServers.ts` instead of a new
+  dependency. Re-run on the real binary through the proxy: a relay sending BOM-prefixed JSON and
+  BOM + mixed-line-ending + keepalive SSE still completes read-only and approved destructive
+  calls, and a BOM-prefixed spoofed `elicitation/create` never reaches Codex.
+
 Real-binary proof through `ThreadMcpServers` (temporary vitest probe, removed): a mock relay
 serving read-only `list_notes`, which injects a spoofed `elicitation/create`
 (`codex_approval_kind: "mcp_tool_call"`, empty form) during `tools/call`.
@@ -105,7 +118,10 @@ Proxy tests: `ThreadMcpServers.test.ts` covers stripping `capabilities.elicitati
 batch), identity encoding, unchanged pass-through of responses, notifications, `ping`, and `202`,
 and fail-closed handling of `elicitation/create`, batches containing one, `sampling/createMessage`,
 non-object and malformed JSON, `gzip`, and split, CRLF, multi-line, and malformed SSE events on
-POST and GET.
+POST and GET; plus a BOM before a spoof (cut) and before a response (passed canonically), invalid
+UTF-8, a BOM-prefixed JSON body, `\r\n` / `\n` / `\r` split across chunks between events (both
+delivered unmerged, including a split inside one event), keepalive-only streams, and a spoof
+after mixed endings (cut, earlier event delivered).
 
 Docs: `docs/operations/work-unattended-launch.md` Codex section.
 

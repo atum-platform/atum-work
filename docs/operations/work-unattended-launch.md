@@ -144,12 +144,18 @@ MCP session provisioning, and isolates each supported provider as follows:
     other `content-encoding`;
   - removes `params.capabilities.elicitation` from `initialize` (single or
     batch);
-  - inspects every JSON body and every SSE event (POST and GET, buffered to the
-    blank-line delimiter, 32 MiB cap) and fails closed (`502`, or a cut stream
-    once SSE has started) on any server-to-client request other than `ping`,
-    including `elicitation/*` and `sampling/*`, and on malformed JSON-RPC;
-  - forwards responses, notifications, `ping`, and empty `202`/`204` replies
-    unchanged, and drops any other body.
+  - decodes every JSON body and SSE stream as strict UTF-8 (a leading BOM is
+    stripped, as the client strips it; invalid UTF-8 fails closed) and parses
+    SSE per WHATWG (`\r\n`, `\n`, or lone `\r`, across chunk boundaries;
+    32 MiB cap) on POST and GET;
+  - fails closed (`502`, or a cut stream once SSE has started) on any
+    server-to-client request other than `ping`, including `elicitation/*` and
+    `sampling/*`, and on malformed JSON-RPC;
+  - forwards only what it parsed, never upstream bytes: JSON bodies as
+    `JSON.stringify` of the parsed value, and SSE events as canonical
+    `event:` / `id:` / `retry:` / single `data:` lines. Comment and keepalive
+    frames are dropped, data-less events keep only their `id`, empty
+    `202`/`204` replies pass, and any other body is dropped.
 - The adapter check is defense in depth. Codex emits `item/started` for a call
   before asking to approve it and sends `tools/call` only after approval, so a
   copy sent while an approved call runs is cancelled. Notifications are handled

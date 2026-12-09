@@ -876,6 +876,69 @@ it.live("blocks server-to-client requests on unattended agent-tool routes", () =
           expect(response.body).not.toContain(JSON.stringify(result));
         }
       }
+
+      // Raw chunks written apart, so chunk boundaries fall exactly where given.
+      const chunked =
+        (...parts: ReadonlyArray<string | Buffer>) =>
+        (_: NodeHttp.IncomingMessage, response: NodeHttp.ServerResponse) => {
+          response.writeHead(200, { "content-type": "text/event-stream" });
+          const next = (index: number) => {
+            if (index === parts.length) return void response.end();
+            response.write(parts[index]);
+            setTimeout(() => next(index + 1), 15);
+          };
+          next(0);
+        };
+      const bom = Buffer.from([0xef, 0xbb, 0xbf]);
+      const canonical = (message: unknown) => `data: ${JSON.stringify(message)}\n\n`;
+      const first = { jsonrpc: "2.0", id: 1, result: { ok: true } };
+      const second = { jsonrpc: "2.0", id: 2, result: { ok: 2 } };
+      // A stream cut before its first byte reaches the client as a connection error.
+      const cut = expect.objectContaining({ body: "", complete: false });
+      // A leading BOM is stripped as the client strips it, so it cannot hide a `data:` field.
+      reply = chunked(Buffer.concat([bom, Buffer.from(`data: ${JSON.stringify(first)}\n\n`)]));
+      expect(yield* send("GET")).toEqual({ status: 200, body: canonical(first), complete: true });
+      reply = chunked(Buffer.concat([bom, Buffer.from(`data: ${JSON.stringify(spoof)}\n\n`)]));
+      expect(yield* send("GET")).toEqual(cut);
+      reply = chunked(Buffer.from([0xff, 0x0a, 0x0a]));
+      expect(yield* send("GET")).toEqual(cut);
+      reply = (_, response) =>
+        response
+          .writeHead(200, { "content-type": "application/json" })
+          .end(Buffer.concat([bom, Buffer.from(JSON.stringify(result))]));
+      expect(yield* send("POST", call)).toEqual({
+        status: 200,
+        body: JSON.stringify(result),
+        complete: true,
+      });
+      // `\r\n`, `\n`, and lone `\r`, split across chunks, with keepalive comments in between.
+      reply = chunked(
+        "event: message\r",
+        `\ndata: ${JSON.stringify(first)}\r`,
+        "\n\r\n",
+        `data: ${JSON.stringify(second)}\r\r`,
+        ": keepalive\n\n",
+        `id: 7\rdata: ${JSON.stringify(result)}\n`,
+        "\n",
+      );
+      expect(yield* send("POST", call)).toEqual({
+        status: 200,
+        body: `event: message\n${canonical(first)}${canonical(second)}id: 7\n${canonical(result)}`,
+        complete: true,
+      });
+      reply = chunked(": keepalive\n\n", ": ping\r\r");
+      expect(yield* send("GET")).toEqual({ status: 200, body: "", complete: true });
+      reply = chunked(
+        `data: ${JSON.stringify(first)}\r\n\r\n`,
+        `data: ${JSON.stringify(spoof)}\r`,
+        "\r",
+        `data: ${JSON.stringify(second)}\n\n`,
+      );
+      expect(yield* send("POST", call)).toEqual({
+        status: 200,
+        body: canonical(first),
+        complete: false,
+      });
     }).pipe(Effect.provide(ThreadMcpServers.layer(new Set([origin]))));
   }).pipe(Effect.scoped),
 );
