@@ -5,6 +5,7 @@ import * as NodeModule from "node:module";
 import { ProviderDriverKind, type CodexSettings } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -514,6 +515,20 @@ function parseCodexCredentialsStoreMode(
   return undefined;
 }
 
+const CodexAuthPayload = Schema.Struct({
+  last_refresh: Schema.optional(Schema.NullOr(Schema.String)),
+});
+const decodeCodexAuthPayload = Schema.decodeUnknownOption(Schema.fromJsonString(CodexAuthPayload));
+
+function codexAuthLastRefreshMs(payload: string): number | undefined {
+  const parsed = decodeCodexAuthPayload(payload);
+  if (Option.isNone(parsed)) return undefined;
+  const raw = parsed.value.last_refresh;
+  if (typeof raw !== "string" || raw.trim().length === 0) return undefined;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? ms : undefined;
+}
+
 const readCodexKeyringPassword = (input: {
   readonly service: string;
   readonly account: string;
@@ -526,6 +541,23 @@ const readCodexKeyringPassword = (input: {
     },
     catch: () => undefined,
   }).pipe(Effect.orElseSucceed(() => undefined));
+
+const writeCodexKeyringPassword = (input: {
+  readonly service: string;
+  readonly account: string;
+  readonly secret: string;
+}): Effect.Effect<void> =>
+  Effect.tryPromise({
+    try: async () => {
+      const keyring = requireExternal("@napi-rs/keyring") as typeof import("@napi-rs/keyring");
+      await new keyring.AsyncEntry(input.service, input.account).setPassword(input.secret);
+    },
+    catch: () => undefined,
+  }).pipe(
+    Effect.catch(() =>
+      Effect.logWarning("Could not write refreshed unattended Codex credentials to keyring."),
+    ),
+  );
 
 export function codexUnattendedTempRoot(
   path: Path.Path,
@@ -557,6 +589,11 @@ export const prepareUnattendedCodexHome = Effect.fn("CodexHomeLayout.prepareUnat
       readonly service: string;
       readonly account: string;
     }) => Effect.Effect<string | undefined>;
+    readonly writeKeyringSecret?: (entry: {
+      readonly service: string;
+      readonly account: string;
+      readonly secret: string;
+    }) => Effect.Effect<void>;
   }): Effect.fn.Return<
     string,
     PlatformError.PlatformError,
@@ -565,22 +602,78 @@ export const prepareUnattendedCodexHome = Effect.fn("CodexHomeLayout.prepareUnat
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const platform = yield* HostProcess.Platform;
+    const readKeyring = input.readKeyringSecret ?? readCodexKeyringPassword;
+    const writeKeyring = input.writeKeyringSecret ?? writeCodexKeyringPassword;
 
     yield* fileSystem.makeDirectory(input.runtimeTempRoot, { recursive: true, mode: 0o700 });
     if (platform !== "win32") {
       yield* fileSystem.chmod(input.runtimeTempRoot, 0o700);
     }
 
+    let keyringSyncState:
+      | {
+          readonly account: string;
+          readonly authPath: string;
+          readonly initialPayload: string;
+        }
+      | undefined;
+
+    const syncRotatedKeyringAuth = Effect.gen(function* () {
+      if (keyringSyncState === undefined) return;
+      const { account, authPath, initialPayload } = keyringSyncState;
+      const updatedPayload = yield* fileSystem
+        .readFileString(authPath)
+        .pipe(Effect.orElseSucceed(() => undefined));
+      if (
+        updatedPayload === undefined ||
+        updatedPayload.trim().length === 0 ||
+        updatedPayload === initialPayload
+      ) {
+        return;
+      }
+      if (Option.isNone(decodeCodexAuthPayload(updatedPayload))) {
+        return;
+      }
+      const currentKeyring = yield* readKeyring({
+        service: CODEX_AUTH_KEYRING_SERVICE,
+        account,
+      });
+      const currentRefreshMs =
+        currentKeyring === undefined ? undefined : codexAuthLastRefreshMs(currentKeyring);
+      const updatedRefreshMs = codexAuthLastRefreshMs(updatedPayload);
+      const shouldWriteBack =
+        currentKeyring === undefined ||
+        currentKeyring === initialPayload ||
+        (updatedRefreshMs !== undefined &&
+          currentRefreshMs !== undefined &&
+          updatedRefreshMs > currentRefreshMs);
+      if (!shouldWriteBack) {
+        yield* Effect.logDebug(
+          "Skipped unattended Codex keyring write-back because keyring was updated concurrently.",
+        );
+        return;
+      }
+      yield* writeKeyring({
+        service: CODEX_AUTH_KEYRING_SERVICE,
+        account,
+        secret: updatedPayload,
+      });
+    });
+
     const runDirectory = yield* Effect.acquireRelease(
       fileSystem.makeTempDirectory({ directory: input.runtimeTempRoot, prefix: "run-" }),
       (directory) =>
-        fileSystem
-          .remove(directory, { recursive: true, force: true })
-          .pipe(
-            Effect.catch(() =>
-              Effect.logWarning("Could not remove an unattended Codex runtime temp directory."),
-            ),
+        syncRotatedKeyringAuth.pipe(
+          Effect.ensuring(
+            fileSystem
+              .remove(directory, { recursive: true, force: true })
+              .pipe(
+                Effect.catch(() =>
+                  Effect.logWarning("Could not remove an unattended Codex runtime temp directory."),
+                ),
+              ),
           ),
+        ),
     );
     const codexHome = path.join(runDirectory, "unattended-codex-home");
     yield* fileSystem.makeDirectory(codexHome, { recursive: true, mode: 0o700 });
@@ -605,9 +698,10 @@ export const prepareUnattendedCodexHome = Effect.fn("CodexHomeLayout.prepareUnat
       const canonicalSourceHome = yield* fileSystem
         .realPath(input.sourceHomePath)
         .pipe(Effect.orElseSucceed(() => path.resolve(input.sourceHomePath)));
-      const keyringSecret = yield* (input.readKeyringSecret ?? readCodexKeyringPassword)({
+      const account = codexAuthKeyringKey(canonicalSourceHome);
+      const keyringSecret = yield* readKeyring({
         service: CODEX_AUTH_KEYRING_SERVICE,
-        account: codexAuthKeyringKey(canonicalSourceHome),
+        account,
       });
       if (keyringSecret !== undefined && keyringSecret.trim().length > 0) {
         const targetAuthPath = path.join(codexHome, "auth.json");
@@ -615,6 +709,11 @@ export const prepareUnattendedCodexHome = Effect.fn("CodexHomeLayout.prepareUnat
         if (platform !== "win32") {
           yield* fileSystem.chmod(targetAuthPath, 0o600);
         }
+        keyringSyncState = {
+          account,
+          authPath: targetAuthPath,
+          initialPayload: keyringSecret,
+        };
         materializedFromKeyring = true;
       }
     }

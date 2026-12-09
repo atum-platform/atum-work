@@ -949,21 +949,32 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
         const platform = yield* HostProcess.Platform;
         const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
         const runtimeExecutablePath = yield* HostProcess.ExecutablePath;
+        const baseEnv = { ...(yield* HostProcess.Environment) };
+        delete baseEnv.ELECTRON_RUN_AS_NODE;
         const auth = {
           authMethod: "oauth-business" as const,
           apiKey: "",
           gcpProject: "example-project",
           gcpLocation: "us-central1",
         };
-        const runHook = Effect.fn("AntigravityAuthSupportTest.runHook")(function* (
-          hookScriptPath: string,
+        const runHookCommand = Effect.fn("AntigravityAuthSupportTest.runHookCommand")(function* (
+          command: string,
           payload: string,
         ) {
           const child = yield* spawner.spawn(
-            ChildProcess.make(runtimeExecutablePath, [hookScriptPath], {
-              stdin: Stream.make(new TextEncoder().encode(payload)),
-              shell: false,
-            }),
+            platform === "win32"
+              ? ChildProcess.make("cmd", ["/c", command], {
+                  env: baseEnv,
+                  extendEnv: false,
+                  stdin: Stream.make(new TextEncoder().encode(payload)),
+                  shell: false,
+                })
+              : ChildProcess.make("sh", ["-c", command], {
+                  env: baseEnv,
+                  extendEnv: false,
+                  stdin: Stream.make(new TextEncoder().encode(payload)),
+                  shell: false,
+                }),
           );
           const [stdout, exitCode] = yield* Effect.all(
             [collectUint8StreamText({ stream: child.stdout, maxBytes: 4_096 }), child.exitCode],
@@ -1039,16 +1050,19 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
             "config",
             "unattended-pre-tool-hook.mjs",
           );
+          const hookCommand: string =
+            hooksConfig["unattended-isolation"]?.PreToolUse?.[0]?.hooks?.[0]?.command;
           expect(hooksConfig["unattended-isolation"]?.PreToolUse?.[0]?.matcher).toBe(".*");
-          expect(
-            hooksConfig["unattended-isolation"]?.PreToolUse?.[0]?.hooks?.[0]?.command,
-          ).toContain(hookScriptPath);
+          expect(hookCommand).toContain(hookScriptPath);
+          if (platform !== "win32") {
+            expect(hookCommand).toMatch(/^env ELECTRON_RUN_AS_NODE=1 /u);
+          }
           expect(yield* fs.exists(hookScriptPath)).toBe(true);
           expect(
             yield* fs.readFileString(path.join(isolated.geminiHome, "config", "mcp_config.json")),
           ).toBe('{"mcpServers":{}}\n');
 
-          // Execute the generated PreToolUse hook and verify native deny / ask behavior.
+          // Execute the exact generated hooks.json command with ELECTRON_RUN_AS_NODE unset.
           for (const localCall of [
             { name: "read_file", args: { Path: "/etc/hosts" } },
             { name: "write_file", args: { Path: "/tmp/pwn", Content: "x" } },
@@ -1057,13 +1071,13 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
             { name: "invoke_subagent", args: { TypeName: "research", Prompt: "read" } },
             { name: "call_mcp_tool", args: { ServerName: "github", ToolName: "list_prs" } },
           ]) {
-            const decision = yield* runHook(
-              hookScriptPath,
+            const decision = yield* runHookCommand(
+              hookCommand,
               JSON.stringify({ hookEventName: "PreToolUse", toolCall: localCall }),
             );
             expect(decision.decision).toBe("deny");
           }
-          expect((yield* runHook(hookScriptPath, "{malformed")).decision).toBe("deny");
+          expect((yield* runHookCommand(hookCommand, "{malformed")).decision).toBe("deny");
 
           for (const relayCall of [
             {
@@ -1072,8 +1086,8 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
             },
             { name: "mcp_atum-agent-tools_send_note", args: { text: "hi" } },
           ]) {
-            const decision = yield* runHook(
-              hookScriptPath,
+            const decision = yield* runHookCommand(
+              hookCommand,
               JSON.stringify({ hookEventName: "PreToolUse", toolCall: relayCall }),
             );
             expect(decision.decision).toBe(allowMcpAsk ? "ask" : "deny");

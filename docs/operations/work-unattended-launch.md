@@ -75,8 +75,14 @@ MCP session provisioning, and isolates each supported provider as follows:
     `cli_auth_credentials_store = "keyring"` / `"auto"`) look up the canonical
     source `CODEX_HOME`'s native `"Codex Auth"` keyring entry
     (`cli|<sha256(canonicalPath)[0..16]>`) and materialize it as a scoped
-    `0o600` `auth.json` inside the `0o700` ephemeral `unattended-codex-home`
-    (removed on session close and swept on driver startup).
+    `0o600` `auth.json` inside the `0o700` ephemeral `unattended-codex-home`.
+    On session close (before removing the temp directory), if Codex rotated the
+    OAuth refresh token in temp `auth.json`, Work performs a compare-and-swap
+    write-back to `"Codex Auth"` (updating only when the keyring still holds
+    the initial payload or an older `last_refresh` timestamp so concurrent
+    sessions are never clobbered). Keyring read/write-back covers macOS/Linux
+    keychain backends; file-backed `auth.json` remains the supported path where
+    OS keyring access is unavailable (e.g., Windows DPAPI-only setups).
   - Writes a clean `0o600` `config.toml` pinning
     `cli_auth_credentials_store = "file"`, excluding user `config.toml`, global
     `AGENTS.md`, skills, hooks, plugins, and inherited MCP servers.
@@ -119,9 +125,10 @@ MCP session provisioning, and isolates each supported provider as follows:
   writes an empty `config/mcp_config.json` (`{"mcpServers":{}}`), and omits all
   user `AGENTS.md`, `GEMINI.md`, and skills.
 - Installs a native **`PreToolUse` hook** in `config/hooks.json`
-  (`config/unattended-pre-tool-hook.mjs`, `0o600`) that runs inside the
-  Antigravity runtime **before** `session/request_permission` and **before**
-  tool execution:
+  (`env ELECTRON_RUN_AS_NODE=1 '<node>' '<config/unattended-pre-tool-hook.mjs>'`
+  on POSIX, ensuring Electron runtimes run as Node even when ACP wrappers strip
+  `ELECTRON_RUN_AS_NODE`) that runs inside the Antigravity runtime **before**
+  `session/request_permission` and **before** tool execution:
   - Tool-free runs: unconditionally emits `{"decision":"deny"}` for every tool
     call.
   - Tool-attached runs (`unattendedAgentTools: true`): emits

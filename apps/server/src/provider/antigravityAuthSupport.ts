@@ -779,10 +779,18 @@ export const prepareUnattendedAntigravityProfile = Effect.fn("prepareUnattendedA
           authSupportError("Could not write unattended PreToolUse hook script for Antigravity."),
         ),
       );
-    const hookCommand = [
-      quoteHookCommandArg(input.profile.platform, runtimeExecutable),
-      quoteHookCommandArg(input.profile.platform, hookScriptPath),
-    ].join(" ");
+    const hookCommand =
+      input.profile.platform === "win32"
+        ? [
+            quoteHookCommandArg(input.profile.platform, runtimeExecutable),
+            quoteHookCommandArg(input.profile.platform, hookScriptPath),
+          ].join(" ")
+        : [
+            "env",
+            "ELECTRON_RUN_AS_NODE=1",
+            quoteHookCommandArg(input.profile.platform, runtimeExecutable),
+            quoteHookCommandArg(input.profile.platform, hookScriptPath),
+          ].join(" ");
     const hooksConfigPath = path.join(configDirectory, "hooks.json");
     yield* fs
       .writeFileString(

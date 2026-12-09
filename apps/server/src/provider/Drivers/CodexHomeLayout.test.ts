@@ -531,6 +531,100 @@ it.layer(NodeServices.layer)("CodexHomeLayout", (it) => {
         }),
     );
 
+    it.effect(
+      "persists rotated OAuth refresh tokens back to keyring with compare-and-swap on cleanup",
+      () =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const runtimeTempRoot = yield* makeTempDir("t3code-codex-cas-tmp-");
+          const sourceHome = yield* makeTempDir("t3code-codex-cas-src-");
+          const canonicalSourceHome = yield* fileSystem.realPath(sourceHome);
+          const expectedAccount = codexAuthKeyringKey(canonicalSourceHome);
+
+          const initialPayload = JSON.stringify({
+            tokens: { refresh_token: "rt-1", access_token: "at-1" },
+            last_refresh: "2026-12-09T01:00:00Z",
+          });
+          const rotatedPayload = JSON.stringify({
+            tokens: { refresh_token: "rt-2", access_token: "at-2" },
+            last_refresh: "2026-12-09T02:00:00Z",
+          });
+          const concurrentNewerPayload = JSON.stringify({
+            tokens: { refresh_token: "rt-3", access_token: "at-3" },
+            last_refresh: "2026-12-09T03:00:00Z",
+          });
+
+          // 1. When Codex rotates temp auth.json, cleanup writes the rotated payload back to keyring.
+          let storedKeyring: string | undefined = initialPayload;
+          const writes: Array<{
+            readonly service: string;
+            readonly account: string;
+            readonly secret: string;
+          }> = [];
+          const rotatedScope = yield* Scope.make();
+          const isolatedRotated = yield* prepareUnattendedCodexHome({
+            sourceHomePath: sourceHome,
+            runtimeTempRoot,
+            readKeyringSecret: () => Effect.sync(() => storedKeyring),
+            writeKeyringSecret: (entry) =>
+              Effect.sync(() => {
+                writes.push(entry);
+                storedKeyring = entry.secret;
+              }),
+          }).pipe(Effect.provideService(Scope.Scope, rotatedScope));
+
+          yield* fileSystem.writeFileString(
+            path.join(isolatedRotated, "auth.json"),
+            rotatedPayload,
+          );
+          yield* Scope.close(rotatedScope, Exit.void);
+          expect(yield* fileSystem.exists(isolatedRotated)).toBe(false);
+          expect(writes).toEqual([
+            { service: "Codex Auth", account: expectedAccount, secret: rotatedPayload },
+          ]);
+          expect(storedKeyring).toBe(rotatedPayload);
+
+          // 2. When temp auth.json is unchanged, cleanup performs no keyring write.
+          const unchangedWrites: Array<string> = [];
+          const unchangedScope = yield* Scope.make();
+          const isolatedUnchanged = yield* prepareUnattendedCodexHome({
+            sourceHomePath: sourceHome,
+            runtimeTempRoot,
+            readKeyringSecret: () => Effect.sync(() => storedKeyring),
+            writeKeyringSecret: (entry) =>
+              Effect.sync(() => {
+                unchangedWrites.push(entry.secret);
+              }),
+          }).pipe(Effect.provideService(Scope.Scope, unchangedScope));
+          yield* Scope.close(unchangedScope, Exit.void);
+          expect(yield* fileSystem.exists(isolatedUnchanged)).toBe(false);
+          expect(unchangedWrites).toEqual([]);
+
+          // 3. When another session already rotated the keyring to a newer token, CAS does NOT clobber it.
+          storedKeyring = initialPayload;
+          const clobberWrites: Array<string> = [];
+          const casScope = yield* Scope.make();
+          const isolatedCas = yield* prepareUnattendedCodexHome({
+            sourceHomePath: sourceHome,
+            runtimeTempRoot,
+            readKeyringSecret: () => Effect.sync(() => storedKeyring),
+            writeKeyringSecret: (entry) =>
+              Effect.sync(() => {
+                clobberWrites.push(entry.secret);
+                storedKeyring = entry.secret;
+              }),
+          }).pipe(Effect.provideService(Scope.Scope, casScope));
+          // Simulate concurrent interactive session updating keyring to a newer token before close.
+          storedKeyring = concurrentNewerPayload;
+          yield* fileSystem.writeFileString(path.join(isolatedCas, "auth.json"), rotatedPayload);
+          yield* Scope.close(casScope, Exit.void);
+          expect(yield* fileSystem.exists(isolatedCas)).toBe(false);
+          expect(clobberWrites).toEqual([]);
+          expect(storedKeyring).toBe(concurrentNewerPayload);
+        }),
+    );
+
     it.effect("retires leftover unattended Codex temp directories at startup", () =>
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
