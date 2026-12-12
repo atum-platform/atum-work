@@ -1,4 +1,10 @@
 import {
+  advertisedModel,
+  hasExplicitEffort,
+  invalidOptionSelections,
+  unavailableSelection,
+} from "../provider/advertisedSelection.ts";
+import {
   CommandId,
   type RunId,
   idleCompactionOf,
@@ -415,12 +421,6 @@ function capabilityModelOption(descriptor: ProviderOptionDescriptor): Orchestrat
   };
 }
 
-const advertisedModel = (provider: ServerProvider, model: string) =>
-  provider.models.find((candidate) => candidate.slug === model) ??
-  provider.models.find((candidate) =>
-    candidate.aliases?.some((alias) => alias.toLowerCase() === model.toLowerCase()),
-  );
-
 /** Antigravity 1.3 IDs append the thinking level (`gemini-3.8-flash-high`); the agent still accepts them. */
 function antigravitySuffixedModel(provider: ServerProvider, model: string) {
   if (provider.driver !== "antigravity" || advertisedModel(provider, model)) return;
@@ -473,6 +473,23 @@ export const requireAdvertisedModel = (provider: ServerProvider, model: string) 
   );
 };
 
+export const requireExplicitSelection = Effect.fn("requireExplicitSelection")(function* (
+  provider: ServerProvider | undefined,
+  selection: ModelSelection,
+  strict: boolean,
+) {
+  if (provider) yield* requireAdvertisedModel(provider, selection.model);
+  if (strict || hasExplicitEffort(selection)) {
+    const problem = unavailableSelection(provider, selection);
+    if (problem) return yield* failure("model_unavailable", problem);
+  }
+  if (provider && selection.options && !hasExplicitEffort(selection)) {
+    const descriptors = advertisedModel(provider, selection.model)?.capabilities?.optionDescriptors;
+    const problems = invalidOptionSelections(selection.options, descriptors);
+    if (problems.length) return yield* failure("invalid_request", problems.join(" "));
+  }
+});
+
 function providerConstraints(
   provider: ServerProvider | undefined,
   supportsOrchestrationV2: boolean,
@@ -500,48 +517,13 @@ function providerConstraints(
   return constraints;
 }
 
-/** t3_thread_launch keeps a selection as given, so it can hold options its model does not have. */
+/** Inherited options may predate the current catalog. */
 function knownOptions(
   options: ReadonlyArray<ProviderOptionSelection> | undefined,
   descriptors: ReadonlyArray<ProviderOptionDescriptor> | undefined,
 ): ReadonlyArray<ProviderOptionSelection> | undefined {
   if (options === undefined || descriptors === undefined) return options;
   return options.filter((option) => descriptors.some((descriptor) => descriptor.id === option.id));
-}
-
-/** Skip checks without descriptors; reject duplicate IDs because consumers disagree on precedence. */
-function invalidOptionSelections(
-  selections: ReadonlyArray<ProviderOptionSelection>,
-  descriptors: ReadonlyArray<ProviderOptionDescriptor> | undefined,
-): ReadonlyArray<string> {
-  const problems: Array<string> = [];
-  const seen = new Set<string>();
-  for (const selection of selections) {
-    if (seen.has(selection.id)) {
-      problems.push(`Option ${selection.id} was specified more than once.`);
-      continue;
-    }
-    seen.add(selection.id);
-    if (descriptors === undefined) continue;
-    const descriptor = descriptors.find((candidate) => candidate.id === selection.id);
-    if (descriptor === undefined) {
-      const known = descriptors.map((candidate) => candidate.id).join(", ");
-      problems.push(`Unknown option ${selection.id}; supported options: ${known || "none"}.`);
-      continue;
-    }
-    if (descriptor.type === "boolean" && typeof selection.value !== "boolean") {
-      problems.push(`Option ${selection.id} expects a boolean value.`);
-      continue;
-    }
-    if (
-      descriptor.type === "select" &&
-      !descriptor.options.some((choice) => choice.id === selection.value)
-    ) {
-      const choices = descriptor.options.map((choice) => choice.id).join(", ");
-      problems.push(`Option ${selection.id} must be one of: ${choices}.`);
-    }
-  }
-  return problems;
 }
 
 function taskStatusForRun(
@@ -3739,41 +3721,19 @@ const make = Effect.gen(function* () {
       }
       // Mirror freshContext/outputSchema: ensureModelSelection never steers an active turn on another model.
       const effectiveMode = requestedSelection !== undefined ? "queue" : mode;
-      if (requestedSelection !== undefined) {
+      const relay = scope.client?.nativeConsent !== undefined || target.thread.hidden === true;
+      const selection = requestedSelection ?? target.thread.modelSelection;
+      if (requestedSelection || relay || (scope.client && hasExplicitEffort(selection))) {
         const project = yield* projects
           .getById(target.thread.projectId)
           .pipe(Effect.orElseSucceed(() => Option.none()));
         const workspaceRoot =
           target.thread.worktreePath ?? Option.getOrUndefined(project)?.workspaceRoot;
-        const providers = withWorkspaceModels(yield* providerRegistry.getProviders, workspaceRoot);
-        const provider = providers.find(
-          (candidate) => candidate.instanceId === requestedSelection.instanceId,
-        );
-        if (provider === undefined) {
-          return yield* failure(
-            "model_unavailable",
-            `Provider instance ${requestedSelection.instanceId} is not available.`,
-          );
-        }
-        if (!provider.enabled || !isProviderAvailable(provider)) {
-          return yield* failure(
-            "model_unavailable",
-            provider.unavailableReason ??
-              `Provider instance ${requestedSelection.instanceId} is not enabled or available.`,
-          );
-        }
-        yield* requireAdvertisedModel(provider, requestedSelection.model);
-        const modelEntry = advertisedModel(provider, requestedSelection.model);
-        const optionProblems =
-          requestedSelection.options === undefined
-            ? []
-            : invalidOptionSelections(
-                requestedSelection.options,
-                modelEntry?.capabilities?.optionDescriptors,
-              );
-        if (optionProblems.length > 0) {
-          return yield* failure("invalid_request", optionProblems.join(" "));
-        }
+        const provider = withWorkspaceModels(
+          yield* providerRegistry.getProviders,
+          workspaceRoot,
+        ).find((candidate) => candidate.instanceId === selection.instanceId);
+        yield* requireExplicitSelection(provider, selection, true);
       }
       // Desktop can continue locally after a lost relay receipt. Both paths
       // dispatch the same native command, so only one user turn can commit.

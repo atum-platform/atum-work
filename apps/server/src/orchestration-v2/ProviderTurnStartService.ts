@@ -1,3 +1,5 @@
+import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import { hasExplicitEffort, unavailableSelection } from "../provider/advertisedSelection.ts";
 import { classifyCodexManagedError } from "../provider/CodexManagedErrors.ts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
@@ -282,6 +284,7 @@ export const layer: Layer.Layer<
   | GitWorkflowService.GitWorkflowService
   | ProjectService.ProjectService
   | ProviderAuthService.ProviderAuthService
+  | ProviderInstanceRegistry.ProviderInstanceRegistry
   | ProjectionStore.ProjectionStoreV2
   | ProviderSessionManager.ProviderSessionManagerV2
   | RunExecutionService.RunExecutionServiceV2
@@ -300,6 +303,7 @@ export const layer: Layer.Layer<
     const { baseDir } = yield* ServerConfig.ServerConfig;
     const projects = yield* ProjectService.ProjectService;
     const providerAuth = yield* ProviderAuthService.ProviderAuthService;
+    const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
@@ -911,6 +915,40 @@ export const layer: Layer.Layer<
       }
       const resolvedRuntimePolicy = resolvedPolicy.success;
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
+      // A queued relay request can outlive the catalog that admitted it. Check the
+      // selected instance again before opening or reusing a provider session.
+      if (
+        message.creationSource === "mcp" &&
+        (projection.thread.hidden || hasExplicitEffort(run.modelSelection))
+      ) {
+        const instance = yield* providerInstances.getInstance(run.providerInstanceId);
+        const snapshot = instance && (yield* instance.snapshot.refresh);
+        const workspace =
+          instance?.snapshotForCwd && resolvedRuntimePolicy.cwd !== null
+            ? yield* instance
+                .snapshotForCwd(resolvedRuntimePolicy.cwd)
+                .pipe(Effect.orElseSucceed(() => null))
+            : undefined;
+        const problem =
+          workspace === null || workspace?.workspaceModelsPending
+            ? "Workspace models are unavailable."
+            : unavailableSelection(
+                workspace?.workspaceModels
+                  ? { ...workspace, models: workspace.workspaceModels }
+                  : snapshot,
+                run.modelSelection,
+              );
+        if (problem) {
+          yield* settleStartFailure({
+            signal: "model-unavailable",
+            title: "Model unavailable",
+            error: new Error(problem),
+            message: problem,
+          });
+          return;
+        }
+        if (!(yield* isCurrentAttemptInStatus("starting"))) return;
+      }
       const existingSessionProjection = projection.providerSessions.find(
         (candidate) => candidate.id === providerSessionId,
       );

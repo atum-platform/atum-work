@@ -208,7 +208,7 @@ describe("Slice 4 fast-path MCP relay", () => {
         >([]);
         const activeRunRef = yield* Ref.make<OrchestrationV2Run | null>(null);
 
-        const providers: ReadonlyArray<ServerProvider> = [
+        const providers: ServerProvider[] = [
           makeProvider(codexInstanceId, "codex", [
             { slug: "gpt-5.4", name: "GPT-5.4" },
             { slug: "gpt-5.3-codex", name: "GPT-5.3 Codex" },
@@ -385,6 +385,45 @@ describe("Slice 4 fast-path MCP relay", () => {
         expect(yield* Ref.get(sentDispatches)).toEqual([
           { text: "Run on Claude Opus", mode: "queue", modelSelection: requestedClaude },
         ]);
+
+        const current = providers[1]!;
+        const original = current.models[0]!;
+        const lowOnly = createModelCapabilities({
+          optionDescriptors: [
+            {
+              id: "reasoningEffort",
+              label: "Reasoning",
+              type: "select",
+              role: "reasoning",
+              options: [{ id: "low", label: "Low" }],
+            },
+          ],
+        });
+        for (const models of [
+          [{ ...original, capabilities: lowOnly }],
+          [{ ...original, capabilities: null }],
+          [],
+        ]) {
+          providers[1] = { ...current, models };
+          const refused = yield* service
+            .sendToThread(scope, {
+              threadId,
+              message: "Stale atomic selection",
+              ensureModelSelection: requestedClaude,
+            })
+            .pipe(Effect.flip);
+          expect(refused.code).toBe("model_unavailable");
+          const continued = yield* service
+            .sendToThread(scope, {
+              threadId,
+              message: "Continue with the saved selection",
+              mode: "queue",
+            })
+            .pipe(Effect.flip);
+          expect(continued.code).toBe("model_unavailable");
+          expect(yield* Ref.get(sentDispatches)).toHaveLength(1);
+        }
+        providers[1] = current;
 
         // 1b. R2 P1-4: With an active running turn on a different model, default mode ("auto") NEVER steers into the wrong model; it queues with exact requested model
         yield* Ref.set(activeRunRef, {

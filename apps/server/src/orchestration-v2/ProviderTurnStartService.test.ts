@@ -1,3 +1,5 @@
+import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import { createModelCapabilities } from "@t3tools/shared/model";
 import {
   serializeAssistantCitation,
   expandAssistantCitationsForProvider,
@@ -223,6 +225,7 @@ function startWithMissingWorktree(
           },
         }),
         Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({}),
+        Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({}),
         Layer.mock(ProviderAuthService.ProviderAuthService)({
           tryHandlePromptCommand: () => Effect.succeed(false),
         }),
@@ -456,6 +459,7 @@ it.each([
 });
 
 function makeLocalCommandHarness(input: {
+  readonly getInstance?: ProviderInstanceRegistry.ProviderInstanceRegistry["Service"]["getInstance"];
   readonly text: string;
   readonly manualContinuation?: boolean;
   readonly nativeResumeUnsupported?: boolean;
@@ -1395,6 +1399,9 @@ function makeLocalCommandHarness(input: {
                   } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime),
             ),
         }),
+        Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+          getInstance: input.getInstance ?? (() => Effect.undefined),
+        }),
         Layer.mock(ProviderAuthService.ProviderAuthService)({ tryHandlePromptCommand }),
         Layer.mock(RunExecutionService.RunExecutionServiceV2)({
           startRootRun,
@@ -2246,6 +2253,91 @@ it("finds abandoned turns in a long history reading each record a bounded number
   const records = runs.length + attempts.length + providerTurns.length;
   expect(reads).toBeLessThanOrEqual(4 * records);
 });
+
+effectIt.effect.each([
+  "supported",
+  "removed",
+  "missing",
+  "workspace",
+  "interactive",
+  "pinned",
+] as const)("rechecks queued effort before provider start: %s", (state) =>
+  Effect.gen(function* () {
+    const catalog = (high: boolean) => [
+      {
+        slug: "gpt-5.4",
+        name: "Fixture",
+        isCustom: false,
+        capabilities: createModelCapabilities({
+          optionDescriptors: [
+            {
+              id: "reasoningEffort",
+              label: "Reasoning",
+              role: "reasoning",
+              type: "select",
+              options: (high ? ["low", "high"] : ["low"]).map((id) => ({ id, label: id })),
+            },
+          ],
+        }),
+      },
+    ];
+    const provider = {
+      instanceId: ProviderInstanceId.make("codex-personal"),
+      enabled: true,
+      models: catalog(true),
+    };
+    const refresh = vi.fn(() =>
+      Effect.succeed({
+        ...provider,
+        models:
+          state === "removed"
+            ? catalog(false)
+            : state === "missing" || state === "pinned"
+              ? []
+              : provider.models,
+      }),
+    );
+    const harness = makeLocalCommandHarness({
+      text: "Queued message",
+      sideChat: { contextRun: "current" },
+      ...(state === "interactive" ? {} : { createdBy: "agent" as const }),
+      getInstance: () =>
+        Effect.succeed({
+          snapshot: { getSnapshot: Effect.succeed(provider), refresh: Effect.suspend(refresh) },
+          ...(state === "workspace"
+            ? {
+                snapshotForCwd: () =>
+                  Effect.succeed({ ...provider, workspaceModels: catalog(false) }),
+              }
+            : {}),
+        } as never),
+    });
+    const projection = harness.projection();
+    harness.setProjection({
+      ...projection,
+      thread: { ...projection.thread, hidden: state === "pinned" },
+      runs: projection.runs.map((run) => ({
+        ...run,
+        modelSelection: {
+          ...run.modelSelection,
+          ...(state === "pinned" ? {} : { options: [{ id: "reasoningEffort", value: "high" }] }),
+        },
+      })),
+    });
+    yield* harness.start;
+    expect(refresh).toHaveBeenCalledTimes(state === "interactive" ? 0 : 1);
+    if (state === "supported" || state === "interactive") {
+      expect(harness.startTurn).toHaveBeenCalledTimes(1);
+      expect(harness.startTurn.mock.calls[0]?.[0].modelSelection.options).toEqual([
+        { id: "reasoningEffort", value: "high" },
+      ]);
+    } else {
+      expect(harness.open).not.toHaveBeenCalled();
+      expect(harness.startTurn).not.toHaveBeenCalled();
+      expect(harness.projection().runs.at(-1)?.status).toBe("failed");
+    }
+  }),
+);
 
 effectIt.effect("sends new steering text when restarting a manual continuation", () =>
   Effect.gen(function* () {
