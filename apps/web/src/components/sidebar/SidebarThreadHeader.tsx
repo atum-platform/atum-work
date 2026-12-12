@@ -1,9 +1,11 @@
+import { useLocation, useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import {
   FolderPlusIcon,
   GitBranchIcon,
   PlusIcon,
   SearchIcon,
+  SlidersHorizontalIcon,
   SquarePenIcon,
   XIcon,
 } from "lucide-react";
@@ -15,14 +17,17 @@ import {
   type RefObject,
 } from "react";
 
+import { openHostSettings } from "~/atum/hostSettings";
 import { isAtumWorkBuild } from "~/atum/surfaceMode";
 import { runAtumBandCommand } from "~/atum/workCommands";
 import { useWorkLanguage } from "~/atum/workProjects";
 import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuShortcut, MenuTrigger } from "../ui/menu";
-import { SidebarInput, SidebarMenuButton } from "../ui/sidebar";
+import { SidebarInput, SidebarMenuButton, useSidebar } from "../ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+
+import { isSidebarUtilityPage } from "./mainAppLocation";
 
 export interface SidebarThreadHeaderProps {
   hasProjects: boolean;
@@ -60,8 +65,7 @@ export function SidebarThreadHeader({
   onClearSearch,
 }: SidebarThreadHeaderProps) {
   const gt = useGT();
-  // Search, filter, plus in every mode (owner 2026-11-28: "Filter button now added to Chat but gone
-  // from Work?"). The list holds every project's threads in Work mode too, so the filter still narrows it.
+  // Keep project scoping in the search field and the New button at the outer edge.
   const showProjectScope = hasProjects;
   const resultsVisible = isSearching && searchResultCount > 0;
   // Shrinking results can remove the active option; never leave aria-activedescendant pointing at it.
@@ -117,9 +121,10 @@ export function SidebarThreadHeader({
             <XIcon className="size-3" />
           </Button>
         ) : null}
+        {isAtumWorkBuild && showProjectScope ? projectScope : null}
       </div>
       <div className={cn("flex shrink-0 items-center", isAtumWorkBuild && "gap-1.5")}>
-        {showProjectScope ? projectScope : null}
+        {isAtumWorkBuild ? <WorkPreferences /> : showProjectScope ? projectScope : null}
         {isAtumWorkBuild ? (
           <AtumNewMenu
             newThreadShortcutLabel={newThreadShortcutLabel}
@@ -153,6 +158,27 @@ export function SidebarThreadHeader({
         )}
       </div>
     </div>
+  );
+}
+
+function WorkPreferences() {
+  const gt = useGT();
+  const navigate = useNavigate();
+  const { isMobile, setOpenMobile } = useSidebar();
+  const isUtility = useLocation({ select: (location) => isSidebarUtilityPage(location.pathname) });
+  if (isUtility) return null;
+  return (
+    <SidebarHeaderIconButton
+      label={gt("Settings")}
+      onClick={() => {
+        if (isMobile) setOpenMobile(false);
+        void openHostSettings("work").then((opened) => {
+          if (!opened) void navigate({ to: "/settings" });
+        });
+      }}
+    >
+      <SlidersHorizontalIcon aria-hidden />
+    </SidebarHeaderIconButton>
   );
 }
 
