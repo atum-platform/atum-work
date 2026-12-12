@@ -46,26 +46,23 @@ vi.mock(import("~/atum/surfaceMode"), async (original) => {
 
 const chipSelector = "[data-atum-work-project-row] [data-atum-work-project-chip]";
 
-it("Work's no-project home names the chip Project or folder, above the starters", async () => {
+async function renderWorkScratchHome(): Promise<AsyncDisposableStack> {
+  await using stack = new AsyncDisposableStack();
   const viewport = { width: window.innerWidth, height: window.innerHeight };
   await page.viewport(1440, 900);
-  await using _viewport = {
-    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
-  };
+  stack.defer(() => page.viewport(viewport.width, viewport.height));
   const style = document.createElement("style");
   style.textContent = stylesheet;
   document.documentElement.dataset.atumMode = "work";
   document.head.append(style);
-  using _style = {
-    [Symbol.dispose]: () => {
-      delete document.documentElement.dataset.atumMode;
-      style.remove();
-      setAppearanceMode("system");
-    },
-  };
+  stack.defer(() => {
+    delete document.documentElement.dataset.atumMode;
+    style.remove();
+    setAppearanceMode("system");
+  });
   setAppearanceMode("light");
   // With starters on, the fake environment's one project is the no-project (scratch) home.
-  using _environment = installFakeEnvironment([], { workStarters: true });
+  stack.use(installFakeEnvironment([], { workStarters: true }));
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
@@ -78,10 +75,16 @@ it("Work's no-project home names the chip Project or folder, above the starters"
     });
   const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draftId}`] }));
   await router.load();
-  await using _app = await render(<AppRoot router={router} />, { router: false });
+  // AppRoot mounts its own router.
+  stack.use(await render(<AppRoot router={router} />, { router: false }));
+  await expect.element(page.getByRole("button", { name: "Write", exact: true })).toBeEnabled();
+  return stack.move();
+}
+
+it("Work's no-project home names the chip Project or folder, above the starters", async () => {
+  await using _home = await renderWorkScratchHome();
 
   const write = page.getByRole("button", { name: "Write", exact: true });
-  await expect.element(write).toBeEnabled();
   await expect
     .poll(() => document.querySelector(chipSelector)?.textContent ?? "")
     .toContain("Project or folder");
@@ -91,4 +94,66 @@ it("Work's no-project home names the chip Project or folder, above the starters"
   await expect.element(page.getByText("No sessions yet", { exact: true })).toBeVisible();
   const evidence = import.meta.env.VITE_COWORK_EVIDENCE;
   if (evidence) await page.screenshot({ path: `${evidence}/work-no-project-home-light.png` });
+});
+
+/** Visible footer controls that overlap one another or spill out of the footer. */
+function footerCollisions(footer: HTMLElement): string[] {
+  const bounds = footer.getBoundingClientRect();
+  const controls = Array.from(footer.querySelectorAll<HTMLElement>("button")).filter(
+    (control) =>
+      control.getBoundingClientRect().width > 0 &&
+      getComputedStyle(control).visibility !== "hidden",
+  );
+  const name = (control: HTMLElement) =>
+    control.getAttribute("aria-label") ?? control.textContent?.trim() ?? control.tagName;
+  const problems: string[] = [];
+  controls.forEach((control, index) => {
+    const rect = control.getBoundingClientRect();
+    if (rect.left < bounds.left - 0.5 || rect.right > bounds.right + 0.5) {
+      problems.push(`${name(control)} spills out of the footer`);
+    }
+    const truncates = control.matches(
+      "[data-atum-work-project-chip], [data-chat-provider-model-picker]",
+    );
+    if (truncates && control.scrollWidth > control.clientWidth + 1) {
+      problems.push(`${name(control)} overflows its own box`);
+    }
+    for (const other of controls.slice(index + 1)) {
+      const otherRect = other.getBoundingClientRect();
+      if (
+        rect.left < otherRect.right - 0.5 &&
+        otherRect.left < rect.right - 0.5 &&
+        rect.top < otherRect.bottom - 0.5 &&
+        otherRect.top < rect.bottom - 0.5
+      ) {
+        problems.push(`${name(control)} overlaps ${name(other)}`);
+      }
+    }
+  });
+  return problems;
+}
+
+it("Work's composer footer never overlaps itself when the panel is squeezed", async () => {
+  await using _home = await renderWorkScratchHome();
+  const column = document.querySelector<HTMLElement>("[data-chat-column]")!;
+  const footer = document.querySelector<HTMLElement>("[data-chat-composer-footer]")!;
+  const chip = () => document.querySelector<HTMLElement>(chipSelector)!;
+  const evidence = import.meta.env.VITE_COWORK_EVIDENCE;
+
+  for (const appearance of ["light", "dark"] as const) {
+    setAppearanceMode(appearance);
+    // The owner's squeeze: thread list and Browser open leave the centre panel this wide.
+    for (const width of [280, 320, 400, 480, 600]) {
+      column.style.flex = "none";
+      column.style.width = `${width}px`;
+      await expect.poll(() => footerCollisions(footer)).toEqual([]);
+      expect(chip().textContent).toContain("Project or folder");
+      if (evidence) {
+        await page.screenshot({
+          path: `${evidence}/work-composer-panel-${width}-${appearance}.png`,
+          element: column,
+        });
+      }
+    }
+  }
 });
