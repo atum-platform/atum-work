@@ -8,5 +8,5 @@ T3 utility footer still opens its own Settings. The Atum footer no longer duplic
 The two header and bridge Chromium suites passed five cases with the Atum icon alias enabled.
 The two broader project-filter and thread-header suites passed nine cases under their normal
 fixture configuration. Combining those suites with the forced icon alias initially failed to
-import ChatView. Typecheck passed with existing suggestions. The change requires a later Work
+import ChatView. A fresh combined run with VITE_ATUM_WORK_BUILD=1 then passed all 14 tests across all four files. Typecheck and targeted lint passed. The change requires a later Work
 archive and Desktop pin.
