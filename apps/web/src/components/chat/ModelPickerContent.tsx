@@ -8,6 +8,7 @@ import {
   type ResolvedKeybindingsConfig,
   MODEL_PICKER_JUMP_KEYBINDING_COMMANDS,
 } from "@t3tools/contracts";
+import { resolveModelFavoriteSlug } from "@t3tools/shared/serverSettings";
 import { resolveSelectableModel } from "@t3tools/shared/model";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -502,6 +503,14 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       activeEntry,
       modelOptionsByInstance.get(props.activeInstanceId) ?? [],
     );
+  const catalog = Array.from(modelOptionsByInstance, ([instanceId, models]) => ({
+    instanceId,
+    models,
+  }));
+  const resolvedFavorites = favorites.map((favorite) => ({
+    provider: favorite.provider,
+    model: resolveModelFavoriteSlug(catalog, favorite),
+  }));
   const [selectedInstanceId, setSelectedInstanceId] = useState<ProviderInstanceId | "favorites">(
     () => {
       if (
@@ -511,7 +520,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       ) {
         return props.activeInstanceId;
       }
-      const hasPickableFavorite = favorites.some((favorite) => {
+      const hasPickableFavorite = resolvedFavorites.some((favorite) => {
         const entry = instanceEntries.find((entry) => entry.instanceId === favorite.provider);
         return (
           entry !== undefined &&
@@ -535,7 +544,13 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     gitCwd: props.workspaceCwd ?? null,
     instanceId: selectedInstanceId === "favorites" ? undefined : selectedInstanceId,
   });
-  const favoritesSet = new Set(favorites.map((fav) => providerModelKey(fav.provider, fav.model)));
+  const favoritesSet = new Set(
+    resolvedFavorites.map((fav) => providerModelKey(fav.provider, fav.model)),
+  );
+  const canFold = (model: ModelPickerItem) =>
+    model.isLegacy &&
+    !selectedModelKeySet.has(modelPickerModelKey(model.instanceId, model.slug)) &&
+    !favoritesSet.has(providerModelKey(model.instanceId, model.slug));
   const [expandedLegacyInstances, setExpandedLegacyInstances] = useState(
     () =>
       new Set<ProviderInstanceId>(
@@ -557,7 +572,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   const serverKeybindings = useAtomValue(primaryServerKeybindingsAtom);
   const keybindings = providedKeybindings ?? serverKeybindings;
   const [searchHeight, setSearchHeight] = useState(0);
-  const toggleFavorite = useToggleEnvironmentModelFavorite(props.environmentId);
+  const toggleFavorite = useToggleEnvironmentModelFavorite(props.environmentId, catalog);
 
   const focusSearchInput = () => {
     searchInputRef.current?.focus({ preventScroll: true });
@@ -723,7 +738,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       if (!matchesLockedProvider(model)) continue;
       const isFavorite = favoritesSet.has(providerModelKey(model.instanceId, model.slug));
       if (isFavorite) addRow("favorites");
-      if (model.isLegacy && !isFavorite) {
+      if (canFold(model)) {
         tabsWithLegacyRow.add(model.instanceId);
       } else {
         addRow(model.instanceId);
@@ -813,9 +828,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     const currentModels: ModelPickerItem[] = [];
     const legacyModels: ModelPickerItem[] = [];
     for (const model of filteredModels) {
-      const isLegacy =
-        model.isLegacy && !favoritesSet.has(providerModelKey(model.instanceId, model.slug));
-      (isLegacy ? legacyModels : currentModels).push(model);
+      (canFold(model) ? legacyModels : currentModels).push(model);
     }
     if (legacyModels.length === 0) {
       return null;

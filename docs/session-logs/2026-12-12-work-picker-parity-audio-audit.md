@@ -82,3 +82,20 @@ lint passed. No live provider, saved session or release pin was changed.
 Final integration checks on the shortened Work picker rows passed 17 Chromium cases
 across five Work suites. The four standalone header cases passed under the standalone
 configuration. The shared search file matches upstream ed478ae0 byte for byte.
+
+## Review correction for model retention
+
+Both Chromium probes failed at 5841a76acf. Collapsing older rows hid selected
+Opus 5.5, and a saved Luna alias opened the provider list instead of Favorites.
+The fold and height calculation now exclude selected and favorite rows.
+The picker uses T3 ed478ae0's resolveModelFavoriteSlug and modelFavoriteChanges
+from packages/shared/src/serverSettings.ts with the projected picker catalog.
+Exact IDs win within each provider. Removing a star clears saved aliases in
+one settings patch. Opening a picker never migrates stored preferences.
+
+After correction, 16 Work Chromium cases passed across ProviderModelPicker
+and useSettings.favorites. All 47 shared settings tests passed with the
+workspace Vite+ binary, including alias removal and re-starring. Web type
+checking, formatting and lint passed. The broader check:changed run reported
+Knip findings outside these files in the partial install. Hosted checks and
+targeted review remain separate gates.
