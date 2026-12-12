@@ -198,7 +198,10 @@ it.runIf(import.meta.env.VITE_ATUM_WORK_BUILD === "1")(
     const codexLevels = effortLevels();
 
     await userEvent.click(page.getByRole("button", { name: "Claude", exact: true }));
-    await userEvent.click(page.getByRole("option", { name: /Opus 4\.6/ }));
+    const opus = page.getByRole("option", { name: /Opus 4\.6/ });
+    await expect.element(opus).toBeVisible();
+    expect(opus.element().textContent).not.toContain("Claude Opus");
+    await userEvent.click(opus);
     // The chip shows the short name beside the provider's icon.
     await expect.poll(() => trigger().textContent).toMatch(/Opus 4\.6/);
     expect(trigger().textContent).not.toMatch(/Claude Opus/);

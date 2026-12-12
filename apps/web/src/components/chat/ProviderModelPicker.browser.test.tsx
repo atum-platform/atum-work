@@ -345,7 +345,9 @@ it("keeps the touch keyboard down while choosing a provider", async () => {
   await vi.waitFor(() => expect(document.activeElement).toBe(popup));
 
   await page.getByRole("button", { name: /^Claude/ }).click();
-  await expect.element(page.getByRole("option", { name: /Claude model/ })).toBeVisible();
+  const rowName =
+    import.meta.env.VITE_ATUM_WORK_BUILD === "1" ? /model\s*, Claude/ : /Claude model/;
+  await expect.element(page.getByRole("option", { name: rowName })).toBeVisible();
   await expect.element(search).not.toHaveFocus();
 });
 

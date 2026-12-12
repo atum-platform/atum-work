@@ -47,7 +47,7 @@ import {
   ComboboxItem,
   ComboboxListVirtualized,
 } from "../ui/combobox";
-import { ModelEsque } from "./providerIconUtils";
+import { getTriggerDisplayModelName, ModelEsque } from "./providerIconUtils";
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { registerModelPickerContent } from "../../modelPickerVisibility";
 import { primaryServerKeybindingsAtom } from "../../state/server";
@@ -1286,7 +1286,11 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                     key={modelKey}
                     index={index}
                     slug={model.slug}
-                    name={model.name}
+                    name={
+                      isAtumWorkBuild
+                        ? getTriggerDisplayModelName(model, model.driverKind)
+                        : model.name
+                    }
                     subProvider={model.subProvider}
                     instanceId={model.instanceId}
                     driverKind={model.driverKind}

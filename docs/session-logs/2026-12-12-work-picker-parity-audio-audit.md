@@ -66,3 +66,19 @@ the shared store); nothing was installed.
 Not covered on the real entry point: an Atum-selected thread. The fake server's settings do not
 reach the composer's provider-instance settings, so `atum-managed` resolves disabled there; Atum
 picker behaviour stays covered at component level.
+
+## Integration with Work Preferences
+
+Rebased on 2b804213cf. The picker row beside the provider icon now uses the same
+short-name resolver as the trigger for Atum Work. Search still indexes the full
+catalog identity. Hover and arrow navigation keep the selection untouched.
+
+Four upstream sidebar cases target a standalone “New thread” button. They pass
+in standalone mode and fail when forced into the Atum build, which has a “New”
+menu. The Atum-specific sidebar, Preferences, model selection and project
+filtering checks cover the product controls. The scoped web typecheck and
+lint passed. No live provider, saved session or release pin was changed.
+
+Final integration checks on the shortened Work picker rows passed 17 Chromium cases
+across five Work suites. The four standalone header cases passed under the standalone
+configuration. The shared search file matches upstream ed478ae0 byte for byte.
