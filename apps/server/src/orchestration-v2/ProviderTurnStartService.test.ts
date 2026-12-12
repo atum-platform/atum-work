@@ -1,4 +1,4 @@
-import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { createModelCapabilities } from "@t3tools/shared/model";
 import {
   serializeAssistantCitation,
@@ -225,7 +225,7 @@ function startWithMissingWorktree(
           },
         }),
         Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({}),
-        Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({}),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({}),
         Layer.mock(ProviderAuthService.ProviderAuthService)({
           tryHandlePromptCommand: () => Effect.succeed(false),
         }),
@@ -459,7 +459,7 @@ it.each([
 });
 
 function makeLocalCommandHarness(input: {
-  readonly getInstance?: ProviderInstanceRegistry.ProviderInstanceRegistry["Service"]["getInstance"];
+  readonly getProviders?: ProviderRegistry.ProviderRegistry["Service"]["getProviders"];
   readonly text: string;
   readonly manualContinuation?: boolean;
   readonly nativeResumeUnsupported?: boolean;
@@ -1399,8 +1399,8 @@ function makeLocalCommandHarness(input: {
                   } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime),
             ),
         }),
-        Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
-          getInstance: input.getInstance ?? (() => Effect.undefined),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: input.getProviders ?? Effect.succeed([]),
         }),
         Layer.mock(ProviderAuthService.ProviderAuthService)({ tryHandlePromptCommand }),
         Layer.mock(RunExecutionService.RunExecutionServiceV2)({
@@ -2260,6 +2260,8 @@ effectIt.effect.each([
   "missing",
   "workspace",
   "interactive",
+  "delegated",
+  "visible",
   "pinned",
 ] as const)("rechecks queued effort before provider start: %s", (state) =>
   Effect.gen(function* () {
@@ -2286,38 +2288,38 @@ effectIt.effect.each([
       enabled: true,
       models: catalog(true),
     };
-    const refresh = vi.fn(() =>
-      Effect.succeed({
-        ...provider,
-        models:
-          state === "removed"
-            ? catalog(false)
-            : state === "missing" || state === "pinned"
-              ? []
-              : provider.models,
-      }),
+    const readCatalog = vi.fn(() =>
+      Effect.succeed([
+        {
+          ...provider,
+          models:
+            state === "removed"
+              ? catalog(false)
+              : state === "missing" || state === "pinned"
+                ? []
+                : provider.models,
+          workspaceSnapshots:
+            state === "workspace"
+              ? [{ cwd: "/tmp/native-account-command", models: catalog(false) }]
+              : [],
+        },
+      ] as never),
     );
     const harness = makeLocalCommandHarness({
       text: "Queued message",
       sideChat: { contextRun: "current" },
       ...(state === "interactive" ? {} : { createdBy: "agent" as const }),
-      getInstance: () =>
-        Effect.succeed({
-          snapshot: { getSnapshot: Effect.succeed(provider), refresh: Effect.suspend(refresh) },
-          ...(state === "workspace"
-            ? {
-                snapshotForCwd: () =>
-                  Effect.succeed({ ...provider, workspaceModels: catalog(false) }),
-              }
-            : {}),
-        } as never),
+      getProviders: Effect.suspend(readCatalog),
     });
     const projection = harness.projection();
     harness.setProjection({
       ...projection,
-      thread: { ...projection.thread, hidden: state === "pinned" },
+      thread: { ...projection.thread, hidden: state !== "visible" && state !== "interactive" },
       runs: projection.runs.map((run) => ({
         ...run,
+        ...(state === "delegated"
+          ? { delegatedTaskId: "test-delegated-task" as NonNullable<typeof run.delegatedTaskId> }
+          : {}),
         modelSelection: {
           ...run.modelSelection,
           ...(state === "pinned" ? {} : { options: [{ id: "reasoningEffort", value: "high" }] }),
@@ -2325,8 +2327,15 @@ effectIt.effect.each([
       })),
     });
     yield* harness.start;
-    expect(refresh).toHaveBeenCalledTimes(state === "interactive" ? 0 : 1);
-    if (state === "supported" || state === "interactive") {
+    expect(readCatalog).toHaveBeenCalledTimes(
+      state === "interactive" || state === "delegated" || state === "visible" ? 0 : 1,
+    );
+    if (
+      state === "supported" ||
+      state === "interactive" ||
+      state === "delegated" ||
+      state === "visible"
+    ) {
       expect(harness.startTurn).toHaveBeenCalledTimes(1);
       expect(harness.startTurn.mock.calls[0]?.[0].modelSelection.options).toEqual([
         { id: "reasoningEffort", value: "high" },

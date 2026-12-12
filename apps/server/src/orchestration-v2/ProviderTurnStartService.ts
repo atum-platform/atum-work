@@ -1,5 +1,5 @@
-import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
-import { hasExplicitEffort, unavailableSelection } from "../provider/advertisedSelection.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import { withWorkspaceModels, unavailableSelection } from "../provider/advertisedSelection.ts";
 import { classifyCodexManagedError } from "../provider/CodexManagedErrors.ts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
@@ -284,7 +284,7 @@ export const layer: Layer.Layer<
   | GitWorkflowService.GitWorkflowService
   | ProjectService.ProjectService
   | ProviderAuthService.ProviderAuthService
-  | ProviderInstanceRegistry.ProviderInstanceRegistry
+  | ProviderRegistry.ProviderRegistry
   | ProjectionStore.ProjectionStoreV2
   | ProviderSessionManager.ProviderSessionManagerV2
   | RunExecutionService.RunExecutionServiceV2
@@ -303,7 +303,7 @@ export const layer: Layer.Layer<
     const { baseDir } = yield* ServerConfig.ServerConfig;
     const projects = yield* ProjectService.ProjectService;
     const providerAuth = yield* ProviderAuthService.ProviderAuthService;
-    const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
+    const providers = yield* ProviderRegistry.ProviderRegistry;
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
@@ -915,29 +915,18 @@ export const layer: Layer.Layer<
       }
       const resolvedRuntimePolicy = resolvedPolicy.success;
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
-      // A queued relay request can outlive the catalog that admitted it. Check the
-      // selected instance again before opening or reusing a provider session.
+      // Work uses hidden scratch threads and visible work-learning threads. Read
+      // the latest published catalog at dispatch without launching provider or skills probes.
       if (
         message.creationSource === "mcp" &&
-        (projection.thread.hidden || hasExplicitEffort(run.modelSelection))
+        run.delegatedTaskId === undefined &&
+        (projection.thread.hidden || projection.thread.id.startsWith("work-learning-"))
       ) {
-        const instance = yield* providerInstances.getInstance(run.providerInstanceId);
-        const snapshot = instance && (yield* instance.snapshot.refresh);
-        const workspace =
-          instance?.snapshotForCwd && resolvedRuntimePolicy.cwd !== null
-            ? yield* instance
-                .snapshotForCwd(resolvedRuntimePolicy.cwd)
-                .pipe(Effect.orElseSucceed(() => null))
-            : undefined;
-        const problem =
-          workspace === null || workspace?.workspaceModelsPending
-            ? "Workspace models are unavailable."
-            : unavailableSelection(
-                workspace?.workspaceModels
-                  ? { ...workspace, models: workspace.workspaceModels }
-                  : snapshot,
-                run.modelSelection,
-              );
+        const provider = withWorkspaceModels(
+          yield* providers.getProviders,
+          resolvedRuntimePolicy.cwd ?? undefined,
+        ).find((row) => row.instanceId === run.providerInstanceId);
+        const problem = unavailableSelection(provider, run.modelSelection);
         if (problem) {
           yield* settleStartFailure({
             signal: "model-unavailable",
