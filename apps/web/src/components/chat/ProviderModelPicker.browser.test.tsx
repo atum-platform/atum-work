@@ -456,6 +456,9 @@ it("uses native expansion and search for Atum and selects the original ACP slug"
   await expect.element(expandedModel).toBeVisible();
   await page.getByText("Show less", { exact: true }).click();
   await expect.element(expandedModel).not.toBeInTheDocument();
+  // Search also matches a model's route slug.
+  await page.getByRole("combobox").fill("nguyet");
+  await expect.element(page.getByRole("option").filter({ hasText: "GPT-6 Luna" })).toBeVisible();
   await page.getByRole("combobox").fill("Opus");
   await expandedModel.click();
   expect(onInstanceModelChange).toHaveBeenCalledWith(instanceId, opus);

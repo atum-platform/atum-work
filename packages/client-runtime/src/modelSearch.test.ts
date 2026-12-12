@@ -51,6 +51,22 @@ describe("scoreModelPickerSearch", () => {
     expect(nonFavoriteExactScore).not.toBeNull();
     expect(nonFavoriteExactScore!).toBeLessThan(favoriteScore!);
   });
+
+  it("matches accents whether they are precomposed or decomposed", () => {
+    const model = { driverKind: "pi", providerDisplayName: "Pi", name: "Caf\u00e9 Pro" };
+    expect(scoreModelPickerSearch(model, "Cafe\u0301 Pro")).not.toBeNull();
+    expect(
+      scoreModelPickerSearch({ ...model, name: "Cafe\u0301 Pro" }, "Caf\u00e9 Pro"),
+    ).not.toBeNull();
+  });
+
+  it("finds a model by its slug when its display name differs", () => {
+    const model = { driverKind: "acpRegistry", providerDisplayName: "Atum", name: "GPT-6 Luna" };
+    expect(scoreModelPickerSearch(model, "nguyet")).toBeNull();
+    expect(
+      scoreModelPickerSearch({ ...model, slug: "atum-managed:nguyet-thuc" }, "nguyet"),
+    ).not.toBeNull();
+  });
 });
 
 type CatalogModel = {
@@ -58,6 +74,7 @@ type CatalogModel = {
   providerDisplayName: string;
   name: string;
   subProvider?: string;
+  slug?: string;
   isFavorite?: boolean;
 };
 
@@ -164,5 +181,21 @@ describe("rankModelPickerSearch", () => {
       "Claude Opus 5.5",
       "Claude Opus 5",
     ]);
+  });
+
+  it("weighs provider matches the same whether or not a model has a sub-provider", () => {
+    const openCode = { driverKind: "opencode", providerDisplayName: "OpenCode" };
+    expect(
+      search("opencode", [
+        { ...openCode, name: "Kimi K3", subProvider: "Moonshot" },
+        { ...openCode, name: "Big Pickle" },
+      ]),
+    ).toEqual(["Kimi K3", "Big Pickle"]);
+    expect(
+      search("work", [
+        { driverKind: "acp", providerDisplayName: "Network", name: "Beta" },
+        { driverKind: "acp", providerDisplayName: "Work", name: "Alpha", subProvider: "Acme" },
+      ]),
+    ).toEqual(["Alpha", "Beta"]);
   });
 });
