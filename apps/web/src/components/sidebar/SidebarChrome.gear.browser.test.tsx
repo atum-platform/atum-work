@@ -4,6 +4,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { render, stubGlobal } from "../../../test/render";
 import { SidebarProvider } from "../ui/sidebar";
 import { SidebarChromeFooter } from "./SidebarChrome";
+import { SidebarThreadHeader } from "./SidebarThreadHeader";
 
 vi.mock(import("~/atum/surfaceMode"), async (importOriginal) => ({
   ...(await importOriginal()),
@@ -34,9 +35,26 @@ function atumHost(build: "0" | "1", bridge?: unknown): Disposable {
   };
 }
 
-async function pressGear() {
+async function pressPreferences() {
   const screen = await render(
     <SidebarProvider defaultOpen>
+      <SidebarThreadHeader
+        hasProjects={false}
+        projectScope={null}
+        onNewThread={() => {}}
+        newThreadDisabled={false}
+        newThreadShortcutLabel={null}
+        newThreadInProjectShortcutLabel={null}
+        showNewThreadInProjectHint={false}
+        searchInputRef={{ current: null }}
+        searchQuery=""
+        onSearchQueryChange={() => {}}
+        onSearchKeyDown={() => {}}
+        isSearching={false}
+        searchResultCount={0}
+        activeSearchResultIndex={0}
+        onClearSearch={() => {}}
+      />
       <SidebarChromeFooter />
     </SidebarProvider>,
     { router: "/environment-one/thread-one" },
@@ -45,11 +63,11 @@ async function pressGear() {
   return screen;
 }
 
-describe("Work's gear in Atum", () => {
+describe("Work preferences in Atum", () => {
   it("opens Atum's Settings › Work and leaves Work where it was", async () => {
     const openSettings = vi.fn(async () => true);
     using _host = atumHost("1", { openSettings });
-    await using screen = await pressGear();
+    await using screen = await pressPreferences();
     await vi.waitFor(() => expect(openSettings).toHaveBeenCalledWith("work"));
     expect(screen.router!.state.location.pathname).toBe("/environment-one/thread-one");
   });
@@ -59,7 +77,7 @@ describe("Work's gear in Atum", () => {
     ["a host that refuses", { openSettings: async () => false }],
   ])("falls back to Work's own Settings with %s", async (_name, bridge) => {
     using _host = atumHost("1", bridge);
-    await using screen = await pressGear();
+    await using screen = await pressPreferences();
     await vi.waitFor(() => expect(screen.router!.state.location.pathname).toBe("/settings"));
   });
 });

@@ -35,22 +35,29 @@ function props(overrides: Partial<SidebarThreadHeaderProps> = {}): SidebarThread
 }
 
 describe("SidebarThreadHeader in Work mode", () => {
-  // Owner 2026-11-28: "Filter button now added to Chat but gone from Work?" Chat's roster draws
-  // search, filter, plus; Work's list draws the same row in Work mode, not only in Code mode.
-  it("draws search, filter, plus in that order", async () => {
+  it("keeps project scope in Search and places preferences immediately before New", async () => {
     await using screen = await render(
       <SidebarProvider>
         <SidebarThreadHeader {...props()} />
       </SidebarProvider>,
-      { router: false },
+      { router: "/environment-one/thread-one" },
     );
 
     const search = screen.getByRole("combobox", { name: "Search threads" }).element();
     const filter = screen.getByRole("button", { name: "Projects" }).element();
+    const settings = screen.getByRole("button", { name: "Settings" }).element();
     const plus = screen.getByRole("button", { name: "New" }).element();
 
     expect(search.compareDocumentPosition(filter) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(filter.compareDocumentPosition(plus) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(filter.closest("[data-atum-panel-search]")).toBeTruthy();
+    expect(
+      filter.compareDocumentPosition(settings) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(settings.nextElementSibling).toBe(plus);
+    expect(plus.nextElementSibling).toBeNull();
+    expect(settings.getBoundingClientRect().right).toBeLessThanOrEqual(
+      plus.getBoundingClientRect().left,
+    );
   });
 
   it("leaves the filter out while there is no project to filter by", async () => {
@@ -58,7 +65,7 @@ describe("SidebarThreadHeader in Work mode", () => {
       <SidebarProvider>
         <SidebarThreadHeader {...props({ hasProjects: false })} />
       </SidebarProvider>,
-      { router: false },
+      { router: "/environment-one/thread-one" },
     );
 
     expect(screen.getByRole("button", { name: "New" }).element()).toBeTruthy();

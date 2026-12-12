@@ -16,7 +16,6 @@ import { primaryServerKeybindingsAtom } from "../../state/server";
 import { cn } from "../../lib/utils";
 import { useIssuesSupported, usePullRequestsSupported } from "../../state/environments";
 import { isAtumWorkBuild, useActiveAtumSurfaceMode } from "../../atum/surfaceMode";
-import { openHostSettings } from "../../atum/hostSettings";
 import { T3Wordmark } from "../T3Wordmark";
 import {
   resolveEnvironmentIdentificationPillLabel,
@@ -223,7 +222,7 @@ function SidebarUtilityItem({
         <TooltipTrigger
           render={
             isAtumWorkBuild ? (
-              // Chats' foot gear: the Kit shell's icon button at 26 px, an 18 px glyph.
+              // The Kit shell's icon button at 26 px, an 18 px glyph.
               <button
                 aria-label={label}
                 className="atum-icon-btn size-[26px] [&>svg]:size-[18px]"
@@ -274,15 +273,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   };
   const handleSettingsClick = () => {
     closeMobileSidebar();
-    // In Atum, Work's gear opens Atum's Settings › Work like every other screen's gear; a host
-    // without that bridge (older Desktop, standalone T3) keeps Work's own Settings.
-    if (!isAtumWorkBuild) {
-      void navigate({ to: "/settings" });
-      return;
-    }
-    void openHostSettings("work").then((opened) => {
-      if (!opened) void navigate({ to: "/settings" });
-    });
+    void navigate({ to: "/settings" });
   };
 
   const handleUsageClick = () => {
@@ -342,15 +333,6 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
       )}
       <SidebarThreadUndoNotice />
       <SidebarUpdatePill />
-      {/* Every Atum screen's foot ends with the gear, on the right (layout r1 zone E). */}
-      {isAtumWorkBuild && !isOnUtilityPage ? (
-        <SidebarUtilityItem
-          className="ms-auto"
-          icon={<SettingsIcon />}
-          label={gt("Settings")}
-          onClick={handleSettingsClick}
-        />
-      ) : null}
     </>
   );
   // Atum: the row is the Kit's left-panel foot, as Chats' roster foot.
@@ -364,7 +346,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
 });
 
 export const SidebarChromeFooter = memo(function SidebarChromeFooter() {
-  // Atum: the gear row is the Kit's `.atum-panel-foot`, which owns its own insets as in Chats.
+  // Atum: the utility row is the Kit's `.atum-panel-foot`, which owns its own insets as in Chats.
   return isAtumWorkBuild ? (
     <div className="flex shrink-0 flex-col" data-sidebar="footer">
       <div className="flex flex-col gap-2 px-(--sidebar-content-inset) pt-1 empty:hidden">
