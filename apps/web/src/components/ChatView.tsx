@@ -4023,7 +4023,8 @@ export default function ChatView(props: ChatViewProps) {
                                   atumWork && isDraftHeroState && !embedded ? (
                                     <div
                                       ref={setWorkProjectSlot}
-                                      className="flex min-w-0 items-center"
+                                      // The chip truncates before the model controls do, keeping a few characters.
+                                      className="flex min-w-20 shrink-[999] items-center @max-[26rem]/composer-surface:flex-1"
                                       data-atum-work-project-row=""
                                     />
                                   ) : null
