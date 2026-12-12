@@ -1,3 +1,4 @@
+import { createModelCapabilities } from "@t3tools/shared/model";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import { expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
@@ -422,6 +423,82 @@ it.effect("a launch steps an inherited mode down to the provider's, and refuses 
 
     const offered = yield* launchPi("approval-required");
     expect(offered.launched[0]?.runtimeMode).toBe("approval-required");
+  }),
+);
+
+it.effect.each([
+  { driver: "codex", id: "reasoningEffort" },
+  { driver: "claudeAgent", id: "effort" },
+  { driver: "antigravity", id: "thinking_level" },
+])("checks the explicit $driver effort before launch intake", ({ driver, id }) =>
+  Effect.gen(function* () {
+    const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+    const instanceId = ProviderInstanceId.make(driver);
+    const model = { slug: "fixture", name: "Fixture", isCustom: false };
+    const provider: ServerProvider = {
+      instanceId,
+      driver: ProviderDriverKind.make(driver),
+      enabled: true,
+      installed: true,
+      status: "ready",
+      version: null,
+      auth: { status: "authenticated" },
+      checkedAt: "2026-01-01T00:00:00Z",
+      slashCommands: [],
+      skills: [],
+      models: [
+        {
+          ...model,
+          capabilities: createModelCapabilities({
+            optionDescriptors: [
+              {
+                id,
+                label: "Reasoning",
+                type: "select",
+                role: "reasoning",
+                options: [{ id: "low", label: "Low" }],
+              },
+            ],
+          }),
+        },
+      ],
+    };
+    const providers = [provider];
+    const { projectId, dependencies } = clientLaunchHarness({
+      runtimeModeCeiling: "auto",
+      launched,
+      providers,
+    });
+    const toolkit = yield* ProjectToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(dependencies)),
+      ),
+    );
+    const launch = (value: string) =>
+      toolkit
+        .handle("t3_thread_launch", {
+          title: "Explicit choice",
+          message: "Check",
+          projectId,
+          modelSelection: { instanceId, model: model.slug, options: [{ id, value }] },
+        })
+        .pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.map((items) => items.at(-1)?.result),
+          Effect.provide(dependencies),
+        );
+    expect(yield* launch("high")).toMatchObject({ code: "model_unavailable" });
+    providers[0] = { ...provider, models: [{ ...model, capabilities: null }] };
+    expect(yield* launch("high")).toMatchObject({ code: "model_unavailable" });
+    providers[0] = { ...provider, models: [] };
+    expect(yield* launch("high")).toMatchObject({ code: "model_unavailable" });
+    expect(launched).toHaveLength(0);
+    providers[0] = provider;
+    yield* launch("low");
+    expect(launched.map((item) => item.modelSelection)).toEqual([
+      { instanceId, model: model.slug, options: [{ id, value: "low" }] },
+    ]);
   }),
 );
 
