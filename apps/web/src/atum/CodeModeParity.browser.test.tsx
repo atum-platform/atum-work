@@ -199,220 +199,100 @@ import FilePreviewPanel from "../components/files/FilePreviewPanel";
 
 const envId = EnvironmentId.make("env-code-parity");
 
-describe("S-4 Code-mode parity in Atum Work build", () => {
-  it("keeps all 6 S-1 seams at Code-mode identity defaults under VITE_ATUM_WORK_BUILD=1", () => {
-    expect(import.meta.env.VITE_ATUM_WORK_BUILD).toBe("1");
-    const ref = scopeThreadRef(envId, ThreadId.make("thread-seams-code"));
-    expect(
-      filePreviewRenderer(
-        {
-          environmentId: envId,
-          resource: {
-            _tag: "workspace-file",
-            threadId: ref.threadId,
-            path: "/workspace/Memo.docx",
-          },
-          cwd: "/workspace",
-          relativePath: "Memo.docx",
-          revision: "rev-1",
-          fallback: null,
-        },
-        "code",
-      ),
-    ).toBeNull();
-
-    const surfaces = [
-      { kind: "diff" as const },
-      { kind: "terminal" as const },
-      { kind: "pull-request" as const },
-      { kind: "pull-requests" as const },
-      { kind: "issue" as const },
-      { kind: "files" as const },
-      { kind: "file" as const },
-      { kind: "preview" as const },
-      { kind: "device" as const },
-    ];
-    for (const surface of surfaces) {
-      expect(panelSurfaceFilter(surface, "code")).toBe(true);
-    }
-    expect(filterPanelSurfaces(surfaces, "code")).toBe(surfaces);
-    expect(composerExtras("code")).toBeNull();
-    expect(sidebarRowFilter("code")).toBeNull();
-    expect(
-      timelineRowRenderer(
-        {
-          kind: "changed-files",
-          runId: RunId.make("run-1"),
-          files: [{ path: "Memo.docx", kind: "modified", additions: 1, deletions: 0 }],
-          totalCount: 1,
-          hasGroups: false,
-          onOpen: vi.fn(),
-        },
-        "code",
-      ),
-    ).toBeNull();
-    expect(
-      timelineRowRenderer(
-        {
-          kind: "work-toggle-label",
-          summary: "Edited files",
-          hiddenCount: 3,
-          formatLabel: (summary, count) => `${summary} · ${count}`,
-        },
-        "code",
-      ),
-    ).toBeNull();
-    expect(timelineRowRenderer({ kind: "work-approval", approval: "node" }, "code")).toBeNull();
-    expect(threadViewStateSync(ref, "code")).toBeNull();
-  });
-
-  it("keeps WorkspaceDocumentPreview free of Work slide restoration, persistence, Ask about slide, and DOCX editor in Code mode", async () => {
-    mocks.surfaceMode = "code";
-    mocks.serverConfig = {
-      environment: { capabilities: { binaryFileWrites: true } },
-    };
-    mocks.slideScrollCalls.length = 0;
-    mocks.presentationSlideCount = 4;
-    mocks.docxMounts = 0;
-
-    const threadId = ThreadId.make("thread-code-mode-pptx");
-    const ref = scopeThreadRef(envId, threadId);
-    const relativePath = "decks/code-parity.pptx";
-    // Pre-seed a saved slide to prove Code mode does NOT restore it.
-    usePresentationSlideStore.getState().setPresentationSlide(ref, relativePath, 3, 4);
-    const setSlideSpy = vi.spyOn(usePresentationSlideStore.getState(), "setPresentationSlide");
-    setSlideSpy.mockClear();
-
-    mocks.assetUrlState = {
-      _tag: "Success",
-      url: "blob:code-parity-pptx",
-      fileRevision: "rev-1",
-    };
-    mocks.fileReadError = { failure: "binary_file", relativePath };
-
-    const screen = await render(
-      <FilePreviewPanel
-        environmentId={envId}
-        cwd="/workspace"
-        projectName="demo"
-        relativePath={relativePath}
-        threadRef={ref}
-        composerDraftTarget={ref}
-        keybindings={[] as never}
-        availableEditors={[]}
-        openInShortcutEnabled={false}
-        revealLine={null}
-        revealRequestId={0}
-        revealTarget={undefined}
-        refreshRevision={0}
-        onOpenFile={vi.fn()}
-        onNavigateFolder={vi.fn()}
-        folderTrail={undefined}
-        onPendingChange={vi.fn()}
-        selectedFilePending={false}
-        workspaceMutationId={null}
-      />,
-    );
-    try {
-      await vi.waitFor(() => {
-        expect(screen.container.textContent).toContain("Slide 1 of 4");
-      });
-      // No restoration to slide 3, no persistence write, and no "Ask about slide" button.
-      expect(screen.container.textContent).not.toContain("Slide 3 of 4");
-      expect(mocks.slideScrollCalls).not.toContain(2);
-      expect(setSlideSpy).not.toHaveBeenCalled();
-      expect(screen.container.querySelector('button[aria-label^="Ask about slide"]')).toBeNull();
-    } finally {
-      setSlideSpy.mockRestore();
-      await screen.unmount();
-    }
-
-    // Verify writable .docx also stays on read-only fallback in Code mode (filePreviewRenderer returns null).
-    const docxPath = "reports/code-parity.docx";
-    mocks.fileReadError = { failure: "binary_file", relativePath: docxPath };
-    mocks.assetUrlState = {
-      _tag: "Success",
-      url: "blob:code-parity-docx",
-      fileRevision: "rev-1",
-    };
-    const docxScreen = await render(
-      <FilePreviewPanel
-        environmentId={envId}
-        cwd="/workspace"
-        projectName="demo"
-        relativePath={docxPath}
-        threadRef={ref}
-        composerDraftTarget={ref}
-        keybindings={[] as never}
-        availableEditors={[]}
-        openInShortcutEnabled={false}
-        revealLine={null}
-        revealRequestId={0}
-        revealTarget={undefined}
-        refreshRevision={0}
-        onOpenFile={vi.fn()}
-        onNavigateFolder={vi.fn()}
-        folderTrail={undefined}
-        onPendingChange={vi.fn()}
-        selectedFilePending={false}
-        workspaceMutationId={null}
-      />,
-    );
-    try {
-      await vi.waitFor(() => {
-        expect(
-          docxScreen.container.querySelector('[data-testid="mock-readonly-office-docx"]'),
-        ).not.toBeNull();
-      });
+describe.runIf(import.meta.env.VITE_ATUM_WORK_BUILD === "1")(
+  "S-4 Code-mode parity in Atum Work build",
+  () => {
+    it("keeps all 6 S-1 seams at Code-mode identity defaults under VITE_ATUM_WORK_BUILD=1", () => {
+      expect(import.meta.env.VITE_ATUM_WORK_BUILD).toBe("1");
+      const ref = scopeThreadRef(envId, ThreadId.make("thread-seams-code"));
       expect(
-        docxScreen.container.querySelector('[data-testid="mock-work-docx-editor"]'),
+        filePreviewRenderer(
+          {
+            environmentId: envId,
+            resource: {
+              _tag: "workspace-file",
+              threadId: ref.threadId,
+              path: "/workspace/Memo.docx",
+            },
+            cwd: "/workspace",
+            relativePath: "Memo.docx",
+            revision: "rev-1",
+            fallback: null,
+          },
+          "code",
+        ),
       ).toBeNull();
-      expect(mocks.docxMounts).toBe(0);
-    } finally {
-      mocks.serverConfig = null;
-      mocks.assetUrlState = { _tag: "Loading" };
-      mocks.fileReadError = null;
-      await docxScreen.unmount();
-    }
-  });
 
-  it("keeps WorkspaceBrowserPreview HTML decks free of Work slide restoration and persistence in Code mode", async () => {
-    mocks.surfaceMode = "code";
-    const html = buildWorkHtmlDeckScaffold({
-      title: "Code Mode HTML Deck",
-      slides: [{ title: "Slide One" }, { title: "Slide Two" }, { title: "Slide Three" }],
-    });
-    const blobUrl = URL.createObjectURL(new Blob([html], { type: "text/html" }));
-    mocks.assetUrlState = {
-      _tag: "Success",
-      url: blobUrl,
-      expiresAt: 4_102_444_800_000,
-      waiting: false,
-    };
-    mocks.fileReadError = null;
-
-    const threadId = ThreadId.make("thread-code-mode-html-deck");
-    const ref = scopeThreadRef(envId, threadId);
-    const relativePath = "decks/code-mode-deck.html";
-    useRightPanelStore.getState().openFile(ref, relativePath);
-    usePresentationSlideStore.getState().setPresentationSlide(ref, relativePath, 3, 3);
-    const setSlideSpy = vi.spyOn(usePresentationSlideStore.getState(), "setPresentationSlide");
-    setSlideSpy.mockClear();
-
-    const deckSlideMessages: Array<{ readonly slideIndex: number; readonly slideCount: number }> =
-      [];
-    const onMessage = (event: MessageEvent) => {
-      if (event.data && typeof event.data === "object" && event.data.type === "atum-deck-slide") {
-        deckSlideMessages.push({
-          slideIndex: Number(event.data.slideIndex),
-          slideCount: Number(event.data.slideCount),
-        });
+      const surfaces = [
+        { kind: "diff" as const },
+        { kind: "terminal" as const },
+        { kind: "pull-request" as const },
+        { kind: "pull-requests" as const },
+        { kind: "issue" as const },
+        { kind: "files" as const },
+        { kind: "file" as const },
+        { kind: "preview" as const },
+        { kind: "device" as const },
+      ];
+      for (const surface of surfaces) {
+        expect(panelSurfaceFilter(surface, "code")).toBe(true);
       }
-    };
-    window.addEventListener("message", onMessage);
+      expect(filterPanelSurfaces(surfaces, "code")).toBe(surfaces);
+      expect(composerExtras("code")).toBeNull();
+      expect(sidebarRowFilter("code")).toBeNull();
+      expect(
+        timelineRowRenderer(
+          {
+            kind: "changed-files",
+            runId: RunId.make("run-1"),
+            files: [{ path: "Memo.docx", kind: "modified", additions: 1, deletions: 0 }],
+            totalCount: 1,
+            hasGroups: false,
+            onOpen: vi.fn(),
+          },
+          "code",
+        ),
+      ).toBeNull();
+      expect(
+        timelineRowRenderer(
+          {
+            kind: "work-toggle-label",
+            summary: "Edited files",
+            hiddenCount: 3,
+            formatLabel: (summary, count) => `${summary} · ${count}`,
+          },
+          "code",
+        ),
+      ).toBeNull();
+      expect(timelineRowRenderer({ kind: "work-approval", approval: "node" }, "code")).toBeNull();
+      expect(threadViewStateSync(ref, "code")).toBeNull();
+    });
 
-    const screen = await render(
-      <div className="flex h-96 w-128 flex-col">
+    it("keeps WorkspaceDocumentPreview free of Work slide restoration, persistence, Ask about slide, and DOCX editor in Code mode", async () => {
+      mocks.surfaceMode = "code";
+      mocks.serverConfig = {
+        environment: { capabilities: { binaryFileWrites: true } },
+      };
+      mocks.slideScrollCalls.length = 0;
+      mocks.presentationSlideCount = 4;
+      mocks.docxMounts = 0;
+
+      const threadId = ThreadId.make("thread-code-mode-pptx");
+      const ref = scopeThreadRef(envId, threadId);
+      const relativePath = "decks/code-parity.pptx";
+      // Pre-seed a saved slide to prove Code mode does NOT restore it.
+      usePresentationSlideStore.getState().setPresentationSlide(ref, relativePath, 3, 4);
+      const setSlideSpy = vi.spyOn(usePresentationSlideStore.getState(), "setPresentationSlide");
+      setSlideSpy.mockClear();
+
+      mocks.assetUrlState = {
+        _tag: "Success",
+        url: "blob:code-parity-pptx",
+        fileRevision: "rev-1",
+      };
+      mocks.fileReadError = { failure: "binary_file", relativePath };
+
+      const screen = await render(
         <FilePreviewPanel
           environmentId={envId}
           cwd="/workspace"
@@ -433,113 +313,236 @@ describe("S-4 Code-mode parity in Atum Work build", () => {
           onPendingChange={vi.fn()}
           selectedFilePending={false}
           workspaceMutationId={null}
-        />
-      </div>,
-    );
-    try {
-      await vi.waitFor(() => {
-        expect(screen.container.querySelector("iframe")).not.toBeNull();
-        expect(deckSlideMessages.length).toBeGreaterThan(0);
-      });
-      // Deck starts at slide 1 (saved slide 3 is NOT restored in Code mode) and is NOT persisted.
-      expect(deckSlideMessages[0]).toEqual({ slideIndex: 1, slideCount: 3 });
-      expect(setSlideSpy).not.toHaveBeenCalled();
-    } finally {
-      window.removeEventListener("message", onMessage);
-      setSlideSpy.mockRestore();
-      mocks.assetUrlState = { _tag: "Loading" };
-      URL.revokeObjectURL(blobUrl);
-      await screen.unmount();
-    }
-  });
-
-  it("preserves W1a #64 slide restoration, persistence, and Ask about slide in Work mode", async () => {
-    mocks.surfaceMode = "work";
-    mocks.slideScrollCalls.length = 0;
-    mocks.presentationSlideCount = 4;
-
-    const threadId = ThreadId.make("thread-work-mode-pptx");
-    const ref = scopeThreadRef(envId, threadId);
-    const relativePath = "decks/work-parity.pptx";
-    useRightPanelStore.getState().openFile(ref, relativePath);
-    usePresentationSlideStore.getState().setPresentationSlide(ref, relativePath, 3, 4);
-
-    const reportedSlides: number[] = [];
-    const origSetSlide = usePresentationSlideStore.getState().setPresentationSlide;
-    const setSlideSpy = vi
-      .spyOn(usePresentationSlideStore.getState(), "setPresentationSlide")
-      .mockImplementation((targetRef, path, slideIndex, slideCount) => {
-        if (path === relativePath) reportedSlides.push(slideIndex);
-        return origSetSlide(targetRef, path, slideIndex, slideCount);
-      });
-
-    mocks.assetUrlState = {
-      _tag: "Success",
-      url: "blob:work-parity-pptx",
-      fileRevision: "rev-1",
-    };
-    mocks.fileReadError = { failure: "binary_file", relativePath };
-
-    const screen = await render(
-      <FilePreviewPanel
-        environmentId={envId}
-        cwd="/workspace"
-        projectName="demo"
-        relativePath={relativePath}
-        threadRef={ref}
-        composerDraftTarget={ref}
-        keybindings={[] as never}
-        availableEditors={[]}
-        openInShortcutEnabled={false}
-        revealLine={null}
-        revealRequestId={0}
-        revealTarget={undefined}
-        refreshRevision={0}
-        onOpenFile={vi.fn()}
-        onNavigateFolder={vi.fn()}
-        folderTrail={undefined}
-        onPendingChange={vi.fn()}
-        selectedFilePending={false}
-        workspaceMutationId={null}
-      />,
-    );
-    try {
-      await vi.waitFor(() => {
-        expect(screen.container.textContent).toContain("Slide 3 of 4");
-      });
-      expect(reportedSlides).toContain(3);
-      expect(reportedSlides).not.toContain(1);
-      expect(mocks.slideScrollCalls).toContain(2);
-
-      const focusVersionBefore = getWorkspaceFocusRequestVersion();
-      const askButton = screen.container.querySelector<HTMLButtonElement>(
-        'button[aria-label="Ask about slide 3"]',
+        />,
       );
-      expect(askButton).not.toBeNull();
-      await act(async () => {
-        askButton!.click();
-      });
+      try {
+        await vi.waitFor(() => {
+          expect(screen.container.textContent).toContain("Slide 1 of 4");
+        });
+        // No restoration to slide 3, no persistence write, and no "Ask about slide" button.
+        expect(screen.container.textContent).not.toContain("Slide 3 of 4");
+        expect(mocks.slideScrollCalls).not.toContain(2);
+        expect(setSlideSpy).not.toHaveBeenCalled();
+        expect(screen.container.querySelector('button[aria-label^="Ask about slide"]')).toBeNull();
+      } finally {
+        setSlideSpy.mockRestore();
+        await screen.unmount();
+      }
 
-      expect(getWorkspaceFocusRequestVersion()).toBeGreaterThan(focusVersionBefore);
-      const draft = useComposerDraftStore.getState().getComposerDraft(ref);
-      expect(draft?.reviewComments).toEqual([
-        expect.objectContaining({
-          filePath: relativePath,
-          rangeLabel: "Slide 3",
-          sectionTitle: "Slide feedback",
-        }),
-      ]);
-      expect(readActivePanelContext(ref)?.activeFile).toMatchObject({
-        relativePath,
-        slideIndex: 3,
-        slideCount: 4,
-      });
-    } finally {
-      setSlideSpy.mockRestore();
+      // Verify writable .docx also stays on read-only fallback in Code mode (filePreviewRenderer returns null).
+      const docxPath = "reports/code-parity.docx";
+      mocks.fileReadError = { failure: "binary_file", relativePath: docxPath };
+      mocks.assetUrlState = {
+        _tag: "Success",
+        url: "blob:code-parity-docx",
+        fileRevision: "rev-1",
+      };
+      const docxScreen = await render(
+        <FilePreviewPanel
+          environmentId={envId}
+          cwd="/workspace"
+          projectName="demo"
+          relativePath={docxPath}
+          threadRef={ref}
+          composerDraftTarget={ref}
+          keybindings={[] as never}
+          availableEditors={[]}
+          openInShortcutEnabled={false}
+          revealLine={null}
+          revealRequestId={0}
+          revealTarget={undefined}
+          refreshRevision={0}
+          onOpenFile={vi.fn()}
+          onNavigateFolder={vi.fn()}
+          folderTrail={undefined}
+          onPendingChange={vi.fn()}
+          selectedFilePending={false}
+          workspaceMutationId={null}
+        />,
+      );
+      try {
+        await vi.waitFor(() => {
+          expect(
+            docxScreen.container.querySelector('[data-testid="mock-readonly-office-docx"]'),
+          ).not.toBeNull();
+        });
+        expect(
+          docxScreen.container.querySelector('[data-testid="mock-work-docx-editor"]'),
+        ).toBeNull();
+        expect(mocks.docxMounts).toBe(0);
+      } finally {
+        mocks.serverConfig = null;
+        mocks.assetUrlState = { _tag: "Loading" };
+        mocks.fileReadError = null;
+        await docxScreen.unmount();
+      }
+    });
+
+    it("keeps WorkspaceBrowserPreview HTML decks free of Work slide restoration and persistence in Code mode", async () => {
       mocks.surfaceMode = "code";
-      mocks.assetUrlState = { _tag: "Loading" };
+      const html = buildWorkHtmlDeckScaffold({
+        title: "Code Mode HTML Deck",
+        slides: [{ title: "Slide One" }, { title: "Slide Two" }, { title: "Slide Three" }],
+      });
+      const blobUrl = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+      mocks.assetUrlState = {
+        _tag: "Success",
+        url: blobUrl,
+        expiresAt: 4_102_444_800_000,
+        waiting: false,
+      };
       mocks.fileReadError = null;
-      await screen.unmount();
-    }
-  });
-});
+
+      const threadId = ThreadId.make("thread-code-mode-html-deck");
+      const ref = scopeThreadRef(envId, threadId);
+      const relativePath = "decks/code-mode-deck.html";
+      useRightPanelStore.getState().openFile(ref, relativePath);
+      usePresentationSlideStore.getState().setPresentationSlide(ref, relativePath, 3, 3);
+      const setSlideSpy = vi.spyOn(usePresentationSlideStore.getState(), "setPresentationSlide");
+      setSlideSpy.mockClear();
+
+      const deckSlideMessages: Array<{ readonly slideIndex: number; readonly slideCount: number }> =
+        [];
+      const onMessage = (event: MessageEvent) => {
+        if (event.data && typeof event.data === "object" && event.data.type === "atum-deck-slide") {
+          deckSlideMessages.push({
+            slideIndex: Number(event.data.slideIndex),
+            slideCount: Number(event.data.slideCount),
+          });
+        }
+      };
+      window.addEventListener("message", onMessage);
+
+      const screen = await render(
+        <div className="flex h-96 w-128 flex-col">
+          <FilePreviewPanel
+            environmentId={envId}
+            cwd="/workspace"
+            projectName="demo"
+            relativePath={relativePath}
+            threadRef={ref}
+            composerDraftTarget={ref}
+            keybindings={[] as never}
+            availableEditors={[]}
+            openInShortcutEnabled={false}
+            revealLine={null}
+            revealRequestId={0}
+            revealTarget={undefined}
+            refreshRevision={0}
+            onOpenFile={vi.fn()}
+            onNavigateFolder={vi.fn()}
+            folderTrail={undefined}
+            onPendingChange={vi.fn()}
+            selectedFilePending={false}
+            workspaceMutationId={null}
+          />
+        </div>,
+      );
+      try {
+        await vi.waitFor(() => {
+          expect(screen.container.querySelector("iframe")).not.toBeNull();
+          expect(deckSlideMessages.length).toBeGreaterThan(0);
+        });
+        // Deck starts at slide 1 (saved slide 3 is NOT restored in Code mode) and is NOT persisted.
+        expect(deckSlideMessages[0]).toEqual({ slideIndex: 1, slideCount: 3 });
+        expect(setSlideSpy).not.toHaveBeenCalled();
+      } finally {
+        window.removeEventListener("message", onMessage);
+        setSlideSpy.mockRestore();
+        mocks.assetUrlState = { _tag: "Loading" };
+        URL.revokeObjectURL(blobUrl);
+        await screen.unmount();
+      }
+    });
+
+    it("preserves W1a #64 slide restoration, persistence, and Ask about slide in Work mode", async () => {
+      mocks.surfaceMode = "work";
+      mocks.slideScrollCalls.length = 0;
+      mocks.presentationSlideCount = 4;
+
+      const threadId = ThreadId.make("thread-work-mode-pptx");
+      const ref = scopeThreadRef(envId, threadId);
+      const relativePath = "decks/work-parity.pptx";
+      useRightPanelStore.getState().openFile(ref, relativePath);
+      usePresentationSlideStore.getState().setPresentationSlide(ref, relativePath, 3, 4);
+
+      const reportedSlides: number[] = [];
+      const origSetSlide = usePresentationSlideStore.getState().setPresentationSlide;
+      const setSlideSpy = vi
+        .spyOn(usePresentationSlideStore.getState(), "setPresentationSlide")
+        .mockImplementation((targetRef, path, slideIndex, slideCount) => {
+          if (path === relativePath) reportedSlides.push(slideIndex);
+          return origSetSlide(targetRef, path, slideIndex, slideCount);
+        });
+
+      mocks.assetUrlState = {
+        _tag: "Success",
+        url: "blob:work-parity-pptx",
+        fileRevision: "rev-1",
+      };
+      mocks.fileReadError = { failure: "binary_file", relativePath };
+
+      const screen = await render(
+        <FilePreviewPanel
+          environmentId={envId}
+          cwd="/workspace"
+          projectName="demo"
+          relativePath={relativePath}
+          threadRef={ref}
+          composerDraftTarget={ref}
+          keybindings={[] as never}
+          availableEditors={[]}
+          openInShortcutEnabled={false}
+          revealLine={null}
+          revealRequestId={0}
+          revealTarget={undefined}
+          refreshRevision={0}
+          onOpenFile={vi.fn()}
+          onNavigateFolder={vi.fn()}
+          folderTrail={undefined}
+          onPendingChange={vi.fn()}
+          selectedFilePending={false}
+          workspaceMutationId={null}
+        />,
+      );
+      try {
+        await vi.waitFor(() => {
+          expect(screen.container.textContent).toContain("Slide 3 of 4");
+        });
+        expect(reportedSlides).toContain(3);
+        expect(reportedSlides).not.toContain(1);
+        expect(mocks.slideScrollCalls).toContain(2);
+
+        const focusVersionBefore = getWorkspaceFocusRequestVersion();
+        const askButton = screen.container.querySelector<HTMLButtonElement>(
+          'button[aria-label="Ask about slide 3"]',
+        );
+        expect(askButton).not.toBeNull();
+        await act(async () => {
+          askButton!.click();
+        });
+
+        expect(getWorkspaceFocusRequestVersion()).toBeGreaterThan(focusVersionBefore);
+        const draft = useComposerDraftStore.getState().getComposerDraft(ref);
+        expect(draft?.reviewComments).toEqual([
+          expect.objectContaining({
+            filePath: relativePath,
+            rangeLabel: "Slide 3",
+            sectionTitle: "Slide feedback",
+          }),
+        ]);
+        expect(readActivePanelContext(ref)?.activeFile).toMatchObject({
+          relativePath,
+          slideIndex: 3,
+          slideCount: 4,
+        });
+      } finally {
+        setSlideSpy.mockRestore();
+        mocks.surfaceMode = "code";
+        mocks.assetUrlState = { _tag: "Loading" };
+        mocks.fileReadError = null;
+        await screen.unmount();
+      }
+    });
+  },
+);
