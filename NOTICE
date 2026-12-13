@@ -23,3 +23,23 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+---
+
+Additional Third-Party Notices (Atum Work)
+
+1. BetterOffice (`@betteroffice/agents`, `@betteroffice/docx`, `@betteroffice/pptx`,
+   `@betteroffice/xlsx`, `@betteroffice/docx-native`, `@betteroffice/pptx-native`,
+   `@betteroffice/xlsx-native`)
+   Source: https://github.com/openooxml/betteroffice
+   License: Apache-2.0
+
+2. BetterOffice Fonts (`@betteroffice/fonts`, `@betteroffice/fonts-latin`,
+   `@betteroffice/fonts-intl`, `@betteroffice/fonts-cjk`)
+   Source: https://github.com/openooxml/betteroffice
+   License: Apache-2.0 AND OFL-1.1
+
+3. JSZip (`jszip` 3.10.1, transitive dependency of `@betteroffice/agents` and web viewers)
+   Source: https://github.com/Stuk/jszip
+   Dual-licensed under (MIT OR GPL-3.0-or-later). Atum Work explicitly elects
+   the MIT License option for all distributions.

@@ -465,6 +465,7 @@ export function AttachmentFilePreview(props: {
       targetPage={props.revealTarget?.page}
       initialSlide={kind === "html" ? props.initialSlide : undefined}
       targetSlide={kind === "html" ? props.revealTarget?.slide : undefined}
+      highlight={props.revealTarget?.highlight}
       navigationRequestId={props.revealRequestId}
       {...(kind === "html" && props.onSlideChange !== undefined
         ? { onSlideChange: props.onSlideChange }

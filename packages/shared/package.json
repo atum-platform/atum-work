@@ -11,6 +11,10 @@
       "types": "./src/workToolNames.ts",
       "import": "./src/workToolNames.ts"
     },
+    "./workBetterOffice": {
+      "types": "./src/workBetterOffice.ts",
+      "import": "./src/workBetterOffice.ts"
+    },
     "./read-aloud": "./src/readAloud.ts",
     "./formatBytes": {
       "types": "./src/formatBytes.ts",
@@ -774,6 +778,7 @@
     "test": "vp test run --config ../../vite.config.ts --dir ."
   },
   "dependencies": {
+    "@betteroffice/agents": "0.4.0",
     "@noble/curves": "catalog:",
     "@noble/hashes": "catalog:",
     "@t3tools/contracts": "workspace:*",

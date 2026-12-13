@@ -243,9 +243,41 @@ const DECK_RUNTIME_SCRIPT = `(function(){
   window.addEventListener("message", function(event) {
     if (event.source !== window.parent) return;
     var data = event.data;
-    if (!data || typeof data !== "object" || data.type !== "${ATUM_DECK_GOTO_MESSAGE_TYPE}") return;
-    if (typeof data.slideIndex !== "number" || !Number.isFinite(data.slideIndex)) return;
-    gotoSlide(data.slideIndex, "auto");
+    if (!data || typeof data !== "object") return;
+    if (data.type === "${ATUM_DECK_GOTO_MESSAGE_TYPE}") {
+      if (typeof data.slideIndex !== "number" || !Number.isFinite(data.slideIndex)) return;
+      gotoSlide(data.slideIndex, "auto");
+      return;
+    }
+    if (data.type === "atum-work-highlight") {
+      var target = null;
+      if (typeof data.elementId === "string" && data.elementId.length > 0) {
+        target = document.getElementById(data.elementId);
+      }
+      if (!target && typeof data.selector === "string" && data.selector.length > 0) {
+        try { target = document.querySelector(data.selector); } catch (e) { target = null; }
+      }
+      if (!target && typeof data.text === "string" && data.text.trim().length > 0) {
+        var needle = data.text.trim().toLowerCase();
+        var nodes = document.querySelectorAll("h1,h2,h3,h4,p,li,span,div");
+        for (var k = 0; k < nodes.length; k += 1) {
+          if ((nodes[k].textContent || "").toLowerCase().indexOf(needle) !== -1) {
+            target = nodes[k];
+            break;
+          }
+        }
+      }
+      if (target && typeof target.scrollIntoView === "function") {
+        target.scrollIntoView({ behavior: "smooth", block: "center" });
+        var prevOutline = target.style.outline;
+        target.setAttribute("data-work-highlight-flash", "true");
+        target.style.outline = "3px solid #3b82f6";
+        setTimeout(function() {
+          target.removeAttribute("data-work-highlight-flash");
+          target.style.outline = prevOutline;
+        }, 1800);
+      }
+    }
   });
 
   if (typeof IntersectionObserver === "function" && total > 1) {

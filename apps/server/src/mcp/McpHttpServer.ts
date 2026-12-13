@@ -135,6 +135,7 @@ import { MessageToolkit } from "./toolkits/message/tools.ts";
 import * as MessageHandlers from "./toolkits/message/handlers.ts";
 import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolkits/html/tools.ts";
 import * as WorkHandlers from "./toolkits/work/handlers.ts";
+import { layerBetterOfficeToolkit } from "./toolkits/work/betterOfficeMcp.ts";
 import { WorkToolkit } from "./toolkits/work/tools.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import { MCP_HTTP_PATH, WORK_AGENT_MCP_PATH } from "../httpCors.ts";
@@ -1885,7 +1886,10 @@ export const layerMcpTransport = <RA, RE, RR>(
       : registrations,
   }).pipe(Layer.provide(layerMcpAuthMiddleware));
 
-export const layerWorkToolkit = toolkitRegistration(WorkToolkit, WorkHandlers.layer);
+export const layerWorkToolkit = Layer.mergeAll(
+  toolkitRegistration(WorkToolkit, WorkHandlers.layer),
+  layerBetterOfficeToolkit,
+);
 
 export const layerAtumToolkit = atumConnectorConfigured()
   ? toolkitRegistration(AtumToolkit, AtumHandlers.layer).pipe(

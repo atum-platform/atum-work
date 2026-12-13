@@ -23,6 +23,7 @@ import { analyseHtmlDeliverableIfDeck } from "./deckLayoutQa.ts";
 import { validateWorkDocx, WORK_DOCX_MAX_BYTES } from "./workDocx.ts";
 import { extractDocumentTitleFromBytes, humanizeDeliverableBasename } from "./workDocumentTitle.ts";
 import { workDesignSkillPath } from "./workStarter.ts";
+import { getOrCreateWorkArtifactId, withWorkArtifactSettlementGate } from "./workStarterRename.ts";
 
 const filenames = {
   docx: "Memo.docx",
@@ -1715,143 +1716,152 @@ export const saveWorkDeliverable = Effect.fn("Work.saveDeliverable")(function* (
       readonly findings?: ReadonlyArray<WorkDeliverableValidationFinding>;
     }
 > {
-  const checked = yield* validateWorkspaceDeliverable(
-    input.workspace,
-    input.relativePath,
-    input.format,
-  );
-  if (!checked.ok) {
-    return checked;
-  }
-  if (!checked.result.valid) {
-    const firstError =
-      checked.result.findings.find((finding) => finding.severity === "error")?.message ??
-      checked.result.findings[0]?.message ??
-      "Deliverable validation failed.";
-    return {
-      ok: false,
-      message: firstError,
-      findings: checked.result.findings,
-    };
-  }
-  const artifactId = NodeCrypto.randomUUID();
-  const format = checked.result.format;
-  let hostSynced = false;
-  let hostSyncReason: string | undefined;
+  return yield* withWorkArtifactSettlementGate(
+    input.threadId,
+    Effect.gen(function* () {
+      const checked = yield* validateWorkspaceDeliverable(
+        input.workspace,
+        input.relativePath,
+        input.format,
+      );
+      if (!checked.ok) {
+        return checked;
+      }
+      if (!checked.result.valid) {
+        const firstError =
+          checked.result.findings.find((finding) => finding.severity === "error")?.message ??
+          checked.result.findings[0]?.message ??
+          "Deliverable validation failed.";
+        return {
+          ok: false as const,
+          message: firstError,
+          findings: checked.result.findings,
+        };
+      }
+      const artifactId = getOrCreateWorkArtifactId(input.threadId, checked.result.relativePath);
+      const format = checked.result.format;
+      let hostSynced = false;
+      let hostSyncReason: string | undefined;
 
-  if (!isSettledWorkDeliverableFormat(format)) {
-    hostSyncReason = `Desktop host deliverable sync supports docx, pptx, xlsx, html, and svg; validated ${format} locally in workspace.`;
-  } else if (!privateChannelAvailable()) {
-    hostSyncReason = "Desktop host IPC channel is not connected.";
-  } else {
-    const outputRoot = NodePath.join(checked.canonicalRoot, folderName(artifactId));
-    const stagedFileName = resolveStagedDeliverableFileName(checked.result.relativePath, format);
-    const stagedPath = NodePath.join(outputRoot, stagedFileName);
-    const cleanupStaging = () =>
-      NodeFSP.rm(outputRoot, { recursive: true, force: true }).catch(() => undefined);
-    const platform = yield* HostProcess.Platform;
-
-    const staged = yield* Effect.tryPromise({
-      try: async () => {
-        await NodeFSP.mkdir(outputRoot, { mode: 0o700 });
-        const dirStat = await NodeFSP.lstat(outputRoot);
-        if (
-          !dirStat.isDirectory() ||
-          dirStat.isSymbolicLink() ||
-          (await NodeFSP.realpath(outputRoot)) !== outputRoot ||
-          (platform !== "win32" && (dirStat.mode & 0o077) !== 0)
-        ) {
-          throw new Error("Staging directory failed privacy verification.");
-        }
-        const handle = await NodeFSP.open(
-          stagedPath,
-          NodeFS.constants.O_WRONLY |
-            NodeFS.constants.O_CREAT |
-            NodeFS.constants.O_EXCL |
-            NodeFS.constants.O_NOFOLLOW,
-          0o600,
-        );
-        try {
-          await handle.writeFile(checked.bytes);
-        } finally {
-          await handle.close();
-        }
-        const fileStat = await NodeFSP.lstat(stagedPath);
-        const realStagedPath = await NodeFSP.realpath(stagedPath);
-        if (
-          !fileStat.isFile() ||
-          fileStat.isSymbolicLink() ||
-          (realStagedPath !== stagedPath &&
-            (NodePath.dirname(realStagedPath) !== outputRoot ||
-              NodePath.basename(realStagedPath).normalize("NFC") !== stagedFileName))
-        ) {
-          throw new Error("Staged deliverable failed path verification.");
-        }
-      },
-      catch: () => undefined,
-    }).pipe(
-      Effect.as(true),
-      Effect.orElseSucceed(() => false),
-    );
-
-    if (!staged) {
-      yield* Effect.promise(cleanupStaging);
-      hostSyncReason = "Could not stage deliverable in private workspace output directory.";
-    } else {
-      const identity: WorkIdentity = {
-        threadId: input.threadId,
-        runId: input.runId ?? ("work-mcp" as RunId),
-        artifactId,
-      };
-      const pinResult = yield* pinWithResult(identity, outputRoot, "5 seconds");
-      if (!pinResult.accepted) {
-        yield* Effect.promise(cleanupStaging);
-        hostSyncReason = pinResult.reason ?? "Desktop host rejected deliverable pin.";
+      if (!isSettledWorkDeliverableFormat(format)) {
+        hostSyncReason = `Desktop host deliverable sync supports docx, pptx, xlsx, html, and svg; validated ${format} locally in workspace.`;
+      } else if (!privateChannelAvailable()) {
+        hostSyncReason = "Desktop host IPC channel is not connected.";
       } else {
-        const ackResult = yield* settleWithAck(
-          identity,
-          { path: stagedFileName, format, preview: null },
-          "15 seconds",
+        const outputRoot = NodePath.join(checked.canonicalRoot, folderName(artifactId));
+        const stagedFileName = resolveStagedDeliverableFileName(
+          checked.result.relativePath,
+          format,
         );
-        if (ackResult.synced) {
-          hostSynced = true;
-          markArtifactSettled(artifactId);
-        } else {
+        const stagedPath = NodePath.join(outputRoot, stagedFileName);
+        const cleanupStaging = () =>
+          NodeFSP.rm(outputRoot, { recursive: true, force: true }).catch(() => undefined);
+        const platform = yield* HostProcess.Platform;
+
+        const staged = yield* Effect.tryPromise({
+          try: async () => {
+            await NodeFSP.rm(outputRoot, { recursive: true, force: true }).catch(() => undefined);
+            await NodeFSP.mkdir(outputRoot, { mode: 0o700 });
+            const dirStat = await NodeFSP.lstat(outputRoot);
+            if (
+              !dirStat.isDirectory() ||
+              dirStat.isSymbolicLink() ||
+              (await NodeFSP.realpath(outputRoot)) !== outputRoot ||
+              (platform !== "win32" && (dirStat.mode & 0o077) !== 0)
+            ) {
+              throw new Error("Staging directory failed privacy verification.");
+            }
+            const handle = await NodeFSP.open(
+              stagedPath,
+              NodeFS.constants.O_WRONLY |
+                NodeFS.constants.O_CREAT |
+                NodeFS.constants.O_EXCL |
+                NodeFS.constants.O_NOFOLLOW,
+              0o600,
+            );
+            try {
+              await handle.writeFile(checked.bytes);
+            } finally {
+              await handle.close();
+            }
+            const fileStat = await NodeFSP.lstat(stagedPath);
+            const realStagedPath = await NodeFSP.realpath(stagedPath);
+            if (
+              !fileStat.isFile() ||
+              fileStat.isSymbolicLink() ||
+              (realStagedPath !== stagedPath &&
+                (NodePath.dirname(realStagedPath) !== outputRoot ||
+                  NodePath.basename(realStagedPath).normalize("NFC") !== stagedFileName))
+            ) {
+              throw new Error("Staged deliverable failed path verification.");
+            }
+          },
+          catch: () => undefined,
+        }).pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        );
+
+        if (!staged) {
           yield* Effect.promise(cleanupStaging);
-          hostSyncReason =
-            ackResult.reason ?? "Desktop host did not confirm deliverable settlement.";
+          hostSyncReason = "Could not stage deliverable in private workspace output directory.";
+        } else {
+          const identity: WorkIdentity = {
+            threadId: input.threadId,
+            runId: input.runId ?? ("work-mcp" as RunId),
+            artifactId,
+          };
+          const pinResult = yield* pinWithResult(identity, outputRoot, "5 seconds");
+          if (!pinResult.accepted) {
+            yield* Effect.promise(cleanupStaging);
+            hostSyncReason = pinResult.reason ?? "Desktop host rejected deliverable pin.";
+          } else {
+            const ackResult = yield* settleWithAck(
+              identity,
+              { path: stagedFileName, format, preview: null },
+              "15 seconds",
+            );
+            if (ackResult.synced) {
+              hostSynced = true;
+              markArtifactSettled(artifactId);
+            } else {
+              yield* Effect.promise(cleanupStaging);
+              hostSyncReason =
+                ackResult.reason ?? "Desktop host did not confirm deliverable settlement.";
+            }
+          }
         }
       }
-    }
-  }
 
-  if (input.runId !== undefined && hostSynced) {
-    recordRunWorkDeliverable(input.threadId, input.runId, {
-      artifactId,
-      format,
-      relativePath: checked.result.relativePath,
-      hostSynced: true,
-    });
-  }
+      if (input.runId !== undefined && hostSynced) {
+        recordRunWorkDeliverable(input.threadId, input.runId, {
+          artifactId,
+          format,
+          relativePath: checked.result.relativePath,
+          hostSynced: true,
+        });
+      }
 
-  return {
-    ok: true,
-    saved: {
-      artifactTitle: hostSynced
-        ? ((yield* extractDocumentTitleFromBytes(checked.result.relativePath, checked.bytes)) ??
-          humanizeDeliverableBasename(checked.result.relativePath))
-        : undefined,
-      artifactId,
-      format,
-      relativePath: checked.result.relativePath,
-      absolutePath: checked.result.absolutePath,
-      sizeBytes: checked.result.sizeBytes,
-      settled: hostSynced,
-      hostSynced,
-      ...(hostSyncReason === undefined ? {} : { hostSyncReason }),
-      findings: checked.result.findings,
-    },
-  };
+      return {
+        ok: true as const,
+        saved: {
+          artifactTitle: hostSynced
+            ? ((yield* extractDocumentTitleFromBytes(checked.result.relativePath, checked.bytes)) ??
+              humanizeDeliverableBasename(checked.result.relativePath))
+            : undefined,
+          artifactId,
+          format,
+          relativePath: checked.result.relativePath,
+          absolutePath: checked.result.absolutePath,
+          sizeBytes: checked.result.sizeBytes,
+          settled: hostSynced,
+          hostSynced,
+          ...(hostSyncReason === undefined ? {} : { hostSyncReason }),
+          findings: checked.result.findings,
+        },
+      };
+    }),
+  );
 });
 
 /**
@@ -2366,19 +2376,24 @@ export const prepareWorkAuthoringContext = Effect.fn("Work.prepareAuthoringConte
     }
 
     const guidanceLines: string[] = [];
+    if (detected.has("pptx") || detected.has("xlsx") || detected.has("docx")) {
+      guidanceLines.push(
+        "- Office editing workflow (preferred): use the BetterOffice MCP tools (`office_open`, `office_outline`, `office_read`, `office_cells`, `docx_edit`, `xlsx_*`, `pptx_edit`, `office_verify`, `office_export`) to inspect and produce an exported revision, then commit it into the workspace with `work_commit_file` using the file's current `baseSha256` from `work_panel_state` and a unique `requestId`. Direct shell or generic provider file writes bypass the hash-bound write contract and are not atomic or hash-guarded.",
+      );
+    }
     if (detected.has("pptx")) {
       guidanceLines.push(
-        "- Slides (.pptx): author editable PowerPoint text and shapes, preserve any existing slide master or theme, keep every element cleanly within slide bounds, and validate/render slides before finishing.",
+        "- Slides (.pptx): author editable PowerPoint text and shapes, preserve any existing slide master or theme, keep every element cleanly within slide bounds, and validate/render slides (`pptx_preview` / `work_office_render_preview`) before finishing.",
       );
     }
     if (detected.has("xlsx")) {
       guidanceLines.push(
-        "- Spreadsheets (.xlsx): use live Excel formulas for derived values (never hardcode computed totals), use native charts and clean number formatting/column widths, and recalculate to confirm zero formula errors (#REF!, #DIV/0!, #VALUE!, #NAME?).",
+        "- Spreadsheets (.xlsx): use live Excel formulas for derived values (never hardcode computed totals), use native charts and clean number formatting/column widths, and recalculate (`office_verify` / `xlsx_preview`) to confirm zero formula errors (#REF!, #DIV/0!, #VALUE!, #NAME?).",
       );
     }
     if (detected.has("docx")) {
       guidanceLines.push(
-        "- Word documents (.docx): use native Word headings, paragraphs, lists, and tables, keep all text editable, and check pagination and margins.",
+        "- Word documents (.docx): use native Word headings, paragraphs, lists, and tables, keep all text editable, and verify structure and pagination (`office_verify` / `office_render`) before committing.",
       );
     }
     if (detected.has("design")) {
@@ -2393,7 +2408,7 @@ export const prepareWorkAuthoringContext = Effect.fn("Work.prepareAuthoringConte
     }
     lines.push("Authoring standards:", ...guidanceLines);
     lines.push(
-      "File naming & delivery: when modifying an already-open or existing workspace file, edit that file in place unless asked for a new copy. When creating a new deliverable, choose a short, human-readable filename with spaces matching the topic (for example `Q4 Investor Pitch.pptx`, `Q4 Budget Model.xlsx`, `Product Brief.docx`, or `Q4 Launch Deck.html`) rather than kebab-case slugs or `Untitled.*`. Save in the workspace and link the saved file by its absolute path in Markdown so it opens cleanly in the right-hand side panel.",
+      "File naming & delivery: when modifying an already-open or existing workspace file, edit that file in place via `work_commit_file` unless asked for a new copy. When creating a new deliverable, choose a short, human-readable filename with spaces matching the topic (for example `Q4 Investor Pitch.pptx`, `Q4 Budget Model.xlsx`, `Product Brief.docx`, or `Q4 Launch Deck.html`) rather than generic names (`Untitled`, `output`, `Deck`, `Document`, `Workbook`) or random IDs (`work_deliverable_save` rejects generic names). Link the saved file by its absolute path in Markdown so it opens cleanly in the right-hand side panel.",
     );
 
     return {

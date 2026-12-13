@@ -4,6 +4,7 @@ import type {
   EnvironmentId,
   RunId,
   ScopedThreadRef,
+  WorkPanelHighlightTarget,
 } from "@t3tools/contracts";
 import { createElement, lazy, Suspense, type ReactNode } from "react";
 
@@ -27,6 +28,7 @@ export interface FilePreviewSeamInput {
   readonly refreshRevision?: number | undefined;
   readonly initialPage?: number | undefined;
   readonly targetPage?: number | undefined;
+  readonly highlight?: WorkPanelHighlightTarget | undefined;
   readonly navigationRequestId?: number | undefined;
   readonly canEdit?: boolean | undefined;
   readonly fallback: ReactNode;
@@ -98,6 +100,7 @@ export function filePreviewRenderer(
       refreshRevision: file.refreshRevision,
       initialPage: file.initialPage,
       targetPage: file.targetPage,
+      highlight: file.highlight,
       navigationRequestId: file.navigationRequestId,
       fallback: file.fallback,
     }),

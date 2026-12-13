@@ -1311,19 +1311,19 @@ importers:
         version: 1.9.0(@date-fns/tz@1.5.0)(@types/react@19.3.0)(date-fns@4.4.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
       '@betteroffice/docx':
         specifier: 0.6.1
-        version: 0.6.1(@betteroffice/fonts-cjk@0.5.0)
+        version: 0.6.1(@betteroffice/fonts-cjk@0.5.0)(@betteroffice/fonts-intl@0.5.0)
       '@betteroffice/fonts':
         specifier: 0.5.0
-        version: 0.5.0(@betteroffice/fonts-cjk@0.5.0)
+        version: 0.5.0(@betteroffice/fonts-cjk@0.5.0)(@betteroffice/fonts-intl@0.5.0)
       '@betteroffice/fonts-cjk':
         specifier: 0.5.0
         version: 0.5.0
       '@betteroffice/pptx':
         specifier: 0.6.1
-        version: 0.6.1(@betteroffice/fonts-cjk@0.5.0)
+        version: 0.6.1(@betteroffice/fonts-cjk@0.5.0)(@betteroffice/fonts-intl@0.5.0)
       '@betteroffice/xlsx':
         specifier: 0.6.1
-        version: 0.6.1(@betteroffice/fonts-cjk@0.5.0)
+        version: 0.6.1(@betteroffice/fonts-cjk@0.5.0)(@betteroffice/fonts-intl@0.5.0)
       '@clerk/clerk-js':
         specifier: 6.50.1
         version: 6.50.1(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
@@ -2391,6 +2391,9 @@ importers:
 
   packages/shared:
     dependencies:
+      '@betteroffice/agents':
+        specifier: 0.4.0
+        version: 0.4.0(@betteroffice/fonts-cjk@0.5.0)(@betteroffice/fonts-intl@0.5.0)(supports-color@8.1.1)
       '@noble/curves':
         specifier: 'catalog:'
         version: 1.9.1
@@ -3733,11 +3736,80 @@ packages:
       '@types/react':
         optional: true
 
+  '@betteroffice/agents@0.4.0':
+    resolution: {integrity: sha512-dZri2vQWw0QFMfGfZlqkB/nZAeCMSpqA1hXroHP6UZsXt3LBAHXaABwrmUcjKTtdVehjoqpklVG8WQJGbiHIhQ==}
+    engines: {node: '>=22.12.0'}
+    hasBin: true
+    peerDependencies:
+      '@napi-rs/canvas': ^0.1.80
+    peerDependenciesMeta:
+      '@napi-rs/canvas':
+        optional: true
+
+  '@betteroffice/docx-native-darwin-arm64@0.6.1':
+    resolution: {integrity: sha512-TYTM+hs3CgRpBm4ShNIaajF//3Fl35sQ55dSwHtVqNL2qg2tdANql2B3/QLmJB69Z2ix5jDfU2tmLd3eVlIOcg==}
+    engines: {node: ^20.16.0 || >=22.3.0}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@betteroffice/docx-native-darwin-x64@0.6.1':
+    resolution: {integrity: sha512-RBnqlebK1/2iJt87NrVzuQJSMx6ETsAB83yUI53kbIBj7T9u2cczVC3uqhdXsP5E53iwGLLxQwPaqFRSEfpPBQ==}
+    engines: {node: ^20.16.0 || >=22.3.0}
+    cpu: [x64]
+    os: [darwin]
+
+  '@betteroffice/docx-native-linux-arm64-gnu@0.6.1':
+    resolution: {integrity: sha512-JhxTNr1jlx9tT+cy8f4rgmfdmq9YZ1h81yiahIT/tZEXQwWXrbyw9L6EcgKnyk34mMe67G9UJ7HMzkNfUtxohA==}
+    engines: {node: ^20.16.0 || >=22.3.0}
+    cpu: [arm64]
+    os: [linux]
+    libc: [glibc]
+
+  '@betteroffice/docx-native-linux-arm64-musl@0.6.1':
+    resolution: {integrity: sha512-PoPsq7Z8yB/P8C+H+Dxu16Dk8EnpNqM3P2ZtoG/PANsvlx7ASUR/6zp/RoFETmhqX/9wUYsNXEWAMiNbIgD+AQ==}
+    engines: {node: ^20.16.0 || >=22.3.0}
+    cpu: [arm64]
+    os: [linux]
+    libc: [musl]
+
+  '@betteroffice/docx-native-linux-x64-gnu@0.6.1':
+    resolution: {integrity: sha512-xkjRJct0bRx85Qjm7gv4fVf3lhS/9rhg9enR6J3VMlDWP9z9YdUTAXqZ76lexkr4yC6ZIqYrl3lObDAe9/QDRQ==}
+    engines: {node: ^20.16.0 || >=22.3.0}
+    cpu: [x64]
+    os: [linux]
+    libc: [glibc]
+
+  '@betteroffice/docx-native-linux-x64-musl@0.6.1':
+    resolution: {integrity: sha512-sf0AbCJy7nLrjXFXKo9K61RmU4Sesict46rcrDQLgm9+NTB6i3wNhsJMagz45AsIGUGfo3AjBmb81muIw060zg==}
+    engines: {node: ^20.16.0 || >=22.3.0}
+    cpu: [x64]
+    os: [linux]
+    libc: [musl]
+
+  '@betteroffice/docx-native-win32-arm64-msvc@0.6.1':
+    resolution: {integrity: sha512-IBZ8OIjm4gcliIf+d9qAlSrZyM/3c3IMilfZZTjta+e5gUpyu2udqnQ1eekemtuxl06oobh9dDilD6X+ecqAqg==}
+    engines: {node: ^20.16.0 || >=22.3.0}
+    cpu: [arm64]
+    os: [win32]
+
+  '@betteroffice/docx-native-win32-x64-msvc@0.6.1':
+    resolution: {integrity: sha512-qhTGR2cEkM0aPCmes0fE6zO5bnLM1N8s73YHDSV/KBp1QafenAWyVwfBKIh+4BR0bpQm12Vvm0Iv8iWGvcdXdA==}
+    engines: {node: ^20.16.0 || >=22.3.0}
+    cpu: [x64]
+    os: [win32]
+
+  '@betteroffice/docx-native@0.6.1':
+    resolution: {integrity: sha512-V7xELgXo7rlbOcwV4MtI2r/XKxOge0SV04UtnLl9eEv/WW900xJxg9XhUh7zbiY/BrK3df2c5Ops09qoxXv2FA==}
+    engines: {node: ^20.19.0 || >=22.12.0}
+
   '@betteroffice/docx@0.6.1':
     resolution: {integrity: sha512-CXOiqGF20cloKkw+ej3qktFB8Hl+vsBOZIEGrkdMF3aLcURtBhslhcNBiC32vvwFWsX2DQm/F9PxL000ite6qA==}
 
   '@betteroffice/fonts-cjk@0.5.0':
     resolution: {integrity: sha512-8Om42yT5vpWqEgjhLkTrmuRkZKsys4grolwYOhCpOj9Mj/rM6KCOMdPwuaoOGPRSq6xP1Fsk0z5ZVtDoLRjhfg==}
+
+  '@betteroffice/fonts-intl@0.5.0':
+    resolution: {integrity: sha512-1/mjWFUfd3n8xNhBchu2oo15HV431nG6jPPGV+0NOZ+i1QmlEGR4DlImhcQUalNewQ3UgKNiZOTPDCjInuG99A==}
 
   '@betteroffice/fonts-latin@0.5.0':
     resolution: {integrity: sha512-5UJ1dXI16BP6CpyX+JDJgLb4zrKLIkjts6GUj+mGiSTHMJ2yv4EYn/Ln3zRkOVrJD/I9365+5ORJtwwqi/3U2Q==}
@@ -3753,8 +3825,120 @@ packages:
       '@betteroffice/fonts-intl':
         optional: true
 
+  '@betteroffice/pptx-native-darwin-arm64@0.6.1':
+    resolution: {integrity: sha512-WfiTFMyKuHmSiosi1uhZd0C8DTZAzS0SYDdmXMhQmGW4VqnnaVNNkgVpb5DilphFFxkdSR4nrrLNwGSc2r4QVA==}
+    engines: {node: ^20.16.0 || >=22.3.0}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@betteroffice/pptx-native-darwin-x64@0.6.1':
+    resolution: {integrity: sha512-EBQQTWBcPDFLiGHufZTPb5f0TvAuets7CB352NBQucHk7pwE2Ly8E0FUnz8oLYCz/XRSg3JKzZiv22yBkkCmMQ==}
+    engines: {node: ^20.16.0 || >=22.3.0}
+    cpu: [x64]
+    os: [darwin]
+
+  '@betteroffice/pptx-native-linux-arm64-gnu@0.6.1':
+    resolution: {integrity: sha512-Z9S//ST4x1zUffViJBok2hN6DiAOQt91Bub0AbMYkITZbRzQeQwpb3koqWz98ouFPcvRCKZQ/X1zxRo7qEqAcw==}
+    engines: {node: ^20.16.0 || >=22.3.0}
+    cpu: [arm64]
+    os: [linux]
+    libc: [glibc]
+
+  '@betteroffice/pptx-native-linux-arm64-musl@0.6.1':
+    resolution: {integrity: sha512-hmK992DSkF64+KS5bkNlYD1/r/Xg2iU14AX+nacG7zTjAjjkGVsN/x05Bx4KgvyeNTagmZ1micEXMNcb4A0g3g==}
+    engines: {node: ^20.16.0 || >=22.3.0}
+    cpu: [arm64]
+    os: [linux]
+    libc: [musl]
+
+  '@betteroffice/pptx-native-linux-x64-gnu@0.6.1':
+    resolution: {integrity: sha512-NREbb+HkXmtlkFnzH7rrRflc3Ro/hdsY8iR6xdmDKy5mDVwkxx9tZcdtwA6NyasoViSYsWHz0hQy6I/kcM0KtQ==}
+    engines: {node: ^20.16.0 || >=22.3.0}
+    cpu: [x64]
+    os: [linux]
+    libc: [glibc]
+
+  '@betteroffice/pptx-native-linux-x64-musl@0.6.1':
+    resolution: {integrity: sha512-dDH84vhG5GUCk8WxnGWrr4sncyafjUKrg8uV96qKDt+KNhJPlpqgopq4yfS3x0qBZewba6YtFBonAB0ch4HzuQ==}
+    engines: {node: ^20.16.0 || >=22.3.0}
+    cpu: [x64]
+    os: [linux]
+    libc: [musl]
+
+  '@betteroffice/pptx-native-win32-arm64-msvc@0.6.1':
+    resolution: {integrity: sha512-j7ImRWRtSrulhj6EYlcH0jGoJpCXeqRm+j9ZDAEEwUK6EPCuLGoumTB07OmKujRdWA0x6QoofkCvYZCpbdnsfA==}
+    engines: {node: ^20.16.0 || >=22.3.0}
+    cpu: [arm64]
+    os: [win32]
+
+  '@betteroffice/pptx-native-win32-x64-msvc@0.6.1':
+    resolution: {integrity: sha512-ZYhLDPk/Cu9vZEWgnx7S8J/g1XpiIVfUNwM6f8NIxCZWkHqHVEB/YzyWrsJgc8k1vt4cFiHxhqRELRr2oFs3TQ==}
+    engines: {node: ^20.16.0 || >=22.3.0}
+    cpu: [x64]
+    os: [win32]
+
+  '@betteroffice/pptx-native@0.6.1':
+    resolution: {integrity: sha512-irV4HlpSf0T0bYgudg5g+65B/iwH1C0QxPBaUY0L6i2ham1Qjx1W+BskVUTbZ3pC97RiiRM3igHzU72N3g1O0w==}
+    engines: {node: ^20.19.0 || >=22.12.0}
+
   '@betteroffice/pptx@0.6.1':
     resolution: {integrity: sha512-bq8Js9wCIezSRKXf95/yBlT2Wn7oOiZLqIVFXLPfv7S6uVVwwGXYI2ELNMbCreHmagYfJXHduL7wp7zDfH9nbw==}
+
+  '@betteroffice/xlsx-native-darwin-arm64@0.6.1':
+    resolution: {integrity: sha512-3jOFhOgKzsJwrOYKwva8EZvqtFofWoUO42oyWnxijva5cUT5u5PRiR8lAuK2grckNTaD22FT4hfU4wByZwfxwQ==}
+    engines: {node: ^20.16.0 || >=22.3.0}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@betteroffice/xlsx-native-darwin-x64@0.6.1':
+    resolution: {integrity: sha512-AgsChSVQrvlqLVgbYXLfRQ+P9MoOQcXea8HVJ9KpRFKSYB8VzQRNpZ8Z3FJoq2hn5Ukic0XrugQJHF3NUwIduQ==}
+    engines: {node: ^20.16.0 || >=22.3.0}
+    cpu: [x64]
+    os: [darwin]
+
+  '@betteroffice/xlsx-native-linux-arm64-gnu@0.6.1':
+    resolution: {integrity: sha512-eMWdWkN5hhhVrm2e06rtclB6Mmz4kr92B0H/5j3ZJsMppxwEGcGO2/9qw7MLMbPK4NDCFcnEm06xKxu2PFTNeg==}
+    engines: {node: ^20.16.0 || >=22.3.0}
+    cpu: [arm64]
+    os: [linux]
+    libc: [glibc]
+
+  '@betteroffice/xlsx-native-linux-arm64-musl@0.6.1':
+    resolution: {integrity: sha512-X/9JE5LKvydYcFvLUSbDtcZYx6QfY0PFtyNrMVaJmMAE9iCUgAzVjLi6YDgB3aVqZx6bhHnMkvCWITzTzm8wEg==}
+    engines: {node: ^20.16.0 || >=22.3.0}
+    cpu: [arm64]
+    os: [linux]
+    libc: [musl]
+
+  '@betteroffice/xlsx-native-linux-x64-gnu@0.6.1':
+    resolution: {integrity: sha512-ralI6Rgp/BenH+pCXd6jjF9rKQySNyIxbqtxvmMDfoXTuLvbRiWLYeMPU/ReE9b53k5YlyCG+syQ67ygW4u6Qw==}
+    engines: {node: ^20.16.0 || >=22.3.0}
+    cpu: [x64]
+    os: [linux]
+    libc: [glibc]
+
+  '@betteroffice/xlsx-native-linux-x64-musl@0.6.1':
+    resolution: {integrity: sha512-Fmcri+GICYWKFcTvcFmaiPQTrMy8htE3uXkG41V15hEFNcbQttRzWFzFfY+/ptFn4G8YQehdi+rKv02uX5fmNQ==}
+    engines: {node: ^20.16.0 || >=22.3.0}
+    cpu: [x64]
+    os: [linux]
+    libc: [musl]
+
+  '@betteroffice/xlsx-native-win32-arm64-msvc@0.6.1':
+    resolution: {integrity: sha512-RfXuX+BALzftXYK6XqF6gtjx85Vi8SQeglaSjPhzhe1l+EJg8JOzeA/FkyXldbIZnS84L+cmIjO8N48PjejBaA==}
+    engines: {node: ^20.16.0 || >=22.3.0}
+    cpu: [arm64]
+    os: [win32]
+
+  '@betteroffice/xlsx-native-win32-x64-msvc@0.6.1':
+    resolution: {integrity: sha512-SvxNBYmJlQOTL/+IXYxDDBRnK9PTUg7j5PeE72VmI0Hl2CVSqUeVCmE53cuezXFR1GBlIojihZ0LLHZjQSXMJQ==}
+    engines: {node: ^20.16.0 || >=22.3.0}
+    cpu: [x64]
+    os: [win32]
+
+  '@betteroffice/xlsx-native@0.6.1':
+    resolution: {integrity: sha512-j262o2TvU/GGYCMX7AWT3IgUcn6lzKSGte2gFyQ+g9pktC/bklIAoVriqXeiLOgSUSZpALwWL5tyV1IAe6o8Xw==}
+    engines: {node: ^20.19.0 || >=22.12.0}
 
   '@betteroffice/xlsx@0.6.1':
     resolution: {integrity: sha512-KxN1EA/QuBd8pQgxyNUS7ASqicUOREp/MV5lkLOYzzFD8RsxsPymI5RAJ+xnFFNlbLYUzjYqzy+tUQPJxafpJQ==}
@@ -11773,6 +11957,11 @@ packages:
     resolution: {integrity: sha512-Hs59xBNfUIunMFgWAbGX5cq6893IbWg4KnrjbYwX3tx0ztorVgTDA6B2sxf8ejHJ4wz8BqGUMYlnzNBer5NvGg==}
     engines: {node: '>= 4'}
 
+  image-size@2.3.0:
+    resolution: {integrity: sha512-OirTT5/ya5cES3zMK1MHMIZMI+ibRSbLLoggn6dKJxdGI257GjXjmTz2+a5DzCSXrItGJuJb9H4pWYVMtUQ5JQ==}
+    engines: {node: '>=22'}
+    hasBin: true
+
   immediate@3.0.6:
     resolution: {integrity: sha512-XXOFtyqDjNDAQxVfYxuF7g9Il/IbWmmlQg2MYKOH8ExIT1qg6xc4zyS3HaEEATgs1btfzxq15ciUiY7gjSXRGQ==}
 
@@ -16268,33 +16457,175 @@ snapshots:
     optionalDependencies:
       '@types/react': 19.3.0
 
-  '@betteroffice/docx@0.6.1(@betteroffice/fonts-cjk@0.5.0)':
+  '@betteroffice/agents@0.4.0(@betteroffice/fonts-cjk@0.5.0)(@betteroffice/fonts-intl@0.5.0)(supports-color@8.1.1)':
     dependencies:
-      '@betteroffice/fonts': 0.5.0(@betteroffice/fonts-cjk@0.5.0)
+      '@betteroffice/docx': 0.6.1(@betteroffice/fonts-cjk@0.5.0)(@betteroffice/fonts-intl@0.5.0)
+      '@betteroffice/docx-native': 0.6.1
+      '@betteroffice/fonts': 0.5.0(@betteroffice/fonts-cjk@0.5.0)(@betteroffice/fonts-intl@0.5.0)
+      '@betteroffice/pptx': 0.6.1(@betteroffice/fonts-cjk@0.5.0)(@betteroffice/fonts-intl@0.5.0)
+      '@betteroffice/pptx-native': 0.6.1
+      '@betteroffice/xlsx': 0.6.1(@betteroffice/fonts-cjk@0.5.0)(@betteroffice/fonts-intl@0.5.0)
+      '@betteroffice/xlsx-native': 0.6.1
+      '@modelcontextprotocol/sdk': 1.32.2(supports-color@8.1.1)(zod@4.6.7)
+      image-size: 2.3.0
+      jszip: 3.10.1
+      zod: 4.6.7
+    transitivePeerDependencies:
+      - '@betteroffice/fonts-cjk'
+      - '@betteroffice/fonts-intl'
+      - '@cfworker/json-schema'
+      - supports-color
+
+  '@betteroffice/docx-native-darwin-arm64@0.6.1':
+    optional: true
+
+  '@betteroffice/docx-native-darwin-x64@0.6.1':
+    optional: true
+
+  '@betteroffice/docx-native-linux-arm64-gnu@0.6.1':
+    optional: true
+
+  '@betteroffice/docx-native-linux-arm64-musl@0.6.1':
+    optional: true
+
+  '@betteroffice/docx-native-linux-x64-gnu@0.6.1':
+    optional: true
+
+  '@betteroffice/docx-native-linux-x64-musl@0.6.1':
+    optional: true
+
+  '@betteroffice/docx-native-win32-arm64-msvc@0.6.1':
+    optional: true
+
+  '@betteroffice/docx-native-win32-x64-msvc@0.6.1':
+    optional: true
+
+  '@betteroffice/docx-native@0.6.1':
+    dependencies:
+      '@betteroffice/fonts': 0.5.0(@betteroffice/fonts-cjk@0.5.0)(@betteroffice/fonts-intl@0.5.0)
+      '@betteroffice/fonts-cjk': 0.5.0
+      '@betteroffice/fonts-intl': 0.5.0
+      '@betteroffice/fonts-latin': 0.5.0
+    optionalDependencies:
+      '@betteroffice/docx-native-darwin-arm64': 0.6.1
+      '@betteroffice/docx-native-darwin-x64': 0.6.1
+      '@betteroffice/docx-native-linux-arm64-gnu': 0.6.1
+      '@betteroffice/docx-native-linux-arm64-musl': 0.6.1
+      '@betteroffice/docx-native-linux-x64-gnu': 0.6.1
+      '@betteroffice/docx-native-linux-x64-musl': 0.6.1
+      '@betteroffice/docx-native-win32-arm64-msvc': 0.6.1
+      '@betteroffice/docx-native-win32-x64-msvc': 0.6.1
+
+  '@betteroffice/docx@0.6.1(@betteroffice/fonts-cjk@0.5.0)(@betteroffice/fonts-intl@0.5.0)':
+    dependencies:
+      '@betteroffice/fonts': 0.5.0(@betteroffice/fonts-cjk@0.5.0)(@betteroffice/fonts-intl@0.5.0)
     transitivePeerDependencies:
       - '@betteroffice/fonts-cjk'
       - '@betteroffice/fonts-intl'
 
   '@betteroffice/fonts-cjk@0.5.0': {}
 
+  '@betteroffice/fonts-intl@0.5.0': {}
+
   '@betteroffice/fonts-latin@0.5.0': {}
 
-  '@betteroffice/fonts@0.5.0(@betteroffice/fonts-cjk@0.5.0)':
+  '@betteroffice/fonts@0.5.0(@betteroffice/fonts-cjk@0.5.0)(@betteroffice/fonts-intl@0.5.0)':
     dependencies:
       '@betteroffice/fonts-latin': 0.5.0
     optionalDependencies:
       '@betteroffice/fonts-cjk': 0.5.0
+      '@betteroffice/fonts-intl': 0.5.0
 
-  '@betteroffice/pptx@0.6.1(@betteroffice/fonts-cjk@0.5.0)':
+  '@betteroffice/pptx-native-darwin-arm64@0.6.1':
+    optional: true
+
+  '@betteroffice/pptx-native-darwin-x64@0.6.1':
+    optional: true
+
+  '@betteroffice/pptx-native-linux-arm64-gnu@0.6.1':
+    optional: true
+
+  '@betteroffice/pptx-native-linux-arm64-musl@0.6.1':
+    optional: true
+
+  '@betteroffice/pptx-native-linux-x64-gnu@0.6.1':
+    optional: true
+
+  '@betteroffice/pptx-native-linux-x64-musl@0.6.1':
+    optional: true
+
+  '@betteroffice/pptx-native-win32-arm64-msvc@0.6.1':
+    optional: true
+
+  '@betteroffice/pptx-native-win32-x64-msvc@0.6.1':
+    optional: true
+
+  '@betteroffice/pptx-native@0.6.1':
     dependencies:
-      '@betteroffice/fonts': 0.5.0(@betteroffice/fonts-cjk@0.5.0)
+      '@betteroffice/fonts': 0.5.0(@betteroffice/fonts-cjk@0.5.0)(@betteroffice/fonts-intl@0.5.0)
+      '@betteroffice/fonts-cjk': 0.5.0
+      '@betteroffice/fonts-intl': 0.5.0
+      '@betteroffice/fonts-latin': 0.5.0
+    optionalDependencies:
+      '@betteroffice/pptx-native-darwin-arm64': 0.6.1
+      '@betteroffice/pptx-native-darwin-x64': 0.6.1
+      '@betteroffice/pptx-native-linux-arm64-gnu': 0.6.1
+      '@betteroffice/pptx-native-linux-arm64-musl': 0.6.1
+      '@betteroffice/pptx-native-linux-x64-gnu': 0.6.1
+      '@betteroffice/pptx-native-linux-x64-musl': 0.6.1
+      '@betteroffice/pptx-native-win32-arm64-msvc': 0.6.1
+      '@betteroffice/pptx-native-win32-x64-msvc': 0.6.1
+
+  '@betteroffice/pptx@0.6.1(@betteroffice/fonts-cjk@0.5.0)(@betteroffice/fonts-intl@0.5.0)':
+    dependencies:
+      '@betteroffice/fonts': 0.5.0(@betteroffice/fonts-cjk@0.5.0)(@betteroffice/fonts-intl@0.5.0)
     transitivePeerDependencies:
       - '@betteroffice/fonts-cjk'
       - '@betteroffice/fonts-intl'
 
-  '@betteroffice/xlsx@0.6.1(@betteroffice/fonts-cjk@0.5.0)':
+  '@betteroffice/xlsx-native-darwin-arm64@0.6.1':
+    optional: true
+
+  '@betteroffice/xlsx-native-darwin-x64@0.6.1':
+    optional: true
+
+  '@betteroffice/xlsx-native-linux-arm64-gnu@0.6.1':
+    optional: true
+
+  '@betteroffice/xlsx-native-linux-arm64-musl@0.6.1':
+    optional: true
+
+  '@betteroffice/xlsx-native-linux-x64-gnu@0.6.1':
+    optional: true
+
+  '@betteroffice/xlsx-native-linux-x64-musl@0.6.1':
+    optional: true
+
+  '@betteroffice/xlsx-native-win32-arm64-msvc@0.6.1':
+    optional: true
+
+  '@betteroffice/xlsx-native-win32-x64-msvc@0.6.1':
+    optional: true
+
+  '@betteroffice/xlsx-native@0.6.1':
     dependencies:
-      '@betteroffice/fonts': 0.5.0(@betteroffice/fonts-cjk@0.5.0)
+      '@betteroffice/fonts': 0.5.0(@betteroffice/fonts-cjk@0.5.0)(@betteroffice/fonts-intl@0.5.0)
+      '@betteroffice/fonts-cjk': 0.5.0
+      '@betteroffice/fonts-intl': 0.5.0
+      '@betteroffice/fonts-latin': 0.5.0
+    optionalDependencies:
+      '@betteroffice/xlsx-native-darwin-arm64': 0.6.1
+      '@betteroffice/xlsx-native-darwin-x64': 0.6.1
+      '@betteroffice/xlsx-native-linux-arm64-gnu': 0.6.1
+      '@betteroffice/xlsx-native-linux-arm64-musl': 0.6.1
+      '@betteroffice/xlsx-native-linux-x64-gnu': 0.6.1
+      '@betteroffice/xlsx-native-linux-x64-musl': 0.6.1
+      '@betteroffice/xlsx-native-win32-arm64-msvc': 0.6.1
+      '@betteroffice/xlsx-native-win32-x64-msvc': 0.6.1
+
+  '@betteroffice/xlsx@0.6.1(@betteroffice/fonts-cjk@0.5.0)(@betteroffice/fonts-intl@0.5.0)':
+    dependencies:
+      '@betteroffice/fonts': 0.5.0(@betteroffice/fonts-cjk@0.5.0)(@betteroffice/fonts-intl@0.5.0)
     transitivePeerDependencies:
       - '@betteroffice/fonts-cjk'
       - '@betteroffice/fonts-intl'
@@ -24442,6 +24773,8 @@ snapshots:
   ignore@5.3.2: {}
 
   ignore@7.0.5: {}
+
+  image-size@2.3.0: {}
 
   immediate@3.0.6: {}
 

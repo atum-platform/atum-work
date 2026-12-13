@@ -97,6 +97,7 @@ import { extractDocumentTitleFromText } from "~/atum/documentTitle";
 import { filePreviewRenderer, missingFileRenderer } from "~/atum/seams";
 import { useActiveAtumSurfaceMode } from "~/atum/surfaceMode";
 import {
+  getWorkEditorMountKey,
   isWorkPanelHydrated,
   selectPresentationSlide,
   selectWorkFileViewState,
@@ -787,6 +788,7 @@ function WorkspaceDocumentPreview(props: {
             refreshRevision: props.refreshRevision,
             initialPage: savedFileView?.page,
             targetPage: props.revealTarget?.page,
+            highlight: props.revealTarget?.highlight,
             navigationRequestId: props.revealRequestId,
             canEdit: true,
             fallback: viewer,
@@ -2240,7 +2242,11 @@ function FilePreviewPanelContent({
             absolutePath &&
             (isDocument || file.readError?.failure === "binary_file") ? (
             <WorkspaceDocumentPreview
-              key={`${environmentId}:${threadRef.threadId}:${absolutePath}`}
+              key={
+                surfaceMode === "work"
+                  ? getWorkEditorMountKey(threadRef, relativePath)
+                  : `${environmentId}:${threadRef.threadId}:${absolutePath}`
+              }
               environmentId={environmentId}
               threadRef={threadRef}
               composerDraftTarget={composerDraftTarget}

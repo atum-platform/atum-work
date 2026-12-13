@@ -8,7 +8,11 @@ import {
   useAtumSurfaceModeController,
   workModeDisabledShortcuts,
 } from "../atum/surfaceMode";
-import { applyWorkPanelOpenRequest, useWorkFileViewStore } from "../atum/workPanel";
+import {
+  applyWorkPanelOpenRequest,
+  applyWorkPanelRenamed,
+  useWorkFileViewStore,
+} from "../atum/workPanel";
 import { offerAtumRightPanel } from "../atum/rightPanel";
 import { atumOpenThreadFrom, offerAtumOpenThread } from "../atum/openThread";
 import { atumDraftOverlayStyle } from "../atum/bannerAnchor";
@@ -674,6 +678,10 @@ export default function ChatView(props: ChatViewProps) {
         const request = result.value.latestWorkPanelOpenRequest;
         if (request !== undefined) {
           applyWorkPanelOpenRequest(targetRef, request);
+        }
+        const renamed = result.value.latestWorkPanelRenamedEvent;
+        if (renamed !== undefined) {
+          applyWorkPanelRenamed(targetRef, renamed);
         }
       },
       { immediate: true },

@@ -1,4 +1,9 @@
-import type { AssetResource, EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
+import type {
+  AssetResource,
+  EnvironmentId,
+  ScopedThreadRef,
+  WorkPanelHighlightTarget,
+} from "@t3tools/contracts";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -21,6 +26,7 @@ import { useAtomCommand } from "~/state/use-atom-command";
 
 import { extractDocumentTitleFromOoxmlBytes } from "~/atum/documentTitle";
 import { attachWorkEditor } from "~/atum/workPanelTransport";
+import { findAndFlashTextInContainer, flashWorkHighlightElement } from "~/atum/workHighlight";
 import { useWorkFileViewStore } from "~/atum/workPanel";
 import {
   bytesToBase64,
@@ -44,6 +50,7 @@ export interface WorkDocxEditorProps {
   readonly refreshRevision?: number | undefined;
   readonly initialPage?: number | undefined;
   readonly targetPage?: number | undefined;
+  readonly highlight?: WorkPanelHighlightTarget | undefined;
   readonly navigationRequestId?: number | undefined;
   /** The read-only viewer, shown when the editor cannot open this file. */
   readonly fallback: ReactNode;
@@ -96,6 +103,9 @@ export default function WorkDocxEditor(props: WorkDocxEditorProps) {
   const [state, setState] = useState<DocxFileSyncState>({ conflict: false, saveFailed: false });
   const editorRef = useRef<Editor | null>(null);
   const syncRef = useRef<DocxFileSync | null>(null);
+  const registrationRef = useRef<ReturnType<typeof attachWorkEditor> | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const lastHandledHighlightKeyRef = useRef<string | null>(null);
   const [editorReady, setEditorReady] = useState(false);
   const [initialPage] = useState(props.initialPage);
   const [reloadScrollTick, setReloadScrollTick] = useState(0);
@@ -206,6 +216,14 @@ export default function WorkDocxEditor(props: WorkDocxEditorProps) {
         readDisk,
         onStateChange: (next) => {
           setState(next);
+          const latestProps = latest.current.props;
+          if (latestProps.threadRef !== undefined) {
+            useWorkFileViewStore
+              .getState()
+              .updateFileView(latestProps.threadRef, latestProps.relativePath, {
+                dirty: sync.dirty,
+              });
+          }
           registration?.refresh();
         },
       },
@@ -213,10 +231,15 @@ export default function WorkDocxEditor(props: WorkDocxEditorProps) {
     );
     syncRef.current = sync;
     const current = latest.current.props;
-    if (current.threadRef)
+    if (current.threadRef) {
       registration = attachWorkEditor(current.threadRef, current.relativePath, sync);
+      registrationRef.current = registration;
+    }
     return () => {
       registration?.dispose();
+      if (registrationRef.current === registration) {
+        registrationRef.current = null;
+      }
       syncRef.current = null;
       void sync
         .flush()
@@ -225,6 +248,25 @@ export default function WorkDocxEditor(props: WorkDocxEditorProps) {
     };
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The ports read the latest props through refs.
   }, [initial]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Re-binds the broker registration in place when an atomic starter rename changes relativePath without reloading bytes.
+  useEffect(() => {
+    registrationRef.current?.rebind(props.relativePath);
+  }, [props.relativePath]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Scrolls to and briefly flashes the highlighted text target when work_open_file includes highlight.
+  useEffect(() => {
+    if (!editorReady || !props.highlight) return;
+    const container = containerRef.current;
+    if (!container) return;
+    const key = `${props.navigationRequestId ?? 0}:${JSON.stringify(props.highlight)}`;
+    if (lastHandledHighlightKeyRef.current === key) return;
+    lastHandledHighlightKeyRef.current = key;
+    if (props.highlight.kind === "text") {
+      return findAndFlashTextInContainer(container, props.highlight);
+    }
+    return flashWorkHighlightElement(container, { scroll: false });
+  }, [editorReady, props.highlight, props.navigationRequestId]);
 
   const seenRevision = useRef(props.revision);
   const seenRefreshRevision = useRef(props.refreshRevision);
@@ -333,8 +375,10 @@ export default function WorkDocxEditor(props: WorkDocxEditorProps) {
   if (initial.status === "loading") return <FileSurfaceLoading />;
   return (
     <div
+      ref={containerRef}
       className="flex min-h-0 flex-1 flex-col"
       data-work-docx-editor
+      data-work-relative-path={props.relativePath}
       onScrollCapture={() => {
         const editor = editorRef.current;
         if (!props.threadRef || !editor || editor.snapshot().isOpening) return;
@@ -353,7 +397,18 @@ export default function WorkDocxEditor(props: WorkDocxEditorProps) {
         }}
         onChange={(change) => {
           // Loads and refreshes replace the document; only the person's edits need saving.
-          if (change.source === undefined) syncRef.current?.edited();
+          if (change.source === undefined) {
+            syncRef.current?.edited();
+            const currentProps = latest.current.props;
+            if (currentProps.threadRef !== undefined) {
+              useWorkFileViewStore
+                .getState()
+                .updateFileView(currentProps.threadRef, currentProps.relativePath, {
+                  dirty: true,
+                });
+            }
+            registrationRef.current?.refresh();
+          }
         }}
       >
         <OpenFailureWatch onFailure={() => setInitial({ status: "failed" })} />

@@ -5,6 +5,7 @@ import type {
   IsoDateTime,
   ThreadId,
   WorkHeldPathSummary,
+  WorkHeldPathWithOutcome,
   WorkPanelBrokerConnectInput,
   WorkPanelBrokerDedupQueryResponse,
   WorkPanelBrokerFlushResponse,
@@ -279,6 +280,10 @@ export class WorkPanelBroker extends Context.Service<
     readonly listHeldPaths: (
       threadId: ThreadId,
     ) => Effect.Effect<ReadonlyArray<WorkHeldPathSummary>>;
+    readonly listHeldPathsWithOutcomes: (
+      threadId: ThreadId,
+      workspaceRoot: string | null,
+    ) => Effect.Effect<ReadonlyArray<WorkHeldPathWithOutcome>>;
     readonly getHeldPath: (
       threadId: ThreadId,
       relativePath: string,
@@ -287,6 +292,12 @@ export class WorkPanelBroker extends Context.Service<
       threadId: ThreadId,
       relativePath: string,
     ) => Effect.Effect<number>;
+    readonly isFileDirty: (threadId: ThreadId, relativePath: string) => Effect.Effect<boolean>;
+    readonly rebindOpenFile: (input: {
+      readonly threadId: ThreadId;
+      readonly from: string;
+      readonly to: string;
+    }) => Effect.Effect<void>;
   }
 >()("t3/project/WorkPanelBroker") {}
 
@@ -1282,6 +1293,107 @@ export const makeWorkPanelBroker = Effect.fn("WorkPanelBroker.make")(function* (
     return count;
   });
 
+  const isFileDirty = Effect.fn("WorkPanelBroker.isFileDirty")(function* (
+    threadId: ThreadId,
+    relativePath: string,
+  ) {
+    const normalized = normalizeRelativePath(relativePath);
+    const state = yield* SynchronizedRef.get(stateRef);
+    for (const conn of state.clients.values()) {
+      if (conn.threadId === threadId && conn.openFiles.get(normalized)?.dirty === true) {
+        return true;
+      }
+    }
+    return false;
+  });
+
+  const rebindOpenFile = Effect.fn("WorkPanelBroker.rebindOpenFile")(function* (input: {
+    readonly threadId: ThreadId;
+    readonly from: string;
+    readonly to: string;
+  }) {
+    const normalizedFrom = normalizeRelativePath(input.from);
+    const normalizedTo = normalizeRelativePath(input.to);
+    if (normalizedFrom === normalizedTo) return;
+    yield* SynchronizedRef.update(stateRef, (current) => {
+      const clients = new Map(current.clients);
+      let changed = false;
+      for (const [key, conn] of clients) {
+        if (conn.threadId !== input.threadId) continue;
+        const existing = conn.openFiles.get(normalizedFrom);
+        if (existing === undefined) continue;
+        const nextOpenFiles = new Map(conn.openFiles);
+        nextOpenFiles.delete(normalizedFrom);
+        nextOpenFiles.set(normalizedTo, {
+          ...existing,
+          relativePath: input.to,
+        });
+        clients.set(key, { ...conn, openFiles: nextOpenFiles });
+        changed = true;
+      }
+      return changed ? { ...current, clients } : current;
+    });
+  });
+
+  const listHeldPathsWithOutcomes = Effect.fn("WorkPanelBroker.listHeldPathsWithOutcomes")(
+    function* (
+      threadId: ThreadId,
+      workspaceRoot: string | null,
+    ): Effect.fn.Return<ReadonlyArray<WorkHeldPathWithOutcome>> {
+      const holds = yield* listActiveHolds(threadId);
+      if (holds.length === 0) return [];
+      const out: WorkHeldPathWithOutcome[] = [];
+      for (const hold of holds) {
+        const committedWrite = yield* findCommittedWriteListingLiveRequest(
+          threadId,
+          hold.path,
+          hold.requestId,
+        );
+        if (committedWrite !== undefined) {
+          out.push({
+            ...hold,
+            reconciliationOutcome: "applied",
+            currentSha256: committedWrite.resultSha256,
+          });
+          continue;
+        }
+        if (workspaceRoot !== null) {
+          const currentSha256 = yield* Effect.tryPromise({
+            try: async () => {
+              const resolved = await resolveWorkFileTarget(workspaceRoot, hold.path);
+              const read = await readRegularFileNoFollow(resolved.realTargetPath);
+              return read.exists ? read.sha256 : null;
+            },
+            catch: () => null,
+          }).pipe(Effect.orElseSucceed(() => null));
+          if (
+            currentSha256 !== null &&
+            hold.baseSha256 !== null &&
+            currentSha256 === hold.baseSha256
+          ) {
+            out.push({
+              ...hold,
+              reconciliationOutcome: "not_on_disk",
+              currentSha256,
+            });
+            continue;
+          }
+          out.push({
+            ...hold,
+            reconciliationOutcome: hold.state === "dispatched" ? "dispatched" : "unknown_outcome",
+            currentSha256,
+          });
+          continue;
+        }
+        out.push({
+          ...hold,
+          reconciliationOutcome: hold.state,
+        });
+      }
+      return out;
+    },
+  );
+
   return WorkPanelBroker.of({
     connect,
     updateOpenFiles,
@@ -1291,8 +1403,11 @@ export const makeWorkPanelBroker = Effect.fn("WorkPanelBroker.make")(function* (
     dispatchLiveEdit,
     reconcilePath,
     listHeldPaths: listActiveHolds,
+    listHeldPathsWithOutcomes,
     getHeldPath,
     getConnectedEditorCount,
+    isFileDirty,
+    rebindOpenFile,
   });
 });
 

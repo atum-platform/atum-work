@@ -1,4 +1,6 @@
+import type { WorkPanelHighlightTarget } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
+import { findAndFlashTextInContainer, flashWorkHighlightElement } from "~/atum/workHighlight";
 import { FilePasswordPrompt } from "./FilePasswordPrompt";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -270,6 +272,7 @@ export default function PdfViewer(props: {
   onOpenLink?: (url: string, event: MouseEvent) => void;
   actions?: ReactNode;
   targetPage?: number | undefined;
+  highlight?: WorkPanelHighlightTarget | undefined;
   navigationRequestId?: number | undefined;
 }) {
   const gt = useGT();
@@ -488,6 +491,7 @@ export default function PdfViewer(props: {
     if (pdf) restoreView();
   }, [pdf]);
   const lastAppliedNavRef = useRef<string | null>(null);
+  const lastAppliedHighlightRef = useRef<string | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Jump to requested PDF page whenever a navigation request arrives (including while already open).
   useLayoutEffect(() => {
     if (!pdf || props.targetPage === undefined || !Number.isFinite(props.targetPage)) return;
@@ -497,6 +501,19 @@ export default function PdfViewer(props: {
     lastAppliedNavRef.current = navKey;
     jumpToPage(requested - 1);
   }, [pdf, props.targetPage, props.navigationRequestId]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Scroll to and flash highlighted text when work_open_file supplies highlight.
+  useEffect(() => {
+    if (!pdf || !props.highlight) return;
+    const container = scroll.current;
+    if (!container) return;
+    const key = `${props.navigationRequestId ?? 0}:${JSON.stringify(props.highlight)}`;
+    if (lastAppliedHighlightRef.current === key) return;
+    lastAppliedHighlightRef.current = key;
+    if (props.highlight.kind === "text") {
+      return findAndFlashTextInContainer(container, props.highlight);
+    }
+    return flashWorkHighlightElement(container, { scroll: false });
+  }, [pdf, props.highlight, props.navigationRequestId]);
   const showPage = (index: number) => {
     scroll.current?.scrollTo({ top: pdfPageScrollTop(offsets, index) });
   };

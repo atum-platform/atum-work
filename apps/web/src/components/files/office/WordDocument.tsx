@@ -1,7 +1,9 @@
 /* oxlint-disable react/no-array-index-key -- Text spans retain their order within an immutable page. */
 /* oxlint-disable react/no-unstable-nested-components -- These callbacks return overlays, and are invoked as render functions. */
+import type { WorkPanelHighlightTarget } from "@t3tools/contracts";
 import { msg, plural, part } from "gt-react";
 import { Fragment, useEffect, useRef, useState } from "react";
+import { findAndFlashTextInContainer, flashWorkHighlightElement } from "~/atum/workHighlight";
 import { m } from "~/i18n/messages";
 import { FileSurfaceLoading, selectRenderedContentOnSelectAll } from "../fileSurfaceChrome";
 import { OfficePages, type PaintPage } from "./OfficePages";
@@ -30,12 +32,15 @@ export default function WordDocument(props: {
   onError: (cause: unknown) => void;
   initialPage?: number | undefined;
   targetPage?: number | undefined;
+  highlight?: WorkPanelHighlightTarget | undefined;
   navigationRequestId?: number | undefined;
 }) {
-  const { onError, bytes, onDetails, initialPage, targetPage, navigationRequestId } = props;
+  const { onError, bytes, onDetails, initialPage, targetPage, highlight, navigationRequestId } =
+    props;
   const [opened, setOpened] = useState<Opened>();
   const scroll = useRef<((index: number, y?: number) => void) | null>(null);
   const lastAppliedNavigationRef = useRef<string | null>(null);
+  const lastAppliedHighlightRef = useRef<string | null>(null);
   const view = useRef<HTMLDivElement>(null);
   // The latest followed bookmark; one followed before layout reaches its page is retried once layout finishes,
   // unless the reader moves from where they followed it (`top`), even if they later return there.
@@ -168,6 +173,19 @@ export default function WordDocument(props: {
       lastAppliedNavigationRef.current = navKey;
     }
   }, [opened, initialPage, targetPage, navigationRequestId]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Flash highlighted text target when work_open_file supplies highlight.
+  useEffect(() => {
+    if (!opened || !highlight) return;
+    const container = view.current;
+    if (!container) return;
+    const key = `${navigationRequestId ?? 0}:${JSON.stringify(highlight)}`;
+    if (lastAppliedHighlightRef.current === key) return;
+    lastAppliedHighlightRef.current = key;
+    if (highlight.kind === "text") {
+      return findAndFlashTextInContainer(container, highlight);
+    }
+    return flashWorkHighlightElement(container, { scroll: false });
+  }, [opened, highlight, navigationRequestId]);
   if (!opened) return <FileSurfaceLoading />;
   const follow = (link: WordLink) => {
     if (link.kind === "external") {

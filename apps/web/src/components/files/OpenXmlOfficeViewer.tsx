@@ -205,6 +205,7 @@ export default function OfficeViewer(
             onError={fail}
             initialSheet={props.initialSheet}
             targetSheet={props.revealTarget?.sheet}
+            highlight={props.revealTarget?.highlight}
             navigationRequestId={props.revealRequestId}
             {...(props.onSheetChange === undefined ? {} : { onSheetChange: props.onSheetChange })}
           />
@@ -215,6 +216,7 @@ export default function OfficeViewer(
             onError={fail}
             initialPage={props.initialPage}
             targetPage={props.revealTarget?.page}
+            highlight={props.revealTarget?.highlight}
             navigationRequestId={props.revealRequestId}
           />
         ) : (
@@ -224,6 +226,7 @@ export default function OfficeViewer(
             onError={fail}
             initialSlide={props.initialSlide}
             targetSlide={props.revealTarget?.slide}
+            highlight={props.revealTarget?.highlight}
             navigationRequestId={props.revealRequestId}
             {...(props.onSlideChange === undefined ? {} : { onSlideChange: props.onSlideChange })}
             {...(props.onSlideFeedback === undefined

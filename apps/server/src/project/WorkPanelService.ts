@@ -13,6 +13,7 @@ import {
   type WorkFileViewState,
   type WorkPanelOpenRequest,
   type WorkPanelPresence,
+  type WorkPanelRenamedEvent,
   type WorkPanelReportInput,
   type WorkPanelReportResult,
   type WorkPanelSurface,
@@ -147,6 +148,7 @@ const sanitizeFileViewState = (
     zoom?: number;
     selection?: string;
     mode?: NonNullable<WorkFileViewState["mode"]>;
+    dirty?: boolean;
     baseSha256?: string;
     documentTitle?: string;
   } = { ...existing };
@@ -159,6 +161,7 @@ const sanitizeFileViewState = (
   // Selection belongs only to the live connection.
   delete merged.selection;
   if (patch.mode !== undefined) merged.mode = patch.mode;
+  if (patch.dirty !== undefined) merged.dirty = patch.dirty;
   if (patch.baseSha256 !== undefined) merged.baseSha256 = patch.baseSha256;
   if (patch.documentTitle !== undefined) merged.documentTitle = patch.documentTitle;
   return merged;
@@ -476,6 +479,19 @@ const mergeOpenRequestIntoPanel = (
   const openFilePaths = existingPaths.includes(request.relativePath)
     ? existingPaths
     : [request.relativePath, ...existingPaths].slice(0, MAX_OPEN_FILE_PATHS);
+  const activate = request.activate !== false;
+  if (!activate) {
+    return {
+      isOpen: previous?.isOpen ?? false,
+      activeSurfaceId: previous?.activeSurfaceId ?? null,
+      ...(previous?.activeFile === undefined ? {} : { activeFile: previous.activeFile }),
+      openFilePaths,
+      ...(previous?.connectionId === undefined ? {} : { connectionId: previous.connectionId }),
+      ...(previous?.windowId === undefined ? {} : { windowId: previous.windowId }),
+      ...(previous?.panelRevision === undefined ? {} : { panelRevision: previous.panelRevision }),
+      ...(previous?.selection === undefined ? {} : { selection: previous.selection }),
+    };
+  }
   const previousActive =
     previous?.activeFile?.relativePath === request.relativePath ? previous.activeFile : undefined;
   return {
@@ -512,6 +528,7 @@ const mergeOpenRequestIntoWorkspaceState = (
   request: WorkPanelOpenRequest,
 ): ThreadWorkspaceState => {
   const base = previous ?? makeEmptyWorkspaceState(0);
+  const activate = request.activate !== false;
   const surfaceId = `file:${request.relativePath}`;
   const existingSurface = base.panel.surfaces.find(
     (surface): surface is Extract<WorkPanelSurface, { kind: "file" }> =>
@@ -550,16 +567,98 @@ const mergeOpenRequestIntoWorkspaceState = (
     Object.keys(filePatch).length > 0
       ? applyFilesPatchWithLru(base.files, { [request.relativePath]: filePatch }, openFilePaths)
       : base.files;
+  const nextActiveSurfaceId = activate ? surfaceId : base.panel.activeSurfaceId;
+  const sanitizedPanel = sanitizePanelView({
+    ...base.panel,
+    isOpen: activate ? true : base.panel.isOpen,
+    activeSurfaceId: nextActiveSurfaceId,
+    surfaces: nextSurfaces,
+  });
   return {
     ...base,
     revision: base.revision + 1,
+    panel:
+      !activate && base.panel.activeSurfaceId === null
+        ? { ...sanitizedPanel, activeSurfaceId: null }
+        : sanitizedPanel,
+    files: nextFiles,
+  };
+};
+
+const renamePathInUserEditSummary = (
+  summary: WorkUserEditEntry["summary"],
+  fromPath: string,
+  toPath: string,
+): WorkUserEditEntry["summary"] => {
+  if (typeof summary !== "object" || summary === null || Array.isArray(summary)) {
+    return summary;
+  }
+  const record = summary as Record<string, unknown>;
+  if (record.path !== fromPath) return summary;
+  if (record.kind === "collapsed" && typeof record.count === "number") {
+    return {
+      ...record,
+      path: toPath,
+      text: `${record.count} earlier ${record.count === 1 ? "edit" : "edits"} to ${toPath}`,
+    };
+  }
+  return { ...record, path: toPath };
+};
+
+const renameFileInWorkspaceState = (
+  current: ThreadWorkspaceState,
+  fromPath: string,
+  toPath: string,
+): ThreadWorkspaceState => {
+  const fromSurfaceId = `file:${fromPath}`;
+  const toSurfaceId = `file:${toPath}`;
+  const hasToSurface = current.panel.surfaces.some((surface) => surface.id === toSurfaceId);
+  const nextSurfaces: WorkPanelSurface[] = [];
+  for (const surface of current.panel.surfaces) {
+    if (
+      surface.kind === "file" &&
+      (surface.id === fromSurfaceId || surface.relativePath === fromPath)
+    ) {
+      if (!hasToSurface) {
+        nextSurfaces.push({
+          ...surface,
+          id: toSurfaceId,
+          relativePath: toPath,
+        });
+      }
+      continue;
+    }
+    nextSurfaces.push(surface);
+  }
+  const nextActiveSurfaceId =
+    current.panel.activeSurfaceId === fromSurfaceId ? toSurfaceId : current.panel.activeSurfaceId;
+  const nextFilesEntries = Object.entries(current.files).flatMap(
+    ([path, view]): Array<[string, WorkFileViewState]> => {
+      if (path === fromPath) {
+        return Object.hasOwn(current.files, toPath) ? [] : [[toPath, view]];
+      }
+      return [[path, view]];
+    },
+  );
+  const nextUserEdits = current.userEdits.map((entry) =>
+    entry.path === fromPath
+      ? {
+          ...entry,
+          path: toPath,
+          summary: renamePathInUserEditSummary(entry.summary, fromPath, toPath),
+        }
+      : entry,
+  );
+  return {
+    ...current,
+    revision: current.revision + 1,
     panel: sanitizePanelView({
-      ...base.panel,
-      isOpen: true,
-      activeSurfaceId: surfaceId,
+      ...current.panel,
+      activeSurfaceId: nextActiveSurfaceId,
       surfaces: nextSurfaces,
     }),
-    files: nextFiles,
+    files: Object.fromEntries(nextFilesEntries),
+    userEdits: nextUserEdits,
   };
 };
 
@@ -591,6 +690,11 @@ export class WorkPanelService extends Context.Service<
     ) => Effect.Effect<ReadonlyMap<string, WorkPanelPresence>>;
     readonly deleteThread: (threadId: ThreadId) => Effect.Effect<void>;
     readonly recordContext: (threadId: ThreadId, panel: ActivePanelContext) => Effect.Effect<void>;
+    readonly recordTurnConnection: (
+      threadId: ThreadId,
+      connectionId: string | undefined,
+    ) => Effect.Effect<void>;
+    readonly getTurnConnection: (threadId: ThreadId) => Effect.Effect<string | undefined>;
     readonly getContext: (
       threadId: ThreadId,
       connectionId?: string,
@@ -610,6 +714,12 @@ export class WorkPanelService extends Context.Service<
     ) => Effect.Effect<number>;
     readonly publishOpenFile: (request: WorkPanelOpenRequest) => Effect.Effect<void>;
     readonly subscribeOpenFile: (threadId: ThreadId) => Stream.Stream<WorkPanelOpenRequest>;
+    readonly applyFileRename: (input: {
+      readonly threadId: ThreadId;
+      readonly from: string;
+      readonly to: string;
+    }) => Effect.Effect<WorkPanelRenamedEvent>;
+    readonly subscribeRenamed: (threadId: ThreadId) => Stream.Stream<WorkPanelRenamedEvent>;
   }
 >()("t3/project/WorkPanelService") {}
 
@@ -617,10 +727,12 @@ const make = Effect.fn("WorkPanelService.make")(function* (sql: SqlClient.SqlCli
   const legacyPanelByThreadId = new Map<ThreadId, ActivePanelContext>();
   const memoryStateByThreadId = new Map<ThreadId, ThreadWorkspaceState>();
   const presenceByThreadId = new Map<ThreadId, Map<string, WorkPanelPresence>>();
+  const activeTurnConnectionByThreadId = new Map<ThreadId, string>();
   const lastSeqByConnectionThread = new Map<string, ConnectionSeqRecord>();
   const threadLocks = new Map<ThreadId, { readonly gate: Semaphore.Semaphore; pending: number }>();
   const openFilePubSub = yield* PubSub.unbounded<WorkPanelOpenRequest>();
   const statePubSub = yield* PubSub.unbounded<StateBroadcastEvent>();
+  const renamedPubSub = yield* PubSub.unbounded<WorkPanelRenamedEvent>();
 
   const withThreadLock = <A, E, R>(
     threadId: ThreadId,
@@ -899,6 +1011,11 @@ const make = Effect.fn("WorkPanelService.make")(function* (sql: SqlClient.SqlCli
             presenceByThreadId.delete(threadId);
           }
         }
+        for (const [threadId, activeConnId] of activeTurnConnectionByThreadId) {
+          if (activeConnId === connectionId) {
+            activeTurnConnectionByThreadId.delete(threadId);
+          }
+        }
         const prefix = `${connectionId}\0`;
         for (const key of lastSeqByConnectionThread.keys()) {
           if (key.startsWith(prefix)) {
@@ -919,6 +1036,7 @@ const make = Effect.fn("WorkPanelService.make")(function* (sql: SqlClient.SqlCli
         legacyPanelByThreadId.delete(threadId);
         memoryStateByThreadId.delete(threadId);
         presenceByThreadId.delete(threadId);
+        activeTurnConnectionByThreadId.delete(threadId);
         const suffix = `\0${threadId}`;
         for (const key of lastSeqByConnectionThread.keys()) {
           if (key.endsWith(suffix)) {
@@ -962,7 +1080,25 @@ const make = Effect.fn("WorkPanelService.make")(function* (sql: SqlClient.SqlCli
     // A turn's context is only a legacy fallback. It is a partial view (and may
     // contain a private selection), never an authoritative workspace snapshot.
     recordContext: Effect.fn("WorkPanelService.recordContext")((threadId, panel) =>
-      Effect.sync(() => setLegacyTracked(threadId, panel)),
+      Effect.sync(() => {
+        setLegacyTracked(threadId, panel);
+        if (panel.connectionId !== undefined) {
+          activeTurnConnectionByThreadId.set(threadId, panel.connectionId);
+        }
+      }),
+    ),
+    recordTurnConnection: Effect.fn("WorkPanelService.recordTurnConnection")(
+      (threadId, connectionId) =>
+        Effect.sync(() => {
+          if (connectionId === undefined) {
+            activeTurnConnectionByThreadId.delete(threadId);
+          } else {
+            activeTurnConnectionByThreadId.set(threadId, connectionId);
+          }
+        }),
+    ),
+    getTurnConnection: Effect.fn("WorkPanelService.getTurnConnection")((threadId) =>
+      Effect.sync(() => activeTurnConnectionByThreadId.get(threadId)),
     ),
     getContext: Effect.fn("WorkPanelService.getContext")(function* (
       threadId: ThreadId,
@@ -970,10 +1106,11 @@ const make = Effect.fn("WorkPanelService.make")(function* (sql: SqlClient.SqlCli
     ) {
       const persisted = yield* readPersistedState(threadId);
       if (persisted !== undefined) {
+        const effectiveConnectionId = connectionId ?? activeTurnConnectionByThreadId.get(threadId);
         const derived = deriveActivePanelContext(
           persisted,
           presenceByThreadId.get(threadId),
-          connectionId,
+          effectiveConnectionId,
         );
         return derived;
       }
@@ -1133,6 +1270,95 @@ const make = Effect.fn("WorkPanelService.make")(function* (sql: SqlClient.SqlCli
         Effect.map(PubSub.subscribe(openFilePubSub), (subscription) =>
           Stream.fromSubscription(subscription).pipe(
             Stream.filter((request) => request.threadId === threadId),
+          ),
+        ),
+      ),
+    applyFileRename: Effect.fn("WorkPanelService.applyFileRename")(function* (input: {
+      readonly threadId: ThreadId;
+      readonly from: string;
+      readonly to: string;
+    }) {
+      const event = yield* withThreadLock(
+        input.threadId,
+        Effect.gen(function* () {
+          const legacy = legacyPanelByThreadId.get(input.threadId);
+          if (legacy !== undefined) {
+            const fromSurfaceId = `file:${input.from}`;
+            const toSurfaceId = `file:${input.to}`;
+            const nextOpenPaths = Array.from(
+              new Set(legacy.openFilePaths.map((p) => (p === input.from ? input.to : p))),
+            );
+            setLegacyTracked(input.threadId, {
+              ...legacy,
+              activeSurfaceId:
+                legacy.activeSurfaceId === fromSurfaceId ? toSurfaceId : legacy.activeSurfaceId,
+              ...(legacy.activeFile !== undefined
+                ? {
+                    activeFile:
+                      legacy.activeFile.relativePath === input.from
+                        ? { ...legacy.activeFile, relativePath: input.to }
+                        : legacy.activeFile,
+                  }
+                : {}),
+              openFilePaths: nextOpenPaths,
+            });
+          }
+
+          const threadPresence = presenceByThreadId.get(input.threadId);
+          if (threadPresence !== undefined) {
+            const fromSurfaceId = `file:${input.from}`;
+            const toSurfaceId = `file:${input.to}`;
+            for (const [connId, presence] of threadPresence) {
+              if (presence.activeSurfaceId === fromSurfaceId) {
+                threadPresence.set(connId, { ...presence, activeSurfaceId: toSurfaceId });
+              }
+            }
+          }
+
+          const current = (yield* readPersistedState(input.threadId)) ?? makeEmptyWorkspaceState(0);
+          const next = renameFileInWorkspaceState(current, input.from, input.to);
+          const openFilePaths = new Set(
+            next.panel.surfaces
+              .filter(
+                (surface): surface is Extract<WorkPanelSurface, { kind: "file" }> =>
+                  surface.kind === "file",
+              )
+              .map((surface) => surface.relativePath),
+          );
+          const serialized = serializeBoundedWorkspaceState(next, openFilePaths);
+          let revision = current.revision;
+          if (serialized.ok) {
+            const timestamp = yield* nowIso;
+            const saved = yield* writePersistedState(
+              input.threadId,
+              serialized.state,
+              serialized.json,
+              timestamp,
+            ).pipe(Effect.orElseSucceed(() => false));
+            if (saved) {
+              revision = serialized.state.revision;
+              yield* PubSub.publish(statePubSub, {
+                threadId: input.threadId,
+                state: serialized.state,
+              });
+            }
+          }
+          return {
+            threadId: input.threadId,
+            from: input.from,
+            to: input.to,
+            revision,
+          } satisfies WorkPanelRenamedEvent;
+        }),
+      );
+      yield* PubSub.publish(renamedPubSub, event);
+      return event;
+    }),
+    subscribeRenamed: (threadId) =>
+      Stream.unwrap(
+        Effect.map(PubSub.subscribe(renamedPubSub), (subscription) =>
+          Stream.fromSubscription(subscription).pipe(
+            Stream.filter((event) => event.threadId === threadId),
           ),
         ),
       ),

@@ -1,4 +1,6 @@
+import type { WorkPanelHighlightTarget } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
+import { flashWorkHighlightElement, parseA1CellRange } from "~/atum/workHighlight";
 import { observeResize } from "~/lib/observeResize";
 import { msg, useGT, plural, part } from "gt-react";
 import { useEffect, useRef, useState, type RefObject } from "react";
@@ -56,6 +58,7 @@ export default function Spreadsheet(props: {
   onError: (cause: unknown) => void;
   initialSheet?: string | undefined;
   targetSheet?: string | undefined;
+  highlight?: WorkPanelHighlightTarget | undefined;
   navigationRequestId?: number | undefined;
   onSheetChange?: ((sheetName: string) => void) | undefined;
 }) {
@@ -66,6 +69,7 @@ export default function Spreadsheet(props: {
     view,
     initialSheet,
     targetSheet,
+    highlight,
     navigationRequestId,
     onSheetChange,
   } = props;
@@ -73,6 +77,8 @@ export default function Spreadsheet(props: {
   const [preview, setPreview] = useState<{ opened: Opened; error?: string | undefined }>();
   const picking = useRef<AbortController | null>(null);
   const lastAppliedNavigationRef = useRef<string | null>(null);
+  const lastAppliedHighlightRef = useRef<string | null>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
   const sheetView = useRef<HTMLDivElement>(null);
   const selectedRef = useRef<{ sheet: number; selection: Selection }>(undefined);
   // A sheet switch that stopped the worker reopens the workbook in a new one, on the sheet to show.
@@ -218,10 +224,73 @@ export default function Spreadsheet(props: {
           setPreview({ opened, error: m(msg("This sheet could not be opened.")) });
       });
   }, [preview, initialSheet, targetSheet, navigationRequestId, onSheetChange]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Highlight and select requested A1 cell range when work_open_file supplies highlight.
+  useEffect(() => {
+    if (!preview || !highlight) return;
+    const key = `${navigationRequestId ?? 0}:${JSON.stringify(highlight)}`;
+    if (lastAppliedHighlightRef.current === key) return;
+    lastAppliedHighlightRef.current = key;
+    if (highlight.kind === "cellRange") {
+      const parsed = parseA1CellRange(highlight.range, highlight.sheet);
+      if (parsed !== null) {
+        const rangeSelection: Selection = {
+          anchor: parsed.start,
+          focus: parsed.end,
+        };
+        const targetTab =
+          parsed.sheet !== undefined
+            ? preview.opened.tabs.find(
+                (candidate) => candidate.name.toLowerCase() === parsed.sheet!.toLowerCase(),
+              )
+            : undefined;
+        if (targetTab && targetTab.index !== preview.opened.layout.info.activeSheet) {
+          picking.current?.abort();
+          const controller = new AbortController();
+          picking.current = controller;
+          const { opened } = preview;
+          void opened.engine
+            .call("show", { sheet: targetTab.index }, { signal: controller.signal })
+            .then((layout) => {
+              if (!controller.signal.aborted) {
+                setPreview({
+                  opened: {
+                    ...opened,
+                    layout,
+                    target: parsed.start,
+                    selection: rangeSelection,
+                  },
+                });
+                onSheetChange?.(targetTab.name);
+              }
+            })
+            .catch(() => undefined);
+        } else {
+          const nextStart = parsed.start;
+          queueMicrotask(() => {
+            setPreview((current) =>
+              current
+                ? {
+                    ...current,
+                    opened: {
+                      ...current.opened,
+                      target: nextStart,
+                      selection: rangeSelection,
+                    },
+                  }
+                : current,
+            );
+          });
+        }
+      }
+    }
+    const container = containerRef.current;
+    if (!container) return;
+    return flashWorkHighlightElement(container, { scroll: false });
+  }, [preview, highlight, navigationRequestId, onSheetChange]);
   if (!preview) return <FileSurfaceLoading />;
   const { opened, error } = preview;
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div ref={containerRef} className="flex min-h-0 flex-1 flex-col">
       {error ? <FileSurfaceNotice>{error}</FileSurfaceNotice> : null}
       <SpreadsheetGrid
         key={opened.layout.info.activeSheet}

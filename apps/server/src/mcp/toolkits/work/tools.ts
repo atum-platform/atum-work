@@ -1,9 +1,14 @@
 import {
   ActivePanelContext,
+  NonNegativeInt,
   OrchestratorMcpFailure,
   PositiveInt,
   TrimmedNonEmptyString,
   WorkDeliverableFormat,
+  WorkFileViewMode,
+  WorkHeldPathWithOutcome,
+  WorkPanelHighlightTarget,
+  WorkUserEditEntry,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
@@ -15,6 +20,26 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const RelativeWorkspacePath = TrimmedNonEmptyString.check(Schema.isMaxLength(1024)).annotate({
   description: "Workspace-relative file path.",
+});
+
+const Sha256Hex = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)).annotate({
+  description: "Lowercase 64-character SHA-256 hex digest of the file bytes.",
+});
+
+const WorkPanelTabState = Schema.Struct({
+  id: Schema.String,
+  kind: Schema.Literals(["file", "files", "preview", "thread"]),
+  active: Schema.Boolean,
+  relativePath: Schema.optional(Schema.String),
+  documentTitle: Schema.optional(Schema.String),
+  dirty: Schema.Boolean,
+  diskSha256: Schema.NullOr(Schema.String),
+  baseSha256: Schema.optional(Schema.String),
+  slide: Schema.optional(PositiveInt),
+  slideCount: Schema.optional(PositiveInt),
+  page: Schema.optional(PositiveInt),
+  sheet: Schema.optional(Schema.String),
+  mode: Schema.optional(WorkFileViewMode),
 });
 
 const ValidationFinding = Schema.Struct({
@@ -32,9 +57,16 @@ const RuntimeAvailability = Schema.Struct({
 
 export const WorkPanelStateTool = Tool.make("work_panel_state", {
   description:
-    "Return the calling thread's tracked right-hand side panel state (open status, active file, open tabs, active slide/page/sheet, selection) and authoring runtime availability flags.",
+    "Return the calling thread's live right-hand side panel state (open/active tabs, per-file dirty flag, current selection, typed userEdits journal, current file SHA-256 hash on disk, and held paths awaiting live-edit reconciliation) plus authoring runtime availability flags.",
   success: Schema.Struct({
     panel: ActivePanelContext,
+    revision: NonNegativeInt,
+    selection: Schema.NullOr(Schema.String),
+    activeFileSha256: Schema.NullOr(Schema.String),
+    tabs: Schema.Array(WorkPanelTabState),
+    userEdits: Schema.Array(WorkUserEditEntry),
+    journalAckedSeq: NonNegativeInt,
+    heldPaths: Schema.Array(WorkHeldPathWithOutcome),
     runtime: RuntimeAvailability,
   }),
   failure: OrchestratorMcpFailure,
@@ -42,6 +74,7 @@ export const WorkPanelStateTool = Tool.make("work_panel_state", {
   dependencies: [
     McpInvocationContext.McpInvocationContext,
     ThreadManagementService.ThreadManagementService,
+    ProjectService.ProjectService,
     WorkPanelService.WorkPanelService,
   ],
 })
@@ -54,7 +87,7 @@ export const WorkPanelStateTool = Tool.make("work_panel_state", {
 
 export const WorkOpenFileTool = Tool.make("work_open_file", {
   description:
-    "Open or refresh a workspace file in the thread's right-hand side panel, optionally jumping to a specific slide, page, sheet, or line.",
+    "Open or refresh a workspace file in the thread's right-hand side panel, optionally opening in the background (activate: false) or scrolling to and flashing a highlighted paragraph, cell range, slide/shape, or HTML element.",
   parameters: Schema.Struct({
     relativePath: RelativeWorkspacePath,
     slide: Schema.optional(
@@ -74,6 +107,18 @@ export const WorkOpenFileTool = Tool.make("work_open_file", {
     refresh: Schema.optional(
       Schema.Boolean.annotate({ description: "Force reload if the file is already open." }),
     ),
+    activate: Schema.optional(
+      Schema.Boolean.annotate({
+        description:
+          "Whether to focus/activate the opened tab (default true). Set false to open in the background without stealing active tab focus.",
+      }),
+    ),
+    highlight: Schema.optional(
+      WorkPanelHighlightTarget.annotate({
+        description:
+          "Optional target (text/paragraph, cellRange, slideShape, or htmlElement) to scroll into view and briefly flash.",
+      }),
+    ),
   }),
   success: Schema.Struct({
     opened: Schema.Boolean,
@@ -84,6 +129,8 @@ export const WorkOpenFileTool = Tool.make("work_open_file", {
     sheet: Schema.optional(Schema.String),
     line: Schema.optional(PositiveInt),
     refresh: Schema.optional(Schema.Boolean),
+    activate: Schema.Boolean,
+    highlight: Schema.optional(WorkPanelHighlightTarget),
   }),
   failure: OrchestratorMcpFailure,
   failureMode: "return",
@@ -98,6 +145,69 @@ export const WorkOpenFileTool = Tool.make("work_open_file", {
   .annotate(Tool.Readonly, false)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenOutsideWorkThreads);
+
+export const WorkCommitFileTool = Tool.make("work_commit_file", {
+  description:
+    "Atomically commit an exported Office revision or file contents into the Work session workspace under the hash-bound write contract (requires baseSha256 and requestId, preserves predecessor in version history, requires clean-editor acknowledgement from all connected windows, and refuses stale bases or unresolved live-edit holds).",
+  parameters: Schema.Struct({
+    relativePath: RelativeWorkspacePath.annotate({
+      description: "Target workspace-relative file path to create or replace.",
+    }),
+    baseSha256: Schema.NullOr(Sha256Hex).annotate({
+      description:
+        "Mandatory SHA-256 hex digest of the file version the edit/export was made from, or null ONLY when exclusively creating a brand-new file.",
+    }),
+    requestId: TrimmedNonEmptyString.check(Schema.isMaxLength(128)).annotate({
+      description:
+        "Caller-generated durable idempotency key so retries after a lost response never double-apply or overwrite a user restore.",
+    }),
+    sourcePath: Schema.optional(
+      RelativeWorkspacePath.annotate({
+        description:
+          "Workspace-relative path to an exported revision file (e.g. from BetterOffice office_export) to commit into relativePath.",
+      }),
+    ),
+    contents: Schema.optional(
+      Schema.String.annotate({
+        description:
+          "Inline file contents to write (UTF-8 or base64 per encoding). Provide either sourcePath or contents, not both.",
+      }),
+    ),
+    encoding: Schema.optional(
+      Schema.Literals(["utf8", "base64"]).annotate({
+        description: "Encoding for inline contents (default utf8).",
+      }),
+    ),
+    reconciles: Schema.optional(
+      TrimmedNonEmptyString.check(Schema.isMaxLength(128)).annotate({
+        description:
+          "Optional live-edit requestId from work_panel_state.heldPaths when reconciling an unresolved hold after re-reading the file.",
+      }),
+    ),
+  }),
+  success: Schema.Struct({
+    status: Schema.Literals(["committed", "already_committed"]),
+    requestId: Schema.String,
+    relativePath: Schema.String,
+    resultSha256: Schema.String,
+    previousSha256: Schema.optional(Schema.NullOr(Schema.String)),
+    currentSha256: Schema.optional(Schema.NullOr(Schema.String)),
+    historyEntryId: Schema.optional(Schema.NullOr(Schema.String)),
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+    ProjectService.ProjectService,
+  ],
+})
+  .annotate(Tool.Title, "Commit file revision safely")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
   .annotate(Tool.OpenWorld, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenOutsideWorkThreads);
 
@@ -274,6 +384,7 @@ export const WorkDeliverableSaveTool = Tool.make("work_deliverable_save", {
 export const WorkToolkit = Toolkit.make(
   WorkPanelStateTool,
   WorkOpenFileTool,
+  WorkCommitFileTool,
   WorkOfficeInspectTool,
   WorkOfficeRenderPreviewTool,
   WorkDeliverableSaveTool,

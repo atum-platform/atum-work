@@ -22,6 +22,9 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
 import * as ServerSettings from "../serverSettings.ts";
+import * as WorkFileWriter from "../project/WorkFileWriter.ts";
+import * as WorkPanelService from "../project/WorkPanelService.ts";
+import { renameWorkStarterForTitle } from "../project/workStarterRename.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import type { OrchestratorV2Error } from "./Orchestrator.ts";
 import * as ProjectStore from "./ProjectStore.ts";
@@ -141,6 +144,12 @@ const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const textGeneration = yield* TextGeneration.TextGeneration;
   const fileSystem = yield* FileSystem.FileSystem;
+  const workFileWriter = Option.getOrUndefined(
+    yield* Effect.serviceOption(WorkFileWriter.WorkFileWriter),
+  );
+  const workPanel = Option.getOrUndefined(
+    yield* Effect.serviceOption(WorkPanelService.WorkPanelService),
+  );
 
   const complete = (input: {
     readonly threadId: ThreadId;
@@ -367,6 +376,30 @@ const make = Effect.gen(function* () {
       return;
     }
     yield* complete({ ...input, outcome });
+    if (outcome.status === "renamed" && workFileWriter !== undefined) {
+      yield* Effect.gen(function* () {
+        const shell = yield* threads.getThreadShell(input.threadId);
+        if (shell === null || shell.deletedAt !== null) return;
+        const settings = resolveProjectSettings(
+          yield* serverSettings.getSettings,
+          shell.projectId,
+        ).settings;
+        if (settings.atumSurfaceMode !== "work") return;
+        let workspaceRoot = shell.worktreePath;
+        if (workspaceRoot === null) {
+          const project = yield* projects.get(shell.projectId);
+          workspaceRoot = Option.isSome(project) ? project.value.workspaceRoot : null;
+        }
+        if (workspaceRoot === null) return;
+        yield* renameWorkStarterForTitle({
+          threadId: input.threadId,
+          workspaceRoot,
+          sessionTitle: outcome.title,
+          workFileWriter,
+          workPanel,
+        });
+      }).pipe(Effect.ignore);
+    }
   });
 
   return ThreadTitleRegenerationService.of({ execute });

@@ -61,6 +61,7 @@ export function applyThreadStreamItem(
     item.kind === "synchronized" ||
     item.kind === "work-panel-open" ||
     item.kind === "work-panel-state" ||
+    item.kind === "work-panel-renamed" ||
     item.sequence <= state.sequence
   )
     return state;

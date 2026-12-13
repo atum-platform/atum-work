@@ -6,7 +6,9 @@ import {
   type ScopedThreadRef,
   type ThreadWorkspaceState,
   type WorkFileViewState,
+  type WorkPanelHighlightTarget,
   type WorkPanelOpenRequest,
+  type WorkPanelRenamedEvent,
   type WorkPanelReportInput,
   type WorkPanelReportPatch,
   type WorkPanelReportResult,
@@ -28,10 +30,13 @@ import {
   type ThreadRightPanelState,
 } from "../rightPanelStore";
 
+import { parseA1CellRange } from "./workHighlight";
+
 export interface WorkFileRevealTarget {
   readonly slide?: number;
   readonly page?: number;
   readonly sheet?: string;
+  readonly highlight?: WorkPanelHighlightTarget;
 }
 
 export interface PresentationSlideState {
@@ -47,6 +52,8 @@ export interface WorkFileOpenTarget {
   readonly page?: number;
   readonly sheet?: string;
   readonly refresh?: boolean;
+  readonly activate?: boolean;
+  readonly highlight?: WorkPanelHighlightTarget;
 }
 
 export const PRESENTATION_SLIDE_STORAGE_KEY = "t3code:presentation-slide-state:v1";
@@ -186,6 +193,7 @@ function shallowEqualFileView(
     a.zoom === b.zoom &&
     a.selection === b.selection &&
     a.mode === b.mode &&
+    a.dirty === b.dirty &&
     a.baseSha256 === b.baseSha256 &&
     a.documentTitle === b.documentTitle &&
     JSON.stringify(a.scroll) === JSON.stringify(b.scroll)
@@ -209,6 +217,7 @@ export const useWorkFileViewStore = create<WorkFileViewStoreState>()((set, get) 
       zoom?: number;
       selection?: string;
       mode?: NonNullable<WorkFileViewState["mode"]>;
+      dirty?: boolean;
       baseSha256?: string;
       documentTitle?: string;
     } = { ...current };
@@ -239,6 +248,9 @@ export const useWorkFileViewStore = create<WorkFileViewStoreState>()((set, get) 
     }
     if (patch.mode !== undefined) {
       next.mode = patch.mode;
+    }
+    if (patch.dirty !== undefined) {
+      next.dirty = patch.dirty;
     }
     if (patch.baseSha256 !== undefined && patch.baseSha256.trim().length > 0) {
       next.baseSha256 = patch.baseSha256.trim();
@@ -438,7 +450,8 @@ function buildWorkFileSurface(
     ...(revealTarget !== undefined &&
     (revealTarget.slide !== undefined ||
       revealTarget.page !== undefined ||
-      revealTarget.sheet !== undefined)
+      revealTarget.sheet !== undefined ||
+      revealTarget.highlight !== undefined)
       ? { revealTarget }
       : {}),
     ...(refreshRevision !== undefined && refreshRevision > 0 ? { refreshRevision } : {}),
@@ -454,21 +467,33 @@ export function openWorkFile(ref: ScopedThreadRef, target: WorkFileOpenTarget): 
   if (relativePath.length === 0) return;
   const hostRef = rightPanelHostRef(ref);
   const hostKey = scopedThreadKey(hostRef);
+  const highlightSlide =
+    target.highlight?.kind === "slideShape" ? target.highlight.slide : undefined;
+  const effectiveSlide = target.slide ?? highlightSlide;
   const normalizedSlide =
-    target.slide !== undefined && Number.isSafeInteger(target.slide) && target.slide >= 1
-      ? target.slide
+    effectiveSlide !== undefined && Number.isSafeInteger(effectiveSlide) && effectiveSlide >= 1
+      ? effectiveSlide
       : undefined;
   const normalizedPage =
     target.page !== undefined && Number.isSafeInteger(target.page) && target.page >= 1
       ? target.page
       : undefined;
-  const normalizedSheet = target.sheet?.trim() || undefined;
+  const highlightSheet =
+    target.highlight?.kind === "cellRange"
+      ? target.highlight.sheet?.trim() || parseA1CellRange(target.highlight.range)?.sheet
+      : undefined;
+  const normalizedSheet = target.sheet?.trim() || highlightSheet || undefined;
+  const activate = target.activate !== false;
   const revealTarget: WorkFileRevealTarget | undefined =
-    normalizedSlide !== undefined || normalizedPage !== undefined || normalizedSheet !== undefined
+    normalizedSlide !== undefined ||
+    normalizedPage !== undefined ||
+    normalizedSheet !== undefined ||
+    target.highlight !== undefined
       ? {
           ...(normalizedSlide === undefined ? {} : { slide: normalizedSlide }),
           ...(normalizedPage === undefined ? {} : { page: normalizedPage }),
           ...(normalizedSheet === undefined ? {} : { sheet: normalizedSheet }),
+          ...(target.highlight === undefined ? {} : { highlight: target.highlight }),
         }
       : undefined;
 
@@ -500,8 +525,8 @@ export function openWorkFile(ref: ScopedThreadRef, target: WorkFileOpenTarget): 
     );
     const nextThreadState: ThreadRightPanelState = {
       ...current,
-      isOpen: true,
-      activeSurfaceId: surface.id,
+      isOpen: activate ? true : current.isOpen,
+      activeSurfaceId: activate ? surface.id : current.activeSurfaceId,
       surfaces: existing
         ? withoutStandaloneExplorer.map((entry) => (entry.id === surface.id ? surface : entry))
         : [...withoutStandaloneExplorer, surface],
@@ -679,12 +704,129 @@ export function applyWorkPanelOpenRequest(
     ...(request.page === undefined ? {} : { page: request.page }),
     ...(request.sheet === undefined ? {} : { sheet: request.sheet }),
     ...(request.refresh === undefined ? {} : { refresh: request.refresh }),
+    ...(request.activate === undefined ? {} : { activate: request.activate }),
+    ...(request.highlight === undefined ? {} : { highlight: request.highlight }),
   });
   return true;
 }
 
 export function resetAppliedWorkPanelRequestsForTests(): void {
   appliedWorkPanelRequestIds.clear();
+  appliedWorkPanelRenames.clear();
+  workEditorMountKeys.clear();
+}
+
+const MAX_APPLIED_WORK_PANEL_RENAMES = 256;
+const appliedWorkPanelRenames = new Set<string>();
+const workEditorMountKeys = new Map<string, string>();
+
+/**
+ * Returns a stable React mount key for an open Work editor so an atomic starter rename
+ * (`from` -> `to`) re-binds the live mounted editor without unmounting or losing dirty buffers.
+ */
+export function getWorkEditorMountKey(
+  ref: ScopedThreadRef | null | undefined,
+  relativePath: string,
+): string {
+  if (!ref) return relativePath;
+  const hostKey = scopedThreadKey(rightPanelHostRef(ref));
+  const mapKey = `${hostKey}:${relativePath}`;
+  const existing = workEditorMountKeys.get(mapKey);
+  if (existing !== undefined) return existing;
+  workEditorMountKeys.set(mapKey, mapKey);
+  return mapKey;
+}
+
+/**
+ * Applies a server->client `work-panel-renamed` stream event so open tabs, per-file view state,
+ * slide positions, and mounted editors re-bind cleanly to the new path without reloading.
+ */
+export function applyWorkPanelRenamed(ref: ScopedThreadRef, event: WorkPanelRenamedEvent): boolean {
+  const from = event.from.trim();
+  const to = event.to.trim();
+  if (from.length === 0 || to.length === 0 || from === to) return false;
+  const dedupKey = `${event.threadId}:${event.revision}:${from}->${to}`;
+  if (appliedWorkPanelRenames.has(dedupKey)) return false;
+  appliedWorkPanelRenames.add(dedupKey);
+  if (appliedWorkPanelRenames.size > MAX_APPLIED_WORK_PANEL_RENAMES) {
+    for (const oldest of appliedWorkPanelRenames) {
+      appliedWorkPanelRenames.delete(oldest);
+      if (appliedWorkPanelRenames.size <= MAX_APPLIED_WORK_PANEL_RENAMES) break;
+    }
+  }
+
+  const hostRef = rightPanelHostRef(ref);
+  const hostKey = scopedThreadKey(hostRef);
+  const fromKey = `${hostKey}:${from}`;
+  const toKey = `${hostKey}:${to}`;
+
+  // Preserve the editor's React mount key across the path rename so React does not remount it.
+  const stableMountKey = workEditorMountKeys.get(fromKey) ?? fromKey;
+  workEditorMountKeys.set(toKey, stableMountKey);
+  workEditorMountKeys.delete(fromKey);
+
+  // Move per-file view state & slide store entries atomically before updating panel surfaces.
+  const currentFileViews = useWorkFileViewStore.getState().byFileKey;
+  if (fromKey in currentFileViews) {
+    const moved = currentFileViews[fromKey]!;
+    const { [fromKey]: _removed, ...rest } = currentFileViews;
+    useWorkFileViewStore.setState({
+      byFileKey: { ...rest, [toKey]: moved },
+    });
+  }
+  const currentSlides = usePresentationSlideStore.getState().byFileKey;
+  if (fromKey in currentSlides) {
+    const moved = currentSlides[fromKey]!;
+    const { [fromKey]: _removed, ...rest } = currentSlides;
+    usePresentationSlideStore.setState({
+      byFileKey: { ...rest, [toKey]: moved },
+    });
+  }
+
+  const fromSurfaceId = `file:${from}` as const;
+  const toSurfaceId = `file:${to}` as const;
+  useRightPanelStore.setState((state) => {
+    const current = state.byThreadKey[hostKey];
+    if (!current) return state;
+    const hasToSurface = current.surfaces.some((surface) => surface.id === toSurfaceId);
+    let changed = false;
+    const nextSurfaces: RightPanelSurface[] = [];
+    for (const surface of current.surfaces) {
+      if (
+        surface.kind === "file" &&
+        (surface.id === fromSurfaceId || surface.relativePath === from)
+      ) {
+        changed = true;
+        if (!hasToSurface) {
+          nextSurfaces.push({
+            ...surface,
+            id: toSurfaceId,
+            relativePath: to,
+          });
+        }
+        continue;
+      }
+      nextSurfaces.push(surface);
+    }
+    if (!changed) return state;
+    return {
+      byThreadKey: {
+        ...state.byThreadKey,
+        [hostKey]: {
+          ...current,
+          activeSurfaceId:
+            current.activeSurfaceId === fromSurfaceId ? toSurfaceId : current.activeSurfaceId,
+          surfaces: nextSurfaces,
+        },
+      },
+    };
+  });
+  return true;
+}
+
+export function resetAppliedWorkPanelRenamesForTests(): void {
+  appliedWorkPanelRenames.clear();
+  workEditorMountKeys.clear();
 }
 
 const isWorkPersistedSurface = (

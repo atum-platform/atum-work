@@ -2,6 +2,7 @@ import type {
   OrchestrationV2ThreadProjection,
   ThreadWorkspaceState,
   WorkPanelOpenRequest,
+  WorkPanelRenamedEvent,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 
@@ -24,6 +25,8 @@ export interface EnvironmentThreadState {
   readonly latestWorkPanelOpenRequest?: WorkPanelOpenRequest | undefined;
   /** Latest durable server->client Work thread workspace state snapshot/update. */
   readonly workPanelState?: ThreadWorkspaceState | undefined;
+  /** Latest server->client atomic starter rename notification for live editor re-binding. */
+  readonly latestWorkPanelRenamedEvent?: WorkPanelRenamedEvent | undefined;
 }
 
 export const EMPTY_ENVIRONMENT_THREAD_STATE: EnvironmentThreadState = {
