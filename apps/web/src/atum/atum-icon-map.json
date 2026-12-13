@@ -284,8 +284,14 @@
   "FolderPlus": {
     "name": "folder-simple-plus"
   },
+  "FolderSearch": {
+    "name": "folder-open"
+  },
   "FolderTree": {
     "name": "tree-structure"
+  },
+  "FolderX": {
+    "name": "folder-simple"
   },
   "Funnel": {
     "name": "funnel-simple"
@@ -334,6 +340,12 @@
   },
   "HardDrive": {
     "name": "hard-drives"
+  },
+  "Hash": {
+    "name": "hash"
+  },
+  "Headphones": {
+    "name": "headphones"
   },
   "History": {
     "name": "clock-counter-clockwise"
@@ -410,6 +422,9 @@
   "Mail": {
     "name": "envelope-simple"
   },
+  "MailOpen": {
+    "name": "envelope-simple-open"
+  },
   "Maximize": {
     "name": "arrows-out"
   },
@@ -461,6 +476,12 @@
   "Monitor": {
     "name": "monitor"
   },
+  "MonitorSmartphone": {
+    "name": "device-mobile"
+  },
+  "MonitorUp": {
+    "name": "monitor"
+  },
   "Moon": {
     "name": "moon"
   },
@@ -475,6 +496,9 @@
   },
   "MousePointerClick": {
     "name": "cursor-click"
+  },
+  "MoveUpRight": {
+    "name": "arrow-up-right"
   },
   "OctagonAlert": {
     "name": "warning-octagon"
@@ -618,6 +642,9 @@
   "ShieldQuestion": {
     "name": "shield"
   },
+  "Shuffle": {
+    "name": "arrows-clockwise"
+  },
   "SlidersHorizontal": {
     "name": "sliders-horizontal"
   },
@@ -632,6 +659,9 @@
   },
   "SquareArrowOutUpRight": {
     "name": "arrow-square-out"
+  },
+  "SquareDashed": {
+    "name": "square"
   },
   "SquareMenu": {
     "name": "info"
@@ -677,6 +707,9 @@
   },
   "Ticket": {
     "name": "ticket"
+  },
+  "Timer": {
+    "name": "alarm"
   },
   "Trash2": {
     "name": "trash"
@@ -736,6 +769,9 @@
     "name": "speaker-simple-high"
   },
   "VolumeOff": {
+    "name": "speaker-simple-slash"
+  },
+  "VolumeX": {
     "name": "speaker-simple-slash"
   },
   "WifiOff": {

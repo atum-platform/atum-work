@@ -4,15 +4,17 @@ import { AtomRegistry } from "effect/reactivity";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
-  PRESENTATION_SLIDE_MAX_ENTRIES,
-  PRESENTATION_SLIDE_STORAGE_KEY,
   RIGHT_PANEL_STORAGE_KEY,
-  presentationSlideKey,
-  selectPresentationSlide,
   selectThreadRightPanelState,
-  usePresentationSlideStore,
   useRightPanelStore,
 } from "../rightPanelStore";
+import {
+  PRESENTATION_SLIDE_MAX_ENTRIES,
+  PRESENTATION_SLIDE_STORAGE_KEY,
+  presentationSlideKey,
+  selectPresentationSlide,
+  usePresentationSlideStore,
+} from "./workPanel";
 import {
   WORK_VIEW_STATE_IMPORT_PENDING_KEY,
   WORK_VIEW_STATE_MAX_CANDIDATE_BYTES,

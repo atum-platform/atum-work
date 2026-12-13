@@ -34,6 +34,7 @@ import {
 import { readBoundedDocument } from "./readBoundedDocument";
 import { previewDownloadFailure, type PreviewFailure } from "./previewFailure";
 import { previewErrorText, previewFailureText } from "./previewFailureMessages";
+import type { WorkFileRevealTarget } from "~/atum/workPanel";
 
 const EpubViewer = lazy(() => import("./EpubViewer"));
 const DocumentPages = lazy(() => import("./DocumentPages"));
@@ -46,6 +47,17 @@ const OpenXmlOfficeViewer = lazy(() => import("./OpenXmlOfficeViewer"));
 export default function OfficeViewer(
   props: OfficeFileSource & {
     readonly kind: OfficePreviewKind;
+    readonly revealTarget?: WorkFileRevealTarget | undefined;
+    readonly revealRequestId?: number | undefined;
+    readonly initialSlide?: number | undefined;
+    readonly onSlideChange?: (slide: {
+      readonly slideIndex: number;
+      readonly slideCount: number;
+    }) => void;
+    readonly onSlideFeedback?: (slide: {
+      readonly slideIndex: number;
+      readonly slideCount: number;
+    }) => void;
   },
 ) {
   if (props.kind === "docx" || props.kind === "xlsx" || props.kind === "pptx")
@@ -57,7 +69,13 @@ export default function OfficeViewer(
   return <ExtendedOfficeViewer {...props} />;
 }
 
-function ExtendedOfficeViewer(props: OfficeFileSource & { readonly kind: OfficePreviewKind }) {
+function ExtendedOfficeViewer(
+  props: OfficeFileSource & {
+    readonly kind: OfficePreviewKind;
+    readonly revealTarget?: WorkFileRevealTarget | undefined;
+    readonly revealRequestId?: number | undefined;
+  },
+) {
   const gt = useGT();
   const messages = useMessages();
   const locale = useFormattingLocale();
@@ -191,6 +209,34 @@ function ExtendedOfficeViewer(props: OfficeFileSource & { readonly kind: OfficeP
   const loadEpubPage = useStableCallback((index: number) =>
     workerRef.current?.postMessage({ type: "epub-page", index }),
   );
+  const lastAppliedNavRef = useRef<string | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Apply agent-driven sheet/slide/page navigation requests after extended office documents load or while already open.
+  useEffect(() => {
+    const target = props.revealTarget;
+    if (!target) return;
+    const navKey = `${props.revealRequestId ?? 0}:${target.slide ?? ""}:${target.page ?? ""}:${target.sheet ?? ""}`;
+    if (workbook) {
+      if (lastAppliedNavRef.current === navKey) return;
+      if (target.sheet) {
+        const idx = workbook.sheets.findIndex(
+          (item) => item.name?.toLowerCase() === target.sheet!.trim().toLowerCase(),
+        );
+        if (idx >= 0) {
+          // oxlint-disable-next-line react/set-state-in-effect -- Jump to requested sheet index when navigation request arrives.
+          setPage(idx);
+        }
+      }
+      lastAppliedNavRef.current = navKey;
+    } else if (previewDocument && previewDocument.pages.length > 0) {
+      if (lastAppliedNavRef.current === navKey) return;
+      const requested = target.slide ?? target.page;
+      if (requested !== undefined && Number.isFinite(requested)) {
+        const clamped = Math.min(Math.max(1, Math.trunc(requested)), previewDocument.pages.length);
+        setPage(clamped - 1);
+      }
+      lastAppliedNavRef.current = navKey;
+    }
+  }, [workbook, previewDocument, props.revealTarget, props.revealRequestId]);
   if (error && downloadTooLarge)
     return (
       <FileSurfaceFailure

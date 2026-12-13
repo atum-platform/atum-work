@@ -18,12 +18,24 @@ import {
 import { readBoundedDocument } from "./readBoundedDocument";
 import { previewDownloadFailure, type PreviewFailure } from "./previewFailure";
 import { previewErrorText, previewFailureText } from "./previewFailureMessages";
+import type { WorkFileRevealTarget } from "~/atum/workPanel";
 const WordDocument = lazy(() => import("./office/WordDocument"));
 const Spreadsheet = lazy(() => import("./office/Spreadsheet"));
 const Presentation = lazy(() => import("./office/Presentation"));
 export default function OfficeViewer(
   props: OfficeFileSource & {
     readonly kind: Extract<OfficePreviewKind, "docx" | "xlsx" | "pptx">;
+    readonly revealTarget?: WorkFileRevealTarget | undefined;
+    readonly revealRequestId?: number | undefined;
+    readonly initialSlide?: number | undefined;
+    readonly onSlideChange?: (slide: {
+      readonly slideIndex: number;
+      readonly slideCount: number;
+    }) => void;
+    readonly onSlideFeedback?: (slide: {
+      readonly slideIndex: number;
+      readonly slideCount: number;
+    }) => void;
   },
 ) {
   const gt = useGT();
@@ -133,16 +145,24 @@ export default function OfficeViewer(
       />
     );
   if (!prepared) return <FileSurfaceLoading />;
-  const Viewer = props.kind === "docx" ? WordDocument : Presentation;
+  const paged = props.kind !== "xlsx";
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      {details ? (
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      {details && !paged ? (
         <div className={FILE_SURFACE_SUBHEADER_CLASS}>
           <span className="text-xs text-muted-foreground" aria-live="polite">
             {details}
-            {props.kind !== "xlsx" ? ` · ${gt`Fit to width`}` : ""}
           </span>
         </div>
+      ) : null}
+      {details && paged ? (
+        // Pages float their count over the document, like a reader, instead of adding a header row.
+        <span
+          className="pointer-events-none absolute bottom-3 left-1/2 z-10 -translate-x-1/2 rounded-full border border-border/60 bg-background/90 px-2.5 py-1 text-2xs text-muted-foreground shadow-xs"
+          aria-live="polite"
+        >
+          {details} · {gt`Fit to width`}
+        </span>
       ) : null}
       {prepared.truncated ? (
         <FileSurfaceNotice>
@@ -156,9 +176,30 @@ export default function OfficeViewer(
             view={prepared.view}
             onDetails={setDetails}
             onError={fail}
+            targetSheet={props.revealTarget?.sheet}
+            navigationRequestId={props.revealRequestId}
+          />
+        ) : props.kind === "docx" ? (
+          <WordDocument
+            bytes={prepared.bytes}
+            onDetails={setDetails}
+            onError={fail}
+            targetPage={props.revealTarget?.page}
+            navigationRequestId={props.revealRequestId}
           />
         ) : (
-          <Viewer bytes={prepared.bytes} onDetails={setDetails} onError={fail} />
+          <Presentation
+            bytes={prepared.bytes}
+            onDetails={setDetails}
+            onError={fail}
+            initialSlide={props.initialSlide}
+            targetSlide={props.revealTarget?.slide}
+            navigationRequestId={props.revealRequestId}
+            {...(props.onSlideChange === undefined ? {} : { onSlideChange: props.onSlideChange })}
+            {...(props.onSlideFeedback === undefined
+              ? {}
+              : { onSlideFeedback: props.onSlideFeedback })}
+          />
         )}
       </Suspense>
     </div>

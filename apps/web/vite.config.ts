@@ -1,5 +1,6 @@
 import * as NodeZlib from "node:zlib";
 
+import { atumIconAlias, atumIconsPlugin } from "./vite/atumIcons.mjs";
 import { vite as gtCompiler } from "@generaltranslation/compiler";
 import react from "@vitejs/plugin-react";
 import { tanstackRouter } from "@tanstack/router-plugin/vite";
@@ -413,6 +414,7 @@ export default defineConfig(({ command, mode }) => {
     },
     assetsInclude: ["**/*.wasm"],
     plugins: [
+      process.env.VITE_ATUM_WORK_BUILD === "1" ? atumIconsPlugin() : undefined,
       bootstrapTitlePlugin(),
       devCompressionPlugin(),
       chunkCycleGuardPlugin(),
@@ -426,7 +428,14 @@ export default defineConfig(({ command, mode }) => {
             packageManifests: [
               { bundle: "web", path: new URL("./package.json", import.meta.url) },
               { bundle: "server", path: new URL("../server/package.json", import.meta.url) },
-              { bundle: "desktop", path: new URL("../desktop/package.json", import.meta.url) },
+              ...(process.env.VITE_ATUM_WORK_BUILD === "1"
+                ? []
+                : [
+                    {
+                      bundle: "desktop",
+                      path: new URL("../desktop/package.json", import.meta.url),
+                    },
+                  ]),
             ],
           }),
       tanstackRouter({ autoCodeSplitting: true }),
@@ -476,6 +485,7 @@ export default defineConfig(({ command, mode }) => {
     },
     resolve: {
       tsconfigPaths: true,
+      alias: process.env.VITE_ATUM_WORK_BUILD === "1" ? [atumIconAlias] : [],
       dedupe: ["react", "react-dom"],
     },
     experimental: {

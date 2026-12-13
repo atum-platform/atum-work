@@ -74,6 +74,7 @@ import { MediaActions, type MediaActionSource } from "~/components/media/MediaAc
 import { useRemoteOpenState } from "~/remoteOpen";
 import { useClientSettings } from "~/hooks/useSettings";
 import { useTheme } from "~/hooks/useTheme";
+import { RenderErrorBoundary } from "~/components/RenderErrorBoundary";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { getLocalStorageItem, setLocalStorageItem, useLocalStorage } from "~/hooks/useLocalStorage";
 import { useDiffThemeName } from "~/lib/diffRendering";
@@ -87,7 +88,18 @@ import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
 import { type DraftId, useComposerDraftStore } from "~/composerDraftStore";
-import { buildFileReviewComment, type ReviewCommentContext } from "~/reviewCommentContext";
+import {
+  buildFileReviewComment,
+  buildSlideReviewComment,
+  type ReviewCommentContext,
+} from "~/reviewCommentContext";
+import { filePreviewRenderer } from "~/atum/seams";
+import { useActiveAtumSurfaceMode } from "~/atum/surfaceMode";
+import {
+  selectPresentationSlide,
+  usePresentationSlideStore,
+  type WorkFileRevealTarget,
+} from "~/atum/workPanel";
 import { assetEnvironment } from "~/state/assets";
 import { useFileDownload } from "./useFileDownload";
 import { usePreviewAvailable } from "~/browser/previewRuntime";
@@ -138,10 +150,12 @@ import { resolveCenteredFileLineScrollTop } from "./fileLineReveal";
 import { DiffCommentAnnotation } from "../diffs/DiffCommentAnnotation";
 import { projectFileCacheKey } from "./fileContentRevision";
 import {
+  fileExplorerPreference,
   filePreviewReadErrorMessage,
   isMarkdownPreviewFile,
   resolveFilePreviewPath,
   shouldShowFileExplorer,
+  workEditableDocxPath,
   workspaceAssetResource,
 } from "./filePreviewMode";
 import { setMarkdownTaskChecked } from "@t3tools/shared/markdownTaskEdits";
@@ -172,6 +186,8 @@ interface FilePreviewPanelProps {
   openInShortcutEnabled: boolean;
   revealLine: number | null;
   revealRequestId: number;
+  revealTarget?: WorkFileRevealTarget | undefined;
+  refreshRevision?: number | undefined;
   onOpenFile: (relativePath: string, tabMode?: FileTabMode) => void;
   onNavigateFolder: (relativePath: string, folderTrail: string, keepSource: boolean) => void;
   /** Retained descendant breadcrumb path after navigating up; see navigateFolder. */
@@ -185,7 +201,6 @@ const MermaidFilePreview = lazy(() =>
   import("./MermaidFilePreview").then((module) => ({ default: module.MermaidFilePreview })),
 );
 
-const FILE_EXPLORER_STORAGE_KEY = "t3code.fileExplorerOpen";
 const RENDER_MARKDOWN_STORAGE_KEY = "t3code.renderMarkdown";
 const RENDER_BROWSER_FILE_STORAGE_KEY = "t3code.renderBrowserFile";
 const RENDER_TABLE_STORAGE_KEY = "t3code.renderTable";
@@ -295,10 +310,13 @@ export function WorkspaceBrowserPreview(props: {
   readonly threadRef: ScopedThreadRef;
   readonly draft: boolean;
   readonly absolutePath: string;
+  readonly relativePath?: string | undefined;
   readonly workspaceRoot: string;
   readonly title: string;
   readonly workspaceMutationId: string | null;
   readonly refreshRevision?: number;
+  readonly revealTarget?: WorkFileRevealTarget | undefined;
+  readonly revealRequestId?: number | undefined;
 }) {
   const messages = useMessages();
   const isLocalFile = useAtomValue(clientHostEnvironmentAtom(props.environmentId));
@@ -318,7 +336,11 @@ export function WorkspaceBrowserPreview(props: {
   // Servers that report the file's revision let an unchanged page stay loaded; older ones only
   // offer the workspace mutation, which changes after every command.
   const fileRevision = assetUrl._tag === "Success" ? assetUrl.fileRevision : undefined;
-  const latestRevision = fileRevision ?? assetRevision;
+  const baseRevision = fileRevision ?? props.workspaceMutationId;
+  const latestRevision =
+    (props.refreshRevision ?? 0) > 0
+      ? `${baseRevision ?? ""}:refresh:${props.refreshRevision}`
+      : baseRevision;
   // The HTML frame keeps the URL it loaded, so it moves only once a re-minted URL has arrived.
   const [frame, setFrame] = useState<HtmlPreviewFrame | null>(null);
   const [endingGrant, setEndingGrant] = useState<string | null>(null);
@@ -346,6 +368,12 @@ export function WorkspaceBrowserPreview(props: {
     const timer = setTimeout(() => renewGrant(frame.url), frame.renewAt - Date.now());
     return () => clearTimeout(timer);
   }, [frame]);
+  const slideRelativePath = props.relativePath ?? props.title;
+  const savedSlide = usePresentationSlideStore((state) =>
+    pdf
+      ? undefined
+      : selectPresentationSlide(state.byFileKey, props.threadRef, slideRelativePath)?.slideIndex,
+  );
   const revision = pdf ? latestRevision : (frame?.revision ?? latestRevision);
   const url =
     assetUrl._tag !== "Success" ? null : pdf ? assetUrl.url : (frame?.url ?? assetUrl.url);
@@ -382,6 +410,24 @@ export function WorkspaceBrowserPreview(props: {
       pdf={pdf}
       isLocalFile={isLocalFile}
       threadRef={props.threadRef}
+      targetPage={props.revealTarget?.page}
+      initialSlide={savedSlide}
+      targetSlide={pdf ? undefined : props.revealTarget?.slide}
+      navigationRequestId={props.revealRequestId}
+      onSlideChange={
+        pdf
+          ? undefined
+          : (slide) => {
+              usePresentationSlideStore
+                .getState()
+                .setPresentationSlide(
+                  props.threadRef,
+                  slideRelativePath,
+                  slide.slideIndex,
+                  slide.slideCount,
+                );
+            }
+      }
       pdfActions={
         <WorkspacePdfSaveAction
           environmentId={props.environmentId}
@@ -548,14 +594,20 @@ function WorkspaceAudioPreview(props: {
 function WorkspaceDocumentPreview(props: {
   readonly environmentId: EnvironmentId;
   readonly threadRef: ScopedThreadRef;
+  readonly composerDraftTarget: ScopedThreadRef | DraftId;
   readonly draft: boolean;
   readonly document: boolean;
   readonly sourceOnly: boolean;
   readonly absolutePath: string;
+  readonly relativePath: string;
   readonly workspaceRoot: string;
   readonly name: string;
   readonly workspaceMutationId: string | null;
   readonly refreshRevision: number;
+  readonly revealTarget?: WorkFileRevealTarget | undefined;
+  readonly revealRequestId?: number | undefined;
+  readonly editableRelativePath: string | null;
+  readonly surfaceMode: "work" | "code";
   readonly actionsTarget: HTMLElement | null | undefined;
 }) {
   const resource =
@@ -574,10 +626,14 @@ function WorkspaceDocumentPreview(props: {
   const gt = useGT();
   // Drafts keep reloading on every workspace mutation, as before.
   const revisioned = resource._tag === "media-file";
+  const assetMutationKey =
+    props.refreshRevision > 0
+      ? `${props.workspaceMutationId ?? ""}:refresh:${props.refreshRevision}`
+      : (props.workspaceMutationId ?? undefined);
   const assetUrl = useAssetUrlState(
     props.environmentId,
     revisioned ? resource : null,
-    props.workspaceMutationId ?? undefined,
+    assetMutationKey,
   );
   const resolved =
     assetUrl._tag === "Success" ? (assetUrl.fileRevision ?? props.workspaceMutationId) : undefined;
@@ -590,11 +646,15 @@ function WorkspaceDocumentPreview(props: {
     : assetUrl._tag === "Failure"
       ? `failure:${props.workspaceMutationId}`
       : (resolved ?? shown);
+  const savedSlide = usePresentationSlideStore(
+    (state) =>
+      selectPresentationSlide(state.byFileKey, props.threadRef, props.relativePath)?.slideIndex,
+  );
   // Waiting on the first revision keeps the preview from mounting twice when it opens.
   if (revisioned && revision === undefined && assetUrl._tag === "Loading") {
     return <FileSurfaceLoading />;
   }
-  return (
+  const viewer = (
     <AttachmentFilePreview
       key={`${revision}:${props.refreshRevision}`}
       name={props.name}
@@ -604,8 +664,64 @@ function WorkspaceDocumentPreview(props: {
       origin={gt({ context: "label for a file opened from the workspace" })`File`}
       sourceOnly={props.sourceOnly}
       actionsTarget={props.actionsTarget}
+      revealTarget={props.revealTarget}
+      revealRequestId={props.revealRequestId}
+      initialSlide={savedSlide}
+      onSlideChange={(slide) => {
+        usePresentationSlideStore
+          .getState()
+          .setPresentationSlide(
+            props.threadRef,
+            props.relativePath,
+            slide.slideIndex,
+            slide.slideCount,
+          );
+      }}
+      onSlideFeedback={(slide) => {
+        usePresentationSlideStore
+          .getState()
+          .setPresentationSlide(
+            props.threadRef,
+            props.relativePath,
+            slide.slideIndex,
+            slide.slideCount,
+          );
+        useComposerDraftStore.getState().addReviewComment(
+          props.composerDraftTarget,
+          buildSlideReviewComment({
+            id: `slide-feedback:${props.relativePath}:${slide.slideIndex}`,
+            filePath: props.relativePath,
+            slideIndex: slide.slideIndex,
+            slideCount: slide.slideCount,
+          }),
+        );
+        requestWorkspaceFocus({ area: "composer" });
+      }}
     />
   );
+  const atumStudio =
+    props.editableRelativePath === null
+      ? null
+      : filePreviewRenderer(
+          {
+            environmentId: props.environmentId,
+            resource,
+            cwd: props.workspaceRoot,
+            relativePath: props.editableRelativePath,
+            revision: revision ?? null,
+            refreshRevision: props.refreshRevision,
+            targetPage: props.revealTarget?.page,
+            navigationRequestId: props.revealRequestId,
+            canEdit: true,
+            fallback: viewer,
+            loadingFallback: <FileSurfaceLoading />,
+          },
+          props.surfaceMode,
+        );
+  if (atumStudio !== null) {
+    return <RenderErrorBoundary fallback={viewer}>{atumStudio}</RenderErrorBoundary>;
+  }
+  return viewer;
 }
 
 /** Clamps to the file's last line; null while a file still loading has not reached the line. */
@@ -1307,12 +1423,12 @@ function renderedToggleLabel(
   return rendered ? resolve(msg("Show HTML source")) : resolve(msg("Show rendered page"));
 }
 
-function initialExplorerOpen(): boolean {
+function initialExplorerOpen(preference: ReturnType<typeof fileExplorerPreference>): boolean {
   try {
-    return getLocalStorageItem(FILE_EXPLORER_STORAGE_KEY, Schema.Boolean) ?? true;
+    return getLocalStorageItem(preference.storageKey, Schema.Boolean) ?? preference.openByDefault;
   } catch (error) {
     console.error(error);
-    return true;
+    return preference.openByDefault;
   }
 }
 
@@ -1347,6 +1463,8 @@ function FilePreviewPanelContent({
   openInShortcutEnabled,
   revealLine,
   revealRequestId,
+  revealTarget,
+  refreshRevision = 0,
   onOpenFile,
   onNavigateFolder,
   folderTrail,
@@ -1409,6 +1527,28 @@ function FilePreviewPanelContent({
     m,
   );
   const [fileRefreshRevision, setFileRefreshRevision] = useState(0);
+  const effectiveRefreshRevision = fileRefreshRevision + refreshRevision;
+  const lastExternalRefreshRef = useRef<{ path: string | null; revision: number }>({
+    path: relativePath,
+    revision: refreshRevision,
+  });
+  const refreshProjectFile = useEffectEvent(() => {
+    file.refresh();
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Trigger a real file reload when refreshRevision increments on an already-open file.
+  useEffect(() => {
+    const prev = lastExternalRefreshRef.current;
+    if (prev.path !== relativePath) {
+      lastExternalRefreshRef.current = { path: relativePath, revision: refreshRevision };
+      return;
+    }
+    if (refreshRevision > prev.revision) {
+      lastExternalRefreshRef.current = { path: relativePath, revision: refreshRevision };
+      if (relativePath !== null && attachment === undefined && !isMedia && !isPdf && !isDocument) {
+        refreshProjectFile();
+      }
+    }
+  }, [refreshRevision, relativePath, attachment, isMedia, isPdf, isDocument]);
   const attemptedPath = file.readError?.resolvedPath ?? file.readError?.operationPath;
   // Folder links fail file reads; retain mutation refresh to detect conversion to files. Host folders own
   // roots; folderTrail keeps descendants.
@@ -1430,7 +1570,17 @@ function FilePreviewPanelContent({
   });
   // Everything preview-related keys off previewPath; a folder has no preview.
   const previewPath = isFolder ? null : relativePath;
-  const [explorerOpen, setExplorerOpen] = useState(initialExplorerOpen);
+  const surfaceMode = useActiveAtumSurfaceMode();
+  const workMode = surfaceMode === "work";
+  const explorerPreference = fileExplorerPreference(workMode);
+  const editableDocxPath = workEditableDocxPath({
+    workMode,
+    previewPath,
+    hostFile: isHostFile,
+    canWriteFiles,
+    binaryFileWrites: serverConfig?.environment.capabilities.binaryFileWrites === true,
+  });
+  const [explorerOpen, setExplorerOpen] = useState(() => initialExplorerOpen(explorerPreference));
   const [documentActionsSlot, setDocumentActionsSlot] = useState<HTMLElement | null>(null);
   const showExplorer = shouldShowFileExplorer({
     relativePath: previewPath,
@@ -1677,7 +1827,7 @@ function FilePreviewPanelContent({
     setExplorerOpen((current) => {
       const next = !current;
       try {
-        setLocalStorageItem(FILE_EXPLORER_STORAGE_KEY, next, Schema.Boolean);
+        setLocalStorageItem(explorerPreference.storageKey, next, Schema.Boolean);
       } catch (error) {
         console.error(error);
       }
@@ -1902,7 +2052,10 @@ function FilePreviewPanelContent({
               absolutePath={absolutePath}
               workspaceRoot={cwd}
               name={relativePath}
-              workspaceMutationId={withRefreshRevision(workspaceMutationId, fileRefreshRevision)}
+              workspaceMutationId={withRefreshRevision(
+                workspaceMutationId,
+                effectiveRefreshRevision,
+              )}
             />
           ) : relativePath && isAudio && absolutePath ? (
             <WorkspaceAudioPreview
@@ -1913,7 +2066,10 @@ function FilePreviewPanelContent({
               absolutePath={absolutePath}
               workspaceRoot={cwd}
               name={relativePath}
-              workspaceMutationId={withRefreshRevision(workspaceMutationId, fileRefreshRevision)}
+              workspaceMutationId={withRefreshRevision(
+                workspaceMutationId,
+                effectiveRefreshRevision,
+              )}
             />
           ) : relativePath && isImage && absolutePath ? (
             <WorkspaceImagePreview
@@ -1924,7 +2080,10 @@ function FilePreviewPanelContent({
               absolutePath={absolutePath}
               workspaceRoot={cwd}
               alt={relativePath}
-              workspaceMutationId={withRefreshRevision(workspaceMutationId, fileRefreshRevision)}
+              workspaceMutationId={withRefreshRevision(
+                workspaceMutationId,
+                effectiveRefreshRevision,
+              )}
             />
           ) : relativePath && renderBrowserFile && absolutePath ? (
             <WorkspaceBrowserPreview
@@ -1933,14 +2092,17 @@ function FilePreviewPanelContent({
               threadRef={threadRef}
               draft={draft}
               absolutePath={absolutePath}
+              relativePath={relativePath}
               workspaceRoot={cwd}
               title={relativePath}
               workspaceMutationId={workspaceMutationId}
-              refreshRevision={fileRefreshRevision}
+              refreshRevision={effectiveRefreshRevision}
+              revealTarget={revealTarget}
+              revealRequestId={revealRequestId}
             />
           ) : relativePath && absolutePath && showsLargeText ? (
             <WorkspaceLargeTextPreview
-              key={`${threadRef.threadId}:${absolutePath}:${renderTable}:${renderMarkdown}:${fileRefreshRevision}`}
+              key={`${threadRef.threadId}:${absolutePath}:${renderTable}:${renderMarkdown}:${effectiveRefreshRevision}`}
               environmentId={environmentId}
               threadRef={threadRef}
               absolutePath={absolutePath}
@@ -1953,7 +2115,7 @@ function FilePreviewPanelContent({
               sizeBytes={file.data?.byteLength ?? 0}
               onPostRender={(complete) => fileLineReveal("codeView", complete)}
               workspaceMutationId={workspaceMutationId}
-              refreshRevision={fileRefreshRevision}
+              refreshRevision={effectiveRefreshRevision}
               revealLine={revealLine}
               revealRequestId={revealRequestId}
               wordWrap={wordWrap}
@@ -1965,15 +2127,21 @@ function FilePreviewPanelContent({
               key={`${environmentId}:${threadRef.threadId}:${absolutePath}`}
               environmentId={environmentId}
               threadRef={threadRef}
+              composerDraftTarget={composerDraftTarget}
               draft={draft}
               document={isDocument}
               // The panel's toggle already chose source over its own browser preview.
               sourceOnly={isHtml}
               absolutePath={absolutePath}
+              relativePath={relativePath}
               workspaceRoot={cwd}
               name={relativePath.split(/[\\/]/).at(-1) || relativePath}
               workspaceMutationId={workspaceMutationId}
-              refreshRevision={fileRefreshRevision}
+              refreshRevision={effectiveRefreshRevision}
+              revealTarget={revealTarget}
+              revealRequestId={revealRequestId}
+              editableRelativePath={editableDocxPath}
+              surfaceMode={surfaceMode}
               actionsTarget={showsHeader ? documentActionsSlot : undefined}
             />
           ) : relativePath && file.error && file.data === null ? (

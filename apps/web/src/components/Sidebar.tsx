@@ -82,9 +82,12 @@ import {
   ChevronDownIcon,
   FolderIcon,
   FolderPlusIcon,
+  FunnelIcon,
   PlusIcon,
   SettingsIcon,
 } from "lucide-react";
+import { isAtumWorkBuild } from "~/atum/surfaceMode";
+import { useWorkLanguage } from "../atum/workProjects";
 import {
   useEffect,
   useLayoutEffect,
@@ -1068,6 +1071,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const queuePendingFileDrop = useSidebarPendingFileDropStore((s) => s.queuePendingFileDrop);
   const clearPendingFileDrop = useSidebarPendingFileDropStore((s) => s.clearPendingFileDrop);
   const [renamingThreadRef, setRenamingThreadRef] = useState<ScopedThreadRef | null>(null);
+  const workLanguage = useWorkLanguage();
   const canOperateRenamingThread = useEnvironmentScope(
     renamingThreadRef?.environmentId ?? null,
     AuthOrchestrationOperateScope,
@@ -3347,7 +3351,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       />
                     }
                   >
-                    {scopedProjectGroups.length > 1 ? (
+                    {isAtumWorkBuild ? (
+                      <FunnelIcon
+                        className={cn("size-4", scopedProjectGroups.length > 0 && "fill-current")}
+                        data-atum-project-filter={scopedProjectGroups.length > 0 ? "on" : "off"}
+                      />
+                    ) : scopedProjectGroups.length > 1 ? (
                       <span className="flex shrink-0">
                         {scopedProjectGroups.slice(0, 2).map((project, index) => (
                           <span
@@ -3679,6 +3688,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     <T>Show all projects</T>
                   </button>
                 </>
+              ) : workLanguage ? (
+                <T>No sessions yet</T>
               ) : (
                 <T>No threads yet</T>
               )}

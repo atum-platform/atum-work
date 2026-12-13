@@ -141,6 +141,8 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --workspace-native-controls-inset: 0px;
   --workspace-titlebar-scroll-fade-height: 1.5rem;
   --chat-content-max-width: 46rem;
+  /* The narrowest chat lane ChatCanvas keeps beside a preview or the details card. */
+  --chat-content-min-width: 40rem;
   --html-preview-max-width: var(--chat-content-max-width);
   --thread-details-panel-width: 17.5rem;
   /* The prompt on phones: iOS zooms into any input under 16px on focus. */
@@ -816,6 +818,11 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   html,
   body {
     background-color: var(--app-chrome-background);
+  }
+  /* The panels sidebar sits on the host's own frame; !important beats the boot script's inline colour. */
+  html:has([data-slot="sidebar"][data-variant="panels"]),
+  html:has([data-slot="sidebar"][data-variant="panels"]) body {
+    background-color: transparent !important;
   }
   body {
     @apply text-foreground relative;
@@ -1907,6 +1914,12 @@ body {
   background-size: var(--surface-grain-size);
 }
 
+/* The Atum build is flat like the desktop's Chats: no grain on the body or any surface-grain card.
+   data-atum-mode exists only in the Atum build. */
+:root[data-atum-mode] {
+  --surface-grain: none;
+}
+
 pre,
 code {
   font-family: var(--font-mono);
@@ -2524,6 +2537,14 @@ code {
 
 :root[data-html-preview-width="full"] {
   --html-preview-max-width: 100%;
+}
+
+/* Atum Work mode reads at Chats' column (atum-desktop styles.css `--composer-width: 38.75rem`); Code
+   mode keeps 46rem for diffs and logs, and Wide and Full stay what the person chose. Its lane may then
+   narrow to the column itself. data-atum-mode exists only in the Atum build. */
+:root[data-atum-mode="work"]:not([data-chat-width="wide"], [data-chat-width="full"]) {
+  --chat-content-max-width: 38.75rem;
+  --chat-content-min-width: 38.75rem;
 }
 
 :root[data-diff-color-scheme="blue-orange"] {

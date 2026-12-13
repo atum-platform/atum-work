@@ -1,4 +1,4 @@
-import { useAuth } from "@clerk/react";
+import { useConnectAuth as useAuth } from "~/cloud/connectAuth";
 import { useAtomValue } from "@effect/atom-react";
 import type {
   AgentSessionProjectCandidate,
@@ -336,7 +336,9 @@ export function WelcomePage({
                 )}
               </div>
             ) : null}
-            {projectsOpen && showPhone ? <PhoneSection environmentId={environmentId} /> : null}
+            {projectsOpen && showPhone && import.meta.env.VITE_ATUM_WORK_BUILD !== "1" ? (
+              <PhoneSection environmentId={environmentId} />
+            ) : null}
             <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
               {projectsOpen ? (
                 <span />
@@ -476,7 +478,7 @@ function WelcomeSection({
   );
 }
 
-interface AgentTerminalSession {
+export interface AgentTerminalSession {
   readonly environmentId: EnvironmentId;
   readonly providerInstanceId: ServerProvider["instanceId"];
   readonly agent: string;
@@ -1406,12 +1408,14 @@ function AgentRow({
   );
 }
 
-function AgentInstallTerminal({
+export function AgentInstallTerminal({
   session,
+  openWebLink,
   onCommandFinished,
   onClose,
 }: {
   readonly session: AgentTerminalSession;
+  readonly openWebLink?: ((url: string) => Promise<void>) | undefined;
   readonly onCommandFinished: () => void;
   readonly onClose: () => void;
 }) {
@@ -1578,6 +1582,7 @@ function AgentInstallTerminal({
             cwd={cwd}
             providerInstanceId={providerInstanceId}
             advancedTypography={advancedTypography}
+            openWebLink={openWebLink}
             onSessionExited={onClose}
             autoFocus
             visible

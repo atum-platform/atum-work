@@ -1,5 +1,7 @@
 export const THREAD_SIDEBAR_WIDTH_STORAGE_KEY = "chat_thread_sidebar_width";
 const THREAD_SIDEBAR_DEFAULT_WIDTH = 16 * 16;
+// Atum's left panel matches Chats' 260px card plus the 8px panel gutter.
+const ATUM_THREAD_SIDEBAR_DEFAULT_WIDTH = 268;
 const THREAD_SIDEBAR_MIN_WIDTH_REM = 13;
 const THREAD_SIDEBAR_MIN_WIDTH = THREAD_SIDEBAR_MIN_WIDTH_REM * 16;
 export const THREAD_MAIN_CONTENT_MIN_WIDTH = 40 * 16;
@@ -31,8 +33,10 @@ export function clampThreadSidebarWidth(
   return Math.min(maximumWidth, Math.max(minimumWidth, width));
 }
 
-export function resolveInitialThreadSidebarWidth(storedWidth: number | null): number {
-  return storedWidth === null
-    ? THREAD_SIDEBAR_DEFAULT_WIDTH
-    : Math.max(THREAD_SIDEBAR_MIN_WIDTH, storedWidth);
+export function resolveInitialThreadSidebarWidth(
+  storedWidth: number | null,
+  atumBuild = import.meta.env.VITE_ATUM_WORK_BUILD === "1",
+): number {
+  if (storedWidth !== null) return Math.max(THREAD_SIDEBAR_MIN_WIDTH, storedWidth);
+  return atumBuild ? ATUM_THREAD_SIDEBAR_DEFAULT_WIDTH : THREAD_SIDEBAR_DEFAULT_WIDTH;
 }

@@ -264,7 +264,7 @@ function ModelPickerProviderNotices({
         {setupEntries.map((entry) => (
           <div key={entry.instanceId} className="flex flex-col items-center gap-2">
             <p className="text-sm font-medium text-foreground">
-              {gt("Use your {provider} plan", { provider: entry.displayName })}
+              {gt`Use your ${{ provider: entry.displayName }} plan`}
             </p>
             <Button
               type="button"
@@ -272,7 +272,7 @@ function ModelPickerProviderNotices({
               disabled={preparing}
               onClick={() => void openSetup(entry)}
             >
-              {gt("Connect")}
+              {gt`Connect`}
             </Button>
           </div>
         ))}

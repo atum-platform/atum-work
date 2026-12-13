@@ -1,5 +1,6 @@
 import type { OfficePreviewKind } from "@t3tools/shared/filePreview";
 import { lazy, Suspense, useState } from "react";
+import type { WorkFileRevealTarget } from "~/atum/workPanel";
 
 import { FileSurfaceLoading } from "./fileSurfaceChrome";
 
@@ -11,6 +12,17 @@ export function OfficeFilePreview(props: {
   readonly kind: OfficePreviewKind;
   readonly sizeBytes?: number;
   readonly isLocalFile?: boolean;
+  readonly revealTarget?: WorkFileRevealTarget | undefined;
+  readonly revealRequestId?: number | undefined;
+  readonly initialSlide?: number | undefined;
+  readonly onSlideChange?: (slide: {
+    readonly slideIndex: number;
+    readonly slideCount: number;
+  }) => void;
+  readonly onSlideFeedback?: (slide: {
+    readonly slideIndex: number;
+    readonly slideCount: number;
+  }) => void;
 }) {
   const [loadAnyway, setLoadAnyway] = useState(false);
   const allowLargeFile = props.isLocalFile === true || loadAnyway;

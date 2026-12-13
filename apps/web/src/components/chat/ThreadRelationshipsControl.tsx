@@ -12,7 +12,10 @@ import {
   projectedSubagentsToRuntime,
   type RuntimeSubagent,
 } from "@t3tools/client-runtime/state/subagentRuntime";
-import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
+import {
+  formatSubagentDisplayTitle,
+  resolveSubagentMetadata,
+} from "@t3tools/client-runtime/state/subagent-display";
 import { deriveProviderSubagentStatus } from "@t3tools/client-runtime/state/thread-execution";
 import {
   deriveThreadRelationshipGraph,
@@ -109,6 +112,7 @@ import {
 
 const THREAD_LINEAGE_INITIAL_COUNT = 6;
 const THREAD_LINEAGE_PAGE_COUNT = 12;
+const WORK_LEAD_LABEL = msg({ context: "work helpers: the model running this chat" })`Lead`;
 
 function resolveThreadLineageWindow<Row>(
   rows: ReadonlyArray<Row>,
@@ -346,6 +350,7 @@ function RemoteSubagentRow(props: {
   readonly parentRef: ScopedThreadRef;
   readonly provider: ServerProvider | undefined;
   readonly anyInstanceBadge: boolean;
+  readonly presentation?: "code" | "work" | undefined;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -373,6 +378,19 @@ function RemoteSubagentRow(props: {
     title: child?.title ?? titles.data?.[childRef.threadId] ?? props.agent.title ?? gt`Subagent`,
     isSubagent: true,
   });
+  const isWork = (props.presentation ?? "code") === "work";
+  const rawHelperModel = props.agent.model?.trim() || props.agent.modelSelection?.model?.trim();
+  const helperModelLabel =
+    isWork && rawHelperModel
+      ? resolveSubagentMetadata(
+          {
+            model: props.agent.model,
+            modelSelection: props.agent.modelSelection,
+            provider: props.provider,
+          },
+          m,
+        ).modelLabel
+      : null;
   const opener = useLinkedThreadOpener(props.parentRef, remoteChild, title);
   const trigger = useSideThreadTrigger();
   return (
@@ -402,6 +420,11 @@ function RemoteSubagentRow(props: {
               {title}
             </span>
           </span>
+          {helperModelLabel ? (
+            <span className="max-w-[45%] shrink-0 truncate text-2xs text-muted-foreground">
+              {helperModelLabel}
+            </span>
+          ) : null}
           <span
             className={`flex max-w-1/2 shrink-0 gap-1 text-2xs ${failed ? "text-destructive" : "text-muted-foreground"}`}
           >
@@ -541,7 +564,9 @@ export function ThreadRelationshipsPanel(props: {
   readonly threadId: ThreadId;
   readonly showLineage: boolean;
   readonly showSideChats: boolean;
+  readonly presentation?: "code" | "work";
 }) {
+  const isWork = (props.presentation ?? "code") === "work";
   const gt = useGT();
   const m = useMessages();
   const ref = scopeThreadRef(props.environmentId, props.threadId);
@@ -688,7 +713,7 @@ export function ThreadRelationshipsPanel(props: {
       threadTitles.isPending ||
       Object.hasOwn(resolvedThreadTitles, threadId),
   );
-  const canDetach = projection ? canDetachThreadProviderSession(projection) : false;
+  const canDetach = !isWork && (projection ? canDetachThreadProviderSession(projection) : false);
 
   const {
     related = [],
@@ -747,7 +772,7 @@ export function ThreadRelationshipsPanel(props: {
     { id: "active", label: null, rows: [...active, ...remoteActive], expanded: true },
     {
       id: "previous",
-      label: gt`Previous agents`,
+      label: isWork ? gt`Earlier helpers` : gt`Previous agents`,
       rows: [...previous, ...remotePrevious],
       expanded: previousExpanded,
     },
@@ -758,13 +783,24 @@ export function ThreadRelationshipsPanel(props: {
     ).length ?? 0) +
     active.filter(({ edge }) => edge.status === "running").length +
     reopened.size;
+  const leadProvider = providers?.find(
+    (entry) => entry.instanceId === currentThread?.providerInstanceId,
+  );
+  const leadModelLabel =
+    isWork && currentThread?.modelSelection?.model?.trim()
+      ? resolveSubagentMetadata(
+          { model: null, modelSelection: currentThread.modelSelection, provider: leadProvider },
+          m,
+        ).modelLabel
+      : null;
 
   // A linked environment's agent may have delegated this thread from there.
   const delegatedFrom = currentThread?.delegatedFrom;
 
   const lineageVisible =
     props.showLineage &&
-    (related.length > 0 ||
+    (leadModelLabel !== null ||
+      related.length > 0 ||
       active.length > 0 ||
       previous.length > 0 ||
       runningCount > 0 ||
@@ -982,6 +1018,15 @@ export function ThreadRelationshipsPanel(props: {
     ) : (
       <LineageTooltipContent title={threadTitle} hint={hint} />
     );
+    const helperModelSelection = agent?.modelSelection ?? childSelection;
+    const rawHelperModel = agent?.model?.trim() || helperModelSelection?.model?.trim();
+    const helperModelLabel =
+      isWork && agent && rawHelperModel
+        ? resolveSubagentMetadata(
+            { model: agent.model, modelSelection: helperModelSelection, provider },
+            m,
+          ).modelLabel
+        : null;
     const relationshipContent = (
       <>
         <ThreadRelationshipIcon
@@ -996,6 +1041,11 @@ export function ThreadRelationshipsPanel(props: {
             {threadTitle}
           </span>
         </span>
+        {helperModelLabel ? (
+          <span className="max-w-[45%] shrink-0 truncate text-2xs text-muted-foreground">
+            {helperModelLabel}
+          </span>
+        ) : null}
         {agent ? null : (
           <ArrowRightIcon className="size-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
         )}
@@ -1154,12 +1204,17 @@ export function ThreadRelationshipsPanel(props: {
         <ThreadDetailsSection
           headingId="thread-details-lineage-heading"
           title={
-            runningCount > 0
-              ? gt`Lineage · ${{ runningCount }} running`
-              : gt({ context: "thread details section: parent and child agents" })`Lineage`
+            isWork
+              ? runningCount > 0
+                ? gt`Models & helpers · ${{ runningCount }} working`
+                : gt`Models & helpers`
+              : runningCount > 0
+                ? gt`Lineage · ${{ runningCount }} running`
+                : gt({ context: "thread details section: parent and child agents" })`Lineage`
           }
           // A lone "Previous agents" row names itself; the heading returns for status or actions.
           showHeading={
+            isWork ||
             runningCount > 0 ||
             canDetach ||
             related.length > 0 ||
@@ -1194,6 +1249,36 @@ export function ThreadRelationshipsPanel(props: {
             ) : null
           }
         >
+          {leadModelLabel ? (
+            <ul className="m-0 list-none p-0">
+              <li
+                className={cn(
+                  "flex h-8 min-w-0 items-center rounded-lg border border-transparent",
+                  THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
+                )}
+              >
+                <ThreadRelationshipIcon
+                  driver={leadProvider?.driver}
+                  provider={leadProvider}
+                  providerEntries={providerEntries}
+                  status={
+                    (
+                      relationshipShells.find((thread) => thread.id === props.threadId) ??
+                      archivedShells?.find((thread) => thread.id === props.threadId)
+                    )?.activityRunStatus ?? null
+                  }
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-left text-sm font-medium leading-4 text-foreground/85">
+                    {leadModelLabel}
+                  </span>
+                </span>
+                <span className="shrink-0 text-2xs text-muted-foreground">
+                  {m(WORK_LEAD_LABEL)}
+                </span>
+              </li>
+            </ul>
+          ) : null}
           {delegatedFrom === undefined ? null : (
             <ThreadLineageRowList hiddenCount={0} onShowMore={() => {}}>
               <DelegatedFromRow
@@ -1225,6 +1310,7 @@ export function ThreadRelationshipsPanel(props: {
                         .get(row.remote.remoteChild.environmentId)
                         ?.find((entry) => entry.instanceId === row.remote.providerInstanceId)}
                       anyInstanceBadge={hasInstanceBadge(providerEntries)}
+                      presentation={props.presentation}
                     />
                   ) : (
                     renderRelationshipRow(row)

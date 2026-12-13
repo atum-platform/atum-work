@@ -11,15 +11,58 @@ import {
   type RefObject,
 } from "react";
 
+import { registerSettingsCloseRequest } from "../atum/hostSettings";
 import { getCommandPaletteOpener } from "../commandPaletteStore";
+import { isConfirmDialogActive } from "../confirmDialog";
+import { useStableCallback } from "../hooks/useStableCallback";
+import { cn } from "../lib/utils";
 import { useNativeTitlebarHeight } from "../lib/windowControlsOverlay";
 import { requestWorkspaceContentFocus, requestWorkspaceFocus } from "../lib/workspaceFocus";
-import { useCloseAppModal } from "./sidebar/mainAppLocation";
+import { clearPendingSettingsCloseReport, useCloseAppModal } from "./sidebar/mainAppLocation";
 import { GlobalVoiceInputIndicator } from "./chat/GlobalVoiceInputIndicator";
 import { Button } from "./ui/button";
 import { DialogBackdrop } from "./ui/dialog";
 import { closeOpenPopups } from "./ui/open-popups";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
+
+function findLayerAbove(popup: HTMLElement): { readonly layer: HTMLElement | null } | null {
+  const focused = document.activeElement;
+  const foreignFocus =
+    focused instanceof HTMLElement &&
+    focused !== document.body &&
+    !popup.contains(focused) &&
+    focused.closest(
+      '[role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="listbox"], [role="menu"]',
+    ) !== null;
+  const above =
+    popup.hasAttribute("data-nested-dialog-open") ||
+    popup.closest("[inert], [data-base-ui-inert]") !== null ||
+    isConfirmDialogActive() ||
+    foreignFocus;
+  if (!above) return null;
+  const layers = [
+    ...document.querySelectorAll<HTMLElement>(
+      '[role="dialog"], [role="alertdialog"], [role="listbox"], [role="menu"]',
+    ),
+  ].filter(
+    (element) =>
+      element !== popup && !popup.contains(element) && !element.hasAttribute("data-ending-style"),
+  );
+  return { layer: layers.at(-1) ?? null };
+}
+
+function focusLayer(layer: HTMLElement): void {
+  if (layer.contains(document.activeElement)) return;
+  const focusTarget =
+    layer.querySelector<HTMLElement>(
+      '[data-highlighted], [aria-selected="true"], [tabindex="0"], [role="option"], [role="menuitem"]',
+    ) ??
+    (layer.tabIndex >= 0 || layer.hasAttribute("tabindex")
+      ? layer
+      : layer.closest<HTMLElement>("[tabindex]")) ??
+    layer;
+  focusTarget.focus();
+}
 
 /**
  * Large modal for the Settings and Usage routes. Esc, the close button, or a press on the
@@ -30,10 +73,16 @@ export function AppRouteModal({
   label,
   actionsRef,
   children,
+  settings = false,
+  hosted = false,
 }: {
   label: string;
   actionsRef?: RefObject<DialogPrimitive.Root.Actions | null>;
   children: ReactNode;
+  /** Work's Settings: Atum's Back asks this dialog to close, and hears once the close has landed. */
+  settings?: boolean;
+  /** Atum draws the frame around it, so it fills the view instead of floating as a window. */
+  hosted?: boolean;
 }) {
   const closeAppModal = useCloseAppModal();
   const [open, setOpen] = useState(true);
@@ -72,6 +121,29 @@ export function AppRouteModal({
     [router],
   );
 
+  const dismiss = () => {
+    blurFocusedWithin(popupRef.current);
+    setOpen(false);
+  };
+  const requestClose = useStableCallback((): "closing" | "declined" => {
+    if (!open) return "closing";
+    const popup = popupRef.current;
+    if (!popup) return "declined";
+    const above = findLayerAbove(popup);
+    if (above) {
+      if (above.layer) focusLayer(above.layer);
+      return "declined";
+    }
+    dismiss();
+    return "closing";
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Registers this dialog's dismissal with the Atum host bridge while mounted.
+  useEffect(() => {
+    if (!settings) return;
+    clearPendingSettingsCloseReport();
+    return registerSettingsCloseRequest(requestClose);
+  }, [requestClose, settings]);
+
   return (
     <DialogPrimitive.Root
       open={open}
@@ -88,20 +160,18 @@ export function AppRouteModal({
         const target = eventDetails.event.target;
         if (
           eventDetails.reason === "escape-key" &&
-          target !== document.body &&
-          target instanceof Node &&
-          !popupRef.current?.contains(target)
+          ((popupRef.current && findLayerAbove(popupRef.current) !== null) ||
+            (target !== document.body &&
+              target instanceof Node &&
+              !popupRef.current?.contains(target)))
         ) {
           return eventDetails.cancel();
         }
-        // Closing unmounts a focused field without a blur, so commit-on-blur rows would
-        // drop what was typed. Blur first so they commit.
-        blurFocusedWithin(popupRef.current);
         closeReasonRef.current = eventDetails.reason;
-        setOpen(false);
+        dismiss();
       }}
       onOpenChangeComplete={(nextOpen) => {
-        if (!nextOpen) void closeAppModal();
+        if (!nextOpen) void closeAppModal({ reportClose: settings });
       }}
     >
       <DialogPrimitive.Portal>
@@ -116,7 +186,10 @@ export function AppRouteModal({
           }
           // Electron hit-tests drag regions under the backdrop regardless of z-index; without
           // this, presses above the modal move the window instead of dismissing it.
-          className="fixed inset-0 z-50 flex items-center justify-center [-webkit-app-region:no-drag] sm:p-6 sm:pt-(--app-modal-sm-top) lg:p-10"
+          className={cn(
+            "fixed inset-0 z-50 flex items-center justify-center [-webkit-app-region:no-drag]",
+            !hosted && "sm:p-6 sm:pt-(--app-modal-sm-top) lg:p-10",
+          )}
           onPointerDown={(event) => {
             backdropPressRef.current = event.target === event.currentTarget;
           }}
@@ -125,7 +198,7 @@ export function AppRouteModal({
             if (event.target !== event.currentTarget) backdropPressRef.current = false;
           }}
           onClick={(event) => {
-            if (backdropPressRef.current && event.target === event.currentTarget) setOpen(false);
+            if (backdropPressRef.current && event.target === event.currentTarget) dismiss();
             backdropPressRef.current = false;
           }}
         >
@@ -152,7 +225,12 @@ export function AppRouteModal({
             aria-label={label}
             data-slot="dialog-popup"
             data-app-modal=""
-            className="relative flex size-full min-h-0 min-w-0 flex-col overflow-hidden bg-background max-sm:pt-(--app-modal-top-inset) max-sm:pb-safe text-foreground outline-none transition-[opacity,scale] duration-150 ease-out [-webkit-app-region:no-drag] data-ending-style:scale-[0.985] data-ending-style:opacity-0 data-starting-style:scale-[0.985] data-starting-style:opacity-0 sm:max-h-[60rem] sm:max-w-[80rem] sm:rounded-2xl sm:border sm:shadow-2xl/40"
+            data-host-framed={hosted ? "" : undefined}
+            className={cn(
+              "relative flex size-full min-h-0 min-w-0 flex-col overflow-hidden bg-background text-foreground outline-none transition-[opacity,scale] duration-150 ease-out [-webkit-app-region:no-drag] data-ending-style:opacity-0 data-starting-style:opacity-0",
+              !hosted &&
+                "max-sm:pt-(--app-modal-top-inset) max-sm:pb-safe data-ending-style:scale-[0.985] data-starting-style:scale-[0.985] sm:max-h-[60rem] sm:max-w-[80rem] sm:rounded-2xl sm:border sm:shadow-2xl/40",
+            )}
           >
             {/* The emptied strip still moves the window, as the titlebar it replaces does. */}
             <div

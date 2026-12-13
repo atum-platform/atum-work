@@ -27,6 +27,7 @@ export function OfficePages(props: {
   pages: readonly PageSize[];
   paint: PaintPage;
   kind: "slide" | "page";
+  initialPage?: number | undefined;
   overlay?: (index: number) => ReactNode;
   footer?: (index: number) => ReactNode;
   scrollRef?: RefObject<((index: number, y?: number) => void) | null>;
@@ -37,7 +38,7 @@ export function OfficePages(props: {
   const rows = useRef(new Map<number, HTMLDivElement>());
   const [width, setWidth] = useState(0);
   const [settledWidth, setSettledWidth] = useState(0);
-  const [mounted, setMounted] = useState(6);
+  const [mounted, setMounted] = useState(() => Math.max(6, (props.initialPage ?? 0) + 1));
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Measure the scroll container before paint and observe its width, debouncing raster resizing and releasing the observer and timer on unmount.
   useLayoutEffect(() => {
     const root = scroller.current;
@@ -165,6 +166,7 @@ function OfficePage(props: {
   rasterScale: number;
   paint: PaintPage;
   kind: "slide" | "page";
+  initialPage?: number | undefined;
   overlay?: (index: number) => ReactNode;
   footer?: (index: number) => ReactNode;
   onError: (error: unknown) => void;

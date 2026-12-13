@@ -1,7 +1,7 @@
 /* oxlint-disable react/no-unstable-nested-components -- These callbacks return overlays, and are invoked as render functions. */
 import { msg, T, useGT, plural, part } from "gt-react";
-import { useEffect, useRef, useState } from "react";
-import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { ChevronLeftIcon, ChevronRightIcon, MessageSquarePlusIcon } from "lucide-react";
 import {
   FileSurfaceAction,
   FileSurfaceLoading,
@@ -13,19 +13,54 @@ import { createWorkerClient } from "./worker-rpc";
 import type { SlideMethods, SlideSummary } from "./slide-protocol";
 import { rasterize } from "./vector-pictures";
 import { m } from "~/i18n/messages";
+import { useStableCallback } from "~/hooks/useStableCallback";
 
 type Opened = { slides: readonly SlideSummary[]; paint: PaintPage };
 export default function Presentation(props: {
   bytes: ArrayBuffer;
   onDetails: (text: string) => void;
   onError: (cause: unknown) => void;
+  onSlideChange?: (slide: { readonly slideIndex: number; readonly slideCount: number }) => void;
+  onSlideFeedback?: (slide: { readonly slideIndex: number; readonly slideCount: number }) => void;
+  initialSlide?: number | undefined;
+  targetSlide?: number | undefined;
+  navigationRequestId?: number | undefined;
 }) {
-  const { onError, bytes: source, onDetails } = props;
+  const {
+    onError,
+    bytes: source,
+    onDetails,
+    onSlideChange,
+    onSlideFeedback,
+    initialSlide,
+    targetSlide,
+    navigationRequestId,
+  } = props;
   const gt = useGT();
   const [opened, setOpened] = useState<Opened>();
   const [page, setPage] = useState(0);
   const [failed, setFailed] = useState<Record<number, boolean>>({});
   const scroll = useRef<((index: number, y?: number) => void) | null>(null);
+  const lastAppliedNavigationRef = useRef<string | null>(null);
+  const pendingInitialScrollRef = useRef<number | null>(null);
+  const resolveInitialSlide = useEffectEvent((slideCount: number) => {
+    const hasTargetSlide = targetSlide !== undefined && Number.isFinite(targetSlide);
+    const hasInitialSlide = initialSlide !== undefined && Number.isFinite(initialSlide);
+    const resolvedSlide = hasTargetSlide
+      ? Math.min(Math.max(1, Math.trunc(targetSlide)), slideCount)
+      : hasInitialSlide
+        ? Math.min(Math.max(1, Math.trunc(initialSlide)), slideCount)
+        : 1;
+    if (hasTargetSlide) {
+      lastAppliedNavigationRef.current = `${navigationRequestId ?? 0}:${targetSlide}`;
+    }
+    return resolvedSlide;
+  });
+  const reportSlideChange = useStableCallback(
+    (slide: { readonly slideIndex: number; readonly slideCount: number }) => {
+      onSlideChange?.(slide);
+    },
+  );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Open and paint slides through a worker whose requests and lifetime belong to this presentation.
   useEffect(() => {
     const controller = new AbortController();
@@ -82,7 +117,12 @@ export default function Presentation(props: {
       .then((slides) => {
         if (slides.length === 0 || slides.length > 500)
           throw new Error(m(msg("Preview limited to presentations with 1 to 500 slides.")));
+        const resolvedSlide = resolveInitialSlide(slides.length);
+        const initialPageIndex = resolvedSlide - 1;
+        pendingInitialScrollRef.current = initialPageIndex > 0 ? initialPageIndex : null;
         setOpened({ slides, paint });
+        setPage(initialPageIndex);
+        reportSlideChange({ slideIndex: resolvedSlide, slideCount: slides.length });
         onDetails(
           m(
             msg`${plural(
@@ -100,10 +140,32 @@ export default function Presentation(props: {
       controller.abort();
       engine.close();
     };
-  }, [source, onDetails, onError]);
+  }, [source, onDetails, onError, reportSlideChange]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Scroll to the restored or initially requested slide once OfficePages mounts.
+  useEffect(() => {
+    if (!opened || pendingInitialScrollRef.current === null) return;
+    const targetIndex = pendingInitialScrollRef.current;
+    pendingInitialScrollRef.current = null;
+    scroll.current?.(targetIndex);
+  }, [opened]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Jump to requested slide whenever a navigation request arrives (including while already open).
+  useEffect(() => {
+    if (!opened || targetSlide === undefined || !Number.isFinite(targetSlide)) return;
+    const navKey = `${navigationRequestId ?? 0}:${targetSlide}`;
+    if (lastAppliedNavigationRef.current === navKey) return;
+    lastAppliedNavigationRef.current = navKey;
+    const clampedIndex = Math.min(Math.max(1, Math.trunc(targetSlide)), opened.slides.length) - 1;
+    setPage(clampedIndex);
+    reportSlideChange({ slideIndex: clampedIndex + 1, slideCount: opened.slides.length });
+    scroll.current?.(clampedIndex);
+  }, [opened, targetSlide, navigationRequestId, reportSlideChange]);
   if (!opened) return <FileSurfaceLoading />;
-  const select = (index: number) => {
+  const handlePageChange = (index: number) => {
     setPage(index);
+    reportSlideChange({ slideIndex: index + 1, slideCount: opened.slides.length });
+  };
+  const select = (index: number) => {
+    handlePageChange(index);
     scroll.current?.(index);
   };
   return (
@@ -126,6 +188,18 @@ export default function Presentation(props: {
         >
           <ChevronRightIcon className="size-3.5" />
         </FileSurfaceAction>
+        {onSlideFeedback ? (
+          <FileSurfaceAction
+            label={gt`Ask about slide ${{ page: String(page + 1) }}`}
+            onPress={() => {
+              const slide = { slideIndex: page + 1, slideCount: opened.slides.length };
+              reportSlideChange(slide);
+              onSlideFeedback(slide);
+            }}
+          >
+            <MessageSquarePlusIcon className="size-3.5" />
+          </FileSurfaceAction>
+        ) : null}
       </div>
       <div
         tabIndex={-1}
@@ -136,8 +210,9 @@ export default function Presentation(props: {
           pages={opened.slides}
           paint={opened.paint}
           kind="slide"
+          initialPage={page}
           scrollRef={scroll}
-          onPageChange={setPage}
+          onPageChange={handlePageChange}
           onError={onError}
           overlay={(index) => (
             <>

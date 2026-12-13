@@ -1,0 +1,26 @@
+{
+  "$comment": "Reviewed allow-list for scripts/atum-work/code-mode-gate.mjs (S-4). Entries may ONLY cover reviewed brand, theme, or visual-only differences between stock T3 Code and Atum Work in Code mode; behavioral regressions are never allow-listed.",
+  "allowedTestFailures": [],
+  "allowedVisualOverrides": [
+    {
+      "id": "brand-overlay",
+      "owner": "atum-work/brand.rules.json",
+      "reason": "Product name, icons, and links are replaced by the reviewed brand overlay."
+    },
+    {
+      "id": "atum-fallback-palette",
+      "owner": "apps/web/src/themePalette.ts",
+      "reason": "Default palette follows Atum's neutral stone palette when no user theme is selected."
+    },
+    {
+      "id": "atum-shell-vibrancy",
+      "owner": "apps/web/src/atum/shell-kit/atum-shell.css",
+      "reason": "Hosted macOS vibrancy material and unified 14px panel cards under :root[data-atum-mode]."
+    },
+    {
+      "id": "atum-sidebar-default-width",
+      "owner": "apps/web/src/components/threadSidebarWidth.ts",
+      "reason": "Default sidebar width is 268px in Atum Work build to match Desktop Chats' 260px card + 8px gutter."
+    }
+  ]
+}

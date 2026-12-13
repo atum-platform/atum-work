@@ -4,6 +4,7 @@ import {
   type EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/models";
 import { hasUnseenRunFailure } from "@t3tools/client-runtime/state/thread-settled";
+import { hasUnseenCompletion } from "@t3tools/client-runtime/state/thread-status";
 import { isListedThreadLineage, type ScopedThreadRef } from "@t3tools/contracts";
 
 import {
@@ -13,7 +14,7 @@ import {
   type PetSignals,
 } from "#atum-pet-kit";
 import { resolveBackgroundThreadRequest } from "../components/backgroundThreadAnnouncement";
-import { hasUnseenCompletion, resolveThreadLastVisitedAt } from "../components/Sidebar.logic";
+import { resolveThreadLastVisitedAt } from "../components/Sidebar.logic";
 
 /** Matches Desktop `PET_FAILED_MS`: a failed run shows on the companion for 30 s when unseen. */
 export const WORK_PET_FAILED_MS = 30_000;

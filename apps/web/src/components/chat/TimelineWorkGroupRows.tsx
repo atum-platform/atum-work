@@ -13,8 +13,16 @@ import { useStableCallback } from "~/hooks/useStableCallback";
 import { observeResize } from "~/lib/observeResize";
 import { tickTextContent } from "~/lib/tickTextContent";
 import { observeVisibleAnimation } from "../../lib/visibleAnimation";
-import { T, useGT, useMessages } from "gt-react";
-import { memo, use, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { T, useGT, useMessages, plural, part } from "gt-react";
+import {
+  isValidElement,
+  memo,
+  use,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import { workEntryDisplayIndicatesToolFailure } from "../../session-logic";
 import ChatMarkdown from "../ChatMarkdown";
@@ -32,6 +40,9 @@ import {
 } from "./MessagesTimeline.logic";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Spinner } from "../ui/spinner";
+import { AtumAtom } from "../../atum/AtumAtom";
+import { timelineRowRenderer } from "../../atum/seams";
+import { isAtumWorkBuild, useActiveAtumSurfaceMode } from "../../atum/surfaceMode";
 import { WorktreeSetupCard } from "./WorktreeSetupCard";
 import { cn } from "~/lib/utils";
 import { type TimestampFormat } from "@t3tools/contracts/settings";
@@ -348,6 +359,7 @@ export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
     use(TimelineRowActivityCtx);
   const compacting = row.compacting === true || isCompacting;
   const shimmer = isPreparingWorktree || compacting;
+  const showAtom = isAtumWorkBuild && compacting && !isPreparingWorktree;
   const label = isPreparingWorktree ? (
     <T>Setting up worktree…</T>
   ) : compacting ? (
@@ -362,6 +374,7 @@ export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
   return (
     <div className="border-b border-border/60 pb-2 pt-1">
       <div className="flex h-6 min-w-0 items-baseline gap-2 px-1 text-sm leading-relaxed text-muted-foreground tabular-nums">
+        {showAtom ? <AtumAtom className="self-center" /> : null}
         <span
           ref={shimmer ? observeVisibleAnimation : undefined}
           className="relative shrink-0 overflow-hidden whitespace-nowrap"
@@ -455,7 +468,11 @@ export function ThinkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind:
       }
       iconName="brain"
       iconNode={
-        providerStarting === null ? undefined : (
+        providerStarting === null ? (
+          isAtumWorkBuild ? (
+            <AtumAtom />
+          ) : undefined
+        ) : (
           <ProviderStartingIcon
             environmentId={ctx.activeThreadEnvironmentId ?? null}
             instanceId={providerStarting.instanceId}
@@ -570,7 +587,16 @@ function LiveActivityContent({
             aria-label={announceFailure ? gt`Tool call failed` : undefined}
           >
             {iconNode ? (
-              <span className={cn("flex", !highlighted && "opacity-70")}>{iconNode}</span>
+              <span
+                className={cn(
+                  "flex",
+                  !highlighted &&
+                    !(isValidElement(iconNode) && iconNode.type === AtumAtom) &&
+                    "opacity-70",
+                )}
+              >
+                {iconNode}
+              </span>
             ) : (
               <ToolActivityIconView
                 icon={toolIcon}
@@ -713,10 +739,22 @@ export function WorkGroupToggleTimelineRow({
   row: Extract<TimelineRow, { kind: "work-toggle" }>;
 }) {
   const ctx = use(TimelineRowCtx);
+  const gt = useGT();
+  const mode = useActiveAtumSurfaceMode();
   const serverIcon = useMcpServerIcon(row.toolSourceKey);
+  const workLabel = timelineRowRenderer(
+    {
+      kind: "work-toggle-label",
+      summary: row.summary,
+      hiddenCount: row.hiddenCount,
+      formatLabel: (summary, count) =>
+        gt`${{ summary }} · ${plural({ count }, { one: part`${{ count }} step`, other: part`${{ count }} steps` })}`,
+    },
+    mode,
+  );
   return (
     <WorkGroupHeader
-      label={row.summary}
+      label={typeof workLabel === "string" ? workLabel : row.summary}
       iconName={row.toolSurface ?? toolGroupSummaryIconName(row.summaryKind)}
       toolIcon={row.toolIcon ?? serverIcon}
       failed={row.hasFailure}

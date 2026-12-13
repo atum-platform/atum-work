@@ -163,7 +163,9 @@ function RootRouteView() {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Gives the native theme a mode and the Atum host its band commands.
   useEffect(() => {
     if (import.meta.env.VITE_ATUM_WORK_BUILD !== "1") return;
-    document.documentElement.dataset.atumMode ??= "work";
+    if (!document.documentElement.dataset.atumMode) {
+      document.documentElement.dataset.atumMode = "work";
+    }
     return installAtumWorkCommands(router);
   }, [router]);
   // Above every branch: app services raise toasts for the whole page, so the surface they write to

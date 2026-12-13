@@ -1,3 +1,4 @@
+import { copyProviderSignIn, openProviderSignIn } from "./workProviderSignIn";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m } from "~/i18n/messages";
 import {
@@ -13,11 +14,10 @@ import type {
   ProviderInstanceId,
   ServerProvider,
 } from "@t3tools/contracts";
-import { msg, T, useGT, useMessages, Var } from "gt-react";
+import { T, useGT, useMessages, Var } from "gt-react";
 import { lazy, Suspense, useRef, useState } from "react";
 import { CopyIcon } from "lucide-react";
 
-import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
 import { isWebUrl } from "../../browser/webUrl";
 import { ensureLocalApi } from "../../localApi";
 import { useEnvironmentQuery } from "../../state/query";
@@ -156,7 +156,10 @@ export function ProviderAuthenticationSection({
     }
     const requiresConsent = interaction?.type === "browser" && interaction.requiresConsent;
     // Reserve tabs before awaiting consent; browsers block later opens.
-    const pending = requiresConsent && !window.desktopBridge ? window.open("", "_blank") : null;
+    const pending =
+      requiresConsent && !window.desktopBridge && !window.atumWork
+        ? window.open("", "_blank")
+        : null;
     if (pending) pending.opener = null;
     try {
       if (requiresConsent && !(await send({ type: "browser", action: "accept" }))) {
@@ -164,7 +167,7 @@ export function ProviderAuthenticationSection({
         return;
       }
       if (pending) pending.location.href = url;
-      else await ensureLocalApi().shell.openExternal(url);
+      else await openProviderSignIn(provider.driver, url);
       setError(null);
     } catch {
       pending?.close();
@@ -249,22 +252,14 @@ export function ProviderAuthenticationSection({
                     variant="ghost-muted"
                     disabled={disabled}
                     onClick={() => {
-                      // Copy during the click to retain clipboard activation; consent must still be
-                      // recorded before use.
-                      const copied = writeTextToClipboard(url, {
-                        target: "Provider sign-in link",
-                        unavailableMessage: msg(
-                          "Clipboard API is unavailable while copying Provider sign-in link.",
-                        ),
-                        failureMessage: msg(
-                          "Failed to copy Provider sign-in link to the clipboard.",
-                        ),
-                      });
-                      void (async () => {
-                        await copied;
-                        if (interaction?.type === "browser" && interaction.requiresConsent)
-                          await send({ type: "browser", action: "accept" });
-                      })().catch(() => setError(gt`Could not copy the sign-in link.`));
+                      // Start the copy inside the click so it can use transient user activation.
+                      void copyProviderSignIn(provider.driver, url)
+                        .then(async () => {
+                          setError(null);
+                          if (interaction?.type === "browser" && interaction.requiresConsent)
+                            await send({ type: "browser", action: "accept" });
+                        })
+                        .catch(() => setError(gt`Could not copy the sign-in link.`));
                     }}
                   >
                     <CopyIcon />
@@ -384,6 +379,7 @@ export function ProviderAuthenticationSection({
                 }
               >
                 <ProviderAuthTerminal
+                  driver={provider.driver}
                   key={`${auth?.flowId}:${interaction.id}`}
                   output={interaction.output}
                   outputOffset={interaction.outputOffset}

@@ -83,7 +83,7 @@ export function useUsageLimitRecoveryBannerItem(
   return usageLimitRecoveryBannerItem({ ...props, resetPassed, displayPassed }, resolve);
 }
 
-function usageLimitRecoveryBannerItem(
+export function usageLimitRecoveryBannerItem(
   props: RecoveryProps,
   resolve: MessageResolver = m,
 ): ComposerBannerStackItem {
@@ -121,9 +121,7 @@ function usageLimitRecoveryBannerItem(
       variant: "warning",
       group: "environment",
       icon: <GaugeIcon />,
-      title: resolve(
-        msg("You've used today's free OpenRouter requests. They reset at {time}.", { time }),
-      ),
+      title: resolve(msg`You've used today's free OpenRouter requests. They reset at ${{ time }}.`),
       actions: recoveryActions,
     };
   }

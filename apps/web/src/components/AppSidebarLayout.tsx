@@ -41,6 +41,9 @@ import {
 } from "../panelAnimations";
 import { BackgroundThreadAnnouncer } from "./BackgroundThreadAnnouncer";
 import { HistorySwipeNavigation } from "./HistorySwipeNavigation";
+import { AtumAttentionReport } from "../atum/AttentionReport";
+import { AtumSidebarReport } from "../atum/SidebarReport";
+import { openHostSettings } from "../atum/hostSettings";
 import ThreadSidebar from "./Sidebar";
 import { SidebarBrandWidthProbe } from "./sidebar/SidebarChrome";
 import { isAppModalPage } from "./sidebar/mainAppLocation";
@@ -308,8 +311,10 @@ function registerAppShellCommands(router: AnyRouter, shellElement: Element): () 
     registerWorkspaceFocusCommands(router),
     registerPullRequestsEscapeCommand(router),
     registerMenuAction("open-settings", () => {
-      if (!/^\/settings(\/|$)/.test(router.state.location.pathname))
-        void router.navigate({ to: "/settings" });
+      if (/^\/settings(\/|$)/.test(router.state.location.pathname)) return;
+      void openHostSettings("work").then((opened) => {
+        if (!opened) void router.navigate({ to: "/settings" });
+      });
     }),
   ];
   return () => {
@@ -370,12 +375,10 @@ function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
     };
 
     window.addEventListener("keydown", onKeyDown, true);
-    const unsubscribe = window.desktopBridge?.onMenuAction((action) => {
-      if (action === "sidebar.toggle") toggleSidebar();
-    });
+    const unsubscribe = registerMenuAction("sidebar.toggle", toggleSidebar);
     return () => {
       window.removeEventListener("keydown", onKeyDown, true);
-      unsubscribe?.();
+      unsubscribe();
     };
   }, [keybindings, router, showSidebar, toggleSidebar, usagePageOpen]);
 
@@ -395,7 +398,7 @@ function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
       )}
       data-sidebar-control=""
     >
-      {showSidebar ? (
+      {showSidebar && import.meta.env.VITE_ATUM_WORK_BUILD !== "1" ? (
         <SharedTooltipTrigger
           render={
             <SidebarTrigger
@@ -487,6 +490,7 @@ export function AppSidebarLayout({
             <Sidebar
               side="left"
               collapsible="offcanvas"
+              variant={import.meta.env.VITE_ATUM_WORK_BUILD === "1" ? "panels" : "sidebar"}
               data-app-sidebar=""
               {...sidebarArea}
               role="navigation"
@@ -506,6 +510,12 @@ export function AppSidebarLayout({
               <ThreadSidebar routeReveal={sidebarRouteReveal} />
               <SidebarRail onDoubleClick={resetSidebarWidth} />
             </Sidebar>
+            {import.meta.env.VITE_ATUM_WORK_BUILD === "1" ? (
+              <>
+                <AtumSidebarReport />
+                <AtumAttentionReport />
+              </>
+            ) : null}
           </>
         ) : null}
         {children}

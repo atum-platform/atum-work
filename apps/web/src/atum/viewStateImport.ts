@@ -3,16 +3,18 @@ import type { EnvironmentId } from "@t3tools/contracts";
 import type { AtomRegistry } from "effect/reactivity";
 
 import {
-  migratePersistedPresentationSlideState,
   migratePersistedRightPanelState,
+  type ThreadPanelVisibility,
+  type ThreadRightPanelState,
+  useRightPanelStore,
+} from "../rightPanelStore";
+import {
+  migratePersistedPresentationSlideState,
   parsePresentationSlideKey,
   PRESENTATION_SLIDE_MAX_ENTRIES,
   type PresentationSlideState,
-  type ThreadPanelVisibility,
-  type ThreadRightPanelState,
   usePresentationSlideStore,
-  useRightPanelStore,
-} from "../rightPanelStore";
+} from "./workPanel";
 import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
 
 /** Hard cap per recovered candidate payload (1 MiB, matching Desktop `view-state-contract.ts`). */

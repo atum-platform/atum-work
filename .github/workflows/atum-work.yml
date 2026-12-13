@@ -47,6 +47,12 @@ jobs:
           run-install: false
       - name: Install scoped workspace dependencies
         run: vp install --frozen-lockfile --filter=@t3tools/web... --filter=t3... --filter=@t3tools/scripts... --filter=@t3tools/oxlint-plugin-t3code...
+      - name: Check fork ancestry, surface ratchet, and Code-mode parity
+        run: |
+          git fetch --no-tags https://github.com/pingdotgg/t3code refs/tags/v0.1.15:refs/tags/v0.1.15
+          node --test scripts/atum-work/fork-surface.test.mjs scripts/atum-work/fork-check.test.mjs scripts/atum-work/code-mode-gate.test.mjs
+          node scripts/atum-work/fork-check.mjs --brand-map atum-work/brand.json
+          node scripts/atum-work/code-mode-gate.mjs
       - name: Check the brand map and provider identity
         run: |
           node --test scripts/atum-work/brand.test.mjs

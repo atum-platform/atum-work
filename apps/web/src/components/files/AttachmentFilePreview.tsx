@@ -43,6 +43,7 @@ import { namedClipboardTarget, useCopyToClipboard } from "~/hooks/useCopyToClipb
 import { useClientSettings } from "~/hooks/useSettings";
 import { useFileContextMenu } from "~/fileContextMenu";
 import { cn } from "~/lib/utils";
+import type { WorkFileRevealTarget } from "~/atum/workPanel";
 
 import type { AttachPreviewFile } from "../media/mediaContent";
 import { localFileUrl } from "./archiveImageUrl";
@@ -125,6 +126,11 @@ export function AttachmentFilePreview(props: {
   sourceOnly?: boolean;
   threadRef?: ScopedThreadRef;
   origin?: string;
+  revealTarget?: WorkFileRevealTarget | undefined;
+  revealRequestId?: number | undefined;
+  initialSlide?: number | undefined;
+  onSlideChange?: (slide: { readonly slideIndex: number; readonly slideCount: number }) => void;
+  onSlideFeedback?: (slide: { readonly slideIndex: number; readonly slideCount: number }) => void;
   onAttachFile?: AttachPreviewFile | undefined;
   onRemove?: () => void;
   onClose?: () => void;
@@ -433,6 +439,11 @@ export function AttachmentFilePreview(props: {
         kind={officeKind}
         sizeBytes={props.sizeBytes}
         isLocalFile={isLocalFile}
+        revealTarget={props.revealTarget}
+        revealRequestId={props.revealRequestId}
+        initialSlide={props.initialSlide}
+        {...(props.onSlideChange === undefined ? {} : { onSlideChange: props.onSlideChange })}
+        {...(props.onSlideFeedback === undefined ? {} : { onSlideFeedback: props.onSlideFeedback })}
       />
     </Suspense>
   ) : kind === "pdf" || kind === "html" ? (
@@ -443,6 +454,13 @@ export function AttachmentFilePreview(props: {
       isLocalFile={isLocalFile}
       htmlRender={props.htmlRender === true}
       threadRef={props.threadRef}
+      targetPage={props.revealTarget?.page}
+      initialSlide={kind === "html" ? props.initialSlide : undefined}
+      targetSlide={kind === "html" ? props.revealTarget?.slide : undefined}
+      navigationRequestId={props.revealRequestId}
+      {...(kind === "html" && props.onSlideChange !== undefined
+        ? { onSlideChange: props.onSlideChange }
+        : {})}
       // Each mount signs or creates a new URL, so the URL cannot identify the file across visits.
       // A draft keeps its Blob key after upload, so finishing the upload does not reload the PDF.
       documentKey={

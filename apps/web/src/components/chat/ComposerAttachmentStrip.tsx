@@ -15,6 +15,7 @@ import {
   ImageIcon,
   PaperclipIcon,
   PlayIcon,
+  Plus,
   XIcon,
 } from "lucide-react";
 import { type ComponentProps, type Ref, useLayoutEffect, useRef } from "react";
@@ -779,8 +780,13 @@ export function ComposerAttachButton({
   readonly onPickFolder?: (() => void) | undefined;
 }) {
   const gt = useGT();
+  const usePlusIcon = import.meta.env.VITE_ATUM_WORK_BUILD === "1";
   // The clip's weight sits in its upper loop; 1px down reads as centered on the row.
-  const icon = <PaperclipIcon className="translate-y-px" />;
+  const icon = usePlusIcon ? (
+    <Plus data-composer-attach-icon="plus" />
+  ) : (
+    <PaperclipIcon className="translate-y-px" data-composer-attach-icon="paperclip" />
+  );
   if (onPickFolder === undefined) {
     return (
       <SharedTooltipTrigger

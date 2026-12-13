@@ -1,5 +1,5 @@
 import type { RunId } from "@t3tools/contracts";
-import { useGT } from "gt-react";
+import { part, plural, useGT } from "gt-react";
 import {
   FileTextIcon,
   ImageIcon,
@@ -38,10 +38,10 @@ export const WorkFileCards = memo(function WorkFileCards(props: {
 }) {
   const gt = useGT();
   const kindLabel: Record<WorkFileKind, string> = {
-    document: gt("Document"),
-    image: gt("Image"),
-    sheet: gt("Spreadsheet"),
-    file: gt("File"),
+    document: gt`Document`,
+    image: gt`Image`,
+    sheet: gt`Spreadsheet`,
+    file: gt`File`,
   };
   const hidden = props.totalCount - props.files.length;
   return (
@@ -62,7 +62,7 @@ export const WorkFileCards = memo(function WorkFileCards(props: {
             <span className="flex min-w-0 flex-1 flex-col">
               <span className="truncate text-sm font-medium">{name}</span>
               <span className="text-xs text-muted-foreground">
-                {gt("{kind} · changed", { kind: kindLabel[kind] })}
+                {gt`${{ kind: kindLabel[kind] }} · changed`}
               </span>
             </span>
             <Button
@@ -71,14 +71,20 @@ export const WorkFileCards = memo(function WorkFileCards(props: {
               variant="ghost"
               onClick={() => props.onOpen(props.runId, file.path)}
             >
-              {gt("Open")}
+              {gt`Open`}
             </Button>
           </div>
         );
       })}
       {hidden > 0 ? (
         <span className="ps-3 text-xs text-muted-foreground">
-          {gt("{count, plural, one {and # more file} other {and # more files}}", { count: hidden })}
+          {gt`${plural(
+            { count: hidden },
+            {
+              one: part`and ${{ count: hidden }} more file`,
+              other: part`and ${{ count: hidden }} more files`,
+            },
+          )}`}
         </span>
       ) : null}
     </div>
@@ -94,15 +100,15 @@ export const WorkApprovalRow = memo(function WorkApprovalRow(props: {
   const [open, setOpen] = useState(false);
   const { approval } = props;
   const question = {
-    command: gt("Allow a step on this Mac?"),
-    "file-change": gt("Allow changes to files?"),
-    "file-read": gt("Allow reading a file?"),
+    command: gt`Allow a step on this Mac?`,
+    "file-change": gt`Allow changes to files?`,
+    "file-read": gt`Allow reading a file?`,
     permission: approval.appName
-      ? gt("Allow {app} to do this?", { app: approval.appName })
-      : gt("Allow this?"),
+      ? gt`Allow ${{ app: approval.appName }} to do this?`
+      : gt`Allow this?`,
     "mcp-elicitation": approval.appName
-      ? gt("Let {app} use your account?", { app: approval.appName })
-      : gt("Allow app access?"),
+      ? gt`Let ${{ app: approval.appName }} use your account?`
+      : gt`Allow app access?`,
   }[approval.requestKind];
   const live = approval.responseCapability === "live";
   return (
@@ -124,7 +130,7 @@ export const WorkApprovalRow = memo(function WorkApprovalRow(props: {
             className="inline-flex w-fit items-center gap-1 text-xs text-muted-foreground"
           >
             <ChevronRightIcon aria-hidden className={cn("size-3", open && "rotate-90")} />
-            {gt("Details")}
+            {gt`Details`}
           </button>
           {open ? (
             <code className="block max-h-40 overflow-auto font-mono text-xs leading-5 whitespace-pre-wrap wrap-anywhere select-text">
@@ -135,7 +141,7 @@ export const WorkApprovalRow = memo(function WorkApprovalRow(props: {
       ) : null}
       {live ? null : (
         <span className="col-span-2 text-xs text-muted-foreground">
-          {gt("This step stopped. Start it again to answer.")}
+          {gt`This step stopped. Start it again to answer.`}
         </span>
       )}
     </div>
@@ -192,16 +198,15 @@ export function WorkDraftHero({ draftId }: { draftId: string | null }) {
   const pick = pickWorkGreeting(opened.hour, opened.seed);
   // Cowork-style (owner 2026-11-28, 2026-11-29): a short, varied greeting over the one composer.
   const lines: Record<WorkGreetingLine, (name: string | null) => string> = {
-    "morning.greet": (name) => (name ? gt("Good morning, {name}", { name }) : gt("Good morning")),
-    "morning.first": () => gt("What's first today?"),
-    "morning.start": () => gt("Start the day here"),
-    "afternoon.greet": (name) =>
-      name ? gt("Good afternoon, {name}", { name }) : gt("Good afternoon"),
-    "afternoon.next": () => gt("What's next?"),
-    "afternoon.back": () => gt("Back at it"),
-    "evening.greet": (name) => (name ? gt("Good evening, {name}", { name }) : gt("Good evening")),
-    "evening.left": () => gt("Anything left for today?"),
-    "evening.wind": () => gt("Winding down?"),
+    "morning.greet": (name) => (name ? gt`Good morning, ${{ name }}` : gt`Good morning`),
+    "morning.first": () => gt`What's first today?`,
+    "morning.start": () => gt`Start the day here`,
+    "afternoon.greet": (name) => (name ? gt`Good afternoon, ${{ name }}` : gt`Good afternoon`),
+    "afternoon.next": () => gt`What's next?`,
+    "afternoon.back": () => gt`Back at it`,
+    "evening.greet": (name) => (name ? gt`Good evening, ${{ name }}` : gt`Good evening`),
+    "evening.left": () => gt`Anything left for today?`,
+    "evening.wind": () => gt`Winding down?`,
   };
   const greeting = lines[pick.line](pick.name);
   return (

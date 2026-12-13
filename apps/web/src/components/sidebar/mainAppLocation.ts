@@ -1,5 +1,10 @@
 import { useNavigate, useRouter, type AnyRouter } from "@tanstack/react-router";
 
+import {
+  readStoredSettingsReturnHref,
+  reportSettingsClosedToHost,
+  storeSettingsReturnHref,
+} from "../../atum/hostSettings";
 import { GUEST_PAGE_PATH } from "../../guestPage";
 import { withoutAssistantCitationHash } from "../../lib/assistantCitationNavigation";
 import { resolveThreadRouteTarget, type ThreadRouteTarget } from "../../threadRoutes";
@@ -29,6 +34,34 @@ let appModalReturnHistoryIndex: number | null = null;
 let appModalReturnThreadTarget: ThreadRouteTarget | null = null;
 let initialHistoryIndex = 0;
 let appModalEntryKeys: string[] = [];
+// An intentional Settings close waiting to land on its target: `href` is that target, or null when
+// the close fell back to the app root (which may redirect), so the first main-app page counts.
+let pendingSettingsCloseReport: { readonly href: string | null } | null = null;
+
+/** A new Settings dialog supersedes any close report still waiting from an earlier one. */
+export function clearPendingSettingsCloseReport() {
+  pendingSettingsCloseReport = null;
+}
+
+function settlePendingSettingsCloseReport(pathname: string, href: string) {
+  const pending = pendingSettingsCloseReport;
+  if (!pending || isAppModalPage(pathname)) return;
+  if (pending.href !== null && pending.href !== href) return;
+  pendingSettingsCloseReport = null;
+  reportSettingsClosedToHost();
+}
+
+export function acceptStoredReturnHref(stored: string | null): string | null {
+  if (!stored || !stored.startsWith("/") || stored.startsWith("//") || stored.includes("\\"))
+    return null;
+  let pathname: string;
+  try {
+    pathname = new URL(stored, "http://atum.invalid").pathname;
+  } catch {
+    return null;
+  }
+  return isAppModalPage(pathname) || SHELL_LESS_PATHS.has(pathname) ? null : stored;
+}
 // Modal entries left as forward history when a modal closed on the document's first entry. Kept
 // in session storage because going Back past that entry and Forward again reloads the document.
 const DISMISSED_APP_MODAL_ENTRIES_KEY = "t3code:dismissed-app-modal-entries";
@@ -56,6 +89,10 @@ export function startMainAppLocationTracking(router: AnyRouter): () => void {
   initialHistoryIndex = router.state.location.state.__TSR_index;
   const record = () => {
     const { pathname } = router.state.location;
+    settlePendingSettingsCloseReport(
+      pathname,
+      withoutAssistantCitationHash(router.state.location.href),
+    );
     if (isAppModalPage(pathname)) {
       const key = router.state.location.state.__TSR_key;
       if (key) appModalEntryKeys.push(key);
@@ -65,6 +102,7 @@ export function startMainAppLocationTracking(router: AnyRouter): () => void {
     appModalEntryKeys = [];
     const href = withoutAssistantCitationHash(router.state.location.href);
     appModalReturnHref = href;
+    storeSettingsReturnHref(href);
     // Only an entry that is exactly the return location can be stepped back to.
     appModalReturnHistoryIndex =
       href === router.state.location.href ? router.state.location.state.__TSR_index : null;
@@ -74,6 +112,15 @@ export function startMainAppLocationTracking(router: AnyRouter): () => void {
     if (!isSidebarUtilityPage(pathname)) mainAppHref = href;
   };
   record();
+  if (appModalReturnHref === null && isAppModalPage(router.state.location.pathname)) {
+    const stored = acceptStoredReturnHref(readStoredSettingsReturnHref());
+    if (stored) {
+      appModalReturnHref = stored;
+      appModalReturnHistoryIndex = null;
+      const storedPathname = new URL(stored, "http://atum.invalid").pathname;
+      if (!isSidebarUtilityPage(storedPathname)) mainAppHref = stored;
+    }
+  }
   // Forward onto a dismissed modal returns to the page it closed to instead of reopening it.
   const unsubscribeLoad = router.subscribe("onBeforeLoad", ({ fromLocation, toLocation }) => {
     const key = toLocation.state.__TSR_key;
@@ -102,17 +149,24 @@ export function useNavigateToMainApp() {
 export function useCloseAppModal() {
   const navigate = useNavigate();
   const router = useRouter();
-  return () => {
-    const href = appModalReturnHref ?? mainAppHref ?? "/";
+  return (options?: { readonly reportClose?: boolean }) => {
+    const target = appModalReturnHref ?? mainAppHref;
+    const href = target ?? "/";
+    const arm = () => {
+      if (options?.reportClose) pendingSettingsCloseReport = { href: target };
+    };
     const returnIndex = appModalReturnHistoryIndex ?? Number.NaN;
     const steps = router.state.location.state.__TSR_index - returnIndex;
     // Written as a negated comparison so a missing (NaN) history index also falls back to
     // client navigation.
-    if (!(returnIndex >= initialHistoryIndex && steps > 0))
+    if (!(returnIndex >= initialHistoryIndex && steps > 0)) {
+      arm();
       return navigate({ href, replace: true });
+    }
     // Stepping back past this document's first entry reloads the page, so return to that entry
     // itself: the modal stays a forward stop rather than becoming a duplicate back stop.
     if (returnIndex === initialHistoryIndex) {
+      arm();
       dismissAppModalEntries(appModalEntryKeys);
       return router.history.go(-steps);
     }
@@ -120,6 +174,7 @@ export function useCloseAppModal() {
     // modal's entries from forward history, and reusing the old entry avoids a duplicate stop.
     const unsubscribe = router.history.subscribe(() => {
       unsubscribe();
+      arm();
       void navigate({ href });
     });
     router.history.go(-(steps + 1));

@@ -10,10 +10,9 @@ import { buildSlideReviewComment } from "~/reviewCommentContext";
 import {
   applyWorkPanelOpenRequest,
   readActivePanelContext,
-  selectThreadRightPanelState,
   usePresentationSlideStore,
-  useRightPanelStore,
-} from "~/rightPanelStore";
+} from "~/atum/workPanel";
+import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelStore";
 
 const mocks = vi.hoisted(() => ({
   refreshProjectFile: vi.fn(),
@@ -106,6 +105,7 @@ vi.mock(import("./office/worker-rpc"), async (original) => ({
       }
       return { kind: "cancelled" };
     },
+    failed: () => false,
     close: () => undefined,
   }),
 }));

@@ -36,6 +36,7 @@ import { appAtomRegistry, subscribeAtomChanges } from "./rpc/atomRegistry";
 import { applyThemeBackground } from "./themeBackground";
 import { applyThemeCss } from "./themeCss";
 import { themeServerEnvironmentThemesAtom } from "./state/server";
+import { ATUM_PALETTE_THEME_ID, atumPaletteTheme } from "./atum/atumPalette";
 
 export { EMBER_THEME, GROVE_THEME, IRIS_THEME, OCEAN_THEME, T3_CHAT_THEME, THEME_COLOR_ROLES };
 export type { ThemeAppearance, ThemeColorRole, ThemeColors, ThemeDefinition, ThemeVariants };
@@ -1778,6 +1779,18 @@ export function applyThemeColorPreview(
   setThemePreviewAppearance(appearance);
 }
 
+let atumFallbackDefinition: ThemeDefinition | null | undefined;
+
+/** The Atum build paints Atum's palette, never the stock one, whenever no theme resolves (see atum/atumPalette). */
+function atumFallbackTheme(): ThemeDefinition | null {
+  if (atumFallbackDefinition === undefined) {
+    atumFallbackDefinition = atumPaletteTheme
+      ? (publishedThemeDefinitions([atumPaletteTheme])[0] ?? null)
+      : null;
+  }
+  return atumFallbackDefinition;
+}
+
 export function applyThemePalette(theme: ThemePreference, appearance?: ThemeAppearance): void {
   if (typeof document === "undefined") return;
 
@@ -1785,7 +1798,7 @@ export function applyThemePalette(theme: ThemePreference, appearance?: ThemeAppe
   if (!root?.style) return;
 
   setThemePreviewAppearance(null);
-  const palette = getThemeDefinition(theme);
+  const palette = getThemeDefinition(theme) ?? atumFallbackTheme();
   setAppliedThemeSyntax(palette?.syntax);
   applyThemeCss(palette?.css);
   applyThemeBackground(palette?.id);
@@ -1894,4 +1907,22 @@ export function resolveThemeHalf(
   appearance: ThemeAppearance,
 ): ThemePreference {
   return halves?.[appearance] ?? theme;
+}
+
+/**
+ * When a shell-sharing Atum host governs appearance, a single-mode saved theme must never pin
+ * Work to the opposite mode. Fall back to Atum's palette for the host's appearance when the
+ * selected palette lacks colors for that mode.
+ */
+export function resolveHostGovernedThemeHalf(
+  theme: ThemePreference,
+  halves: ThemeHalves | null,
+  appearance: ThemeAppearance,
+): ThemePreference {
+  const half = resolveThemeHalf(theme, halves, appearance);
+  const definition = getThemeDefinition(half);
+  if (definition && getThemeColorsForMode(definition, appearance) === null) {
+    return getThemeDefinition(ATUM_PALETTE_THEME_ID) ? ATUM_PALETTE_THEME_ID : appearance;
+  }
+  return half;
 }
