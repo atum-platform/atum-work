@@ -455,6 +455,19 @@ export type WorkFilesListHistoryInput = typeof WorkFilesListHistoryInput.Type;
 export const WorkFilesListHistoryResult = Schema.Struct({
   relativePath: TrimmedNonEmptyString,
   entries: Schema.Array(WorkFileHistoryEntry),
+  /** Hash of the file's current bytes, the base a restore from this listing writes against. */
+  currentSha256: Schema.optionalKey(
+    Schema.NullOr(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))),
+  ),
+  /** Unresolved live-edit hold on this path (assistant edits paused until it is reconciled). */
+  held: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Struct({
+        requestId: TrimmedNonEmptyString,
+        reconciliationOutcome: WorkHeldPathReconciliationOutcome,
+      }),
+    ),
+  ),
 });
 export type WorkFilesListHistoryResult = typeof WorkFilesListHistoryResult.Type;
 

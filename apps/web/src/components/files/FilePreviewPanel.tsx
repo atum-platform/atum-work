@@ -94,7 +94,7 @@ import {
   type ReviewCommentContext,
 } from "~/reviewCommentContext";
 import { extractDocumentTitleFromText } from "~/atum/documentTitle";
-import { filePreviewRenderer, missingFileRenderer } from "~/atum/seams";
+import { filePreviewRenderer, missingFileRenderer, workFileNotices } from "~/atum/seams";
 import { useActiveAtumSurfaceMode } from "~/atum/surfaceMode";
 import {
   getWorkEditorMountKey,
@@ -2113,6 +2113,19 @@ function FilePreviewPanelContent({
           <T>Read-only connection. Unsaved edits are kept until write access returns.</T>
         </div>
       ) : null}
+      {previewPath && attachment === undefined && !isHostFile && !draft && !isFolder
+        ? workFileNotices(
+            {
+              environmentId,
+              threadRef,
+              cwd,
+              relativePath: previewPath,
+              changeKey: withRefreshRevision(workspaceMutationId, effectiveRefreshRevision),
+              editorBacked: editableDocxPath !== null,
+            },
+            surfaceMode,
+          )
+        : null}
       {previewPath &&
       attachment === undefined &&
       !isMedia &&

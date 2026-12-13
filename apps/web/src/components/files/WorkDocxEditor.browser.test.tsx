@@ -2,7 +2,7 @@ import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import JSZip from "jszip";
 import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 import fixtureUrl from "../../../test/fixtures/docx/python-docx-report.docx?url";
 import { render } from "../../../test/render";
@@ -188,15 +188,16 @@ it("preserves unsaved edits and conflict state across refreshRevision instead of
   expect(disk.writes).toHaveLength(0);
   await screen.rerender(editorElement({ revision: "r1", refreshRevision: 1 }));
 
-  const conflictBanner = screen.getByRole("alert");
-  await expect.element(conflictBanner).toBeVisible();
-  expect(conflictBanner.element().textContent).toContain(
-    "This file changed while you were editing it.",
-  );
-  // The unsaved local edit must remain mounted and intact until the user resolves the conflict.
+  // The conflict dialog asks; the person's unsaved edit stays mounted until they choose.
+  const conflictDialog = page.getByRole("dialog");
+  await expect
+    .element(
+      conflictDialog.getByRole("heading", { name: "report.docx changed while you were editing" }),
+    )
+    .toBeVisible();
   await expect.element(screen.getByText(/Quarterly Report local/).first()).toBeVisible();
 
-  await userEvent.click(screen.getByRole("button", { name: "Reload" }));
+  await userEvent.click(conflictDialog.getByRole("button", { name: "Use the newer file" }));
   await expect.element(screen.getByText("Agent Rewritten Heading").first()).toBeVisible();
 });
 

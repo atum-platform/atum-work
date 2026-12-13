@@ -3599,14 +3599,35 @@ export const layerWsRpc = (
             : Effect.void;
           return verifyWorkspace.pipe(
             Effect.andThen(
-              workFileWriter.value
-                .listHistory({ workspaceRoot: input.cwd, relativePath: input.relativePath })
-                .pipe(Effect.mapError(mapWorkFileWriteErrorToHistoryError)),
+              Effect.all([
+                workFileWriter.value.listHistory({
+                  workspaceRoot: input.cwd,
+                  relativePath: input.relativePath,
+                }),
+                workFileWriter.value.readCurrentSha256({
+                  workspaceRoot: input.cwd,
+                  relativePath: input.relativePath,
+                }),
+                Option.isSome(workPanelBroker)
+                  ? workPanelBroker.value.listHeldPathsWithOutcomes(input.threadId, input.cwd)
+                  : Effect.succeed([]),
+              ]).pipe(Effect.mapError(mapWorkFileWriteErrorToHistoryError)),
             ),
-            Effect.map((entries) => ({
-              relativePath: input.relativePath,
-              entries,
-            })),
+            Effect.map(([entries, current, holds]) => {
+              const hold = holds.find((entry) => entry.path === current.relativePath);
+              return {
+                relativePath: input.relativePath,
+                entries,
+                currentSha256: current.currentSha256,
+                held:
+                  hold === undefined
+                    ? null
+                    : {
+                        requestId: hold.requestId,
+                        reconciliationOutcome: hold.reconciliationOutcome,
+                      },
+              };
+            }),
           );
         },
         [WS_METHODS.workFilesRestoreHistory]: (input) => {

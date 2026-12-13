@@ -3,6 +3,7 @@
  * Powered by the generalized, framework-free `ArtifactFileSync` (§5.4, §5.5).
  */
 import {
+  type ArtifactAdoptEvent,
   ARTIFACT_AUTOSAVE_DELAY_MS,
   ArtifactFileSync,
   type ArtifactFileSyncState,
@@ -17,7 +18,7 @@ import {
 } from "./artifactFileSync";
 
 export { bytesToBase64, diskChangeAction, sha256Hex };
-export type { ArtifactFlushResult, ArtifactWriteRequest, DiskChangeAction };
+export type { ArtifactAdoptEvent, ArtifactFlushResult, ArtifactWriteRequest, DiskChangeAction };
 
 export type DocxWriteOutcome = "saved" | "stale" | "failed" | ArtifactWriteOutcome;
 
@@ -40,6 +41,7 @@ export interface DocxFileSyncPorts {
   ) => Promise<DocxWriteOutcome>;
   readonly readDisk: () => Promise<Uint8Array>;
   readonly onStateChange: (state: DocxFileSyncState) => void;
+  readonly onAdopt?: ((event: ArtifactAdoptEvent) => void) | undefined;
   readonly now?: (() => number) | undefined;
   readonly createId?: (() => string) | undefined;
 }
@@ -72,6 +74,7 @@ export class DocxFileSync {
           ),
         readDisk: ports.readDisk,
         onStateChange: ports.onStateChange,
+        onAdopt: ports.onAdopt,
         now: ports.now,
         createId: ports.createId,
       },
@@ -119,8 +122,16 @@ export class DocxFileSync {
     return this.#sync.diskChanged();
   }
 
+  get conflictDisk(): { readonly bytes: Uint8Array; readonly sha256: string } | null {
+    return this.#sync.conflictDisk;
+  }
+
   reload(): void {
     this.#sync.reload();
+  }
+
+  reloadFromDisk(): Promise<void> {
+    return this.#sync.reloadFromDisk();
   }
 
   keepMine(): Promise<ArtifactFlushResult> {

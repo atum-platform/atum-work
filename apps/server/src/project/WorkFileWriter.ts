@@ -342,6 +342,14 @@ export class WorkFileWriter extends Context.Service<
       readonly workspaceRoot: string;
       readonly relativePath: string;
     }) => Effect.Effect<ReadonlyArray<WorkFileHistoryEntry>, WorkFileWriteError>;
+    /** The file's canonical path and the hash of its current bytes (null when it is missing). */
+    readonly readCurrentSha256: (input: {
+      readonly workspaceRoot: string;
+      readonly relativePath: string;
+    }) => Effect.Effect<
+      { readonly relativePath: string; readonly currentSha256: string | null },
+      WorkFileWriteError
+    >;
     readonly restoreHistory: (input: {
       readonly threadId: ThreadId;
       readonly workspaceRoot: string;
@@ -1428,6 +1436,30 @@ export const makeWorkFileWriter = Effect.fn("WorkFileWriter.make")(function* (
     });
   });
 
+  const readCurrentSha256 = Effect.fn("WorkFileWriter.readCurrentSha256")(function* (input: {
+    readonly workspaceRoot: string;
+    readonly relativePath: string;
+  }) {
+    const target = yield* Effect.tryPromise({
+      try: () => resolveWorkFileTarget(input.workspaceRoot, input.relativePath),
+      catch: (cause) => mapPathError(input.relativePath, cause),
+    });
+    const read = yield* Effect.tryPromise({
+      try: () => readRegularFileNoFollow(target.realTargetPath),
+      catch: (cause) =>
+        new WorkFileIoError({
+          relativePath: target.canonicalRelativePath,
+          operation: "read-current",
+          message: `Failed to read '${target.canonicalRelativePath}': ${String(cause)}`,
+          cause,
+        }),
+    });
+    return {
+      relativePath: target.canonicalRelativePath,
+      currentSha256: read.exists ? read.sha256 : null,
+    };
+  });
+
   const restoreHistory = Effect.fn("WorkFileWriter.restoreHistory")(function* (input: {
     readonly threadId: ThreadId;
     readonly workspaceRoot: string;
@@ -1735,6 +1767,7 @@ export const makeWorkFileWriter = Effect.fn("WorkFileWriter.make")(function* (
     deleteThreadLog,
     snapshotTurnStart,
     listHistory,
+    readCurrentSha256,
     restoreHistory,
     renameStarter,
   });
