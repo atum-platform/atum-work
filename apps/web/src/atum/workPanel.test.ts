@@ -549,12 +549,10 @@ describe("workPanel (S-2)", () => {
         threadId: refA.threadId,
         windowId: "win-hydrate",
         baseRevision: 3,
-        seq: 1,
         patch: {
           files: {
             "decks/pitch.pptx": {
               slide: 9,
-              slideCount: 12,
             },
           },
         },
@@ -658,9 +656,9 @@ describe("workPanel (S-2)", () => {
       // First attempt hit stale CAS (baseRevision=1, seq=1); controller rebased and retried (baseRevision=2, seq=2).
       expect(reported).toHaveLength(2);
       expect(reported[0]?.baseRevision).toBe(1);
-      expect(reported[0]?.seq).toBe(1);
+      expect(reported[0]?.seq).toBeGreaterThan(0);
       expect(reported[1]?.baseRevision).toBe(2);
-      expect(reported[1]?.seq).toBe(2);
+      expect(reported[1]?.seq).toBe(reported[0]!.seq + 1);
       // Both Window B's budget.xlsx AND Window A's notes.md survive the rebase!
       const rebasedIds = reported[1]?.patch.panel?.surfaces.map((s) => s.id) ?? [];
       expect(rebasedIds).toContain("file:decks/pitch.pptx");
@@ -719,6 +717,173 @@ describe("workPanel (S-2)", () => {
     }
   });
 
+  it("seeds W1a files, flushes on detach, and never reuses a sequence on the same socket", async () => {
+    useRightPanelStore.getState().openFile(refA, "deck.pptx");
+    useRightPanelStore.getState().setMaximized(refA, true);
+    usePresentationSlideStore.getState().setPresentationSlide(refA, "deck.pptx", 7, 12);
+    const reports: WorkPanelReportInput[] = [];
+    const transport: ThreadViewStateSyncTransport = {
+      subscribeServerState: (_ref, listener) => {
+        listener({ streamLive: true });
+        return () => {};
+      },
+      report: async (_, input) => {
+        reports.push(input);
+        return { revision: 1 };
+      },
+    };
+    const first = createThreadViewStateSyncController(refA, transport);
+    await first.flush();
+    expect(reports[0]?.patch.panel?.maximized).toBe(true);
+    expect(reports[0]?.patch.files?.["deck.pptx"]?.slide).toBe(7);
+    first.dispose();
+    const next = createThreadViewStateSyncController(refA, transport);
+    usePresentationSlideStore.getState().setPresentationSlide(refA, "deck.pptx", 9, 12);
+    next.dispose();
+    expect(reports[1]?.seq).toBeGreaterThan(reports[0]!.seq);
+    expect(reports[1]?.patch.files?.["deck.pptx"]?.slide).toBe(9);
+  });
+
+  it("rebases pending edits across broadcasts, stale responses and newer in-flight changes", async () => {
+    const initial: ThreadWorkspaceState = {
+      version: 1,
+      revision: 1,
+      panel: {
+        isOpen: true,
+        maximized: false,
+        activeSurfaceId: "file:deck.pptx",
+        surfaces: [
+          { kind: "file", id: "file:deck.pptx", relativePath: "deck.pptx" },
+          { kind: "file", id: "file:closed.md", relativePath: "closed.md" },
+        ],
+      },
+      files: { "deck.pptx": { slide: 7, slideCount: 10, zoom: 1 } },
+      userEdits: [],
+      journalAckedSeq: 0,
+    };
+    const remote = {
+      ...initial,
+      revision: 2,
+      panel: { ...initial.panel, maximized: true, surfaces: initial.panel.surfaces.slice(0, 1) },
+      files: { "deck.pptx": { slide: 8, slideCount: 10, zoom: 1 } },
+    };
+    let emit!: (value: ThreadViewStateServerSnapshot) => void;
+    const reports: WorkPanelReportInput[] = [];
+    const pending = Promise.withResolvers<WorkPanelReportResult>();
+    const controller = createThreadViewStateSyncController(refA, {
+      subscribeServerState: (_, listener) => {
+        emit = listener;
+        listener({ streamLive: true, workPanelState: initial });
+        return () => {};
+      },
+      report: async (_, input) => {
+        reports.push(input);
+        return reports.length === 1 ? pending.promise : { revision: input.baseRevision + 1 };
+      },
+    });
+    useRightPanelStore.getState().openFile(refA, "notes.md");
+    useWorkFileViewStore.getState().updateFileView(refA, "deck.pptx", { zoom: 2 });
+    emit({ streamLive: true, workPanelState: remote });
+    const flushing = controller.flush();
+    expect(reports[0]?.patch.files?.["deck.pptx"]).toEqual({ zoom: 2 });
+    expect(reports[0]?.patch.panel?.surfaces.map((item) => item.id)).toEqual([
+      "file:deck.pptx",
+      "file:notes.md",
+    ]);
+    expect(reports[0]?.patch.panel?.maximized).toBe(true);
+    useWorkFileViewStore.getState().updateFileView(refA, "deck.pptx", { zoom: 3 });
+    emit({
+      streamLive: true,
+      workPanelState: {
+        ...remote,
+        revision: 4,
+        files: { "deck.pptx": { slide: 9, slideCount: 10, zoom: 1 } },
+      },
+    });
+    pending.resolve({ stale: true, revision: 3, state: { ...remote, revision: 3 } });
+    await flushing;
+    expect(reports[1]?.baseRevision).toBe(4);
+    expect(reports[1]?.patch.files?.["deck.pptx"]).toEqual({ zoom: 3 });
+    expect(
+      selectWorkFileViewState(useWorkFileViewStore.getState().byFileKey, refA, "deck.pptx"),
+    ).toMatchObject({ zoom: 3, slide: 9 });
+    const openDeck = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA)
+      .surfaces[0];
+    expect(openDeck).toMatchObject({ kind: "file", revealTarget: { slide: 9 } });
+    expect(controller.getLastRevision()).toBe(5);
+    controller.dispose();
+  });
+
+  it("reuses the envelope on lost replies and bounds retries under repeated contention", async () => {
+    const reports: WorkPanelReportInput[] = [];
+    const controller = createThreadViewStateSyncController(refA, {
+      subscribeServerState: (_, listener) => {
+        listener({ streamLive: true });
+        return () => {};
+      },
+      report: async (_, input) => {
+        reports.push(input);
+        if (reports.length === 1) return null;
+        const revision = input.baseRevision + 1;
+        return {
+          stale: true,
+          revision,
+          state: {
+            version: 1,
+            revision,
+            panel: { isOpen: false, maximized: false, activeSurfaceId: null, surfaces: [] },
+            files: {},
+            userEdits: [],
+            journalAckedSeq: 0,
+          },
+        };
+      },
+    });
+    useRightPanelStore.getState().openFile(refA, "notes.md");
+    await controller.flush();
+    expect(reports).toHaveLength(5);
+    expect(reports[1]).toEqual(reports[0]);
+    controller.dispose();
+  });
+
+  it("drains in-flight changes after detach without overwriting a reopened tab", async () => {
+    const pending = Promise.withResolvers<WorkPanelReportResult>();
+    const reports: WorkPanelReportInput[] = [];
+    const controller = createThreadViewStateSyncController(refA, {
+      subscribeServerState: (_, listener) => {
+        listener({ streamLive: true });
+        return () => {};
+      },
+      report: async (_, input) => {
+        reports.push(input);
+        return reports.length === 1 ? pending.promise : { revision: input.baseRevision + 1 };
+      },
+    });
+    useRightPanelStore.getState().openFile(refA, "deck.pptx");
+    const saving = controller.flush();
+    usePresentationSlideStore.getState().setPresentationSlide(refA, "deck.pptx", 7, 10);
+    controller.dispose();
+    useRightPanelStore.getState().openFile(refA, "reopened.md");
+    pending.resolve({
+      stale: true,
+      revision: 1,
+      state: {
+        version: 1,
+        revision: 1,
+        panel: { isOpen: false, maximized: false, activeSurfaceId: null, surfaces: [] },
+        files: {},
+        userEdits: [],
+        journalAckedSeq: 0,
+      },
+    });
+    await saving;
+    expect(reports[1]?.patch.panel?.surfaces.map((surface) => surface.id)).toEqual([
+      "file:deck.pptx",
+    ]);
+    expect(reports[1]?.patch.files?.["deck.pptx"]?.slide).toBe(7);
+    expect(readActivePanelContext(refA)?.activeSurfaceId).toBe("file:reopened.md");
+  });
+
   it("strips Code-only surfaces (diff, terminal, pull-request, issue) from Work panel snapshots", () => {
     useRightPanelStore.getState().open(refA, "diff");
     useRightPanelStore.getState().openFile(refA, "Memo.docx");
@@ -740,6 +905,19 @@ describe("workPanel (S-2)", () => {
     expect(
       extractDocumentTitleFromText("diagram.svg", "<svg><title>System Map</title></svg>"),
     ).toBe("System Map");
+
+    expect(extractDocumentTitleFromText("deck.html", "<title>Plan&#99999999;</title>")).toBe(
+      "Plan",
+    );
+    expect(await extractDocumentTitleFromOoxmlBytes("bad.docx", new Uint8Array(5))).toBeNull();
+    const huge = new JSZip();
+    huge.file("docProps/core.xml", "<dc:title>Too big</dc:title>" + "x".repeat(2 * 1024 * 1024));
+    expect(
+      await extractDocumentTitleFromOoxmlBytes(
+        "large.docx",
+        await huge.generateAsync({ type: "uint8array", compression: "DEFLATE" }),
+      ),
+    ).toBeNull();
 
     const zip = new JSZip();
     zip.file(

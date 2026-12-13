@@ -13,6 +13,8 @@ import {
   type WorkPanelSurface,
   type WorkPanelViewState,
 } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
+import { getLocalStorageItem, setLocalStorageItem } from "../hooks/useLocalStorage";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
@@ -54,6 +56,18 @@ export const WORK_PANEL_REPORT_DEBOUNCE_MS = 500;
 const WORK_FILE_VIEW_MAX_ENTRIES = 200;
 const WORK_WINDOW_ID_STORAGE_KEY = "t3code:work-window-id:v1";
 const MAX_STALE_CAS_RETRIES = 3;
+// One renderer multiplexes its controllers on one socket. Switching threads
+// must never reset the server's high-water mark.
+let reportSequence = 0;
+
+function readPanelWidth(hostKey: string): number | undefined {
+  try {
+    const width = getLocalStorageItem(`t3code:preview-panel-width:${hostKey}`, Schema.Finite);
+    return width !== null && width > 0 ? Math.round(width) : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 interface PresentationSlideStoreState {
   byFileKey: Record<string, PresentationSlideState>;
@@ -762,6 +776,7 @@ export function extractWorkPanelViewState(
       surfaces: [],
     };
   }
+  const width = options?.widthPx ?? readPanelWidth(hostKey);
   const surfaces: WorkPanelSurface[] = [];
   for (const surface of panel.surfaces) {
     const converted = toWorkPanelSurface(surface, hostRef, filesByKey);
@@ -774,10 +789,8 @@ export function extractWorkPanelViewState(
       : (surfaces[0]?.id ?? null);
   return {
     isOpen: panel.isOpen,
-    maximized: options?.maximized ?? false,
-    ...(options?.widthPx !== undefined && options.widthPx > 0
-      ? { widthPx: Math.round(options.widthPx) }
-      : {}),
+    maximized: options?.maximized ?? panel.maximized ?? false,
+    ...(width !== undefined && width > 0 ? { widthPx: Math.round(width) } : {}),
     activeSurfaceId,
     surfaces,
   };
@@ -826,6 +839,20 @@ export function hydrateLocalStoresFromServerState(
   const hostRef = rightPanelHostRef(ref);
   const hostKey = scopedThreadKey(hostRef);
 
+  if (
+    serverState.panel.widthPx !== undefined &&
+    readPanelWidth(hostKey) !== serverState.panel.widthPx
+  ) {
+    try {
+      setLocalStorageItem(
+        `t3code:preview-panel-width:${hostKey}`,
+        serverState.panel.widthPx,
+        Schema.Finite,
+      );
+    } catch {
+      // Storage may be unavailable. The panel still works at its default width.
+    }
+  }
   // Hydrate files & slides BEFORE updating panel surfaces so newly mounted viewers read the
   // restored slide/page/sheet/scroll/zoom on their very first render (never emitting slide 1).
   const existingFileViews = useWorkFileViewStore.getState().byFileKey;
@@ -833,19 +860,35 @@ export function hydrateLocalStoresFromServerState(
   const nextSlides: Record<string, PresentationSlideState> = {
     ...usePresentationSlideStore.getState().byFileKey,
   };
+  // A server deletion or eviction must also remove stale browser entries.
+  const prefix = hostKey + ":";
+  for (const key of Object.keys(nextFileViews)) {
+    if (!key.startsWith(prefix) || Object.hasOwn(serverState.files, key.slice(prefix.length)))
+      continue;
+    const selection = nextFileViews[key]?.selection;
+    if (!options.isInitialHydration && selection !== undefined) nextFileViews[key] = { selection };
+    else delete nextFileViews[key];
+  }
+  for (const key of Object.keys(nextSlides)) {
+    if (key.startsWith(prefix) && serverState.files[key.slice(prefix.length)]?.slide === undefined)
+      delete nextSlides[key];
+  }
   for (const [relativePath, serverFile] of Object.entries(serverState.files)) {
     const fileKey = `${hostKey}:${relativePath}`;
     const localFile = existingFileViews[fileKey];
+    const { selection: _ignored, ...shared } = serverFile;
     const mergedFile: WorkFileViewState = {
-      ...serverFile,
+      ...shared,
       // On live multi-window convergence, keep this window's own selection.
       ...(!options.isInitialHydration && localFile?.selection !== undefined
         ? { selection: localFile.selection }
         : {}),
     };
+    delete nextFileViews[fileKey];
     nextFileViews[fileKey] = mergedFile;
     if (serverFile.slide !== undefined) {
       const slideCount = Math.max(serverFile.slideCount ?? serverFile.slide, serverFile.slide);
+      delete nextSlides[fileKey];
       nextSlides[fileKey] = { slideIndex: serverFile.slide, slideCount };
     }
   }
@@ -858,21 +901,46 @@ export function hydrateLocalStoresFromServerState(
       };
     }
   }
-  useWorkFileViewStore.setState({ byFileKey: nextFileViews });
-  usePresentationSlideStore.setState({ byFileKey: nextSlides });
+  useWorkFileViewStore.setState({
+    byFileKey: Object.fromEntries(Object.entries(nextFileViews).slice(-WORK_FILE_VIEW_MAX_ENTRIES)),
+  });
+  usePresentationSlideStore.setState({
+    byFileKey: Object.fromEntries(
+      Object.entries(nextSlides).slice(-PRESENTATION_SLIDE_MAX_ENTRIES),
+    ),
+  });
 
   useRightPanelStore.setState((state) => {
     const current = state.byThreadKey[hostKey] ?? EMPTY_PANEL_STATE;
     const existingById = new Map(current.surfaces.map((surface) => [surface.id, surface]));
     const nonWorkSurfaces = current.surfaces.filter((surface) => !isWorkPersistedSurface(surface));
-    const hydratedWorkSurfaces = serverState.panel.surfaces.map((surface) =>
-      fromWorkPanelSurface(surface, existingById),
-    );
+    const hydratedWorkSurfaces = serverState.panel.surfaces.map((surface) => {
+      const restored = fromWorkPanelSurface(surface, existingById);
+      if (options.isInitialHydration || restored.kind !== "file" || !existingById.has(restored.id))
+        return restored;
+      // Already mounted viewers only consume their initial props once. Use
+      // their native navigation path for a position moved by another window.
+      const previous = existingFileViews[presentationSlideKey(hostRef, restored.relativePath)];
+      const next = serverState.files[restored.relativePath];
+      if (!next) return restored;
+      const target = {
+        ...(next.slide !== undefined && previous?.slide !== next.slide
+          ? { slide: next.slide }
+          : {}),
+        ...(next.page !== undefined && previous?.page !== next.page ? { page: next.page } : {}),
+        ...(next.sheet !== undefined && previous?.sheet !== next.sheet
+          ? { sheet: next.sheet }
+          : {}),
+      };
+      if (!Object.keys(target).length) return restored;
+      return { ...restored, revealRequestId: restored.revealRequestId + 1, revealTarget: target };
+    });
     const mergedSurfaces = [...hydratedWorkSurfaces, ...nonWorkSurfaces];
     const mergedIds = new Set<string>(mergedSurfaces.map((surface) => surface.id));
 
+    const codeActive = nonWorkSurfaces.some((surface) => surface.id === current.activeSurfaceId);
     const keepLocalActive =
-      !options.isInitialHydration &&
+      (!options.isInitialHydration || codeActive) &&
       current.activeSurfaceId !== null &&
       mergedIds.has(current.activeSurfaceId);
     const nextActiveSurfaceId = keepLocalActive
@@ -882,12 +950,16 @@ export function hydrateLocalStoresFromServerState(
         ? serverState.panel.activeSurfaceId
         : (mergedSurfaces[0]?.id ?? null);
 
+    const { maximized: _previous, ...rest } = current;
     return {
       byThreadKey: {
         ...state.byThreadKey,
         [hostKey]: {
-          ...current,
-          isOpen: serverState.panel.isOpen,
+          ...rest,
+          ...((codeActive ? current.maximized : serverState.panel.maximized)
+            ? { maximized: true as const }
+            : {}),
+          isOpen: codeActive ? current.isOpen : serverState.panel.isOpen,
           activeSurfaceId: nextActiveSurfaceId,
           surfaces: mergedSurfaces,
         },
@@ -944,25 +1016,44 @@ function mergePanelSurfacesForRebase(
   localPanel: WorkPanelViewState,
   lastBasePanel: WorkPanelViewState | undefined,
 ): WorkPanelViewState {
-  const baseIds = new Set((lastBasePanel?.surfaces ?? []).map((surface) => surface.id));
-  const localIds = new Set(localPanel.surfaces.map((surface) => surface.id));
-  const merged = [...localPanel.surfaces];
-  const mergedIds = new Set(localIds);
-  // Keep tabs added on the server by another window that weren't explicitly closed by us.
-  for (const serverSurface of serverPanel.surfaces) {
-    if (!mergedIds.has(serverSurface.id) && !baseIds.has(serverSurface.id)) {
-      merged.push(serverSurface);
-      mergedIds.add(serverSurface.id);
-    }
+  const base = new Map(lastBasePanel?.surfaces.map((surface) => [surface.id, surface]));
+  const remote = new Map(serverPanel.surfaces.map((surface) => [surface.id, surface]));
+  const merged: WorkPanelSurface[] = [];
+  for (const local of localPanel.surfaces) {
+    const previous = base.get(local.id);
+    const latest = remote.get(local.id);
+    if (previous && !latest) continue;
+    merged.push(latest && JSON.stringify(previous) === JSON.stringify(local) ? latest : local);
+    remote.delete(local.id);
   }
+  for (const added of remote.values()) {
+    if (!base.has(added.id)) merged.push(added);
+  }
+  const width =
+    localPanel.widthPx === lastBasePanel?.widthPx ? serverPanel.widthPx : localPanel.widthPx;
   return {
-    ...localPanel,
+    isOpen: localPanel.isOpen === lastBasePanel?.isOpen ? serverPanel.isOpen : localPanel.isOpen,
+    maximized:
+      localPanel.maximized === lastBasePanel?.maximized
+        ? serverPanel.maximized
+        : localPanel.maximized,
+    ...(width === undefined ? {} : { widthPx: width }),
     surfaces: merged,
-    activeSurfaceId:
-      localPanel.activeSurfaceId !== null && mergedIds.has(localPanel.activeSurfaceId)
-        ? localPanel.activeSurfaceId
-        : (merged[0]?.id ?? null),
+    activeSurfaceId: merged.some((surface) => surface.id === localPanel.activeSurfaceId)
+      ? localPanel.activeSurfaceId
+      : (merged[0]?.id ?? null),
   };
+}
+
+type FileChanges = Record<string, WorkFileViewState | null>;
+
+function applyFileChanges(base: ThreadWorkspaceState["files"], changes: FileChanges) {
+  const files = { ...base };
+  for (const [path, change] of Object.entries(changes)) {
+    if (change === null) delete files[path];
+    else files[path] = { ...files[path], ...change };
+  }
+  return files;
 }
 
 /** Coordinates server-backed Work thread view-state hydration, 500 ms debounced reporting, pagehide flush, and CAS rebase-and-retry. */
@@ -984,11 +1075,13 @@ export function createThreadViewStateSyncController(
   let suppressLocalReport = false;
   let lastServerRevision = 0;
   let lastServerState: ThreadWorkspaceState | undefined;
-  let seq = 0;
-
+  let pendingServer: ThreadWorkspaceState | undefined;
+  let sending = false;
+  let detachedPanel: WorkPanelViewState | undefined;
+  let detachedFiles: Record<string, WorkFileViewState> | undefined;
   let dirtyPanel = false;
   let dirtyPresence = false;
-  const dirtyFiles = new Set<string>();
+  let dirtyFiles: FileChanges = {};
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let inFlightFlush: Promise<void> | null = null;
 
@@ -1040,27 +1133,22 @@ export function createThreadViewStateSyncController(
     for (const path of allPaths) {
       const before = prevFilesSnapshot[path];
       const after = nextFiles[path];
-      if (!shallowEqualFileView(before, after)) {
-        const onlySelectionChanged =
-          before !== undefined &&
-          after !== undefined &&
-          before.selection !== after.selection &&
-          before.slide === after.slide &&
-          before.slideCount === after.slideCount &&
-          before.page === after.page &&
-          before.sheet === after.sheet &&
-          before.zoom === after.zoom &&
-          before.mode === after.mode &&
-          before.baseSha256 === after.baseSha256 &&
-          before.documentTitle === after.documentTitle &&
-          JSON.stringify(before.scroll) === JSON.stringify(after.scroll);
-        if (onlySelectionChanged) {
-          dirtyPresence = true;
-        } else {
-          dirtyFiles.add(path);
-        }
-        changed = true;
+      if (shallowEqualFileView(before, after)) continue;
+      changed = true;
+      if (before?.selection !== after?.selection) dirtyPresence = true;
+      if (after === undefined) {
+        dirtyFiles[path] = null;
+        continue;
       }
+      // Only send fields actually changed here. A local zoom must not undo
+      // a concurrent slide change to this same document.
+      const delta = Object.entries(after).filter(
+        ([key, value]) =>
+          key !== "selection" &&
+          JSON.stringify(before?.[key as keyof WorkFileViewState]) !== JSON.stringify(value),
+      );
+      if (delta.length > 0)
+        dirtyFiles[path] = { ...dirtyFiles[path], ...Object.fromEntries(delta) };
     }
     prevFilesSnapshot = nextFiles;
 
@@ -1069,150 +1157,131 @@ export function createThreadViewStateSyncController(
     }
   };
 
+  const hasChanges = () => dirtyPanel || dirtyPresence || Object.keys(dirtyFiles).length > 0;
+
+  const acceptServer = (state: ThreadWorkspaceState) => {
+    if (state.revision <= lastServerRevision) return;
+    const initial = !hydrated;
+    if (initial) {
+      // Viewers have not mounted yet. Ignore any pre-hydration default position.
+      dirtyFiles = {};
+      dirtyPresence = false;
+    }
+    const panel = dirtyPanel
+      ? mergePanelSurfacesForRebase(
+          state.panel,
+          detachedPanel ?? extractWorkPanelViewState(hostRef),
+          lastServerState?.panel,
+        )
+      : state.panel;
+    lastServerState = state;
+    lastServerRevision = state.revision;
+    if (disposed) {
+      // A detached request may finish its CAS retry, but must never hydrate a
+      // newly mounted panel or read another controller's state.
+      detachedPanel = panel;
+      return;
+    }
+    suppressLocalReport = true;
+    try {
+      hydrateLocalStoresFromServerState(
+        hostRef,
+        {
+          ...state,
+          panel,
+          files: applyFileChanges(state.files, dirtyFiles),
+        },
+        { isInitialHydration: initial },
+      );
+      prevPanelJson = JSON.stringify(extractWorkPanelViewState(hostRef));
+      prevFilesSnapshot = extractWorkFilesMap(hostRef);
+      hydrated = true;
+      useWorkFileViewStore.getState().setThreadHydrated(hostRef, true);
+    } finally {
+      suppressLocalReport = false;
+    }
+    if (initial && hasChanges()) scheduleFlush();
+  };
+
   const runFlush = async (): Promise<void> => {
     if (disposed || !hydrated) return;
     let attempts = 0;
-    while (!disposed && attempts <= MAX_STALE_CAS_RETRIES) {
-      if (!dirtyPanel && !dirtyPresence && dirtyFiles.size === 0) {
-        return;
-      }
+    while (hasChanges() && attempts <= MAX_STALE_CAS_RETRIES) {
       const sendPanel = dirtyPanel;
       const sendPresence = dirtyPresence;
-      const sendFilePaths = [...dirtyFiles];
+      const files = dirtyFiles;
       dirtyPanel = false;
       dirtyPresence = false;
-      dirtyFiles.clear();
+      dirtyFiles = {};
 
-      const currentPanel = extractWorkPanelViewState(hostRef);
-      const currentFiles = extractWorkFilesMap(hostRef);
-      const activeFileSurface = currentPanel.surfaces.find(
-        (surface): surface is Extract<WorkPanelSurface, { kind: "file" }> =>
-          surface.kind === "file" && surface.id === currentPanel.activeSurfaceId,
-      );
-      const activeSelection =
-        activeFileSurface !== undefined
-          ? currentFiles[activeFileSurface.relativePath]?.selection
+      const panel = detachedPanel ?? extractWorkPanelViewState(hostRef);
+      const active = panel.surfaces.find((surface) => surface.id === panel.activeSurfaceId);
+      const selection =
+        active?.kind === "file"
+          ? (detachedFiles ?? extractWorkFilesMap(hostRef))[active.relativePath]?.selection
           : undefined;
-
-      const filesPatch: Record<string, WorkFileViewState | null> = {};
-      for (const path of sendFilePaths) {
-        const value = currentFiles[path];
-        if (value === undefined) {
-          filesPatch[path] = null;
-        } else {
-          // Strip selection from shared persisted files patch? Keep non-selection fields persisted
-          // while sending selection via per-connection presence so two windows keep independent selections.
-          const { selection: _localSelection, ...sharedFile } = value;
-          filesPatch[path] = sharedFile;
-        }
-      }
-
       const patch: WorkPanelReportPatch = {
-        ...(sendPanel ? { panel: currentPanel } : {}),
-        ...(sendFilePaths.length > 0 ? { files: filesPatch } : {}),
+        ...(sendPanel ? { panel } : {}),
+        ...(Object.keys(files).length ? { files } : {}),
         ...(sendPresence || sendPanel
-          ? {
-              presence: {
-                activeSurfaceId: currentPanel.activeSurfaceId,
-                selection: activeSelection ?? null,
-              },
-            }
+          ? { presence: { activeSurfaceId: panel.activeSurfaceId, selection: selection ?? null } }
           : {}),
       };
-
-      seq += 1;
       const envelope: WorkPanelReportInput = {
         threadId: hostRef.threadId,
         windowId,
         baseRevision: lastServerRevision,
-        seq,
+        seq: ++reportSequence,
         patch,
       };
-
-      const result = await transport.report(hostRef.environmentId, envelope).catch(() => null);
-      if (result === null) {
-        // Restore dirty flags on transient failure so a later flush retries.
-        if (sendPanel) dirtyPanel = true;
-        if (sendPresence) dirtyPresence = true;
-        for (const path of sendFilePaths) dirtyFiles.add(path);
-        return;
+      sending = true;
+      let result = await transport.report(hostRef.environmentId, envelope).catch(() => null);
+      if (result === null && !disposed) {
+        // A missing response can mean the write landed. Retry the identical envelope once.
+        result = await transport.report(hostRef.environmentId, envelope).catch(() => null);
       }
-
-      if ("stale" in result && result.stale) {
-        const priorBasePanel = lastServerState?.panel;
-        lastServerRevision = result.revision;
-        lastServerState = result.state;
-
-        // Rebase our local changes on top of the newer server state and retry immediately.
-        const rebasedPanel = sendPanel
-          ? mergePanelSurfacesForRebase(result.state.panel, currentPanel, priorBasePanel)
-          : result.state.panel;
-        const rebasedFiles: Record<string, WorkFileViewState> = { ...result.state.files };
-        for (const path of sendFilePaths) {
-          const localValue = currentFiles[path];
-          if (localValue === undefined) {
-            delete rebasedFiles[path];
-          } else {
-            rebasedFiles[path] = {
-              ...rebasedFiles[path],
-              ...localValue,
-            };
-          }
+      sending = false;
+      const broadcast = pendingServer;
+      pendingServer = undefined;
+      if (result === null || "stale" in result) {
+        dirtyPanel ||= sendPanel;
+        dirtyPresence ||= sendPresence;
+        for (const [path, value] of Object.entries(files)) {
+          const newer = dirtyFiles[path];
+          dirtyFiles[path] =
+            newer === undefined ? value : newer === null ? null : { ...value, ...newer };
         }
-        const rebasedState: ThreadWorkspaceState = {
-          ...result.state,
-          panel: rebasedPanel,
-          files: rebasedFiles,
-        };
-        suppressLocalReport = true;
-        try {
-          hydrateLocalStoresFromServerState(hostRef, rebasedState, { isInitialHydration: false });
-          prevPanelJson = JSON.stringify(extractWorkPanelViewState(hostRef));
-          prevFilesSnapshot = extractWorkFilesMap(hostRef);
-        } finally {
-          suppressLocalReport = false;
-        }
-
-        if (sendPanel) dirtyPanel = true;
-        if (sendPresence) dirtyPresence = true;
-        for (const path of sendFilePaths) dirtyFiles.add(path);
-        attempts += 1;
+        const latest =
+          broadcast && (!result || broadcast.revision > result.revision)
+            ? broadcast
+            : result?.state;
+        if (latest) acceptServer(latest);
+        if (!result) return;
+        attempts++;
         continue;
       }
 
-      lastServerRevision = result.revision;
-      if (sendPanel || sendFilePaths.length > 0) {
+      if (broadcast && broadcast.revision === result.revision) {
+        acceptServer(broadcast);
+      } else {
+        lastServerRevision = result.revision;
         lastServerState = {
           version: 1,
           revision: result.revision,
-          panel: sendPanel ? currentPanel : (lastServerState?.panel ?? currentPanel),
-          files: {
-            ...lastServerState?.files,
-            ...Object.fromEntries(
-              Object.entries(filesPatch).filter(
-                (entry): entry is [string, WorkFileViewState] => entry[1] !== null,
-              ),
-            ),
-          },
+          panel: sendPanel ? panel : (lastServerState?.panel ?? panel),
+          files: applyFileChanges(lastServerState?.files ?? {}, files),
           userEdits: lastServerState?.userEdits ?? [],
           journalAckedSeq: lastServerState?.journalAckedSeq ?? 0,
         };
+        if (broadcast) acceptServer(broadcast);
       }
-      // Loop if new changes arrived while the request was in flight.
       attempts = 0;
     }
   };
 
   const flush = (): Promise<void> => {
     cancelDebounce();
-    if (inFlightFlush !== null) {
-      return inFlightFlush.then(() => {
-        if (!disposed && (dirtyPanel || dirtyPresence || dirtyFiles.size > 0)) {
-          return flush();
-        }
-      });
-    }
-    inFlightFlush = runFlush().finally(() => {
+    inFlightFlush ??= runFlush().finally(() => {
       inFlightFlush = null;
     });
     return inFlightFlush;
@@ -1220,37 +1289,26 @@ export function createThreadViewStateSyncController(
 
   const unsubServer = transport.subscribeServerState(hostRef, (snapshot) => {
     if (disposed) return;
-    const serverState = snapshot.workPanelState;
-    if (serverState !== undefined && serverState.revision > lastServerRevision) {
-      const isInitial = !hydrated;
-      lastServerRevision = serverState.revision;
-      lastServerState = serverState;
-      hydrated = true;
-      useWorkFileViewStore.getState().setThreadHydrated(hostRef, true);
-      suppressLocalReport = true;
-      try {
-        hydrateLocalStoresFromServerState(hostRef, serverState, {
-          isInitialHydration: isInitial,
-        });
-        prevPanelJson = JSON.stringify(extractWorkPanelViewState(hostRef));
-        prevFilesSnapshot = extractWorkFilesMap(hostRef);
-      } finally {
-        suppressLocalReport = false;
-      }
-      // Drop any pre-hydration local noise (such as a default slide-1 render) on initial hydration.
-      if (isInitial) {
-        dirtyPanel = false;
-        dirtyPresence = false;
-        dirtyFiles.clear();
-        cancelDebounce();
-      }
+    const server = snapshot.workPanelState;
+    if (server && server.revision > lastServerRevision) {
+      if (sending) {
+        if (!pendingServer || server.revision > pendingServer.revision) pendingServer = server;
+      } else acceptServer(server);
       return;
     }
     if (!hydrated && snapshot.streamLive) {
+      // No server row yet. Migrate the local W1a tabs and positions even if
+      // the user never touches a tab during this visit.
+      const panel = extractWorkPanelViewState(hostRef);
+      const files = extractWorkFilesMap(hostRef);
+      dirtyPanel = panel.surfaces.length > 0 || panel.isOpen;
+      for (const [path, file] of Object.entries(files)) {
+        const { selection: _local, ...shared } = file;
+        dirtyFiles[path] = shared;
+      }
       hydrated = true;
       useWorkFileViewStore.getState().setThreadHydrated(hostRef, true);
-      prevPanelJson = JSON.stringify(extractWorkPanelViewState(hostRef));
-      prevFilesSnapshot = extractWorkFilesMap(hostRef);
+      if (hasChanges()) scheduleFlush();
     }
   });
 
@@ -1269,6 +1327,7 @@ export function createThreadViewStateSyncController(
   };
   if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
     window.addEventListener("pagehide", handlePageHide);
+    window.addEventListener("pointerup", captureLocalDiffs);
   }
 
   return {
@@ -1277,6 +1336,11 @@ export function createThreadViewStateSyncController(
     isHydrated: () => hydrated,
     dispose: () => {
       if (disposed) return;
+      if (sending || hasChanges()) {
+        detachedPanel = extractWorkPanelViewState(hostRef);
+        detachedFiles = extractWorkFilesMap(hostRef);
+        void flush();
+      }
       disposed = true;
       cancelDebounce();
       unsubServer();
@@ -1285,6 +1349,7 @@ export function createThreadViewStateSyncController(
       unsubSlides();
       if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
         window.removeEventListener("pagehide", handlePageHide);
+        window.removeEventListener("pointerup", captureLocalDiffs);
       }
       const currentHydrated = useWorkFileViewStore.getState().hydratedThreads;
       if (hostKey in currentHydrated) {

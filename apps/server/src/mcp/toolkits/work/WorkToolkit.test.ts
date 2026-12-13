@@ -155,6 +155,7 @@ const testClient = McpSchema.McpServerClient.of({
 
 const makeHarness = (input: {
   readonly workspaceRoot: string;
+  readonly onRetitle?: (title: string) => void;
   readonly fallbackPanelContext?: ActivePanelContext;
   readonly previewRenderer?: Parameters<typeof WorkHandlers.layerWithPreviewRenderer>[0];
   readonly htmlRender?: HtmlRender.HtmlRender["Service"];
@@ -190,6 +191,12 @@ const makeHarness = (input: {
     Layer.provide(Layer.succeed(WorkToolView, true)),
     Layer.provide(
       Layer.mock(ThreadManagementService.ThreadManagementService)({
+        dispatch: (command) =>
+          Effect.sync(() => {
+            if (command.type === "thread.metadata.update" && command.workArtifactTitle)
+              input.onRetitle?.(command.workArtifactTitle);
+            return { sequence: 1, storedEvents: [] };
+          }),
         getThreadShell: (id) => Effect.succeed(id === threadId ? shell : null),
         getThreadRecords: () =>
           Effect.succeed({
@@ -523,6 +530,7 @@ describe("WorkToolkit", () => {
         const workspace = yield* Effect.promise(() =>
           NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "work-deliverable-save-")),
         );
+        const onRetitle = vi.fn();
         const processFields = ["connected", "send"] as const;
         const originals = processFields.map((key) => Object.getOwnPropertyDescriptor(process, key));
         const originalSend = process.send?.bind(process);
@@ -602,6 +610,7 @@ describe("WorkToolkit", () => {
             const disconnected = yield* server
               .callTool({ name: "work_deliverable_save", arguments: { relativePath: "deck.pptx" } })
               .pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, makeScope()));
+            expect(onRetitle).not.toHaveBeenCalled();
             expect(disconnected.isError).toBe(false);
             const disconnectedPayload = disconnected.structuredContent as {
               readonly artifactId: string;
@@ -643,6 +652,7 @@ describe("WorkToolkit", () => {
               expect(payload.format).toBe(format);
               expect(payload.relativePath).toBe(relativePath);
               expect(payload.settled).toBe(true);
+              if (format === "pptx") expect(onRetitle).toHaveBeenCalledWith("Q4 Revenue Review");
               expect(payload.hostSynced).toBe(true);
               expect(payload.hostSyncReason).toBeUndefined();
               const workCalls = send.mock.calls
@@ -678,7 +688,7 @@ describe("WorkToolkit", () => {
                 hostSynced: true,
               });
             }
-          }).pipe(Effect.provide(makeHarness({ workspaceRoot: workspace })));
+          }).pipe(Effect.provide(makeHarness({ workspaceRoot: workspace, onRetitle })));
         } finally {
           for (const [index, key] of processFields.entries()) {
             const original = originals[index];

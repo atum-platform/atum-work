@@ -151,7 +151,8 @@ const sanitizeFileViewState = (
   if (patch.sheet !== undefined) merged.sheet = patch.sheet;
   if (patch.scroll !== undefined) merged.scroll = patch.scroll;
   if (patch.zoom !== undefined) merged.zoom = patch.zoom;
-  if (patch.selection !== undefined) merged.selection = patch.selection;
+  // Selection belongs only to the live connection.
+  delete merged.selection;
   if (patch.mode !== undefined) merged.mode = patch.mode;
   if (patch.baseSha256 !== undefined) merged.baseSha256 = patch.baseSha256;
   if (patch.documentTitle !== undefined) merged.documentTitle = patch.documentTitle;
@@ -287,7 +288,7 @@ const deriveActivePanelContext = (
     state.panel.surfaces.find((surface) => surface.id === effectiveActiveSurfaceId) ?? null;
   const activeFilePath = activeSurface?.kind === "file" ? activeSurface.relativePath : undefined;
   const fileState = activeFilePath !== undefined ? state.files[activeFilePath] : undefined;
-  const effectiveSelection = activePresence?.selection ?? fileState?.selection;
+  const effectiveSelection = activePresence?.selection;
 
   const activeFile =
     activeFilePath !== undefined
@@ -366,7 +367,7 @@ const mergeOpenRequestIntoWorkspaceState = (
   const nextSurfaces: WorkPanelSurface[] = existingSurface
     ? [...base.panel.surfaces]
     : [
-        ...base.panel.surfaces.filter((surface) => surface.kind !== "files"),
+        ...base.panel.surfaces,
         {
           id: surfaceId,
           kind: "file" as const,
@@ -409,51 +410,6 @@ const mergeOpenRequestIntoWorkspaceState = (
   };
 };
 
-const activePanelContextToWorkspaceState = (
-  previous: ThreadWorkspaceState | undefined,
-  panel: ActivePanelContext,
-): ThreadWorkspaceState => {
-  const base = previous ?? makeEmptyWorkspaceState(0);
-  const surfaces: WorkPanelSurface[] = panel.openFilePaths.map((relativePath) => {
-    const existing = base.panel.surfaces.find(
-      (surface): surface is Extract<WorkPanelSurface, { kind: "file" }> =>
-        surface.kind === "file" && surface.relativePath === relativePath,
-    );
-    return (
-      existing ?? {
-        id: `file:${relativePath}`,
-        kind: "file" as const,
-        relativePath,
-      }
-    );
-  });
-  const openFilePaths = new Set(panel.openFilePaths);
-  const activeFile = panel.activeFile;
-  const filePatch: Record<string, WorkFileViewState> | undefined =
-    activeFile !== undefined
-      ? {
-          [activeFile.relativePath]: {
-            ...(activeFile.slideIndex !== undefined ? { slide: activeFile.slideIndex } : {}),
-            ...(activeFile.slideCount !== undefined ? { slideCount: activeFile.slideCount } : {}),
-            ...(activeFile.pageNumber !== undefined ? { page: activeFile.pageNumber } : {}),
-            ...(activeFile.sheetName !== undefined ? { sheet: activeFile.sheetName } : {}),
-            ...(activeFile.selection !== undefined ? { selection: activeFile.selection } : {}),
-          },
-        }
-      : undefined;
-  return {
-    ...base,
-    revision: base.revision + 1,
-    panel: sanitizePanelView({
-      ...base.panel,
-      isOpen: panel.isOpen,
-      activeSurfaceId: panel.activeSurfaceId,
-      surfaces,
-    }),
-    files: applyFilesPatchWithLru(base.files, filePatch, openFilePaths),
-  };
-};
-
 interface StateBroadcastEvent {
   readonly threadId: ThreadId;
   readonly state: ThreadWorkspaceState;
@@ -472,7 +428,10 @@ export class WorkPanelService extends Context.Service<
       connectionId: string,
       input: WorkPanelReportInput,
     ) => Effect.Effect<WorkPanelReportResult, WorkPanelReportError>;
-    readonly subscribeState: (threadId: ThreadId) => Stream.Stream<ThreadWorkspaceState>;
+    readonly subscribeState: (
+      threadId: ThreadId,
+      afterRevision?: number,
+    ) => Stream.Stream<ThreadWorkspaceState>;
     readonly disconnectConnection: (connectionId: string) => Effect.Effect<void>;
     readonly getPresence: (
       threadId: ThreadId,
@@ -574,22 +533,43 @@ const make = Effect.fn("WorkPanelService.make")(function* (sql: SqlClient.SqlCli
     );
   };
 
+  const storageError = () =>
+    new WorkPanelReportError({
+      code: "unavailable",
+      message: "Could not save the Work panel state.",
+    });
+
   const writePersistedState = (
     threadId: ThreadId,
     state: ThreadWorkspaceState,
     json: string,
     updatedAt: IsoDateTime,
-  ): Effect.Effect<void> => {
-    setMemoryState(threadId, state);
-    if (sql === undefined) return Effect.void;
-    return sql`
+  ): Effect.Effect<boolean, WorkPanelReportError> => {
+    if (sql === undefined)
+      return Effect.sync(() => {
+        setMemoryState(threadId, state);
+        return true;
+      });
+    // A late report must never recreate a deleted thread's workspace. Check the revision
+    // in SQLite too, including across independent service instances.
+    return sql<{ readonly revision: number }>`
         INSERT INTO work_thread_view_state (thread_id, revision, state_json, updated_at)
-        VALUES (${threadId}, ${state.revision}, ${json}, ${updatedAt})
+        SELECT ${threadId}, ${state.revision}, ${json}, ${updatedAt}
+        FROM orchestration_v2_projection_threads
+        WHERE thread_id = ${threadId} AND deleted_at IS NULL
+          AND (${state.revision} = 1 OR EXISTS (
+            SELECT 1 FROM work_thread_view_state WHERE thread_id = ${threadId}
+          ))
         ON CONFLICT(thread_id) DO UPDATE SET
           revision = excluded.revision,
           state_json = excluded.state_json,
           updated_at = excluded.updated_at
-      `.pipe(Effect.ignore);
+        WHERE work_thread_view_state.revision = excluded.revision - 1
+        RETURNING revision
+      `.pipe(
+      Effect.map((rows) => rows.length === 1),
+      Effect.mapError(storageError),
+    );
   };
 
   const upsertPresence = (
@@ -634,34 +614,39 @@ const make = Effect.fn("WorkPanelService.make")(function* (sql: SqlClient.SqlCli
         }
 
         const timestamp = yield* nowIso;
-        const existingPresence = presenceByThreadId.get(input.threadId)?.get(connectionId);
-        if (input.patch.presence !== undefined) {
-          const nextSelection =
-            input.patch.presence.selection === null
-              ? undefined
-              : input.patch.presence.selection !== undefined
-                ? input.patch.presence.selection
-                : existingPresence?.selection;
+        const commitPresence = () => {
+          const active = input.patch.presence ?? input.patch.panel;
+          if (!active) return;
+          const previous = presenceByThreadId.get(input.threadId)?.get(connectionId);
+          const selection =
+            input.patch.presence?.selection === undefined
+              ? previous?.activeSurfaceId === active.activeSurfaceId
+                ? previous.selection
+                : undefined
+              : input.patch.presence.selection;
           upsertPresence(input.threadId, connectionId, {
             windowId: input.windowId,
-            activeSurfaceId: input.patch.presence.activeSurfaceId,
-            ...(nextSelection !== undefined ? { selection: nextSelection } : {}),
-            focusedAt: input.patch.presence.focusedAt ?? timestamp,
+            activeSurfaceId: active.activeSurfaceId,
+            ...(selection == null ? {} : { selection }),
+            focusedAt: input.patch.presence?.focusedAt ?? timestamp,
           });
-        } else if (input.patch.panel !== undefined) {
-          upsertPresence(input.threadId, connectionId, {
-            windowId: input.windowId,
-            activeSurfaceId: input.patch.panel.activeSurfaceId,
-            ...(existingPresence?.selection !== undefined
-              ? { selection: existingPresence.selection }
-              : {}),
-            focusedAt: timestamp,
+        };
+        if (
+          Object.values(input.patch.files ?? {}).some(
+            (file) =>
+              file?.selection !== undefined &&
+              utf8ByteLength(file.selection) > WORK_THREAD_VIEW_STATE_MAX_BYTES,
+          )
+        ) {
+          return yield* new WorkPanelReportError({
+            code: "payload_too_large",
+            message: "Work file selection exceeds the size limit.",
           });
         }
-
         const hasPersistedPatch =
           input.patch.panel !== undefined || input.patch.files !== undefined;
         if (!hasPersistedPatch) {
+          commitPresence();
           lastSeqByConnectionThread.set(seqKey, {
             seq: input.seq,
             appliedRevision: current.revision,
@@ -698,7 +683,20 @@ const make = Effect.fn("WorkPanelService.make")(function* (sql: SqlClient.SqlCli
           });
         }
 
-        yield* writePersistedState(input.threadId, serialized.state, serialized.json, timestamp);
+        if (
+          !(yield* writePersistedState(
+            input.threadId,
+            serialized.state,
+            serialized.json,
+            timestamp,
+          ))
+        ) {
+          const latest = yield* readPersistedState(input.threadId);
+          if (latest === undefined || latest.revision === current.revision)
+            return yield* storageError();
+          return { stale: true as const, revision: latest.revision, state: latest };
+        }
+        commitPresence();
         lastSeqByConnectionThread.set(seqKey, {
           seq: input.seq,
           appliedRevision: serialized.state.revision,
@@ -759,35 +757,32 @@ const make = Effect.fn("WorkPanelService.make")(function* (sql: SqlClient.SqlCli
   return WorkPanelService.of({
     getState,
     reportState,
-    subscribeState: (threadId) =>
+    subscribeState: (threadId, afterRevision) =>
       Stream.unwrap(
-        Effect.map(PubSub.subscribe(statePubSub), (subscription) =>
-          Stream.fromSubscription(subscription).pipe(
-            Stream.filter((event) => event.threadId === threadId),
+        Effect.gen(function* () {
+          // Subscribe before the catch-up read so no write slips between snapshot and live tail.
+          const subscription = yield* PubSub.subscribe(statePubSub);
+          const latest =
+            afterRevision === undefined ? undefined : yield* readPersistedState(threadId);
+          const live = Stream.fromSubscription(subscription).pipe(
+            Stream.filter(
+              (event) =>
+                event.threadId === threadId && event.state.revision > (latest?.revision ?? 0),
+            ),
             Stream.map((event) => event.state),
-          ),
-        ),
+          );
+          return latest !== undefined && latest.revision > (afterRevision ?? 0)
+            ? Stream.concat(Stream.succeed(latest), live)
+            : live;
+        }),
       ),
     disconnectConnection,
     getPresence,
     deleteThread,
+    // A turn's context is only a legacy fallback. It is a partial view (and may
+    // contain a private selection), never an authoritative workspace snapshot.
     recordContext: Effect.fn("WorkPanelService.recordContext")((threadId, panel) =>
-      withThreadLock(
-        threadId,
-        Effect.gen(function* () {
-          setLegacyTracked(threadId, panel);
-          const existing = yield* readPersistedState(threadId);
-          if (existing === undefined) {
-            const seeded = activePanelContextToWorkspaceState(undefined, panel);
-            const openFilePaths = new Set(panel.openFilePaths);
-            const serialized = serializeBoundedWorkspaceState(seeded, openFilePaths);
-            if (serialized.ok) {
-              const timestamp = yield* nowIso;
-              yield* writePersistedState(threadId, serialized.state, serialized.json, timestamp);
-            }
-          }
-        }),
-      ),
+      Effect.sync(() => setLegacyTracked(threadId, panel)),
     ),
     getContext: Effect.fn("WorkPanelService.getContext")(function* (
       threadId: ThreadId,
@@ -800,9 +795,9 @@ const make = Effect.fn("WorkPanelService.make")(function* (sql: SqlClient.SqlCli
           presenceByThreadId.get(threadId),
           connectionId,
         );
-        if (derived !== undefined) return derived;
+        return derived;
       }
-      return legacyPanelByThreadId.get(threadId);
+      return connectionId === undefined ? legacyPanelByThreadId.get(threadId) : undefined;
     }),
     publishOpenFile: Effect.fn("WorkPanelService.publishOpenFile")(function* (
       request: WorkPanelOpenRequest,
@@ -827,12 +822,13 @@ const make = Effect.fn("WorkPanelService.make")(function* (sql: SqlClient.SqlCli
           const serialized = serializeBoundedWorkspaceState(next, openFilePaths);
           if (serialized.ok) {
             const timestamp = yield* nowIso;
-            yield* writePersistedState(
+            const saved = yield* writePersistedState(
               request.threadId,
               serialized.state,
               serialized.json,
               timestamp,
-            );
+            ).pipe(Effect.orElseSucceed(() => false));
+            if (!saved) return;
             yield* PubSub.publish(statePubSub, {
               threadId: request.threadId,
               state: serialized.state,

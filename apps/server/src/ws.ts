@@ -1415,7 +1415,7 @@ const subscribeOrchestrationV2ThreadImpl = Effect.fn("ws.orchestrationV2.subscri
     const withWorkPanelEvents = <E, R>(
       stream: Stream.Stream<OrchestrationV2ThreadStreamItem, E, R>,
     ): Stream.Stream<OrchestrationV2ThreadStreamItem, E, R> =>
-      Option.isNone(workPanelService)
+      Option.isNone(workPanelService) || gate !== undefined
         ? stream
         : Stream.merge(
             stream,
@@ -1426,12 +1426,14 @@ const subscribeOrchestrationV2ThreadImpl = Effect.fn("ws.orchestrationV2.subscri
                   request,
                 })),
               ),
-              workPanelService.value.subscribeState(input.threadId).pipe(
-                Stream.map((state): OrchestrationV2ThreadStreamItem => ({
-                  kind: "work-panel-state",
-                  state,
-                })),
-              ),
+              workPanelService.value
+                .subscribeState(input.threadId, initialWorkPanelState?.revision ?? 0)
+                .pipe(
+                  Stream.map((state): OrchestrationV2ThreadStreamItem => ({
+                    kind: "work-panel-state",
+                    state,
+                  })),
+                ),
             ),
             { haltStrategy: "left" },
           );

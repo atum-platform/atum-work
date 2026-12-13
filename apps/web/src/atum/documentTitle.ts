@@ -1,4 +1,5 @@
 import JSZip from "jszip";
+import { checkZipDirectory } from "@t3tools/client-runtime/zip/directory";
 
 const MAX_TITLE_LENGTH = 120;
 
@@ -30,16 +31,20 @@ function decodeXmlEntities(value: string): string {
     .replaceAll("&apos;", "'")
     .replace(/&#x([0-9a-fA-F]+);/gu, (_, hex: string) => {
       const code = Number.parseInt(hex, 16);
-      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : "";
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : "";
     })
     .replace(/&#(\d+);/gu, (_, dec: string) => {
       const code = Number.parseInt(dec, 10);
-      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : "";
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : "";
     });
 }
 
 function stripTags(value: string): string {
-  return decodeXmlEntities(value.replace(/<[^>]*>/gu, " "));
+  return decodeXmlEntities(value.replace(/<[^<>]*>/gu, " "));
 }
 
 export function cleanDocumentTitle(raw: string | null | undefined): string | null {
@@ -54,7 +59,8 @@ export function cleanDocumentTitle(raw: string | null | undefined): string | nul
   return trimmed.trim() || null;
 }
 
-export function extractDocumentTitleFromText(relativePath: string, text: string): string | null {
+export function extractDocumentTitleFromText(relativePath: string, source: string): string | null {
+  const text = source.slice(0, 32 * 1024);
   const lower = relativePath.toLowerCase();
   if (lower.endsWith(".html") || lower.endsWith(".htm")) {
     const titleMatch = /<title\b[^>]*>([\s\S]*?)<\/title>/iu.exec(text);
@@ -152,6 +158,35 @@ function extractXlsxFirstSheetTitle(xml: string): string | null {
   return null;
 }
 
+export const TITLE_ARCHIVE_MAX_BYTES = 16 * 1024 * 1024;
+
+// Use the same streaming JSZip API as officeArchive, reading only the two title candidates.
+function titleXml(entry: JSZip.JSZipObject): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const stream = (
+      entry as JSZip.JSZipObject & {
+        internalStream(type: "uint8array"): JSZip.JSZipStreamHelper<Uint8Array>;
+      }
+    ).internalStream("uint8array");
+    const decoder = new TextDecoder();
+    let text = "";
+    let size = 0;
+    stream
+      .on("data", (chunk: Uint8Array) => {
+        size += chunk.length;
+        if (size > 2 * 1024 * 1024) {
+          stream.pause();
+          resolve("");
+          return;
+        }
+        if (text.length < 64 * 1024) text += decoder.decode(chunk, { stream: true });
+      })
+      .on("error", reject)
+      .on("end", () => resolve(text + decoder.decode()))
+      .resume();
+  });
+}
+
 export async function extractDocumentTitleFromOoxmlBytes(
   relativePath: string,
   bytes: ArrayBuffer | Uint8Array,
@@ -166,10 +201,13 @@ export async function extractDocumentTitleFromOoxmlBytes(
         : null;
   if (kind === null) return null;
   try {
-    const zip = await JSZip.loadAsync(bytes);
+    if (bytes.byteLength > TITLE_ARCHIVE_MAX_BYTES) return null;
+    const input = bytes instanceof Uint8Array ? bytes.slice().buffer : bytes;
+    if (checkZipDirectory(input, 2048).encrypted) return null;
+    const zip = await JSZip.loadAsync(input);
     const coreFile = zip.file("docProps/core.xml");
     if (coreFile) {
-      const coreTitle = extractCoreXmlTitle(await coreFile.async("string"));
+      const coreTitle = extractCoreXmlTitle(await titleXml(coreFile));
       if (coreTitle !== null) return coreTitle;
     }
     const fallbackPath =
@@ -180,7 +218,7 @@ export async function extractDocumentTitleFromOoxmlBytes(
           : "xl/workbook.xml";
     const fallbackFile = zip.file(fallbackPath);
     if (!fallbackFile) return null;
-    const xml = await fallbackFile.async("string");
+    const xml = await titleXml(fallbackFile);
     if (kind === "pptx") return extractPptxSlide1Title(xml);
     if (kind === "docx") return extractDocxFirstHeading(xml);
     return extractXlsxFirstSheetTitle(xml);

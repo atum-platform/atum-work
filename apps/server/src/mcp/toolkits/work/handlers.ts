@@ -12,7 +12,6 @@ import * as ThreadManagementService from "../../../orchestration-v2/ThreadManage
 import * as ThreadTitleRegenerationService from "../../../orchestration-v2/ThreadTitleRegenerationService.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as WorkPanelService from "../../../project/WorkPanelService.ts";
-import { resolveArtifactTitleFromFile } from "../../../project/workDocumentTitle.ts";
 import {
   inferWorkDeliverableFormat,
   readBoundedRegularWorkspaceFile,
@@ -330,25 +329,14 @@ export const makeHandlers = Effect.fn("WorkToolkit.makeHandlers")(function* (opt
             message: saved.message,
           });
         }
-        const titleRegeneration = yield* Effect.serviceOption(
-          ThreadTitleRegenerationService.ThreadTitleRegenerationService,
-        );
-        if (
-          Option.isSome(titleRegeneration) &&
-          titleRegeneration.value.retitleForFirstArtifact !== undefined
-        ) {
-          const artifactTitle = yield* resolveArtifactTitleFromFile(
-            saved.saved.absolutePath,
-            saved.saved.relativePath,
-          );
+        if (saved.saved.settled) {
+          const artifactTitle = saved.saved.artifactTitle;
           if (artifactTitle !== undefined) {
-            yield* titleRegeneration.value
-              .retitleForFirstArtifact({
-                threadId: scope.thread.threadId,
-                artifactTitle,
-                relativePath: saved.saved.relativePath,
-              })
-              .pipe(Effect.ignore);
+            const threads = yield* ThreadManagementService.ThreadManagementService;
+            yield* ThreadTitleRegenerationService.retitleForFirstArtifact(threads, {
+              threadId: scope.thread.threadId,
+              artifactTitle,
+            }).pipe(Effect.ignore);
           }
         }
         return {

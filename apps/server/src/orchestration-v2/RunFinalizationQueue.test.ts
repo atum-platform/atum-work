@@ -60,7 +60,6 @@ const makeWorker = (
       Effect.succeed({
         scopes: [{ id: scopeId, cwd: "/repo", hasCheckpointForRun: false }],
       }),
-    getRun: () => Effect.undefined,
     getThreadShell: () => Effect.succeed(null),
   });
   const observer = RunFinalization.layerObserver.pipe(

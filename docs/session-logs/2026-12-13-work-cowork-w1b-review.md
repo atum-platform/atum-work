@@ -1,0 +1,9 @@
+# Work workspace recovery and naming review, 2026-12-13
+
+REQ-WORK-COWORK-UPGRADE-01 W1b, Work runtime only. This local checkpoint builds on 6bfc6b6c2d. Desktop placement and release remain separate.
+
+The renderer owns the report sequence across thread switches. Controllers migrate a local W1a workspace only after the stream confirms there is no server copy. They mount the panel after hydration, keep field-level changes across broadcasts and stale replies, and finish pending saves without mutating a reopened panel. Repeated contention stops after three retries. A lost reply gets one identical retry. The server checks the live thread and compares revisions at the SQLite write, then acknowledges and publishes. Selection remains ephemeral. No upstream panel store or migration files changed.
+
+Artifact settlement now passes the validated document title into the native regeneration queue. A stable per-thread command receipt handles concurrent saves and replay. The orchestrator checks manual renames under the dispatch lock. Production finalization receives thread management explicitly, so the queue-only test no longer needs a deliverable lookup stub. Title extraction uses bounded reads of the validated bytes, with filename fallback where meaningful. Work title generation also falls back to the earliest user message for legacy placeholders.
+
+Local verification before this checkpoint used Homebrew Node 24 and the workspace Vite+ binary. The server set passed 120 tests, including migration reconciliation, SQLite restart and deletion, finalization, naming, RPC and phone coverage. Web passed 21 unit tests and 18 browser tests including missing-file closure and editable Word scrolling. All three requested typecheck targets passed. The final revision also requires the Code gate, fork ratchet, lint, and clean-tree checks. No deployment, integration push or installed-app acceptance was performed here.

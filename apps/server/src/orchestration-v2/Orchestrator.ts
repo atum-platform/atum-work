@@ -5486,6 +5486,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       markUnreadVisitedAt = DateTime.subtract(latestRunCompletedAt, { milliseconds: 1 });
     }
+    // Check under the dispatch lock, including a rename racing the settlement.
+    if (
+      command.type === "thread.metadata.update" &&
+      command.workArtifactTitle !== undefined &&
+      thread.titleRenamed === true
+    )
+      return;
     const updatedThread: OrchestrationV2AppThread = (() => {
       switch (command.type) {
         case "thread.archive":
@@ -5714,7 +5721,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   ],
                 }),
             ...(command.regenerateTitle === true
-              ? { titleRegeneration: { requestId: command.commandId, startedAt: now } }
+              ? {
+                  titleRegeneration: {
+                    requestId: command.commandId,
+                    startedAt: now,
+                    ...(command.workArtifactTitle === undefined
+                      ? {}
+                      : { workArtifactTitle: command.workArtifactTitle }),
+                  },
+                }
               : command.regenerateTitle === false || command.title !== undefined
                 ? { titleRegeneration: null }
                 : {}),
@@ -18087,6 +18102,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       Effect.filterOrFail(
         (planned) =>
           planned.events.length > 0 ||
+          // A user rename wins over an automatic artifact title.
+          (command.type === "thread.metadata.update" && command.workArtifactTitle !== undefined) ||
           // A pending restart may already have a stop marker from another command.
           pendingRestartStop !== undefined ||
           isUnobservedAcknowledgement(command) ||

@@ -655,6 +655,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
     Schema.NullOr(
       Schema.Struct({
         requestId: CommandId,
+        workArtifactTitle: Schema.optional(TrimmedNonEmptyString),
         startedAt: Schema.DateTimeUtc,
       }),
     ),
@@ -3058,6 +3059,7 @@ export const OrchestrationV2AppThreadJson = OrchestrationV2AppThread.mapFields((
     Schema.NullOr(
       Schema.Struct({
         requestId: CommandId,
+        workArtifactTitle: Schema.optional(TrimmedNonEmptyString),
         startedAt: Schema.DateTimeUtcFromString,
       }),
     ),
@@ -3905,6 +3907,7 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     title: Schema.optional(TrimmedNonEmptyString),
     regenerateTitle: Schema.optional(Schema.Boolean),
+    workArtifactTitle: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(120))),
     branch: Schema.optional(Schema.NullOr(GitRefName)),
     worktreePath: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
     expectedWorktreePath: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),

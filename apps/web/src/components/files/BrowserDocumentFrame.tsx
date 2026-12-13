@@ -95,6 +95,7 @@ function PdfDocument(props: {
   actions?: ReactNode;
   initialPage?: number | undefined;
   initialZoom?: number | undefined;
+  initialScroll?: { readonly x: number; readonly y: number } | undefined;
   onPdfViewChange?:
     | ((view: {
         readonly page: number;
@@ -113,12 +114,12 @@ function PdfDocument(props: {
       props.initialPage >= 1
         ? Math.trunc(props.initialPage) - 1
         : 0,
-    offset: 0,
+    offset: props.initialScroll?.y ?? 0,
     zoom:
       props.initialZoom !== undefined && Number.isFinite(props.initialZoom) && props.initialZoom > 0
         ? props.initialZoom
         : null,
-    left: 0,
+    left: props.initialScroll?.x ?? 0,
   }));
   const handleViewChange = (next: PdfViewState) => {
     setView(next);
@@ -134,7 +135,7 @@ function PdfDocument(props: {
       src={props.src}
       title={props.title}
       isLocalFile={props.isLocalFile}
-      positionKey={props.documentKey}
+      positionKey={props.onPdfViewChange ? undefined : props.documentKey}
       initialView={view}
       onViewChange={handleViewChange}
       onDocumentTitle={props.onDocumentTitle}
@@ -151,7 +152,7 @@ function PdfDocumentRevision(props: {
   src: string;
   title: string;
   isLocalFile: boolean;
-  positionKey: string;
+  positionKey: string | undefined;
   initialView: PdfViewState;
   onViewChange: (view: PdfViewState) => void;
   onDocumentTitle?: ((title: string) => void) | undefined;
@@ -166,6 +167,7 @@ function PdfDocumentRevision(props: {
   // expose only the first page, even when pdfViewerEnabled reports support.
   const native =
     props.isLocalFile &&
+    props.positionKey !== undefined &&
     !isElectron &&
     navigator.pdfViewerEnabled &&
     !/iPad|iPhone|iPod/.test(navigator.userAgent) &&
@@ -192,7 +194,7 @@ function PdfDocumentRevision(props: {
         src={props.src}
         title={props.title}
         isLocalFile={props.isLocalFile}
-        positionKey={props.positionKey}
+        {...(props.positionKey === undefined ? {} : { positionKey: props.positionKey })}
         initialView={props.initialView}
         onViewChange={props.onViewChange}
         onDocumentTitle={props.onDocumentTitle}
@@ -226,6 +228,7 @@ export function BrowserDocumentFrame(props: {
   readonly pdfActions?: ReactNode;
   readonly initialPage?: number | undefined;
   readonly initialZoom?: number | undefined;
+  readonly initialScroll?: { readonly x: number; readonly y: number } | undefined;
   readonly onPdfViewChange?:
     | ((view: {
         readonly page: number;
@@ -254,6 +257,7 @@ export function BrowserDocumentFrame(props: {
       actions={props.pdfActions}
       initialPage={props.initialPage}
       initialZoom={props.initialZoom}
+      initialScroll={props.initialScroll}
       onPdfViewChange={props.onPdfViewChange}
       onDocumentTitle={props.onDocumentTitle}
       targetPage={props.targetPage}

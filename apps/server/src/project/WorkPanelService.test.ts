@@ -34,6 +34,14 @@ const makeSqliteWorkPanelLayer = (dbPath: string) => {
   return Layer.mergeAll(sqlite, WorkPanelService.layerSql.pipe(Layer.provide(sqlite)));
 };
 
+const seedThread = (threadId: ThreadId) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`INSERT INTO orchestration_v2_projection_threads (
+     thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, created_at, updated_at, payload_json
+  ) VALUES (${threadId}, 'p', 'Deck', 'codex', 'full-access', 'default', '2026-12-13', '2026-12-13', '{}')`;
+  });
+
 describe("WorkPanelService (W1b SQLite-backed durable state & presence)", () => {
   it.effect("persists ThreadWorkspaceState across SQLite DB reopen / server restart", () =>
     Effect.gen(function* () {
@@ -43,6 +51,7 @@ describe("WorkPanelService (W1b SQLite-backed durable state & presence)", () => 
         // Session 1: migrate, write state, verify revision increments.
         yield* Effect.gen(function* () {
           yield* runMigrations();
+          yield* seedThread(threadId);
           const service = yield* WorkPanelService.WorkPanelService;
           const res1 = yield* service.reportState("conn-1", {
             threadId,
@@ -136,6 +145,7 @@ describe("WorkPanelService (W1b SQLite-backed durable state & presence)", () => 
         try {
           yield* Effect.gen(function* () {
             yield* runMigrations();
+            yield* seedThread(threadId);
             const service = yield* WorkPanelService.WorkPanelService;
 
             // Connection A writes revision 0 -> 1.
@@ -165,6 +175,10 @@ describe("WorkPanelService (W1b SQLite-backed durable state & presence)", () => 
             });
             assert.deepEqual(first, { revision: 1 });
 
+            const catchUp = yield* service
+              .subscribeState(threadId, 0)
+              .pipe(Stream.take(1), Stream.runCollect);
+            assert.equal(catchUp[0]?.revision, 1);
             // Duplicate seq on Connection A is idempotent (no revision bump, no stale error).
             const dup = yield* service.reportState("conn-A", {
               threadId,
@@ -211,6 +225,29 @@ describe("WorkPanelService (W1b SQLite-backed durable state & presence)", () => 
             });
             assert.deepEqual(rebased, { revision: 2 });
 
+            const other = ThreadId.make("concurrent-thread");
+            yield* seedThread(other);
+            assert.deepEqual(
+              yield* service.reportState("conn-A", {
+                threadId: other,
+                windowId: "win-A",
+                baseRevision: 0,
+                seq: 4,
+                patch: { files: { "c.xlsx": { sheet: "Summary", selection: "private" } } },
+              }),
+              { revision: 1 },
+            );
+            assert.isUndefined((yield* service.getState(other))?.files["c.xlsx"]?.selection);
+            assert.deepEqual(
+              yield* service.reportState("conn-A", {
+                threadId,
+                windowId: "win-A",
+                baseRevision: 2,
+                seq: 3,
+                patch: { presence: { activeSurfaceId: "file:a.pptx", selection: "Slide 3 title" } },
+              }),
+              { revision: 2 },
+            );
             // Both connections have isolated presence (independent active tab & selection).
             const presence = yield* service.getPresence(threadId);
             assert.equal(presence.size, 2);
@@ -268,6 +305,7 @@ describe("WorkPanelService (W1b SQLite-backed durable state & presence)", () => 
       try {
         yield* Effect.gen(function* () {
           yield* runMigrations();
+          yield* seedThread(threadId);
           const service = yield* WorkPanelService.WorkPanelService;
           const sql = yield* SqlClient.SqlClient;
 
@@ -353,6 +391,7 @@ describe("WorkPanelService (W1b SQLite-backed durable state & presence)", () => 
       try {
         yield* Effect.gen(function* () {
           yield* runMigrations();
+          yield* seedThread(threadDirect);
           const service = yield* WorkPanelService.WorkPanelService;
           const sql = yield* SqlClient.SqlClient;
           const now = "2026-12-13T12:00:00.000Z";
@@ -407,6 +446,31 @@ describe("WorkPanelService (W1b SQLite-backed durable state & presence)", () => 
           `;
           assert.isUndefined(yield* service.getState(threadSoft));
 
+          const late = {
+            threadId: threadSoft,
+            windowId: "late",
+            baseRevision: 0,
+            seq: 7,
+            patch: {
+              files: { "memo.docx": { page: 2 } },
+              presence: { activeSurfaceId: "file:memo.docx" },
+            },
+          };
+          yield* service.reportState("late", late).pipe(Effect.flip);
+          assert.isUndefined(yield* service.getState(threadSoft));
+          yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at = NULL WHERE thread_id = ${threadSoft}`;
+          yield* sql`CREATE TRIGGER fail_save BEFORE INSERT ON work_thread_view_state BEGIN SELECT RAISE(ABORT, 'write failed'); END`;
+          assert.equal(
+            (yield* service.reportState("late", late).pipe(Effect.flip)).code,
+            "unavailable",
+          );
+          assert.isFalse((yield* service.getPresence(threadSoft)).has("late"));
+          yield* sql`DROP TRIGGER fail_save`;
+          assert.deepEqual(yield* service.reportState("late", late), { revision: 1 });
+          yield* sql`DELETE FROM orchestration_v2_projection_threads WHERE thread_id = ${threadSoft}`;
+          yield* service.reportState("late", { ...late, seq: 8 }).pipe(Effect.flip);
+          assert.isUndefined(yield* service.getState(threadSoft));
+
           // Direct service deletion deletes DB row and live presence for threadDirect.
           yield* service.deleteThread(threadDirect);
           assert.isUndefined(yield* service.getState(threadDirect));
@@ -427,6 +491,7 @@ describe("WorkPanelService (W1b SQLite-backed durable state & presence)", () => 
         try {
           yield* Effect.gen(function* () {
             yield* runMigrations();
+            yield* seedThread(threadId);
             const service = yield* WorkPanelService.WorkPanelService;
 
             const collector = yield* service

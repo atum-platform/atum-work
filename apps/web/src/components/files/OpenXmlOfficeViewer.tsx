@@ -18,7 +18,7 @@ import {
 import { readBoundedDocument } from "./readBoundedDocument";
 import { previewDownloadFailure, type PreviewFailure } from "./previewFailure";
 import { previewErrorText, previewFailureText } from "./previewFailureMessages";
-import { extractDocumentTitleFromOoxmlBytes } from "~/atum/documentTitle";
+import { extractDocumentTitleFromOoxmlBytes, TITLE_ARCHIVE_MAX_BYTES } from "~/atum/documentTitle";
 import type { WorkFileRevealTarget } from "~/atum/workPanel";
 const WordDocument = lazy(() => import("./office/WordDocument"));
 const Spreadsheet = lazy(() => import("./office/Spreadsheet"));
@@ -106,7 +106,7 @@ export default function OfficeViewer(
     )
       .then((bytes) => {
         if (!controller.signal.aborted) {
-          if (hasDocumentTitleListener) {
+          if (hasDocumentTitleListener && bytes.byteLength <= TITLE_ARCHIVE_MAX_BYTES) {
             const copyForTitle = bytes.slice(0);
             void extractDocumentTitleFromOoxmlBytes(documentName, copyForTitle).then((title) => {
               if (!controller.signal.aborted && title !== null) {

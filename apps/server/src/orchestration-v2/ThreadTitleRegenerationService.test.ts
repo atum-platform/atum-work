@@ -54,6 +54,7 @@ const adapter = {
 
 function makeHarness(
   options: {
+    readonly mode?: "work" | "code";
     readonly generateTitle?: TextGeneration.TextGeneration["Service"]["generateThreadTitle"];
   } = {},
 ) {
@@ -64,7 +65,9 @@ function makeHarness(
     layerRegistry,
     { databaseLayer: layerDatabase, runEffectWorker: false },
   );
-  const layerServerSettings = ServerSettings.layerTest({});
+  const layerServerSettings = ServerSettings.layerTest({
+    projectSettingsOverrides: { [projectId]: { atumSurfaceMode: options.mode ?? "work" } },
+  });
   const layerThreadManagement = ThreadManagement.layer.pipe(
     Layer.provide(layerOrchestrator),
     Layer.provide(layerServerSettings),
@@ -570,6 +573,7 @@ describe("ThreadTitleRegenerationService", () => {
               user: "Draft a launch plan",
               assistant: "First draft ready.",
             });
+            yield* TestClock.adjust("1 second");
             const firstRecovery = CommandId.make(`${prefix}:message:1`);
             yield* threads.dispatch({
               type: "message.dispatch",
@@ -590,8 +594,8 @@ describe("ThreadTitleRegenerationService", () => {
               kind: { type: "regenerate" },
             });
             const afterFirst = yield* threads.getThreadProjection(threadId);
-            assert.equal(afterFirst.thread.title, "Untitled", scenario);
-            assert.equal(afterFirst.thread.lastTitleRegeneration?.status, scenario, scenario);
+            assert.equal(afterFirst.thread.title, "Draft a launch plan", scenario);
+            assert.equal(afterFirst.thread.lastTitleRegeneration?.status, "renamed", scenario);
 
             // A subsequent user message must not fire another automatic title-generation call.
             const secondMessage = CommandId.make(`${prefix}:message:2`);
@@ -924,6 +928,42 @@ describe("ThreadTitleRegenerationService", () => {
     }),
   );
 
+  it.effect("keeps Code title seeds unchanged on generation failure", () =>
+    Effect.gen(function* () {
+      const harness = makeHarness({
+        mode: "code",
+        generateTitle: () =>
+          Effect.fail(
+            new TextGenerationError({
+              operation: "generateThreadTitle",
+              detail: "HTTP 401 unauthorized",
+            }),
+          ),
+      });
+      yield* Effect.gen(function* () {
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const service = yield* ThreadTitleRegeneration.ThreadTitleRegenerationService;
+        const threadId = yield* createThread({
+          command: "code:create",
+          thread: "code:thread",
+          title: "New thread",
+        });
+        yield* dispatchUserMessage({
+          command: "code:send",
+          threadId,
+          text: "Inspect the repository",
+        });
+        const requestId = yield* armRegeneration({ command: "code:title", threadId });
+        yield* service.execute({
+          threadId,
+          requestId,
+          kind: { type: "initial", messageId: MessageId.make("code:send:message") },
+        });
+        assert.equal((yield* threads.getThreadProjection(threadId)).thread.title, "New thread");
+      }).pipe(Effect.provide(harness.layer));
+    }),
+  );
+
   it.effect("retries an initial title after a transient failure", () =>
     Effect.gen(function* () {
       const harness = makeHarness({
@@ -1029,20 +1069,27 @@ describe("ThreadTitleRegenerationService", () => {
             threadId,
             text: "Create a pitch deck for our Q4 board meeting",
           });
-          const firstRetitled = yield* service.retitleForFirstArtifact!({
+          const firstRetitled = yield* ThreadTitleRegeneration.retitleForFirstArtifact(threads, {
             threadId,
             artifactTitle: "Q4 Investor Pitch",
-            relativePath: "Q4 Investor Pitch.pptx",
           });
           assert.equal(firstRetitled, true);
+          const requestId = CommandId.make(`artifact-retitle:${threadId}:1`);
+          const outbox = yield* EffectOutbox.EffectOutboxV2;
+          const jobs = (yield* outbox.listByCommandId(requestId)).filter(
+            (job) => job.request.type === "thread-title.generate",
+          );
+          assert.equal(jobs.length, 1);
+          assert.equal(harness.generateThreadTitle.mock.calls.length, 0);
+          yield* service.execute({ threadId, requestId, kind: { type: "regenerate" } });
+          assert.equal(harness.generateThreadTitle.mock.calls.length, 1);
           const afterFirst = yield* threads.getThreadProjection(threadId);
           assert.equal(afterFirst.thread.title, "Q4 Investor Pitch");
           assert.equal(afterFirst.thread.titleRenamed, false);
 
-          const secondRetitled = yield* service.retitleForFirstArtifact!({
+          const secondRetitled = yield* ThreadTitleRegeneration.retitleForFirstArtifact(threads, {
             threadId,
             artifactTitle: "Second Artifact Title",
-            relativePath: "Second Artifact.docx",
           });
           assert.equal(secondRetitled, false);
           const afterSecond = yield* threads.getThreadProjection(threadId);
@@ -1055,10 +1102,9 @@ describe("ThreadTitleRegenerationService", () => {
             title: "My Custom Session Name",
             titleRenamed: true,
           });
-          const manualRetitled = yield* service.retitleForFirstArtifact!({
+          const manualRetitled = yield* ThreadTitleRegeneration.retitleForFirstArtifact(threads, {
             threadId: manualThreadId,
             artifactTitle: "Q4 Investor Pitch",
-            relativePath: "Q4 Investor Pitch.pptx",
           });
           assert.equal(manualRetitled, false);
           const manualProj = yield* threads.getThreadProjection(manualThreadId);

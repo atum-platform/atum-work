@@ -19,6 +19,7 @@ import { resolveRelativePathWithinWorkspaceRoot } from "../workspace/WorkspacePa
 import { openZipArchive } from "../zipArchive.ts";
 import { analyseHtmlDeliverableIfDeck } from "./deckLayoutQa.ts";
 import { validateWorkDocx, WORK_DOCX_MAX_BYTES } from "./workDocx.ts";
+import { extractDocumentTitleFromBytes, humanizeDeliverableBasename } from "./workDocumentTitle.ts";
 import { workDesignSkillPath } from "./workStarter.ts";
 
 const filenames = {
@@ -448,23 +449,23 @@ async function readOutput(workspace: string, artifactId: string, format: WorkDel
   }
 }
 
-const hasValidWorkDeliverable = Effect.fn("Work.hasValidDeliverable")(function* (
+const readValidWorkDeliverable = Effect.fn("Work.readValidDeliverable")(function* (
   workspace: string,
   artifactId: string,
   format: WorkDeliverableFormat,
 ) {
-  if (!isSettledWorkDeliverableFormat(format)) return false;
+  if (!isSettledWorkDeliverableFormat(format)) return undefined;
   const bytes = yield* Effect.tryPromise({
     try: () => readOutput(workspace, artifactId, format),
     catch: () => undefined,
   }).pipe(Effect.orElseSucceed(() => undefined));
-  if (bytes === undefined) return false;
-  if (format === "docx") return yield* validateWorkDocx(bytes);
+  if (bytes === undefined) return undefined;
+  if (format === "docx") return (yield* validateWorkDocx(bytes)) ? bytes : undefined;
   if (format === "pptx" || format === "xlsx") {
-    return (yield* validateOpenXmlArchive(bytes, format)).valid;
+    return (yield* validateOpenXmlArchive(bytes, format)).valid ? bytes : undefined;
   }
   // Desktop validates design markup on the same pinned snapshot it renders and places.
-  return true;
+  return bytes;
 });
 
 export const selectWorkDeliverable = Effect.fn("Work.selectDeliverable")(function* (
@@ -472,7 +473,7 @@ export const selectWorkDeliverable = Effect.fn("Work.selectDeliverable")(functio
   output: { readonly artifactId: string; readonly formats: readonly WorkDeliverableFormat[] },
 ) {
   const formats = yield* Effect.filter(output.formats, (format) =>
-    hasValidWorkDeliverable(workspace, output.artifactId, format),
+    readValidWorkDeliverable(workspace, output.artifactId, format).pipe(Effect.map(Boolean)),
   );
   return formats.length === 1 ? formats[0] : undefined;
 });
@@ -485,22 +486,19 @@ export const settleWorkDeliverable = Effect.fn("Work.settleDeliverable")(functio
   if (settledArtifactIds.has(identity.artifactId)) {
     return;
   }
-  if (
-    !privateChannelAvailable() ||
-    !isSettledWorkDeliverableFormat(format) ||
-    !(yield* hasValidWorkDeliverable(workspace, identity.artifactId, format))
-  ) {
-    return;
-  }
-  yield* send({
+  if (!privateChannelAvailable() || !isSettledWorkDeliverableFormat(format)) return;
+  const bytes = yield* readValidWorkDeliverable(workspace, identity.artifactId, format);
+  if (bytes === undefined) return;
+  const sent = yield* send({
     type: "work-deliverable-settled",
     ...identity,
     result: { path: filenames[format], format, preview: null },
   }).pipe(Effect.timeoutOption("3 seconds"));
+  if (sent._tag !== "Some" || !sent.value) return;
   markArtifactSettled(identity.artifactId);
   return {
     relativePath: filenames[format],
-    absolutePath: NodePath.join(workspace, folderName(identity.artifactId), filenames[format]),
+    artifactTitle: yield* extractDocumentTitleFromBytes(filenames[format], bytes),
   };
 });
 
@@ -519,6 +517,7 @@ export interface WorkDeliverableValidationResult {
 }
 
 export interface SavedWorkDeliverable {
+  readonly artifactTitle?: string | undefined;
   readonly artifactId: string;
   readonly format: WorkDeliverableFormat;
   readonly relativePath: string;
@@ -1836,6 +1835,10 @@ export const saveWorkDeliverable = Effect.fn("Work.saveDeliverable")(function* (
   return {
     ok: true,
     saved: {
+      artifactTitle: hostSynced
+        ? ((yield* extractDocumentTitleFromBytes(checked.result.relativePath, checked.bytes)) ??
+          humanizeDeliverableBasename(checked.result.relativePath))
+        : undefined,
       artifactId,
       format,
       relativePath: checked.result.relativePath,

@@ -96,6 +96,7 @@ export default function WorkDocxEditor(props: WorkDocxEditorProps) {
   const editorRef = useRef<Editor | null>(null);
   const syncRef = useRef<DocxFileSync | null>(null);
   const [editorReady, setEditorReady] = useState(false);
+  const [initialPage] = useState(props.initialPage);
   const [reloadScrollTick, setReloadScrollTick] = useState(0);
   const lastHandledNavKeyRef = useRef<string | null>(null);
 
@@ -236,8 +237,8 @@ export default function WorkDocxEditor(props: WorkDocxEditorProps) {
     const effectivePage =
       props.targetPage !== undefined && Number.isFinite(props.targetPage)
         ? props.targetPage
-        : props.initialPage !== undefined && Number.isFinite(props.initialPage)
-          ? props.initialPage
+        : initialPage !== undefined && Number.isFinite(initialPage)
+          ? initialPage
           : undefined;
     if (!editorReady || !editor || effectivePage === undefined) {
       return;
@@ -285,7 +286,7 @@ export default function WorkDocxEditor(props: WorkDocxEditorProps) {
     };
   }, [
     editorReady,
-    props.initialPage,
+    initialPage,
     props.targetPage,
     props.navigationRequestId,
     props.threadRef,
@@ -296,7 +297,17 @@ export default function WorkDocxEditor(props: WorkDocxEditorProps) {
   if (initial.status === "failed") return props.fallback;
   if (initial.status === "loading") return <FileSurfaceLoading />;
   return (
-    <div className="flex min-h-0 flex-1 flex-col" data-work-docx-editor>
+    <div
+      className="flex min-h-0 flex-1 flex-col"
+      data-work-docx-editor
+      onScrollCapture={() => {
+        const editor = editorRef.current;
+        if (!props.threadRef || !editor || editor.snapshot().isOpening) return;
+        useWorkFileViewStore.getState().updateFileView(props.threadRef, props.relativePath, {
+          page: editor.getCurrentPage("viewport"),
+        });
+      }}
+    >
       <DocxEditor.Root
         document={initial.bytes}
         mode="edit"

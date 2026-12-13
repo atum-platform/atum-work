@@ -184,6 +184,27 @@ describe("workDocumentTitle & D5 human naming guidance", () => {
     }),
   );
 
+  it.effect("skips malformed and oversized document titles without failing settlement", () =>
+    Effect.gen(function* () {
+      assert.equal(
+        yield* extractDocumentTitleFromBytes(
+          "deck.html",
+          Buffer.from("<title>Plan&#x110000;</title>"),
+        ),
+        "Plan",
+      );
+      assert.isUndefined(
+        yield* extractDocumentTitleFromBytes("broken.pptx", Buffer.from("not a zip")),
+      );
+      assert.isUndefined(
+        yield* extractDocumentTitleFromBytes(
+          "huge.docx",
+          makeStoredZip({ "word/document.xml": "x".repeat(2 * 1024 * 1024 + 1) }),
+        ),
+      );
+    }),
+  );
+
   it("humanizes meaningful basenames and ignores generic starter stems", () => {
     assert.equal(humanizeDeliverableBasename("decks/Q4 Investor Pitch.pptx"), "Q4 Investor Pitch");
     assert.equal(humanizeDeliverableBasename("q4-budget-model.xlsx"), "q4 budget model");

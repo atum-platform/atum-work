@@ -1,5 +1,4 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Reads bounded workspace deliverable files to extract human document titles.
-import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -49,14 +48,19 @@ const decodeXmlEntities = (value: string): string =>
     .replaceAll("&apos;", "'")
     .replace(/&#x([0-9a-fA-F]+);/gu, (_, hex: string) => {
       const code = Number.parseInt(hex, 16);
-      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : "";
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : "";
     })
     .replace(/&#(\d+);/gu, (_, dec: string) => {
       const code = Number.parseInt(dec, 10);
-      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : "";
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : "";
     });
 
-const stripHtmlTags = (value: string): string => decodeXmlEntities(value.replace(/<[^>]*>/gu, " "));
+const stripHtmlTags = (value: string): string =>
+  decodeXmlEntities(value.replace(/<[^<>]*>/gu, " "));
 
 export function cleanExtractedDocumentTitle(raw: string | null | undefined): string | undefined {
   if (raw === null || raw === undefined) return undefined;
@@ -138,7 +142,7 @@ const extractMarkdownTitle = (text: string): string | undefined => {
 };
 
 const extractPdfTitle = (bytes: Uint8Array): string | undefined => {
-  const sample = Buffer.from(bytes.subarray(0, Math.min(bytes.byteLength, 256 * 1024))).toString(
+  const sample = Buffer.from(bytes.subarray(0, Math.min(bytes.byteLength, 32 * 1024))).toString(
     "latin1",
   );
   const xmpMatch = /<dc:title\b[^>]*>[\s\S]*?<rdf:li\b[^>]*>([\s\S]*?)<\/rdf:li>/iu.exec(sample);
@@ -215,11 +219,15 @@ const readOoxmlTitleEntries = (bytes: Uint8Array, wantedEntries: ReadonlySet<str
         (detail, cause) => new DocumentTitleReadError({ detail, cause }),
       );
       const contents = new Map<string, string>();
-      while (contents.size < wantedEntries.size) {
+      for (let index = 0; index < 2048 && contents.size < wantedEntries.size; index++) {
         const entry = yield* archive.next;
         if (entry === null) break;
         const normalized = entry.fileName.replace(/^\.\//u, "");
-        if (!wantedEntries.has(normalized) || entry.uncompressedSize > MAX_XML_ENTRY_BYTES) {
+        if (
+          contents.has(normalized) ||
+          !wantedEntries.has(normalized) ||
+          entry.uncompressedSize > MAX_XML_ENTRY_BYTES
+        ) {
           continue;
         }
         const stream = yield* archive.streamEntry(entry);
@@ -252,6 +260,8 @@ const readOoxmlTitleEntries = (bytes: Uint8Array, wantedEntries: ReadonlySet<str
 
 export const extractDocumentTitleFromBytes = Effect.fn("Work.extractDocumentTitleFromBytes")(
   function* (relativePath: string, bytes: Uint8Array): Effect.fn.Return<string | undefined> {
+    if (bytes.byteLength === 0 || bytes.byteLength > MAX_DOCUMENT_TITLE_READ_BYTES)
+      return undefined;
     const ext = NodePath.extname(relativePath).toLowerCase();
     if (ext === ".pptx" || ext === ".docx" || ext === ".xlsx") {
       const fallbackEntry =
@@ -265,46 +275,27 @@ export const extractDocumentTitleFromBytes = Effect.fn("Work.extractDocumentTitl
         new Set(["docProps/core.xml", fallbackEntry]),
       );
       const coreXml = entries.get("docProps/core.xml");
-      const fromCore = coreXml !== undefined ? extractCoreXmlTitle(coreXml) : undefined;
+      const fromCore =
+        coreXml !== undefined ? extractCoreXmlTitle(coreXml.slice(0, 32 * 1024)) : undefined;
       if (fromCore !== undefined) return fromCore;
       const bodyXml = entries.get(fallbackEntry);
       if (bodyXml === undefined) return undefined;
-      if (ext === ".pptx") return extractPptxSlide1Title(bodyXml);
-      if (ext === ".docx") return extractDocxFirstHeading(bodyXml);
+      if (ext === ".pptx") return extractPptxSlide1Title(bodyXml.slice(0, 64 * 1024));
+      if (ext === ".docx") return extractDocxFirstHeading(bodyXml.slice(0, 64 * 1024));
       return extractXlsxFirstSheetTitle(bodyXml);
     }
     if (ext === ".html" || ext === ".htm") {
-      return extractHtmlTitle(Buffer.from(bytes).toString("utf8"));
+      return extractHtmlTitle(Buffer.from(bytes.subarray(0, 32 * 1024)).toString("utf8"));
     }
     if (ext === ".svg") {
-      return extractSvgTitle(Buffer.from(bytes).toString("utf8"));
+      return extractSvgTitle(Buffer.from(bytes.subarray(0, 32 * 1024)).toString("utf8"));
     }
     if (ext === ".md" || ext === ".mdx") {
-      return extractMarkdownTitle(Buffer.from(bytes).toString("utf8"));
+      return extractMarkdownTitle(Buffer.from(bytes.subarray(0, 32 * 1024)).toString("utf8"));
     }
     if (ext === ".pdf") {
       return extractPdfTitle(bytes);
     }
     return undefined;
-  },
-);
-
-export const resolveArtifactTitleFromFile = Effect.fn("Work.resolveArtifactTitleFromFile")(
-  function* (absolutePath: string, relativePath: string): Effect.fn.Return<string | undefined> {
-    const bytes = yield* Effect.tryPromise({
-      try: async () => {
-        const stat = await NodeFSP.stat(absolutePath);
-        if (!stat.isFile() || stat.size === 0 || stat.size > MAX_DOCUMENT_TITLE_READ_BYTES) {
-          return undefined;
-        }
-        return await NodeFSP.readFile(absolutePath);
-      },
-      catch: () => undefined,
-    }).pipe(Effect.orElseSucceed(() => undefined));
-    if (bytes !== undefined) {
-      const extracted = yield* extractDocumentTitleFromBytes(relativePath, bytes);
-      if (extracted !== undefined) return extracted;
-    }
-    return humanizeDeliverableBasename(relativePath);
   },
 );

@@ -425,6 +425,11 @@ export function WorkspaceBrowserPreview(props: {
       targetPage={props.revealTarget?.page}
       initialPage={pdf && workMode ? savedFileView?.page : undefined}
       initialZoom={pdf && workMode ? savedFileView?.zoom : undefined}
+      initialScroll={
+        pdf && workMode && savedFileView?.scroll && "x" in savedFileView.scroll
+          ? savedFileView.scroll
+          : undefined
+      }
       {...(pdf && workMode
         ? {
             onPdfViewChange: (view: {
