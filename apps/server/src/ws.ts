@@ -22,9 +22,12 @@ import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
 import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
 import * as PeerThreadRelay from "./peer/PeerThreadRelay.ts";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as WorkFileWriter from "./project/WorkFileWriter.ts";
 import * as WorkPanelBroker from "./project/WorkPanelBroker.ts";
 import * as WorkPanelService from "./project/WorkPanelService.ts";
+import { renameWorkStarterForTitle } from "./project/workStarterRename.ts";
+import { isUntitledThreadTitle } from "./orchestration-v2/placeholderThreadTitle.ts";
 import {
   filterHiddenWorkHistoryEntries,
   isHiddenWorkHistoryPath,
@@ -1417,6 +1420,9 @@ const subscribeOrchestrationV2ThreadImpl = Effect.fn("ws.orchestrationV2.subscri
   function* (input: SubscribeOrchestrationV2ThreadInput & { readonly gate?: PhoneReadGate }) {
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
     const workPanelService = yield* Effect.serviceOption(WorkPanelService.WorkPanelService);
+    const workFileWriter = yield* Effect.serviceOption(WorkFileWriter.WorkFileWriter);
+    const projectsService = yield* Effect.serviceOption(ProjectService.ProjectService);
+    const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
     const gate = input.gate;
     const dedupeBodies = input.acceptDedupedBodies === true;
     const textDeltas = input.acceptTextDeltas === true;
@@ -1431,11 +1437,19 @@ const subscribeOrchestrationV2ThreadImpl = Effect.fn("ws.orchestrationV2.subscri
         : Stream.merge(
             stream,
             Stream.merge(
-              workPanelService.value.subscribeOpenFile(input.threadId).pipe(
-                Stream.map((request): OrchestrationV2ThreadStreamItem => ({
-                  kind: "work-panel-open",
-                  request,
-                })),
+              Stream.merge(
+                workPanelService.value.subscribeOpenFile(input.threadId).pipe(
+                  Stream.map((request): OrchestrationV2ThreadStreamItem => ({
+                    kind: "work-panel-open",
+                    request,
+                  })),
+                ),
+                workPanelService.value.subscribeRenamed(input.threadId).pipe(
+                  Stream.map((event): OrchestrationV2ThreadStreamItem => ({
+                    kind: "work-panel-renamed",
+                    event,
+                  })),
+                ),
               ),
               workPanelService.value
                 .subscribeState(input.threadId, initialWorkPanelState?.revision ?? 0)
@@ -1538,6 +1552,33 @@ const subscribeOrchestrationV2ThreadImpl = Effect.fn("ws.orchestrationV2.subscri
       }
       return items;
     });
+
+    // Pre-W2 titled Work sessions rename any remaining default starter file on first open after W2 (§4.3 item 1).
+    if (gate === undefined && Option.isSome(workFileWriter) && Option.isSome(serverSettings)) {
+      yield* Effect.gen(function* () {
+        const shell = yield* threadManagement.getThreadShell(input.threadId);
+        if (shell === null || shell.deletedAt !== null || isUntitledThreadTitle(shell.title))
+          return;
+        const settings = resolveProjectSettings(
+          yield* serverSettings.value.getSettings,
+          shell.projectId,
+        ).settings;
+        if (settings.atumSurfaceMode !== "work") return;
+        let workspaceRoot = shell.worktreePath;
+        if (workspaceRoot === null && Option.isSome(projectsService)) {
+          const project = yield* projectsService.value.getById(shell.projectId);
+          workspaceRoot = Option.isSome(project) ? project.value.workspaceRoot : null;
+        }
+        if (workspaceRoot === null) return;
+        yield* renameWorkStarterForTitle({
+          threadId: input.threadId,
+          workspaceRoot,
+          sessionTitle: shell.title,
+          workFileWriter: workFileWriter.value,
+          workPanel: Option.getOrUndefined(workPanelService),
+        });
+      }).pipe(Effect.ignore);
+    }
 
     const initialWorkPanelState =
       Option.isSome(workPanelService) && gate === undefined
@@ -3554,16 +3595,54 @@ export const layerWsRpc = (
                 .assertContains(input.cwd)
                 .pipe(Effect.mapError(mapWorkFileWriteErrorToHistoryError))
             : Effect.void;
+          if (input.holdOnly) {
+            return verifyWorkspace.pipe(
+              Effect.andThen(
+                Option.isSome(workPanelBroker)
+                  ? workPanelBroker.value.getHeldPath(input.threadId, input.relativePath)
+                  : Effect.undefined,
+              ),
+              Effect.map((hold) => ({
+                relativePath: input.relativePath,
+                entries: [],
+                held: hold
+                  ? { requestId: hold.requestId, reconciliationOutcome: hold.state }
+                  : null,
+              })),
+            );
+          }
           return verifyWorkspace.pipe(
             Effect.andThen(
-              workFileWriter.value
-                .listHistory({ workspaceRoot: input.cwd, relativePath: input.relativePath })
-                .pipe(Effect.mapError(mapWorkFileWriteErrorToHistoryError)),
+              Effect.all([
+                workFileWriter.value.listHistory({
+                  threadId: input.threadId,
+                  workspaceRoot: input.cwd,
+                  relativePath: input.relativePath,
+                }),
+                workFileWriter.value.readCurrentSha256({
+                  workspaceRoot: input.cwd,
+                  relativePath: input.relativePath,
+                }),
+                Option.isSome(workPanelBroker)
+                  ? workPanelBroker.value.listHeldPathsWithOutcomes(input.threadId, input.cwd)
+                  : Effect.succeed([]),
+              ]).pipe(Effect.mapError(mapWorkFileWriteErrorToHistoryError)),
             ),
-            Effect.map((entries) => ({
-              relativePath: input.relativePath,
-              entries,
-            })),
+            Effect.map(([entries, current, holds]) => {
+              const hold = holds.find((entry) => entry.path === current.relativePath);
+              return {
+                relativePath: input.relativePath,
+                entries,
+                currentSha256: current.currentSha256,
+                held:
+                  hold === undefined
+                    ? null
+                    : {
+                        requestId: hold.requestId,
+                        reconciliationOutcome: hold.reconciliationOutcome,
+                      },
+              };
+            }),
           );
         },
         [WS_METHODS.workFilesRestoreHistory]: (input) => {

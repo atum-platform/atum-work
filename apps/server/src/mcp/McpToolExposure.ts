@@ -18,6 +18,7 @@ export const WORK_DIRECT_TOOLS: ReadonlySet<string> = new Set([
   ...DIRECT_TOOLS,
   "work_panel_state",
   "work_open_file",
+  "work_commit_file",
   "work_office_inspect",
   "work_office_render_preview",
   "work_deliverable_save",

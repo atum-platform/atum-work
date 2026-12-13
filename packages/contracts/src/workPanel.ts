@@ -82,10 +82,47 @@ export const WorkFileViewState = Schema.Struct({
   zoom: Schema.optionalKey(Schema.Number),
   selection: Schema.optionalKey(Schema.String),
   mode: Schema.optionalKey(WorkFileViewMode),
+  dirty: Schema.optionalKey(Schema.Boolean),
   baseSha256: Schema.optionalKey(TrimmedNonEmptyString),
   documentTitle: Schema.optionalKey(TrimmedNonEmptyString),
 });
 export type WorkFileViewState = typeof WorkFileViewState.Type;
+
+export const WorkPanelHighlightTarget = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("text"),
+    text: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(512))),
+    paragraphId: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
+    paragraphIndex: Schema.optionalKey(NonNegativeInt),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("cellRange"),
+    range: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+    sheet: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("slideShape"),
+    slide: Schema.optionalKey(PositiveInt),
+    slideId: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
+    shapeId: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
+    text: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(512))),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("htmlElement"),
+    selector: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(512))),
+    elementId: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
+    text: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(512))),
+  }),
+]);
+export type WorkPanelHighlightTarget = typeof WorkPanelHighlightTarget.Type;
+
+export const WorkPanelRenamedEvent = Schema.Struct({
+  threadId: ThreadId,
+  from: TrimmedNonEmptyString.check(Schema.isMaxLength(1024)),
+  to: TrimmedNonEmptyString.check(Schema.isMaxLength(1024)),
+  revision: NonNegativeInt,
+});
+export type WorkPanelRenamedEvent = typeof WorkPanelRenamedEvent.Type;
 
 export const WorkUserEditTextSummary = Schema.Struct({
   kind: Schema.Literal("text"),
@@ -190,6 +227,8 @@ export type WorkPanelViewState = typeof WorkPanelViewState.Type;
 export const ThreadWorkspaceState = Schema.Struct({
   version: Schema.Literal(WORK_THREAD_VIEW_STATE_VERSION),
   revision: NonNegativeInt,
+  /** Delivered with the live revision so the editor can rebind before hydrating its tabs. */
+  renamed: Schema.optionalKey(WorkPanelRenamedEvent),
   panel: WorkPanelViewState,
   files: Schema.Record(Schema.String, WorkFileViewState),
   userEdits: Schema.Array(WorkUserEditEntry),
@@ -259,6 +298,7 @@ export const WorkPanelBrokerOpenFile = Schema.Struct({
   relativePath: TrimmedNonEmptyString,
   editorInstanceId: TrimmedNonEmptyString,
   editorVersion: Schema.optionalKey(NonNegativeInt),
+  dirty: Schema.optionalKey(Schema.Boolean),
 });
 export type WorkPanelBrokerOpenFile = typeof WorkPanelBrokerOpenFile.Type;
 
@@ -373,6 +413,27 @@ export const WorkHeldPathSummary = Schema.Struct({
 });
 export type WorkHeldPathSummary = typeof WorkHeldPathSummary.Type;
 
+export const WorkHeldPathReconciliationOutcome = Schema.Literals([
+  "dispatched",
+  "applied",
+  "not_applied",
+  "not_on_disk",
+  "unknown_outcome",
+]);
+export type WorkHeldPathReconciliationOutcome = typeof WorkHeldPathReconciliationOutcome.Type;
+
+export const WorkHeldPathWithOutcome = Schema.Struct({
+  requestId: TrimmedNonEmptyString,
+  path: TrimmedNonEmptyString,
+  baseSha256: Schema.NullOr(Schema.String),
+  expectedVersion: Schema.NullOr(NonNegativeInt),
+  state: Schema.Literals(["dispatched", "unknown_outcome"]),
+  at: IsoDateTime,
+  reconciliationOutcome: WorkHeldPathReconciliationOutcome,
+  currentSha256: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
+export type WorkHeldPathWithOutcome = typeof WorkHeldPathWithOutcome.Type;
+
 export const WorkFileHistoryWriter = Schema.Literals(["user", "assistant", "restore", "turnstart"]);
 export type WorkFileHistoryWriter = typeof WorkFileHistoryWriter.Type;
 
@@ -381,12 +442,16 @@ export const WorkFileHistoryEntry = Schema.Struct({
   relativePath: TrimmedNonEmptyString,
   timestamp: TrimmedNonEmptyString,
   writer: WorkFileHistoryWriter,
+  /** Verified result of the write that preserved these bytes, when still in the write log. */
+  resultSha256: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))),
   sizeBytes: NonNegativeInt,
   sha256: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
 });
 export type WorkFileHistoryEntry = typeof WorkFileHistoryEntry.Type;
 
 export const WorkFilesListHistoryInput = Schema.Struct({
+  /** Poll for a new live hold without hashing the file and all of its predecessors. */
+  holdOnly: Schema.optionalKey(Schema.Boolean),
   threadId: ThreadId,
   cwd: TrimmedNonEmptyString,
   relativePath: TrimmedNonEmptyString,
@@ -396,6 +461,19 @@ export type WorkFilesListHistoryInput = typeof WorkFilesListHistoryInput.Type;
 export const WorkFilesListHistoryResult = Schema.Struct({
   relativePath: TrimmedNonEmptyString,
   entries: Schema.Array(WorkFileHistoryEntry),
+  /** Hash of the file's current bytes, the base a restore from this listing writes against. */
+  currentSha256: Schema.optionalKey(
+    Schema.NullOr(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))),
+  ),
+  /** Unresolved live-edit hold on this path (assistant edits paused until it is reconciled). */
+  held: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Struct({
+        requestId: TrimmedNonEmptyString,
+        reconciliationOutcome: WorkHeldPathReconciliationOutcome,
+      }),
+    ),
+  ),
 });
 export type WorkFilesListHistoryResult = typeof WorkFilesListHistoryResult.Type;
 

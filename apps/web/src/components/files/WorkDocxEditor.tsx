@@ -1,4 +1,9 @@
-import type { AssetResource, EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
+import type {
+  AssetResource,
+  EnvironmentId,
+  ScopedThreadRef,
+  WorkPanelHighlightTarget,
+} from "@t3tools/contracts";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -11,7 +16,7 @@ import {
   useOpenFailure,
 } from "@docx-editor.dev/react";
 import { T } from "gt-react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { useAssetUrlRefresh } from "~/assets/assetUrls";
 import { Button } from "~/components/ui/button";
@@ -21,7 +26,15 @@ import { useAtomCommand } from "~/state/use-atom-command";
 
 import { extractDocumentTitleFromOoxmlBytes } from "~/atum/documentTitle";
 import { attachWorkEditor } from "~/atum/workPanelTransport";
-import { useWorkFileViewStore } from "~/atum/workPanel";
+import { findAndFlashTextInContainer, flashWorkHighlightElement } from "~/atum/workHighlight";
+import { getWorkEditorMountKey, useWorkFileViewStore } from "~/atum/workPanel";
+import { WorkConflictResolver } from "~/atum/WorkConflictResolver";
+import {
+  registerWorkEditorReload,
+  reportWorkEditorReloaded,
+  useWorkHistoryTransport,
+} from "~/atum/workVersionHistory";
+import { displayFileName, replacementKind } from "~/atum/workVersionHistory.logic";
 import {
   bytesToBase64,
   DocxFileSync,
@@ -31,6 +44,10 @@ import {
 } from "./docxFileSync";
 import { FileSurfaceLoading } from "./fileSurfaceChrome";
 import { OFFICE_PREVIEW_MAX_BYTES } from "./officePreviewProtocol";
+
+// A tab switch unmounts the editor. A conflicted buffer cannot flush on unmount,
+// so retain its serialized document and original base until the tab opens again.
+const conflictDrafts = new Map<string, Promise<{ bytes: Uint8Array; sha256: string } | null>>();
 
 export interface WorkDocxEditorProps {
   readonly environmentId: EnvironmentId;
@@ -44,6 +61,7 @@ export interface WorkDocxEditorProps {
   readonly refreshRevision?: number | undefined;
   readonly initialPage?: number | undefined;
   readonly targetPage?: number | undefined;
+  readonly highlight?: WorkPanelHighlightTarget | undefined;
   readonly navigationRequestId?: number | undefined;
   /** The read-only viewer, shown when the editor cannot open this file. */
   readonly fallback: ReactNode;
@@ -82,20 +100,35 @@ export default function WorkDocxEditor(props: WorkDocxEditorProps) {
   const { resolvedTheme } = useTheme();
   const refreshUrl = useAssetUrlRefresh(props.environmentId, props.resource);
   const writeFile = useAtomCommand(projectEnvironment.writeFile, { reportFailure: false });
+  const historyTransport = useWorkHistoryTransport();
   // The autosave controller outlives renders; its ports read the newest URL minting and props.
-  const latest = useRef({ refreshUrl, writeFile, props });
+  const latest = useRef({ refreshUrl, writeFile, props, historyTransport });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Publishes this render's callbacks to the long-lived autosave ports.
   useEffect(() => {
-    latest.current = { refreshUrl, writeFile, props };
+    latest.current = { refreshUrl, writeFile, props, historyTransport };
   });
+  const [draftKey] = useState(() =>
+    props.threadRef ? getWorkEditorMountKey(props.threadRef, props.relativePath) : null,
+  );
   const [initial, setInitial] = useState<
     | { readonly status: "loading" }
-    | { readonly status: "ready"; readonly bytes: Uint8Array; readonly sha256: string }
+    | {
+        readonly status: "ready";
+        readonly bytes: Uint8Array;
+        readonly sha256: string;
+        readonly resumed?: boolean;
+      }
     | { readonly status: "failed" }
   >({ status: "loading" });
   const [state, setState] = useState<DocxFileSyncState>({ conflict: false, saveFailed: false });
+  const [conflictSha256, setConflictSha256] = useState<string>();
+  const [conflictByAssistant, setConflictByAssistant] = useState(false);
+  const reloadRegistrationRef = useRef<(() => void) | null>(null);
   const editorRef = useRef<Editor | null>(null);
   const syncRef = useRef<DocxFileSync | null>(null);
+  const registrationRef = useRef<ReturnType<typeof attachWorkEditor> | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const lastHandledHighlightKeyRef = useRef<string | null>(null);
   const [editorReady, setEditorReady] = useState(false);
   const [initialPage] = useState(props.initialPage);
   const [reloadScrollTick, setReloadScrollTick] = useState(0);
@@ -157,11 +190,15 @@ export default function WorkDocxEditor(props: WorkDocxEditorProps) {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loads the file's bytes once per mount; later disk changes go through the sync controller.
   useEffect(() => {
     let cancelled = false;
-    void readDisk()
-      .then(async (bytes) => {
-        const sha256 = await sha256Hex(bytes);
+    const pending = draftKey === null ? undefined : conflictDrafts.get(draftKey);
+    void Promise.resolve(pending)
+      .then(async (draft) => {
+        const bytes = draft?.bytes ?? (await readDisk());
+        const sha256 = draft?.sha256 ?? (await sha256Hex(bytes));
         if (!cancelled) {
-          setInitial({ status: "ready", bytes, sha256 });
+          setInitial({ status: "ready", bytes, sha256, resumed: !!draft });
+          if (draftKey && pending && conflictDrafts.get(draftKey) === pending)
+            conflictDrafts.delete(draftKey);
           const currentProps = latest.current.props;
           if (currentProps.threadRef !== undefined) {
             useWorkFileViewStore
@@ -206,17 +243,49 @@ export default function WorkDocxEditor(props: WorkDocxEditorProps) {
         readDisk,
         onStateChange: (next) => {
           setState(next);
+          setConflictSha256(sync.conflictDisk?.sha256);
+          const latestProps = latest.current.props;
+          if (latestProps.threadRef !== undefined) {
+            useWorkFileViewStore
+              .getState()
+              .updateFileView(latestProps.threadRef, latestProps.relativePath, {
+                dirty: sync.dirty,
+                baseSha256: sync.baseSha256,
+              });
+          }
           registration?.refresh();
+        },
+        onAdopt: (event) => {
+          const latestProps = latest.current.props;
+          if (event.cause === "disk" && latestProps.threadRef !== undefined) {
+            reportWorkEditorReloaded(latestProps.threadRef, latestProps.relativePath, event);
+          }
         },
       },
       initial.sha256,
     );
     syncRef.current = sync;
+    if (initial.resumed) {
+      sync.edited();
+      void sync.diskChanged();
+    }
     const current = latest.current.props;
-    if (current.threadRef)
+    if (current.threadRef) {
       registration = attachWorkEditor(current.threadRef, current.relativePath, sync);
+      registrationRef.current = registration;
+      reloadRegistrationRef.current = registerWorkEditorReload(
+        current.threadRef,
+        current.relativePath,
+        sync,
+      );
+    }
     return () => {
+      reloadRegistrationRef.current?.();
+      reloadRegistrationRef.current = null;
       registration?.dispose();
+      if (registrationRef.current === registration) {
+        registrationRef.current = null;
+      }
       syncRef.current = null;
       void sync
         .flush()
@@ -225,6 +294,86 @@ export default function WorkDocxEditor(props: WorkDocxEditorProps) {
     };
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The ports read the latest props through refs.
   }, [initial]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Serialize before the child editor is torn down on a tab switch.
+  useLayoutEffect(
+    () => () => {
+      const sync = syncRef.current;
+      const editor = editorRef.current;
+      if (!draftKey || !sync?.conflictDisk || !sync.dirty || !editor) return;
+      const sha256 = sync.baseSha256;
+      conflictDrafts.set(
+        draftKey,
+        editor.save().then(
+          (buffer) => (buffer ? { bytes: new Uint8Array(buffer), sha256 } : null),
+          () => null,
+        ),
+      );
+    },
+    [draftKey],
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Re-binds the broker registration in place when an atomic starter rename changes relativePath without reloading bytes.
+  useEffect(() => {
+    registrationRef.current?.rebind(props.relativePath);
+    const sync = syncRef.current;
+    if (sync === null || props.threadRef === undefined || reloadRegistrationRef.current === null) {
+      return;
+    }
+    reloadRegistrationRef.current();
+    reloadRegistrationRef.current = registerWorkEditorReload(
+      props.threadRef,
+      props.relativePath,
+      sync,
+    );
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- threadRef is fixed for the editor's mount.
+  }, [props.relativePath]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Asks version history whether the newer file came from the assistant, to word the conflict choices.
+  useEffect(() => {
+    const sync = syncRef.current;
+    const { props: current, historyTransport: transport } = latest.current;
+    if (!state.conflict || sync === null || current.threadRef === undefined) {
+      setConflictByAssistant(false);
+      return;
+    }
+    let cancelled = false;
+    setConflictByAssistant(false);
+    const loadedSha256 = sync.baseSha256;
+    void transport
+      .list({
+        environmentId: current.environmentId,
+        threadId: current.threadRef.threadId,
+        cwd: current.cwd,
+        relativePath: props.relativePath,
+      })
+      .then((listing) => {
+        if (!cancelled) {
+          setConflictByAssistant(
+            conflictSha256 === listing.currentSha256 &&
+              replacementKind(loadedSha256, listing.currentSha256, listing.entries) === "assistant",
+          );
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [state.conflict, conflictSha256, props.relativePath]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Scrolls to and briefly flashes the highlighted text target when work_open_file includes highlight.
+  useEffect(() => {
+    if (!editorReady || !props.highlight) return;
+    const container = containerRef.current;
+    if (!container) return;
+    const key = `${props.navigationRequestId ?? 0}:${JSON.stringify(props.highlight)}`;
+    if (lastHandledHighlightKeyRef.current === key) return;
+    lastHandledHighlightKeyRef.current = key;
+    if (props.highlight.kind === "text") {
+      return findAndFlashTextInContainer(container, props.highlight);
+    }
+    return flashWorkHighlightElement(container, { scroll: false });
+  }, [editorReady, props.highlight, props.navigationRequestId]);
 
   const seenRevision = useRef(props.revision);
   const seenRefreshRevision = useRef(props.refreshRevision);
@@ -333,8 +482,10 @@ export default function WorkDocxEditor(props: WorkDocxEditorProps) {
   if (initial.status === "loading") return <FileSurfaceLoading />;
   return (
     <div
+      ref={containerRef}
       className="flex min-h-0 flex-1 flex-col"
       data-work-docx-editor
+      data-work-relative-path={props.relativePath}
       onScrollCapture={() => {
         const editor = editorRef.current;
         if (!props.threadRef || !editor || editor.snapshot().isOpening) return;
@@ -353,26 +504,39 @@ export default function WorkDocxEditor(props: WorkDocxEditorProps) {
         }}
         onChange={(change) => {
           // Loads and refreshes replace the document; only the person's edits need saving.
-          if (change.source === undefined) syncRef.current?.edited();
+          if (change.source === undefined) {
+            syncRef.current?.edited();
+            const currentProps = latest.current.props;
+            if (currentProps.threadRef !== undefined) {
+              useWorkFileViewStore
+                .getState()
+                .updateFileView(currentProps.threadRef, currentProps.relativePath, {
+                  dirty: true,
+                });
+            }
+            registrationRef.current?.refresh();
+          }
         }}
       >
         <OpenFailureWatch onFailure={() => setInitial({ status: "failed" })} />
         <EditorToolbar />
         {state.conflict ? (
-          <div
-            role="alert"
-            className="flex shrink-0 items-center gap-2 border-b border-warning/20 bg-warning-surface px-3 py-1.5 text-xs text-warning-foreground"
-          >
-            <span className="min-w-0 flex-1">
-              <T>This file changed while you were editing it.</T>
-            </span>
-            <Button size="xs" variant="outline" onClick={() => syncRef.current?.reload()}>
-              <T>Reload</T>
-            </Button>
-            <Button size="xs" variant="outline" onClick={() => void syncRef.current?.keepMine()}>
-              <T>Keep mine</T>
-            </Button>
-          </div>
+          <WorkConflictResolver
+            key={conflictSha256}
+            relativePath={props.relativePath}
+            fileName={displayFileName(props.relativePath)}
+            byAssistant={conflictByAssistant}
+            editor={{
+              conflictDisk: () => syncRef.current?.conflictDisk ?? null,
+              keepMine: () =>
+                syncRef.current?.keepMine() ?? Promise.resolve({ status: "failed" as const }),
+              reloadFromDisk: () => syncRef.current?.reloadFromDisk() ?? Promise.resolve(),
+              serialize: async () => {
+                const buffer = await editorRef.current?.save();
+                return buffer ? new Uint8Array(buffer) : null;
+              },
+            }}
+          />
         ) : state.saveFailed ? (
           <div
             role="alert"

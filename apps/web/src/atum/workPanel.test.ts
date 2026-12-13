@@ -20,8 +20,10 @@ import {
 import { extractDocumentTitleFromOoxmlBytes, extractDocumentTitleFromText } from "./documentTitle";
 import {
   applyWorkPanelOpenRequest,
+  applyWorkPanelRenamed,
   createThreadViewStateSyncController,
   extractWorkPanelViewState,
+  getWorkEditorMountKey,
   isWorkPanelHydrated,
   migratePersistedPresentationSlideState,
   PRESENTATION_SLIDE_MAX_ENTRIES,
@@ -36,6 +38,11 @@ import {
   type ThreadViewStateServerSnapshot,
   type ThreadViewStateSyncTransport,
 } from "./workPanel";
+import {
+  buildWorkHtmlHighlightMessage,
+  formatWorkHighlightLabel,
+  parseA1CellRange,
+} from "./workHighlight";
 
 const refA = scopeThreadRef("env-1" as EnvironmentId, ThreadId.make("thread-A"));
 const refB = scopeThreadRef("env-1" as EnvironmentId, ThreadId.make("thread-B"));
@@ -927,5 +934,163 @@ describe("workPanel (S-2)", () => {
     );
     const bytes = await zip.generateAsync({ type: "uint8array" });
     expect(await extractDocumentTitleFromOoxmlBytes("Deck.pptx", bytes)).toBe("Q4 Board Deck");
+  });
+
+  it("keeps an active file explorer mounted during a background open", () => {
+    useRightPanelStore.getState().open(refA, "files");
+    applyWorkPanelOpenRequest(refA, {
+      requestId: "background-from-files",
+      threadId: refA.threadId,
+      relativePath: "Budget.xlsx",
+      activate: false,
+    });
+    const panel = extractWorkPanelViewState(refA);
+    expect(panel.activeSurfaceId).toBe("files");
+    expect(panel.surfaces.map((surface) => surface.id)).toEqual(["files", "file:Budget.xlsx"]);
+  });
+
+  it("rebinds before a rename revision hydrates the panel and moves pending edits with it", async () => {
+    const from = "Untitled.docx";
+    const to = "Project Brief.docx";
+    const state = (path: string, revision: number): ThreadWorkspaceState => ({
+      version: 1,
+      revision,
+      files: {},
+      userEdits: [],
+      journalAckedSeq: 0,
+      panel: {
+        isOpen: true,
+        maximized: false,
+        activeSurfaceId: `file:${path}`,
+        surfaces: [{ kind: "file", id: `file:${path}`, relativePath: path }],
+      },
+    });
+    let emit!: (snapshot: ThreadViewStateServerSnapshot) => void;
+    const reports: WorkPanelReportInput[] = [];
+    const controller = createThreadViewStateSyncController(refA, {
+      subscribeServerState: (_, listener) => {
+        emit = listener;
+        listener({ streamLive: true, workPanelState: state(from, 1) });
+        return () => {};
+      },
+      report: async (_, input) => {
+        reports.push(input);
+        return { revision: input.baseRevision + 1 };
+      },
+    });
+    const key = getWorkEditorMountKey(refA, from);
+    useWorkFileViewStore.getState().updateFileView(refA, from, { dirty: true });
+    const renamed = { from, to, threadId: refA.threadId, revision: 2 };
+    emit({ streamLive: true, workPanelState: { ...state(to, 2), renamed } });
+    expect(getWorkEditorMountKey(refA, to)).toBe(key);
+    expect(getWorkEditorMountKey(refA, from)).not.toBe(key);
+    expect(applyWorkPanelRenamed(refA, renamed)).toBe(false);
+    await controller.flush();
+    expect(reports[0]?.patch.files).toEqual({ [to]: { dirty: true } });
+    controller.dispose();
+  });
+
+  it("opens tabs in the background when activate: false and preserves highlight targets (W2b)", () => {
+    expect(
+      applyWorkPanelOpenRequest(refA, {
+        requestId: "req-w2b-active",
+        threadId: refA.threadId,
+        relativePath: "Q4 Brief.docx",
+      }),
+    ).toBe(true);
+    expect(
+      applyWorkPanelOpenRequest(refA, {
+        requestId: "req-w2b-bg",
+        threadId: refA.threadId,
+        relativePath: "Q4 Forecast.xlsx",
+        activate: false,
+        highlight: { kind: "cellRange", range: "Revenue!B2:D5" },
+      }),
+    ).toBe(true);
+
+    const panel = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
+    expect(panel.activeSurfaceId).toBe("file:Q4 Brief.docx");
+    expect(panel.surfaces.map((s) => s.id)).toEqual([
+      "file:Q4 Brief.docx",
+      "file:Q4 Forecast.xlsx",
+    ]);
+    const bgSurface = panel.surfaces.find((s) => s.id === "file:Q4 Forecast.xlsx");
+    expect(bgSurface).toMatchObject({
+      kind: "file",
+      relativePath: "Q4 Forecast.xlsx",
+      revealTarget: {
+        sheet: "Revenue",
+        highlight: { kind: "cellRange", range: "Revenue!B2:D5" },
+      },
+    });
+    expect(parseA1CellRange("Revenue!$B$2:$D$5")).toEqual({
+      sheet: "Revenue",
+      start: { row: 1, col: 1 },
+      end: { row: 4, col: 3 },
+    });
+    expect(
+      buildWorkHtmlHighlightMessage({ kind: "htmlElement", selector: "#kpi-card", text: "ARR" }),
+    ).toEqual({
+      type: "atum-work-highlight",
+      selector: "#kpi-card",
+      text: "ARR",
+    });
+    expect(formatWorkHighlightLabel({ kind: "slideShape", slide: 2, shapeId: "title-1" })).toBe(
+      "Slide 2 · title-1",
+    );
+  });
+
+  it("re-binds tab, view state, slide position, and React mount key atomically on work-panel-renamed (W2b)", () => {
+    useRightPanelStore.getState().openFile(refA, "Deck.pptx");
+    usePresentationSlideStore.getState().setPresentationSlide(refA, "Deck.pptx", 4, 9);
+    useWorkFileViewStore.getState().updateFileView(refA, "Deck.pptx", {
+      dirty: true,
+      baseSha256: "a".repeat(64),
+      selection: "Slide 4",
+    });
+    const mountKeyBefore = getWorkEditorMountKey(refA, "Deck.pptx");
+
+    expect(
+      applyWorkPanelRenamed(refA, {
+        threadId: refA.threadId,
+        from: "Deck.pptx",
+        to: "Q4 Investor Pitch.pptx",
+        revision: 3,
+      }),
+    ).toBe(true);
+    // Deduplicates repeated delivery of the same rename event.
+    expect(
+      applyWorkPanelRenamed(refA, {
+        threadId: refA.threadId,
+        from: "Deck.pptx",
+        to: "Q4 Investor Pitch.pptx",
+        revision: 3,
+      }),
+    ).toBe(false);
+
+    const mountKeyAfter = getWorkEditorMountKey(refA, "Q4 Investor Pitch.pptx");
+    expect(mountKeyAfter).toBe(mountKeyBefore);
+
+    const panel = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
+    expect(panel.activeSurfaceId).toBe("file:Q4 Investor Pitch.pptx");
+    expect(panel.surfaces.map((s) => s.id)).toEqual(["file:Q4 Investor Pitch.pptx"]);
+    expect(
+      selectPresentationSlide(
+        usePresentationSlideStore.getState().byFileKey,
+        refA,
+        "Q4 Investor Pitch.pptx",
+      ),
+    ).toEqual({ slideIndex: 4, slideCount: 9 });
+    expect(
+      selectWorkFileViewState(
+        useWorkFileViewStore.getState().byFileKey,
+        refA,
+        "Q4 Investor Pitch.pptx",
+      ),
+    ).toMatchObject({
+      dirty: true,
+      baseSha256: "a".repeat(64),
+      selection: "Slide 4",
+    });
   });
 });

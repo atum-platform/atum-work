@@ -5,7 +5,9 @@ import {
   MODEL_PICKER_JUMP_KEYBINDING_COMMANDS,
   type ScopedThreadRef,
   THREAD_JUMP_KEYBINDING_COMMANDS,
+  type WorkPanelHighlightTarget,
 } from "@t3tools/contracts";
+import { buildWorkHtmlHighlightMessage, flashWorkHighlightElement } from "~/atum/workHighlight";
 import {
   type FilePreviewScroll,
   filePreviewRestoreScrollMessage,
@@ -105,6 +107,7 @@ function PdfDocument(props: {
     | undefined;
   onDocumentTitle?: ((title: string) => void) | undefined;
   targetPage?: number | undefined;
+  highlight?: WorkPanelHighlightTarget | undefined;
   navigationRequestId?: number | undefined;
 }) {
   const [view, setView] = useState<PdfViewState>(() => ({
@@ -142,6 +145,7 @@ function PdfDocument(props: {
       threadRef={props.threadRef}
       actions={props.actions}
       targetPage={props.targetPage}
+      highlight={props.highlight}
       navigationRequestId={props.navigationRequestId}
     />
   );
@@ -159,6 +163,7 @@ function PdfDocumentRevision(props: {
   threadRef: ScopedThreadRef | undefined;
   actions?: ReactNode;
   targetPage?: number | undefined;
+  highlight?: WorkPanelHighlightTarget | undefined;
   navigationRequestId?: number | undefined;
 }) {
   const [src] = useState(props.src);
@@ -203,6 +208,7 @@ function PdfDocumentRevision(props: {
         }}
         actions={props.actions}
         targetPage={props.targetPage}
+        highlight={props.highlight}
         navigationRequestId={props.navigationRequestId}
       />
     </Suspense>
@@ -240,6 +246,7 @@ export function BrowserDocumentFrame(props: {
   readonly targetPage?: number | undefined;
   readonly initialSlide?: number | undefined;
   readonly targetSlide?: number | undefined;
+  readonly highlight?: WorkPanelHighlightTarget | undefined;
   readonly navigationRequestId?: number | undefined;
   readonly onSlideChange?:
     | ((slide: { readonly slideIndex: number; readonly slideCount: number }) => void)
@@ -261,6 +268,7 @@ export function BrowserDocumentFrame(props: {
       onPdfViewChange={props.onPdfViewChange}
       onDocumentTitle={props.onDocumentTitle}
       targetPage={props.targetPage}
+      highlight={props.highlight}
       navigationRequestId={props.navigationRequestId}
     />
   ) : props.htmlRender ? (
@@ -279,6 +287,7 @@ export function BrowserDocumentFrame(props: {
       title={props.title}
       initialSlide={props.initialSlide}
       targetSlide={props.targetSlide}
+      highlight={props.highlight}
       navigationRequestId={props.navigationRequestId}
       onSlideChange={props.onSlideChange}
     />
@@ -340,6 +349,7 @@ function FileDocument(props: {
   readonly title: string;
   readonly initialSlide?: number | undefined;
   readonly targetSlide?: number | undefined;
+  readonly highlight?: WorkPanelHighlightTarget | undefined;
   readonly navigationRequestId?: number | undefined;
   readonly onSlideChange?:
     | ((slide: { readonly slideIndex: number; readonly slideCount: number }) => void)
@@ -359,8 +369,10 @@ function FileDocument(props: {
   const { next } = frames;
   const shownFrame = useRef<HTMLIFrameElement>(null);
   const nextFrame = useRef<HTMLIFrameElement>(null);
+  const wrapperRef = useRef<HTMLDivElement>(null);
   const loadedKeysRef = useRef<Set<string>>(new Set());
   const lastSentNavKeyRef = useRef<string | null>(null);
+  const lastSentHighlightKeyRef = useRef<string | null>(null);
   const initialRestoreSlide =
     normalizeHtmlDeckSlide(props.targetSlide) ?? normalizeHtmlDeckSlide(props.initialSlide);
   const initialRestoreSlideRef = useRef<number | undefined>(initialRestoreSlide);
@@ -500,9 +512,23 @@ function FileDocument(props: {
       props.navigationRequestId,
     );
   }, [frames.shown.key, props.targetSlide, props.navigationRequestId]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- forwards highlight requests to the HTML iframe and flashes the frame container
+  useEffect(() => {
+    if (!props.highlight) return;
+    const key = `${frames.shown.key}:${props.navigationRequestId ?? 0}:${JSON.stringify(props.highlight)}`;
+    if (lastSentHighlightKeyRef.current === key) return;
+    lastSentHighlightKeyRef.current = key;
+    const message = buildWorkHtmlHighlightMessage(props.highlight);
+    if (message !== null && loadedKeysRef.current.has(frames.shown.key)) {
+      shownFrame.current?.contentWindow?.postMessage(message, "*");
+    }
+    const wrapper = wrapperRef.current;
+    if (!wrapper) return;
+    return flashWorkHighlightElement(wrapper, { scroll: false });
+  }, [frames.shown.key, props.highlight, props.navigationRequestId]);
   // The shown frame stays last so it paints on top and is never moved, which would reload it.
   return (
-    <div className="relative min-h-0 flex-1">
+    <div ref={wrapperRef} className="relative min-h-0 flex-1">
       {[next, frames.shown].map((revision) =>
         revision === null ? null : (
           <iframe
@@ -549,6 +575,12 @@ function FileDocument(props: {
                   initialRestoreSlideRef.current,
                   undefined,
                 );
+              }
+              if (props.highlight) {
+                const message = buildWorkHtmlHighlightMessage(props.highlight);
+                if (message !== null) {
+                  event.currentTarget.contentWindow?.postMessage(message, "*");
+                }
               }
             }}
           />

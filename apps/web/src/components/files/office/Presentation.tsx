@@ -12,6 +12,8 @@ import { OfficePages, type PaintPage } from "./OfficePages";
 import { createWorkerClient } from "./worker-rpc";
 import type { SlideMethods, SlideSummary } from "./slide-protocol";
 import { rasterize } from "./vector-pictures";
+import type { WorkPanelHighlightTarget } from "@t3tools/contracts";
+import { flashWorkHighlightElement } from "~/atum/workHighlight";
 import { m } from "~/i18n/messages";
 import { useStableCallback } from "~/hooks/useStableCallback";
 
@@ -24,6 +26,7 @@ export default function Presentation(props: {
   onSlideFeedback?: (slide: { readonly slideIndex: number; readonly slideCount: number }) => void;
   initialSlide?: number | undefined;
   targetSlide?: number | undefined;
+  highlight?: WorkPanelHighlightTarget | undefined;
   navigationRequestId?: number | undefined;
 }) {
   const {
@@ -34,6 +37,7 @@ export default function Presentation(props: {
     onSlideFeedback,
     initialSlide,
     targetSlide,
+    highlight,
     navigationRequestId,
   } = props;
   const gt = useGT();
@@ -41,6 +45,8 @@ export default function Presentation(props: {
   const [page, setPage] = useState(0);
   const [failed, setFailed] = useState<Record<number, boolean>>({});
   const scroll = useRef<((index: number, y?: number) => void) | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const lastAppliedHighlightRef = useRef<string | null>(null);
   const lastAppliedNavigationRef = useRef<string | null>(null);
   const pendingInitialScrollRef = useRef<number | null>(null);
   const resolveInitialSlide = useEffectEvent((slideCount: number) => {
@@ -159,6 +165,32 @@ export default function Presentation(props: {
     reportSlideChange({ slideIndex: clampedIndex + 1, slideCount: opened.slides.length });
     scroll.current?.(clampedIndex);
   }, [opened, targetSlide, navigationRequestId, reportSlideChange]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Flash highlighted slide target when work_open_file supplies highlight.
+  useEffect(() => {
+    if (!opened || !highlight) return;
+    const key = `${navigationRequestId ?? 0}:${JSON.stringify(highlight)}`;
+    if (lastAppliedHighlightRef.current === key) return;
+    lastAppliedHighlightRef.current = key;
+    let cancelled = false;
+    if (highlight.kind === "slideShape" && highlight.slide !== undefined) {
+      const clampedIndex =
+        Math.min(Math.max(1, Math.trunc(highlight.slide)), opened.slides.length) - 1;
+      queueMicrotask(() => {
+        if (cancelled) return;
+        setPage(clampedIndex);
+        reportSlideChange({ slideIndex: clampedIndex + 1, slideCount: opened.slides.length });
+        scroll.current?.(clampedIndex);
+      });
+    }
+    const container = containerRef.current;
+    const cleanupFlash = container
+      ? flashWorkHighlightElement(container, { scroll: false })
+      : undefined;
+    return () => {
+      cancelled = true;
+      cleanupFlash?.();
+    };
+  }, [opened, highlight, navigationRequestId, reportSlideChange]);
   if (!opened) return <FileSurfaceLoading />;
   const handlePageChange = (index: number) => {
     setPage(index);
@@ -169,7 +201,7 @@ export default function Presentation(props: {
     scroll.current?.(index);
   };
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div ref={containerRef} className="flex min-h-0 flex-1 flex-col">
       <div className={FILE_SURFACE_SUBHEADER_CLASS}>
         <FileSurfaceAction
           label={gt`Previous slide`}

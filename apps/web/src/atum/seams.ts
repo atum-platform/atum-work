@@ -4,13 +4,17 @@ import type {
   EnvironmentId,
   RunId,
   ScopedThreadRef,
+  WorkPanelHighlightTarget,
 } from "@t3tools/contracts";
 import { createElement, lazy, Suspense, type ReactNode } from "react";
 
 import type { RightPanelSurface } from "../rightPanelStore";
 import type { TurnDiffFileChange } from "../types";
 import { isWorkModeHiddenSurface } from "./surfaceMode.logic";
+import { WorkFileNotices, type WorkFileNoticesProps } from "./WorkFileNotices";
 import { WorkMissingFileState, type WorkMissingFileStateProps } from "./WorkMissingFileState";
+import { currentWorkCoworkCopy } from "./workCoworkW2bCopy";
+import { openWorkVersionHistory } from "./workVersionHistory";
 import { WorkFileCards } from "./WorkPresentation";
 import { selectWorkFileDocumentTitle, useWorkFileViewStore } from "./workPanel";
 import { attachLiveWorkThreadViewStateSync } from "./workPanelTransport";
@@ -27,6 +31,7 @@ export interface FilePreviewSeamInput {
   readonly refreshRevision?: number | undefined;
   readonly initialPage?: number | undefined;
   readonly targetPage?: number | undefined;
+  readonly highlight?: WorkPanelHighlightTarget | undefined;
   readonly navigationRequestId?: number | undefined;
   readonly canEdit?: boolean | undefined;
   readonly fallback: ReactNode;
@@ -98,6 +103,7 @@ export function filePreviewRenderer(
       refreshRevision: file.refreshRevision,
       initialPage: file.initialPage,
       targetPage: file.targetPage,
+      highlight: file.highlight,
       navigationRequestId: file.navigationRequestId,
       fallback: file.fallback,
     }),
@@ -244,4 +250,46 @@ export function missingFileRenderer(
 ): ReactNode | null {
   if (mode !== "work") return null;
   return createElement(WorkMissingFileState, input);
+}
+
+/**
+ * S-1 W2b file notices seam: in Work mode renders the live-edit hold notice, the replacement
+ * banner and the Version history drawer above an open workspace file; `null` in Code mode.
+ */
+export function workFileNotices(input: WorkFileNoticesProps, mode: AtumSurfaceMode): ReactNode {
+  if (mode !== "work") return null;
+  return createElement(WorkFileNotices, {
+    key: `${input.threadRef.threadId}:${input.relativePath}`,
+    ...input,
+  });
+}
+
+export const WORK_VERSION_HISTORY_TAB_ACTION = "work-version-history";
+
+/**
+ * S-1 W2b tab menu seam: the "Version history" item for a Work workspace file tab, or `null`
+ * (nothing added) in Code mode and for other tabs.
+ */
+export function workFileTabMenuItem(
+  input: {
+    readonly threadRef: ScopedThreadRef | null | undefined;
+    readonly surface: RightPanelSurface;
+  },
+  mode: AtumSurfaceMode,
+): { readonly id: typeof WORK_VERSION_HISTORY_TAB_ACTION; readonly label: string } | null {
+  if (mode !== "work" || !input.threadRef) return null;
+  if (input.surface.kind !== "file" || input.surface.attachment !== undefined) return null;
+  return {
+    id: WORK_VERSION_HISTORY_TAB_ACTION,
+    label: currentWorkCoworkCopy()("work.cowork.w2b.history.menuItem"),
+  };
+}
+
+/** Opens the Version history drawer for the tab's file (the panel shows it once the tab is active). */
+export function openWorkFileVersionHistory(
+  threadRef: ScopedThreadRef | null | undefined,
+  surface: RightPanelSurface,
+): void {
+  if (!threadRef || surface.kind !== "file" || surface.attachment !== undefined) return;
+  openWorkVersionHistory(threadRef, surface.relativePath);
 }

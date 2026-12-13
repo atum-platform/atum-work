@@ -133,7 +133,7 @@ import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { observeResize } from "~/lib/observeResize";
 import { surfaceShortcutKey } from "~/lib/surfaceShortcutKey";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
-import { fileTabTitle } from "~/atum/seams";
+import { fileTabTitle, openWorkFileVersionHistory, workFileTabMenuItem } from "~/atum/seams";
 import { selectWorkFileDocumentTitle, useWorkFileViewStore } from "~/atum/workPanel";
 
 export interface RightPanelTabsHandle {
@@ -266,7 +266,8 @@ type TabContextMenuAction =
   | "close-selected"
   | "close-others"
   | "close-to-right"
-  | "close-all";
+  | "close-all"
+  | "work-version-history";
 
 const TAB_SCROLL_EDGE_TOLERANCE = 1;
 const TAB_DRAG_MODIFIERS = [restrictToHorizontalAxis, restrictToFirstScrollableAncestor];
@@ -1473,6 +1474,11 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
     if (surface.kind === "file" && surface.attachment === undefined) {
       items.push({ id: "copy-path", label: gt`Copy path` });
     }
+    const workHistoryItem = workFileTabMenuItem(
+      { threadRef: props.threadRef, surface },
+      props.surfaceMode ?? "code",
+    );
+    if (workHistoryItem) items.push(workHistoryItem);
     const menuPreviewTabId = previewTabIdOf(surface, props.previewSessions);
     const menuOverlay = menuPreviewTabId ? (props.desktopByTabId[menuPreviewTabId] ?? null) : null;
     const menuMuted = menuOverlay?.audioMuted ?? false;
@@ -1565,6 +1571,10 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
         break;
       case "close-all":
         props.onCloseAllSurfaces();
+        break;
+      case "work-version-history":
+        props.onActivate(surface);
+        openWorkFileVersionHistory(props.threadRef, surface);
         break;
       case null:
         break;

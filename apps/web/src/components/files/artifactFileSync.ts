@@ -68,6 +68,13 @@ export interface ArtifactFileSyncState {
   readonly saveFailed: boolean;
 }
 
+export interface ArtifactAdoptEvent {
+  readonly sha256: string;
+  /** The version the editor held before it loaded these bytes. */
+  readonly previousSha256: string;
+  readonly cause: "disk" | "choice";
+}
+
 export interface ArtifactLiveDedupRecord {
   readonly requestId: string;
   readonly outcome: "applied" | "not_applied";
@@ -93,6 +100,11 @@ export interface ArtifactFileSyncPorts {
   readonly write: (request: ArtifactWriteRequest) => Promise<ArtifactWriteOutcome>;
   readonly readDisk: () => Promise<Uint8Array>;
   readonly onStateChange: (state: ArtifactFileSyncState) => void;
+  /**
+   * The editor loaded bytes from disk: `disk` when a clean editor followed somebody else's change,
+   * `choice` when the person asked for it (take the newer file, restore a version).
+   */
+  readonly onAdopt?: ((event: ArtifactAdoptEvent) => void) | undefined;
   readonly now?: (() => number) | undefined;
   readonly createId?: (() => string) | undefined;
 }
@@ -157,6 +169,11 @@ export class ArtifactFileSync {
 
   get hasConflict(): boolean {
     return this.#conflict !== null;
+  }
+
+  /** The newer file on disk while a conflict waits for the person's choice. */
+  get conflictDisk(): { readonly bytes: Uint8Array; readonly sha256: string } | null {
+    return this.#conflict;
   }
 
   get saveFailed(): boolean {
@@ -270,7 +287,7 @@ export class ArtifactFileSync {
       baseSha256: this.#baseSha256,
       dirty: this.dirty,
     });
-    if (action === "reload") this.#adopt(bytes, diskSha256);
+    if (action === "reload") this.#adopt(bytes, diskSha256, "disk");
     else if (action === "ask") this.#ask(bytes, diskSha256);
   }
 
@@ -278,7 +295,23 @@ export class ArtifactFileSync {
   reload(): void {
     const conflict = this.#conflict;
     if (!conflict) return;
-    this.#adopt(conflict.bytes, conflict.sha256);
+    this.#adopt(conflict.bytes, conflict.sha256, "choice");
+  }
+
+  /** Loads the file as it is on disk now, dropping unsaved edits (after a version restore). */
+  async reloadFromDisk(version = this.#editorVersion): Promise<void> {
+    const instance = this.#editorInstanceId;
+    if (this.#saving) await this.#saving;
+    if (this.#disposed) return;
+    const bytes = await this.#ports.readDisk();
+    const hash = await sha256Hex(bytes);
+    if (this.#disposed || instance !== this.#editorInstanceId) return;
+    if (this.#saving || version !== this.#editorVersion) {
+      // The choice predates these keystrokes. Apply the normal dirty-editor rule instead.
+      await this.diskChanged();
+      return;
+    }
+    this.#adopt(bytes, hash, "choice");
   }
 
   /** Conflict choice: write the editor's document over the newer file. */
@@ -451,7 +484,8 @@ export class ArtifactFileSync {
       this.#clearPersistedLiveIds(includedLiveIds);
       this.#baseSha256 = outcome.resultSha256 ?? sha256;
       this.#savedEdits = editsAtStart;
-      this.#setSaveFailed(false);
+      this.#saveFailed = false;
+      this.#emit();
       // Edits made during serialize() or write() keep `this.dirty === true` and schedule next save.
       if (this.dirty) this.#schedule();
       return;
@@ -462,7 +496,8 @@ export class ArtifactFileSync {
       this.#clearPersistedLiveIds(includedLiveIds);
       this.#baseSha256 = outcome.resultSha256;
       this.#savedEdits = editsAtStart;
-      this.#setSaveFailed(false);
+      this.#saveFailed = false;
+      this.#emit();
       // C6: If disk moved since this write (e.g., user restored H0), run external-change rule!
       if (outcome.currentSha256 !== outcome.resultSha256) {
         const disk = await this.#ports.readDisk().catch(() => null);
@@ -473,7 +508,7 @@ export class ArtifactFileSync {
             baseSha256: this.#baseSha256,
             dirty: this.dirty,
           });
-          if (action === "reload") this.#adopt(disk, diskSha);
+          if (action === "reload") this.#adopt(disk, diskSha, "disk");
           else if (action === "ask") this.#ask(disk, diskSha);
         } else {
           this.#setSaveFailed(true);
@@ -503,9 +538,10 @@ export class ArtifactFileSync {
     this.#unpersistedLiveRequestIds = this.#unpersistedLiveRequestIds.filter((id) => !set.has(id));
   }
 
-  #adopt(bytes: Uint8Array, sha256: string) {
+  #adopt(bytes: Uint8Array, sha256: string, cause: ArtifactAdoptEvent["cause"]) {
     if (this.#timer) clearTimeout(this.#timer);
     this.#timer = null;
+    const previousSha256 = this.#baseSha256;
     this.#ports.load(bytes);
     this.#baseSha256 = sha256;
     this.#savedEdits = this.#edits;
@@ -518,6 +554,7 @@ export class ArtifactFileSync {
     // §5.5: Fresh editorInstanceId on every file load/reload so server distinguishes same buffer vs reload.
     this.#editorInstanceId = this.#newId();
     this.#emit();
+    if (!this.#disposed) this.#ports.onAdopt?.({ sha256, previousSha256, cause });
   }
 
   #ask(bytes: Uint8Array, sha256: string) {

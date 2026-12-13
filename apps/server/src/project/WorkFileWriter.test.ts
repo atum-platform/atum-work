@@ -1164,6 +1164,20 @@ describe("WorkFileWriter (§5.4 Write & Recovery Contract C1-C7)", () => {
               assert.strictEqual(history.length, 1);
               assert.strictEqual(history[0]?.writer, "turnstart");
               assert.strictEqual(history[0]?.sha256, sha256Hex(enc("pre-turn-0")));
+              // The UI restores against the hash of the file as it is now.
+              const current = yield* writer.readCurrentSha256({
+                workspaceRoot: fx.workspaceRoot,
+                relativePath: "file-00.txt",
+              });
+              assert.deepStrictEqual(current, {
+                relativePath: "file-00.txt",
+                currentSha256: sha256Hex(enc("shell-overwritten")),
+              });
+              const missing = yield* writer.readCurrentSha256({
+                workspaceRoot: fx.workspaceRoot,
+                relativePath: "not-here.txt",
+              });
+              assert.strictEqual(missing.currentSha256, null);
 
               // Restore pre-turn bytes via restoreHistory.
               const restored = yield* writer.restoreHistory({

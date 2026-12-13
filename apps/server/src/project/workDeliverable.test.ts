@@ -500,8 +500,10 @@ it.effect(
         expect(deckAndSheet?.text).toContain(py);
         expect(deckAndSheet?.text).toContain(validatePptx);
         expect(deckAndSheet?.text).toContain(validateXlsx);
-        expect(deckAndSheet?.text).toContain("investor-pitch-deck.pptx");
-        expect(deckAndSheet?.text).toContain("q4-budget-model.xlsx");
+        expect(deckAndSheet?.text).toContain("Q4 Investor Pitch.pptx");
+        expect(deckAndSheet?.text).toContain("Q4 Budget Model.xlsx");
+        expect(deckAndSheet?.text).toContain("work_commit_file");
+        expect(deckAndSheet?.text).toContain("BetterOffice");
         expect(Buffer.byteLength(deckAndSheet!.text, "utf8")).toBeLessThan(4000);
         assertWorkBrandText("work_authoring_runtime", deckAndSheet!.text);
 

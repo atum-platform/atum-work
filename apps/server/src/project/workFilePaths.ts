@@ -322,15 +322,31 @@ export class CanonicalFileLockRegistry {
   readonly withCanonicalFileLock = <A, E, R>(
     realTargetPath: string,
     effect: Effect.Effect<A, E, R>,
+  ): Effect.Effect<A, E, R> => this.withCanonicalFileLocks([realTargetPath], effect);
+
+  /**
+   * Acquires canonical (`dev:ino` + `path`) locks for multiple paths simultaneously in
+   * deterministic lexicographical order so concurrent multi-path operations (such as atomic
+   * starter rename `from -> to`) can never deadlock.
+   */
+  readonly withCanonicalFileLocks = <A, E, R>(
+    realTargetPaths: ReadonlyArray<string>,
+    effect: Effect.Effect<A, E, R>,
   ): Effect.Effect<A, E, R> => {
+    const uniquePaths = Array.from(new Set(realTargetPaths)).toSorted();
     type LockAttemptOutcome = { readonly done: true; readonly value: A } | { readonly done: false };
 
+    const computeAllKeys = (): Promise<ReadonlyArray<string>> =>
+      Promise.all(uniquePaths.map((targetPath) => computeCanonicalLockKeys(targetPath))).then(
+        (keySets) => Array.from(new Set(keySets.flat())).toSorted(),
+      );
+
     const attempt = (): Effect.Effect<A, E, R> =>
-      Effect.promise(() => computeCanonicalLockKeys(realTargetPath)).pipe(
+      Effect.promise(computeAllKeys).pipe(
         Effect.flatMap((initialKeys) =>
           this.withKeys(
             initialKeys,
-            Effect.promise(() => computeCanonicalLockKeys(realTargetPath)).pipe(
+            Effect.promise(computeAllKeys).pipe(
               Effect.flatMap((currentKeys): Effect.Effect<LockAttemptOutcome, E, R> => {
                 const same =
                   currentKeys.length === initialKeys.length &&

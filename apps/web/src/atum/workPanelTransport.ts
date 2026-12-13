@@ -86,7 +86,7 @@ export function attachLiveWorkThreadViewStateSync(
   return createThreadViewStateSyncController(ref, liveWorkPanelTransport);
 }
 
-type Editor = Pick<DocxFileSync, "editorInstanceId" | "flush" | "lookupLiveRequest">;
+type Editor = Pick<DocxFileSync, "dirty" | "editorInstanceId" | "flush" | "lookupLiveRequest">;
 type BrokerRequest = Exclude<WorkPanelBrokerServerEvent, { kind: "connected" }>;
 
 export async function answerWorkEditorRequest(
@@ -163,6 +163,7 @@ export function attachWorkEditor(ref: ScopedThreadRef, relativePath: string, edi
       Array.from(editors, ([path, sync]) => ({
         relativePath: path,
         editorInstanceId: sync.editorInstanceId,
+        dirty: sync.dirty,
       }));
     const options = { reportFailure: false, reportDefect: false };
     const refresh = () => {
@@ -211,11 +212,22 @@ export function attachWorkEditor(ref: ScopedThreadRef, relativePath: string, edi
     group.refresh();
   }
   const active = group;
+  let boundPath = relativePath;
   return {
     refresh: active.refresh,
+    rebind(nextRelativePath: string) {
+      const trimmed = nextRelativePath.trim();
+      if (trimmed.length === 0 || trimmed === boundPath) return;
+      if (active.editors.get(boundPath) === editor) {
+        active.editors.delete(boundPath);
+      }
+      boundPath = trimmed;
+      active.editors.set(boundPath, editor);
+      active.refresh();
+    },
     dispose() {
-      if (active.editors.get(relativePath) !== editor) return;
-      active.editors.delete(relativePath);
+      if (active.editors.get(boundPath) !== editor) return;
+      active.editors.delete(boundPath);
       if (active.editors.size) active.refresh();
       else {
         active.close();

@@ -222,6 +222,7 @@ describe("WorkToolkit", () => {
       const server = yield* McpServer.McpServer;
       const names = server.tools.map(({ tool }) => tool.name).sort();
       expect(names).toEqual([
+        "work_commit_file",
         "work_deliverable_save",
         "work_office_inspect",
         "work_office_render_preview",
@@ -261,8 +262,14 @@ describe("WorkToolkit", () => {
         const serialized = JSON.stringify(result.structuredContent);
         expect(serialized).not.toContain("/opt/secret-venv");
         expect(serialized).not.toContain("/opt/secret-tools");
-        expect(result.structuredContent).toEqual({
+        expect(result.structuredContent).toMatchObject({
           panel,
+          revision: 0,
+          selection: "Headline box",
+          activeFileSha256: null,
+          userEdits: [],
+          journalAckedSeq: 0,
+          heldPaths: [],
           runtime: {
             python: true,
             validatePptx: true,
@@ -574,7 +581,10 @@ describe("WorkToolkit", () => {
         });
         try {
           yield* Effect.promise(async () => {
-            await NodeFSP.writeFile(NodePath.join(workspace, "deck.pptx"), samplePptx());
+            await NodeFSP.writeFile(
+              NodePath.join(workspace, "Q4 Revenue Review.pptx"),
+              samplePptx(),
+            );
             await NodeFSP.writeFile(NodePath.join(workspace, "model.xlsx"), sampleXlsx());
             await NodeFSP.writeFile(NodePath.join(workspace, "broken.docx"), "not-a-zip");
             await NodeFSP.writeFile(
@@ -608,7 +618,10 @@ describe("WorkToolkit", () => {
             // Disconnected host IPC: validated locally, hostSynced: false, does not claim run deliverable slot.
             Object.defineProperty(process, "connected", { configurable: true, value: false });
             const disconnected = yield* server
-              .callTool({ name: "work_deliverable_save", arguments: { relativePath: "deck.pptx" } })
+              .callTool({
+                name: "work_deliverable_save",
+                arguments: { relativePath: "Q4 Revenue Review.pptx" },
+              })
               .pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, makeScope()));
             expect(onRetitle).not.toHaveBeenCalled();
             expect(disconnected.isError).toBe(false);
@@ -621,7 +634,7 @@ describe("WorkToolkit", () => {
               readonly hostSyncReason?: string;
             };
             expect(disconnectedPayload.format).toBe("pptx");
-            expect(disconnectedPayload.relativePath).toBe("deck.pptx");
+            expect(disconnectedPayload.relativePath).toBe("Q4 Revenue Review.pptx");
             expect(disconnectedPayload.settled).toBe(false);
             expect(disconnectedPayload.hostSynced).toBe(false);
             expect(disconnectedPayload.hostSyncReason).toContain("IPC");
@@ -631,7 +644,7 @@ describe("WorkToolkit", () => {
             Object.defineProperty(process, "connected", { configurable: true, value: true });
             Object.defineProperty(process, "send", { configurable: true, value: send });
             for (const [relativePath, format] of [
-              ["deck.pptx", "pptx"],
+              ["Q4 Revenue Review.pptx", "pptx"],
               ["model.xlsx", "xlsx"],
             ] as const) {
               send.mockClear();
