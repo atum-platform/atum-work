@@ -266,6 +266,11 @@ async function studioSession(options?: { readonly flag?: boolean | undefined }) 
     [Symbol.asyncDispose]: async () => {
       setWorkSheetsStudioFlagForTests(undefined);
       resetQueuedWorkUserEditsForTests();
+      expect(
+        (await commands.externalNetworkRequests()).filter(
+          (url) => url !== "https://fonts.bunny.net/css?family=probe",
+        ),
+      ).toEqual([]);
     },
   };
 }
@@ -277,6 +282,10 @@ it("edits values and formulas across Vietnamese and CJK sheets offline and saves
   // Mounted through the Work seam as the studio, not the read-only viewer.
   expect(screen.container.textContent).not.toContain("Read-only viewer");
   expect(workSheetsStudioFallbackCount()).toBe(0);
+  expect(await liveEdit("renderPng", { range: "'東京'!A1:B3" })).toMatchObject({
+    status: "applied",
+    result: { sheet: CJK_SHEET, pngBase64: expect.stringMatching(/^iVBOR/u) },
+  });
   // The formula bar and toolbar speak the locked copy.
   await expect.element(page.getByPlaceholder(FORMULA_PLACEHOLDER)).toBeVisible();
 
@@ -391,9 +400,28 @@ it("writes formulas for the selected B2:D9 into E2:E9 as one live transaction on
     .toHaveTextContent(`Selected: ${SELECTED}`);
 
   const read = await readCells(SELECTED);
+  expect(await liveEdit("findText", { text: "Hà Nội", range: SELECTED })).toMatchObject({
+    status: "applied",
+    result: { matches: [] },
+  });
   const formulas = Array.from({ length: 8 }, (_, index) => [`=SUM(B${index + 2}:D${index + 2})`]);
   const step = { op: "setFormulas", range: `'${SHEET}'!E2:E9`, formulas };
   const versionBefore = broker.editor!.editorVersion!;
+  expect(
+    await liveEdit("validateEdits", { expectVersion: read.version, steps: [step] }),
+  ).toMatchObject({
+    status: "applied",
+    result: { ok: true },
+  });
+  expect(
+    await liveEdit("applyEdits", {
+      expectVersion: read.version,
+      steps: [step, { op: "insertRows", range: "A1" }],
+    }),
+  ).toMatchObject({
+    status: "stale_target",
+    reason: "unsupported",
+  });
 
   // Stale bindings change nothing: path, hash, editor version, engine version, selection.
   for (const [overrides, reason] of [
@@ -496,6 +524,8 @@ it("stages proposals for review with Accept changes and Reject changes", async (
   await expect.element(bar.getByText("2 cells updated")).toBeVisible();
   // Staged, not written.
   expect((await readCells(`'${SHEET}'!E2`)).ranges[0]!.cells[0]![0]!.displayText).toBe("");
+  expect((await broker.editor!.flush()).status).toBe("clean");
+  expect(disk.writes).toHaveLength(0);
   await userEvent.click(bar.getByRole("button", { name: "Accept changes" }));
   await expect
     .poll(async () => (await readCells(`'${SHEET}'!E2`)).ranges[0]!.cells[0]![0]!.displayText)
@@ -516,6 +546,7 @@ it("stages proposals for review with Accept changes and Reject changes", async (
   expect((await readCells(`'${SHEET}'!F2`)).ranges[0]!.cells[0]![0]!.displayText).toBe("");
   // Accepting the assistant's cells is not the person's typing.
   await waitForSave(1);
+  expect(disk.writes.flatMap((write) => write.liveRequestIds ?? [])).toHaveLength(1);
   expect(readQueuedWorkUserEditsForTests(threadRef)).toEqual([]);
 
   // Read-only takes no direct edits.
@@ -555,7 +586,11 @@ it("restores the active sheet, selection and scroll position when the workbook r
   const anchor = (saved.scroll as { anchor: string }).anchor;
   expect(Number(/A(\d+)$/u.exec(anchor)![1])).toBeGreaterThan(40);
 
-  // Reopen (a relaunch hydrates the same file view state from the server).
+  // A relaunch hydrates shared file state without the previous connection's presence.
+  const { selection: _selection, ...shared } = saved;
+  useWorkFileViewStore.getState().clearThreadFiles(threadRef);
+  useWorkFileViewStore.getState().updateFileView(threadRef, RELATIVE_PATH, shared);
+  expect(fileView()?.selection).toBeUndefined();
   await using reopened = await mountStudio();
   await waitForStudio(reopened);
   await expect
@@ -601,6 +636,66 @@ it("saves an acknowledged live edit when the workbook closes before autosave", a
   ])) as { reads: unknown };
   expect(JSON.stringify(verified.reads)).toContain("Đóng trước khi lưu");
   expect(readQueuedWorkUserEditsForTests(threadRef)).toEqual([]);
+});
+
+it("drains an immediate proposal acceptance on close without recording a manual edit", async () => {
+  await using _session = await studioSession();
+  await using screen = await mountStudio();
+  await waitForStudio(screen);
+  const read = await readCells("A1");
+  expect(
+    await liveEdit(
+      "proposeChanges",
+      {
+        expectVersion: read.version,
+        range: "F2",
+        inputs: [["Accepted"]],
+      },
+      { requestId: "accept-close" },
+    ),
+  ).toMatchObject({ status: "applied" });
+  await expect.element(page.getByRole("button", { name: "Accept changes" })).toBeVisible();
+  screen.container.querySelector<HTMLButtonElement>("[data-work-sheets-accept]")!.click();
+  await screen.unmount();
+  await using reopened = await mountStudio();
+  await waitForStudio(reopened);
+  expect((await readCells("F2")).ranges[0]!.cells[0]![0]!.displayText).toBe("Accepted");
+  expect(disk.writes.at(-1)?.liveRequestIds).toEqual(["accept-close"]);
+  expect(readQueuedWorkUserEditsForTests(threadRef)).toEqual([]);
+});
+
+it("keeps a conflicting workbook draft and its live id across a tab switch", async () => {
+  await using _session = await studioSession();
+  {
+    await using screen = await mountStudio();
+    await waitForStudio(screen);
+    const { version } = await readCells("A1");
+    expect(
+      await liveEdit(
+        "applyEdits",
+        {
+          expectVersion: version,
+          steps: [{ op: "setCellInputs", range: "A1", inputs: [["Mine"]] }],
+        },
+        { requestId: "draft-live" },
+      ),
+    ).toMatchObject({ status: "applied" });
+    disk.bytes = await makeWorkbook([{ name: SHEET, rows: [["Newer"]] }]);
+    expect((await broker.editor!.flush()).status).toBe("conflict");
+  }
+  await using _reopened = await mountStudio("r2");
+  const dialog = page.getByRole("dialog");
+  await expect.element(dialog.getByRole("button", { name: "Use the newer file" })).toBeVisible();
+  await userEvent.click(dialog.getByRole("button", { name: "See changes" }));
+  await expect.element(dialog.getByText("Doanh thu!A1: Mine")).toBeVisible();
+  await expect.element(dialog.getByText("Doanh thu!A1: Newer")).toBeVisible();
+  expect(disk.writes).toHaveLength(0);
+  const newer = await sha256Hex(disk.bytes);
+  await userEvent.click(dialog.getByRole("button", { name: "Keep mine" }));
+  await waitForSave(1);
+  expect(disk.writes[0]).toMatchObject({ expectedSha256: newer, liveRequestIds: ["draft-live"] });
+  expect(readQueuedWorkUserEditsForTests(threadRef)).toEqual([]);
+  expect((await readCells("A1")).ranges[0]!.cells[0]![0]!.displayText).toBe("Mine");
 });
 
 it("keeps the read-only spreadsheet viewer when the flag is off (the default)", async () => {

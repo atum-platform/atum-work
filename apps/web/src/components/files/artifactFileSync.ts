@@ -211,13 +211,16 @@ export class ArtifactFileSync {
   async executeLiveRequest<T>(
     requestId: string,
     apply: () => Promise<T> | T,
+    mode: "applied" | "staged" | "accept" = "applied",
   ): Promise<{
     readonly deduplicated: boolean;
     readonly editorVersion: number;
     readonly result: T;
   }> {
     const existing = this.#liveDedup.get(requestId);
-    if (existing !== undefined) {
+    // Acceptance is a local decision on a previously staged request. Run it through
+    // the same save barrier, keeping the original broker response for replay.
+    if (existing !== undefined && mode !== "accept") {
       return {
         deduplicated: true,
         editorVersion: existing.editorVersion,
@@ -239,17 +242,21 @@ export class ArtifactFileSync {
       if (this.#saving) await this.#saving;
       const result = await apply();
       if (this.#editorInstanceId !== instance) throw new Error("Editor reloaded during live edit");
-      this.#edits += 1;
+      // A Sheets proposal lives only in the worker. A save cannot prove its cells
+      // were written until the user accepts it.
+      if (mode !== "staged") {
+        this.#edits += 1;
+        this.#unpersistedLiveRequestIds.push(requestId);
+        this.#schedule();
+      }
       this.#editorVersion += 1;
-      this.#unpersistedLiveRequestIds.push(requestId);
       const record: ArtifactLiveDedupRecord = {
         requestId,
         outcome: "applied",
         editorVersion: this.#editorVersion,
         result,
       };
-      this.#recordLiveDedup(record);
-      this.#schedule();
+      if (mode !== "accept") this.#recordLiveDedup(record);
       return record;
     });
     this.#applying.set(requestId, task);

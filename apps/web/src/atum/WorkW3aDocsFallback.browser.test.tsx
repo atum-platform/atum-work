@@ -2,6 +2,7 @@ import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { useEffect } from "react";
 import { expect, it, vi } from "vite-plus/test";
+import { commands } from "vite-plus/test/browser";
 import "~/index.css";
 import fixtureUrl from "../../test/fixtures/docx/python-docx-report.docx?url";
 import { render } from "../../test/render";
@@ -81,6 +82,7 @@ function mount(relativePath: string) {
 }
 
 async function studioSession(error: "fatal" | "recoverable" = "fatal") {
+  await commands.blockExternalNetwork();
   setWorkDocsStudioFlagForTests(true);
   resetWorkDocsStudioFallbacksForTests();
   harness.bytes = new Uint8Array(await (await fetch(fixtureUrl)).arrayBuffer());
@@ -91,6 +93,7 @@ async function studioSession(error: "fatal" | "recoverable" = "fatal") {
     [Symbol.asyncDispose]: async () => {
       setWorkDocsStudioFlagForTests(undefined);
       resetWorkDocsStudioFallbacksForTests();
+      expect(await commands.externalNetworkRequests()).toEqual([]);
     },
   };
 }

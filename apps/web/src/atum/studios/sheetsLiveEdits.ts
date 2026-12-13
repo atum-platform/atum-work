@@ -120,7 +120,12 @@ export interface SheetsLiveEditContext {
     | undefined;
   /** A proposal was staged for review. */
   readonly onProposed?:
-    | ((proposal: { readonly id: string; readonly range: string; readonly count: number }) => void)
+    | ((proposal: {
+        readonly id: string;
+        readonly requestId: string;
+        readonly range: string;
+        readonly count: number;
+      }) => void)
     | undefined;
 }
 
@@ -174,6 +179,13 @@ function asPayload(value: unknown): Payload {
 function stringField(payload: Payload, key: string): string | undefined {
   const value = payload[key];
   return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function sheetField(payload: Payload): string | undefined {
+  const sheet = stringField(payload, "sheet");
+  if (payload.sheet !== undefined && sheet === undefined)
+    throw new LiveRefusal({ code: "invalid-step" });
+  return sheet;
 }
 
 function stale(
@@ -236,7 +248,10 @@ function resolveSheet(
   fallbackSheetId: string | undefined,
 ): SheetsCatalogEntry {
   if (name === undefined) {
-    const active = sheets.find((sheet) => sheet.sheetId === fallbackSheetId) ?? sheets[0];
+    const active =
+      fallbackSheetId === undefined
+        ? sheets[0]
+        : sheets.find((sheet) => sheet.sheetId === fallbackSheetId);
     if (active === undefined) throw new LiveRefusal({ code: "missing-target" });
     return active;
   }
@@ -261,11 +276,21 @@ function resolveRange(
   context: SheetsLiveEditContext,
 ): ResolvedRange {
   const item = typeof raw === "string" ? { range: raw } : asPayload(raw);
-  const text = stringField(item, "range") ?? stringField(item, "a1");
+  const address = asPayload(item.range);
+  const text =
+    stringField(item, "range") ??
+    stringField(item, "a1") ??
+    (address.kind === "a1" ? stringField(address, "a1") : undefined);
   if (text === undefined) throw new LiveRefusal({ code: "invalid-step" });
   const parsed = parseQualifiedA1(text);
   if (parsed === null) throw new LiveRefusal({ code: "invalid-step" });
-  const sheetName = parsed.sheet ?? stringField(item, "sheet") ?? defaultSheet;
+  const sheetName = parsed.sheet ?? sheetField(item) ?? defaultSheet;
+  if (item.sheetId !== undefined) {
+    const sheet = sheets.find((entry) => entry.sheetId === item.sheetId);
+    if (!sheet || (sheetName !== undefined && resolveSheet(sheets, sheetName, undefined) !== sheet))
+      throw new LiveRefusal({ code: "missing-target" });
+    return { sheet, range: parsed.range };
+  }
   return {
     sheet: resolveSheet(sheets, sheetName, context.activeSheetId()),
     range: parsed.range,
@@ -297,15 +322,15 @@ async function readCells(
   context: SheetsLiveEditContext,
 ) {
   const { sheets } = await catalog(api);
-  const defaultSheet = stringField(payload, "sheet");
+  const defaultSheet = sheetField(payload);
   const requested: unknown[] = Array.isArray(payload.ranges)
-    ? payload.ranges
+    ? [...payload.ranges]
     : payload.range !== undefined
       ? [payload.range]
       : [];
   if (requested.length === 0) {
     // Default: the sending window's selection, else the top-left of the active sheet.
-    const selection = context.selection();
+    const selection = defaultSheet === undefined ? context.selection() : undefined;
     requested.push(selection ?? rangeA1(DEFAULT_READ_RANGE));
   }
   let remaining = SHEETS_MAX_READ_CELLS;
@@ -379,7 +404,7 @@ async function editSteps(
   const steps = payload.steps;
   if (!Array.isArray(steps) || steps.length === 0) throw new LiveRefusal({ code: "invalid-step" });
   const { sheets } = await catalog(api);
-  const defaultSheet = stringField(payload, "sheet");
+  const defaultSheet = sheetField(payload);
   return steps.map((raw) => {
     const step = asPayload(raw);
     const op = stringField(step, "op");
@@ -393,7 +418,7 @@ async function editSteps(
             resolveRange(
               sheets,
               typeof step.target === "string" ? step.target : (step.range ?? step.target),
-              stringField(step, "sheet") ?? defaultSheet,
+              sheetField(step) ?? defaultSheet,
               context,
             ),
           );
@@ -418,7 +443,7 @@ async function proposalEdits(
   context: SheetsLiveEditContext,
 ): Promise<{ readonly edits: SheetsProposalEdit[]; readonly range: string }> {
   const { sheets } = await catalog(api);
-  const defaultSheet = stringField(payload, "sheet");
+  const defaultSheet = sheetField(payload);
   const edits: SheetsProposalEdit[] = [];
   const touched: Array<{ sheet: string; row: number; col: number }> = [];
   const push = (sheetEntry: SheetsCatalogEntry, row: number, col: number, input: string) => {
@@ -482,19 +507,19 @@ async function renderPng(
   context: SheetsLiveEditContext,
 ) {
   const { sheets } = await catalog(api);
-  const selection = context.selection();
-  const raw = payload.range ?? selection;
+  const sheet = sheetField(payload);
+  const raw = payload.range ?? (sheet === undefined ? context.selection() : undefined);
   const resolved =
-    raw === undefined
-      ? { sheet: resolveSheet(sheets, stringField(payload, "sheet"), context.activeSheetId()) }
-      : resolveRange(sheets, raw, stringField(payload, "sheet"), context);
+    raw === undefined || raw === "used"
+      ? { sheet: resolveSheet(sheets, sheet, context.activeSheetId()) }
+      : resolveRange(sheets, raw, sheet, context);
   const target: XlsxPngTarget =
     "range" in resolved
       ? {
-          sheet: resolved.sheet.sheetId,
-          range: { kind: "a1", a1: rangeA1(resolved.range) } as never,
+          sheet: resolved.sheet.name,
+          range: { kind: "a1", a1: rangeA1(resolved.range) },
         }
-      : { sheet: resolved.sheet.sheetId, range: "used" };
+      : { sheet: resolved.sheet.name, range: "used" };
   let bytes: Uint8Array;
   try {
     bytes = await api.renderPng(target, { maxWidth: PNG_MAX_EDGE, maxHeight: PNG_MAX_EDGE });
@@ -525,12 +550,14 @@ async function runRead(
       const text = stringField(payload, "text");
       if (text === undefined) throw new LiveRefusal({ code: "invalid-step" });
       const { sheets } = await catalog(api);
-      const sheet = stringField(payload, "sheet");
+      const sheet = sheetField(payload);
       const result = await api.findText({
         text,
-        ...(sheet === undefined
-          ? {}
-          : { sheetIds: [resolveSheet(sheets, sheet, context.activeSheetId()).sheetId] }),
+        ...(payload.range !== undefined
+          ? { range: a1Target(resolveRange(sheets, payload.range, sheet, context)) }
+          : sheet === undefined
+            ? {}
+            : { sheetIds: [resolveSheet(sheets, sheet, context.activeSheetId()).sheetId] }),
         ...(payload.lookIn === "formulas" ? { lookIn: "formulas" as const } : {}),
         ...(payload.matchCase === true ? { matchCase: true } : {}),
         ...(payload.entireCell === true ? { entireCell: true } : {}),
@@ -579,6 +606,9 @@ export async function answerSheetsLiveEdit(
   // Bound to the file and the exact bytes this editor loaded.
   if (event.relativePath !== context.relativePath()) return stale(event, "path", sync);
   if (event.baseSha256 !== sync.baseSha256) return stale(event, "base", sync);
+  if (event.expectedVersion !== sync.editorVersion) return stale(event, "version", sync);
+  if (event.selection !== undefined && event.selection !== context.selection())
+    return stale(event, "selection", sync);
 
   const payload = asPayload(event.payload);
   try {
@@ -593,12 +623,7 @@ export async function answerSheetsLiveEdit(
     }
     if (NAVIGATION_OPERATIONS.has(operation)) {
       const { sheets } = await catalog(api);
-      const resolved = resolveRange(
-        sheets,
-        payload.range ?? payload,
-        stringField(payload, "sheet"),
-        context,
-      );
+      const resolved = resolveRange(sheets, payload.range ?? payload, sheetField(payload), context);
       const shown = await context.navigate({
         sheetId: resolved.sheet.sheetId,
         range: resolved.range,
@@ -634,10 +659,9 @@ export async function answerSheetsLiveEdit(
       checkTarget();
     }
     const expectVersion = stringField(payload, "expectVersion");
-    if (operation === "applyEdits" && expectVersion === undefined)
-      throw new LiveRefusal({ code: "invalid-step" });
     if (operation === "proposeChanges" && api.proposeChanges === undefined)
       throw new LiveRefusal({ code: "unsupported" });
+    if (expectVersion === undefined) throw new LiveRefusal({ code: "invalid-step" });
 
     // Resolve the agent's targets before the transaction; a refusal here applies nothing.
     const steps = operation === "applyEdits" ? await editSteps(api, payload, context) : null;
@@ -645,53 +669,58 @@ export async function answerSheetsLiveEdit(
       operation === "proposeChanges" ? await proposalEdits(api, payload, context) : null;
     checkTarget();
 
-    const outcome = await sync.executeLiveRequest(event.requestId, () =>
-      context.asLiveMutation(async () => {
-        checkTarget();
-        if (steps !== null) {
-          const result = await api.applyEdits({
-            expectVersion: expectVersion!,
-            source: "agent",
-            history: "separate",
-            steps,
+    const outcome = await sync.executeLiveRequest(
+      event.requestId,
+      () =>
+        context.asLiveMutation(async () => {
+          checkTarget();
+          if (steps !== null) {
+            const result = await api.applyEdits({
+              expectVersion,
+              source: "agent",
+              history: "separate",
+              steps,
+            });
+            if (!result.ok) throw new LiveRefusal({ code: result.failure.code });
+            return {
+              version: result.version,
+              applied: result.applied,
+              changedCells: result.receipts.reduce(
+                (count, receipt) => count + receipt.changedCells.length,
+                0,
+              ),
+              changedSheets: result.changedSheets,
+            };
+          }
+          // Proposals take no engine version; bind them to the one the agent read.
+          if ((await api.version()) !== expectVersion)
+            throw new LiveRefusal({ code: "stale-version" });
+          checkTarget();
+          const note = stringField(payload, "note");
+          const staged = await api.proposeChanges!({
+            agentId: context.assistantId,
+            note: note ?? null,
+            edits: proposal!.edits,
           });
-          if (!result.ok) throw new LiveRefusal({ code: result.failure.code });
+          if (!staged.ok) throw new LiveRefusal({ code: staged.failure.code });
           return {
-            version: result.version,
-            applied: result.applied,
-            changedCells: result.receipts.reduce(
-              (count, receipt) => count + receipt.changedCells.length,
-              0,
-            ),
-            changedSheets: result.changedSheets,
+            proposalId: staged.proposal.id,
+            range: proposal!.range,
+            cells: staged.proposal.cells.slice(0, 200).map((cell) => ({
+              a1: cell.a1,
+              oldText: cell.oldText,
+              newText: cell.newText,
+            })),
+            applied: false,
           };
-        }
-        // Proposals take no engine version; bind them to the one the agent read.
-        if (expectVersion !== undefined && (await api.version()) !== expectVersion)
-          throw new LiveRefusal({ code: "stale-version" });
-        const note = stringField(payload, "note");
-        const staged = await api.proposeChanges!({
-          agentId: context.assistantId,
-          note: note ?? null,
-          edits: proposal!.edits,
-        });
-        if (!staged.ok) throw new LiveRefusal({ code: staged.failure.code });
-        return {
-          proposalId: staged.proposal.id,
-          range: proposal!.range,
-          cells: staged.proposal.cells.slice(0, 200).map((cell) => ({
-            a1: cell.a1,
-            oldText: cell.oldText,
-            newText: cell.newText,
-          })),
-          applied: false,
-        };
-      }),
+        }),
+      operation === "proposeChanges" ? "staged" : "applied",
     );
     const result = outcome.result as { applied?: boolean; proposalId?: string; range?: string };
     if (result.proposalId !== undefined && !outcome.deduplicated) {
       context.onProposed?.({
         id: result.proposalId,
+        requestId: event.requestId,
         range: result.range ?? "",
         count: proposal?.edits.length ?? 0,
       });

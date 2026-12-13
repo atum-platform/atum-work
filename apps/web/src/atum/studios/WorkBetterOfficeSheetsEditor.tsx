@@ -164,6 +164,20 @@ interface SheetsDraft {
 }
 const closingFiles = new Map<string, Promise<SheetsDraft | null>>();
 
+// Presence belongs to the sending connection and is stripped on server hydration.
+// Keep only the last A1 coordinates on this device, never cell contents or a broker binding.
+function cursorKey(file: WorkSheetsEditorProps, sheet: string) {
+  return (
+    "work.sheetsStudio.cursor:" +
+    JSON.stringify([
+      file.environmentId,
+      file.threadRef?.threadId ?? file.cwd,
+      file.relativePath,
+      sheet,
+    ])
+  );
+}
+
 interface PendingJournal {
   readonly commits: SheetsCellCommit[];
   readonly formats: SheetsFormatChange[];
@@ -174,6 +188,7 @@ interface PendingJournal {
 
 interface PendingProposal {
   readonly id: string;
+  readonly requestId: string;
   readonly range: string;
   readonly count: number;
 }
@@ -406,7 +421,6 @@ export default function WorkBetterOfficeSheetsEditor(props: WorkSheetsEditorProp
         readonly status: "ready";
         readonly bytes: Uint8Array;
         readonly sha256: string;
-        readonly draft?: SheetsDraft;
       }
     | { readonly status: "failed" }
   >({ status: "loading" });
@@ -433,6 +447,10 @@ export default function WorkBetterOfficeSheetsEditor(props: WorkSheetsEditorProp
   const [sheetNames, setSheetNames] = useState<ReadonlyArray<string>>([]);
   const [activeSheetName, setActiveSheetName] = useState<string | null>(null);
   const [proposals, setProposals] = useState<ReadonlyArray<PendingProposal>>([]);
+  const decidingRef = useRef<Promise<void> | null>(null);
+  const [deciding, setDeciding] = useState(false);
+  const closingRef = useRef(false);
+  const pendingDraftRef = useRef<SheetsDraft | null>(null);
   const [liveUndoHint, setLiveUndoHint] = useState(false);
   const [trackedCommands, setTrackedCommands] = useState<XlsxCommandStore | null>(null);
   const [dialog, setDialog] = useState<
@@ -505,7 +523,7 @@ export default function WorkBetterOfficeSheetsEditor(props: WorkSheetsEditorProp
 
   const refreshCatalog = async (editor: XlsxAsyncEditorApi) => {
     const result = await editor.readCells({ ranges: [] });
-    if (!result.ok) return catalogRef.current;
+    if (!result.ok || apiRef.current !== editor) return catalogRef.current;
     const sheets = result.sheets.map((sheet) => ({ sheetId: sheet.sheetId, name: sheet.name }));
     catalogRef.current = sheets;
     setSheetNames(sheets.map((sheet) => sheet.name));
@@ -521,18 +539,6 @@ export default function WorkBetterOfficeSheetsEditor(props: WorkSheetsEditorProp
   };
 
   const selectionTarget = () => selectionRef.current?.label ?? latest.current.props.relativePath;
-
-  const recordCommand = useStableCallback((commandId: string, args: unknown) => {
-    const property = SHEETS_FORMAT_COMMAND_PROPERTIES[commandId];
-    if (property !== undefined) {
-      formatsRef.current.push({ target: selectionTarget(), property });
-      return;
-    }
-    const selection = selectionRef.current;
-    if (selection === null) return;
-    const layout = sheetsLayoutForCommand(commandId, args, selection.sheetName, selection.range);
-    if (layout !== null) layoutsRef.current.push(layout);
-  });
 
   const queueJournal = (entries: ReturnType<typeof sheetsJournalEntries>) => {
     const ref = latest.current.props.threadRef;
@@ -648,7 +654,8 @@ export default function WorkBetterOfficeSheetsEditor(props: WorkSheetsEditorProp
         const bytes = draft?.bytes ?? (await readDisk());
         const sha256 = draft?.sha256 ?? (await sha256Hex(bytes));
         if (cancelled) return;
-        setInitial({ status: "ready", bytes, sha256, ...(draft ? { draft } : {}) });
+        pendingDraftRef.current = draft ?? null;
+        setInitial({ status: "ready", bytes, sha256 });
         // The engine may take the buffer into its worker; it gets its own copy.
         setWorkbook(bytes.slice());
         updateView({ baseSha256: sha256 });
@@ -715,13 +722,11 @@ export default function WorkBetterOfficeSheetsEditor(props: WorkSheetsEditorProp
    * a live edit's `selection` must still match. Null while no cells are selected.
    */
   const trackSelection = (selection: XlsxPluginSelection) => {
+    selectionRef.current = null;
     if (selection === null) return null;
-    const sheetName =
-      catalogRef.current[selection.sheetIndex]?.name ??
-      catalogRef.current.find((sheet) => sheet.sheetId === selection.sheetId)?.name;
+    const sheetName = catalogRef.current.find((sheet) => sheet.sheetId === selection.sheetId)?.name;
     if (sheetName === undefined) return null;
     if (selection.cells === null) {
-      selectionRef.current = null;
       return { sheetName, range: null };
     }
     const range = selectionRange(selection.cells);
@@ -733,8 +738,20 @@ export default function WorkBetterOfficeSheetsEditor(props: WorkSheetsEditorProp
   /** Reports the settled selection: the panel's sheet and `Sheet!A1:B2` label. */
   const reportSelection = (selection: XlsxPluginSelection) => {
     const tracked = trackSelection(selection);
+    if (!restoredRef.current) return;
+    if (!tracked?.label) {
+      setSelectionLabel(null);
+      updateView({ selection: "" });
+    }
     if (tracked === null || selection === null) return;
     const { sheetName, range } = tracked;
+    try {
+      const key = cursorKey(latest.current.props, sheetName);
+      if (range === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, rangeA1(range));
+    } catch {
+      // Restricted storage still permits in-window restoration.
+    }
     setActiveSheetName(sheetName);
     if (range === null || tracked.label === undefined) {
       updateView({ sheet: sheetName });
@@ -767,6 +784,29 @@ export default function WorkBetterOfficeSheetsEditor(props: WorkSheetsEditorProp
     }
   };
 
+  const recordCommand = useStableCallback((commandId: string, args: unknown) => {
+    if (commandId === "insertSheet" || commandId === "deleteSheet" || commandId === "renameSheet") {
+      const editor = apiRef.current;
+      if (editor)
+        void refreshCatalog(editor)
+          .then(() => {
+            if (apiRef.current === editor && contextRef.current)
+              reportSelection(contextRef.current.snapshot.selection);
+          })
+          .catch(() => undefined);
+      return;
+    }
+    const property = SHEETS_FORMAT_COMMAND_PROPERTIES[commandId];
+    if (property !== undefined) {
+      formatsRef.current.push({ target: selectionTarget(), property });
+      return;
+    }
+    const selection = selectionRef.current;
+    if (selection === null) return;
+    const layout = sheetsLayoutForCommand(commandId, args, selection.sheetName, selection.range);
+    if (layout !== null) layoutsRef.current.push(layout);
+  });
+
   /** Saves the top-left visible cell as the scroll anchor that a reopen scrolls back to. */
   const reportScroll = () => {
     if (scrollTimerRef.current !== null) clearTimeout(scrollTimerRef.current);
@@ -798,7 +838,15 @@ export default function WorkBetterOfficeSheetsEditor(props: WorkSheetsEditorProp
     const sheets = catalogRef.current;
     const sheetIdOf = (name: string | undefined) =>
       name === undefined ? undefined : sheets.find((sheet) => sheet.name === name)?.sheetId;
-    const selection = saved?.selection === undefined ? null : parseQualifiedA1(saved.selection);
+    let cursor = saved?.selection;
+    if (cursor === undefined && saved?.sheet !== undefined) {
+      try {
+        cursor = localStorage.getItem(cursorKey(current, saved.sheet)) ?? undefined;
+      } catch {
+        // Only the shared sheet and scroll are available.
+      }
+    }
+    const selection = cursor === undefined ? null : parseQualifiedA1(cursor);
     const selectionSheetId = sheetIdOf(selection?.sheet ?? saved?.sheet);
     if (selection !== null && selectionSheetId !== undefined) {
       await navigate({ sheetId: selectionSheetId, range: selection.range, highlight: false });
@@ -815,7 +863,7 @@ export default function WorkBetterOfficeSheetsEditor(props: WorkSheetsEditorProp
         ? parseQualifiedA1(saved.scroll.anchor)
         : null;
     const scrollSheetId = sheetIdOf(scroll?.sheet);
-    if (scroll !== null && scrollSheetId !== undefined) {
+    if (scroll !== null && scrollSheetId !== undefined && scrollSheetId === selectionSheetId) {
       await withContext((context) =>
         context.navigation.scrollToCell(
           { sheetId: scrollSheetId, row: scroll.range.top, col: scroll.range.left },
@@ -844,7 +892,9 @@ export default function WorkBetterOfficeSheetsEditor(props: WorkSheetsEditorProp
     answerSheetsLiveEdit(
       {
         api: () =>
-          reloadingRef.current ? null : (apiRef.current as unknown as SheetsLiveEditorApi | null),
+          reloadingRef.current || closingRef.current || decidingRef.current
+            ? null
+            : (apiRef.current as unknown as SheetsLiveEditorApi | null),
         sync: () => syncRef.current,
         relativePath: () => latest.current.props.relativePath,
         readOnly: () => readOnlyRef.current,
@@ -935,15 +985,23 @@ export default function WorkBetterOfficeSheetsEditor(props: WorkSheetsEditorProp
           return new Uint8Array(bytes);
         },
         load: (bytes) => {
-          if (apiRef.current === null) return;
           reloadingRef.current = true;
+          restoredRef.current = false;
           selectionRef.current = null;
+          ownVersionsRef.current.clear();
+          beforeCacheRef.current.clear();
+          pendingJournalRef.current = null;
+          pendingDraftRef.current = null;
+          recoveryRef.current = null;
+          setLiveUndoHint(false);
           setProposals([]);
           setWorkbook(bytes.slice());
         },
         write,
         readDisk,
         onStateChange: (next) => {
+          if (recoveryRef.current && !sync.dirty && !next.saveFailed && !next.conflict)
+            refuse("engine");
           setSyncState(next);
           setDirty(sync.dirty);
           setConflictSha256(sync.conflictDisk?.sha256);
@@ -960,6 +1018,7 @@ export default function WorkBetterOfficeSheetsEditor(props: WorkSheetsEditorProp
       initial.sha256,
     );
     syncRef.current = sync;
+    closingRef.current = false;
     const current = latest.current.props;
     if (current.threadRef !== undefined) {
       const editor = {
@@ -972,7 +1031,24 @@ export default function WorkBetterOfficeSheetsEditor(props: WorkSheetsEditorProp
         get editorVersion() {
           return sync.editorVersion;
         },
-        flush: () => sync.flush(),
+        flush: async () => {
+          const ready = apiRef.current;
+          if (!ready || reloadingRef.current || decidingRef.current || liveDepthRef.current > 0)
+            return {
+              status: "dirty" as const,
+              diskSha256: sync.baseSha256,
+              editorVersion: sync.editorVersion,
+            };
+          // Drain accepted grid input even when onDocumentChange hasn't reached us yet.
+          await ready.version();
+          if (ready !== apiRef.current || reloadingRef.current || decidingRef.current)
+            return {
+              status: "dirty" as const,
+              diskSha256: sync.baseSha256,
+              editorVersion: sync.editorVersion,
+            };
+          return sync.flush();
+        },
         lookupLiveRequest: (requestId: string) => sync.lookupLiveRequest(requestId),
         liveEdit,
       };
@@ -985,6 +1061,7 @@ export default function WorkBetterOfficeSheetsEditor(props: WorkSheetsEditorProp
       );
     }
     return () => {
+      closingRef.current = true;
       reloadRegistrationRef.current?.();
       reloadRegistrationRef.current = null;
       registration?.dispose();
@@ -993,11 +1070,13 @@ export default function WorkBetterOfficeSheetsEditor(props: WorkSheetsEditorProp
       workerRoot.current = null;
       const editor = apiRef.current;
       const close = async (): Promise<SheetsDraft | null> => {
-        if (!editor) return initial.draft ?? null;
+        if (!editor) return pendingDraftRef.current;
+        await decidingRef.current;
+        await editor.version().catch(() => undefined);
         const result = await sync.flushForClose();
         if (result.status === "clean") return null;
         // A stale write must still present the same three-way choice on reopen.
-        const bytes = await editor.save();
+        const bytes = recoveryRef.current ?? (await editor.save());
         const journal = [...carriedEntriesRef.current];
         const pending = pendingJournalRef.current;
         const names = catalogRef.current.map((sheet) => sheet.name);
@@ -1021,7 +1100,7 @@ export default function WorkBetterOfficeSheetsEditor(props: WorkSheetsEditorProp
         };
       };
       const closing = close()
-        .catch(() => initial.draft ?? null)
+        .catch(() => pendingDraftRef.current)
         .finally(() => {
           syncRef.current = null;
           sync.dispose();
@@ -1087,7 +1166,7 @@ export default function WorkBetterOfficeSheetsEditor(props: WorkSheetsEditorProp
   const seenRefreshRevision = useRef(props.refreshRevision);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- A new file revision or explicit refresh asks the controller to compare the disk with what the editor holds.
   useEffect(() => {
-    if (initial.status !== "ready") return;
+    if (initial.status !== "ready" || api === null) return;
     const sync = syncRef.current;
     if (!sync) return;
     if (
@@ -1099,7 +1178,7 @@ export default function WorkBetterOfficeSheetsEditor(props: WorkSheetsEditorProp
     seenRevision.current = props.revision;
     seenRefreshRevision.current = props.refreshRevision;
     void sync.diskChanged();
-  }, [initial.status, props.revision, props.refreshRevision]);
+  }, [api, initial.status, props.revision, props.refreshRevision]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Scrolls to and flashes the cell range a work_open_file highlight names.
   useEffect(() => {
@@ -1141,6 +1220,10 @@ export default function WorkBetterOfficeSheetsEditor(props: WorkSheetsEditorProp
       switch (event.type) {
         case "selection-change":
           trackSelection(event.selection);
+          setActiveSheetName(
+            catalogRef.current.find((sheet) => sheet.sheetId === event.selection?.sheetId)?.name ??
+              null,
+          );
           return;
         case "selection-settle":
           reportSelection(event.selection);
@@ -1171,7 +1254,6 @@ export default function WorkBetterOfficeSheetsEditor(props: WorkSheetsEditorProp
   );
 
   const onCommit = useStableCallback((commit: XlsxPluginCellCommit) => {
-    if (liveDepthRef.current > 0) return;
     const sheet = catalogRef.current.find((entry) => entry.sheetId === commit.sheetId)?.name;
     if (sheet === undefined) return;
     const commits = commitsRef.current;
@@ -1197,46 +1279,75 @@ export default function WorkBetterOfficeSheetsEditor(props: WorkSheetsEditorProp
     createAwarenessPlugin({ store: overlay, onContext, onEvent: onPluginEvent, onCommit }),
   ]);
 
-  const decideProposal = async (id: string, decision: "accept" | "reject") => {
+  const decideProposal = async (
+    { id, requestId }: PendingProposal,
+    decision: "accept" | "reject",
+  ) => {
     const editor = apiRef.current;
-    if (editor === null) return;
-    // The cells are the assistant's: an accepted proposal is not the person's own typing.
-    liveDepthRef.current += 1;
-    let accepted = false;
-    try {
-      // A just-staged proposal reaches the command store on the editor's next refresh.
-      for (let attempt = 0; attempt < 20; attempt += 1) {
-        const command = decision === "accept" ? "proposalAccept" : "proposalReject";
-        if (editor.commands.getState(command, { proposalId: id }).enabled) break;
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      }
-      const result =
-        decision === "accept"
-          ? await editor.commands.execute("proposalAccept", { proposalId: id })
-          : await editor.commands.execute("proposalReject", { proposalId: id });
-      accepted = result.ok && decision === "accept";
-      if (result.ok || (!result.ok && result.failure.code === "proposal-not-found")) {
-        setProposals((previous) => previous.filter((entry) => entry.id !== id));
-      }
-      if (result.ok) {
-        toastManager.add({
-          type: "success",
-          title:
-            decision === "accept"
-              ? copy("work.cowork.w3.sheets.proposalAcceptedToast")
-              : copy("work.cowork.w3.sheets.proposalRejectedToast"),
-        });
-      }
-    } finally {
-      liveDepthRef.current -= 1;
-      versionsDuringLiveRef.current = [];
+    const sync = syncRef.current;
+    if (!editor || !sync || reloadingRef.current) return;
+    // A just-staged proposal reaches the command store on the editor's next refresh.
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      const command = decision === "accept" ? "proposalAccept" : "proposalReject";
+      if (editor.commands.getState(command, { proposalId: id }).enabled) break;
+      await new Promise((resolve) => setTimeout(resolve, 50));
     }
-    if (accepted) {
-      syncRef.current?.edited();
+    if (
+      decision === "accept" &&
+      sync.pendingLiveRequestIds.length >= 64 &&
+      (await sync.flush()).status !== "clean"
+    )
+      return;
+    await editor.version();
+    const execute = async () => {
+      if (
+        editor !== apiRef.current ||
+        reloadingRef.current ||
+        (decision === "accept" && readOnlyRef.current)
+      )
+        throw new Error("Proposal target changed");
+      // Keep manual input during the refresh wait. Only the decision itself is assistant work.
+      liveDepthRef.current += 1;
+      try {
+        const result =
+          decision === "accept"
+            ? await editor.commands.execute("proposalAccept", { proposalId: id })
+            : await editor.commands.execute("proposalReject", { proposalId: id });
+        if (!result.ok || result.status !== "executed") throw new Error("Proposal not applied");
+      } finally {
+        liveDepthRef.current -= 1;
+        versionsDuringLiveRef.current = [];
+      }
+    };
+    if (decision === "accept") {
+      await sync.executeLiveRequest(requestId, execute, "accept");
       setDirty(true);
       updateView({ dirty: true });
       registrationRef.current?.refresh();
-    }
+    } else await execute();
+    setProposals((previous) => previous.filter((entry) => entry.id !== id));
+    toastManager.add({
+      type: "success",
+      title:
+        decision === "accept"
+          ? copy("work.cowork.w3.sheets.proposalAcceptedToast")
+          : copy("work.cowork.w3.sheets.proposalRejectedToast"),
+    });
+  };
+
+  const decideProposals = (decision: "accept" | "reject") => {
+    if (decidingRef.current || liveDepthRef.current > 0) return;
+    setDeciding(true);
+    decidingRef.current = (async () => {
+      for (const proposal of proposals) await decideProposal(proposal, decision);
+    })()
+      .catch(() => {
+        // A refused input leaves the proposal in place for another attempt.
+      })
+      .finally(() => {
+        decidingRef.current = null;
+        setDeciding(false);
+      });
   };
 
   const renameValidation = (value: string): string | null => {
@@ -1480,13 +1591,8 @@ export default function WorkBetterOfficeSheetsEditor(props: WorkSheetsEditorProp
             <Button
               size="xs"
               variant="outline"
-              disabled={readOnly}
-              onClick={() => {
-                const ids = proposals.map((proposal) => proposal.id);
-                void (async () => {
-                  for (const id of ids) await decideProposal(id, "accept");
-                })();
-              }}
+              disabled={readOnly || deciding}
+              onClick={() => decideProposals("accept")}
               data-work-sheets-accept=""
             >
               <CheckIcon />
@@ -1495,12 +1601,8 @@ export default function WorkBetterOfficeSheetsEditor(props: WorkSheetsEditorProp
             <Button
               size="xs"
               variant="outline"
-              onClick={() => {
-                const ids = proposals.map((proposal) => proposal.id);
-                void (async () => {
-                  for (const id of ids) await decideProposal(id, "reject");
-                })();
-              }}
+              disabled={deciding}
+              onClick={() => decideProposals("reject")}
               data-work-sheets-reject=""
             >
               <XIcon />
@@ -1553,13 +1655,14 @@ export default function WorkBetterOfficeSheetsEditor(props: WorkSheetsEditorProp
             onDocumentChange={(change) => onDocumentChange(change.version)}
             plugins={plugins}
             onReady={(ready) => {
-              const resumed = apiRef.current === null && initial.draft && syncRef.current;
+              const draft = pendingDraftRef.current;
               apiRef.current = ready;
               setApi(ready);
               setTrackedCommands(trackCommands(ready.commands, recordCommand));
               if (reloadingRef.current) {
                 // A reload reopened the workbook: nothing typed since belongs to the old bytes.
                 reloadingRef.current = false;
+                versionsDuringLiveRef.current = [];
                 commitsRef.current = new Map();
                 formatsRef.current = [];
                 layoutsRef.current = [];
@@ -1568,10 +1671,11 @@ export default function WorkBetterOfficeSheetsEditor(props: WorkSheetsEditorProp
                 baselineCatalogRef.current = null;
                 setDirty(syncRef.current?.dirty ?? false);
               }
-              if (resumed && initial.draft && syncRef.current) {
+              if (draft && syncRef.current) {
+                pendingDraftRef.current = null;
                 closingFiles.delete(draftKey);
-                carriedEntriesRef.current = [...initial.draft.journal];
-                syncRef.current.resumeDraft(initial.draft.liveRequestIds);
+                carriedEntriesRef.current = [...draft.journal];
+                syncRef.current.resumeDraft(draft.liveRequestIds);
                 setDirty(true);
                 registrationRef.current?.refresh();
                 void syncRef.current.diskChanged();
@@ -1595,8 +1699,7 @@ export default function WorkBetterOfficeSheetsEditor(props: WorkSheetsEditorProp
                 .recoverySave()
                 .then(async ({ bytes }) => {
                   recoveryRef.current = bytes;
-                  const result = await sync.flush().catch(() => null);
-                  if (result?.status === "clean") refuse("engine");
+                  if ((await sync.flushForClose()).status === "clean") refuse("engine");
                 })
                 .catch(() => refuse("engine"));
             }}

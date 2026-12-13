@@ -572,7 +572,29 @@ describe("Sheets live edits (plan 5.5, 6.2)", () => {
         ],
       },
     ]);
-    expect(h.proposed).toEqual([{ id: "p1", range: "'Doanh thu'!E2:E3", count: 2 }]);
+    expect(h.proposed).toEqual([
+      { id: "p1", requestId: "req-1", range: "'Doanh thu'!E2:E3", count: 2 },
+    ]);
+    expect(h.sync.dirty).toBe(false);
+    expect(h.sync.pendingLiveRequestIds).toEqual([]);
+    expect(await h.answer("proposeChanges", { edits: [{ cell: "A1", input: "1" }] })).toMatchObject(
+      {
+        status: "stale_target",
+        reason: "invalid-step",
+      },
+    );
+    h.setSelection(SELECTION);
+    vi.spyOn(h.engine.api, "version").mockImplementationOnce(async () => {
+      h.setSelection("東京!A1");
+      return "v1";
+    });
+    const pending = h.answer(
+      "proposeChanges",
+      { expectVersion: "v1", edits: [{ cell: "A1", input: "1" }] },
+      { selection: SELECTION },
+    );
+    expect(await pending).toMatchObject({ status: "stale_target", reason: "selection" });
+    expect(h.engine.proposals).toHaveLength(1);
     expect(
       await h.answer("proposeChanges", {
         expectVersion: "v0",
@@ -584,6 +606,29 @@ describe("Sheets live edits (plan 5.5, 6.2)", () => {
     expect(
       await unsupported.answer("proposeChanges", { edits: [{ cell: "A1", input: "1" }] }),
     ).toMatchObject({ status: "stale_target", reason: "unsupported" });
+  });
+
+  it("never substitutes the selected sheet for an explicit target", async () => {
+    const h = harness();
+    expect(await h.answer("readCells", { sheet: "東京" })).toMatchObject({
+      result: { ranges: [{ range: "'東京'!A1:Z50" }] },
+    });
+    expect(
+      await h.answer("applyEdits", {
+        expectVersion: "v1",
+        steps: [{ ...SUM_STEP, range: "E2:E9", sheet: 1 }],
+      }),
+    ).toMatchObject({ status: "stale_target", reason: "invalid-step" });
+    expect(h.engine.batches).toHaveLength(0);
+    expect(
+      await h.answer("applyEdits", {
+        expectVersion: "v1",
+        steps: [
+          { op: "setFormulas", formulas: [["=2"]], target: { sheetId: "sheet:1", range: "A1" } },
+        ],
+      }),
+    ).toMatchObject({ status: "applied" });
+    expect(h.engine.cells.get("sheet:1:A1")).toBe("=2");
   });
 
   it("navigates and highlights ranges, and renders a bounded PNG", async () => {

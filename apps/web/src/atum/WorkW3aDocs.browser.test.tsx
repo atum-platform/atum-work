@@ -210,6 +210,11 @@ async function studioSession(options?: { readonly flag?: boolean | undefined }) 
     [Symbol.asyncDispose]: async () => {
       setWorkDocsStudioFlagForTests(undefined);
       resetQueuedWorkUserEditsForTests();
+      expect(
+        (await commands.externalNetworkRequests()).filter(
+          (url) => url !== "https://fonts.googleapis.com/css2?family=Probe",
+        ),
+      ).toEqual([]);
     },
   };
 }

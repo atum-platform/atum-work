@@ -136,3 +136,25 @@ xlsx WebAssembly engines were already shipped by upstream. npm unpacked: +0.7 MB
   repair prompt; a 50,000-row sheet scrolling smoothly) needs the packaged build and Excel.
 - Sort / filter / freeze / duplicate sheet in the studio toolbar wait for engine commands.
 - Scroll restore is by top-left cell (sheet pixels are not exposed).
+
+## W3b review and fix
+
+Chromium reproduced a failed PNG export on a named sheet and a lost proposal acceptance
+when the tab closed immediately after the click. The editor now passes a tab name to the
+native PNG exporter, respects explicit ranges and sheet targets, and checks proposal
+versions and selection again after the worker responds.
+
+Staging is in memory. Only acceptance puts the proposal request ID in the next save.
+The decision uses the same save barrier as direct edits and keeps the original replay
+response. Closing drains decisions and pending grid input before flushing. Reopening a
+conflict restores the draft once, including its original base and outstanding request IDs.
+History treats a fallback viewer as a viewer when the editor registration is gone.
+
+The server deliberately omits connection presence on hydration. A device-local A1 cursor
+keyed by environment, thread or workspace, file and sheet restores position when no live
+selection exists. A scroll anchor on a different sheet cannot redirect the restored range.
+The Docs and Sheets Chromium suites check external requests through teardown, including
+fallback paths. Unit regression passed 93 tests. The nine Chromium suites passed 43 tests,
+including real PNG output, immediate acceptance and close, and cell comparison across a
+conflicting tab switch. Packaged proof and the Excel corpus remain outstanding. Both
+studios stay off by default.

@@ -2,7 +2,7 @@ import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { createElement, useEffect } from "react";
 import { expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { commands, page } from "vite-plus/test/browser";
 import "~/index.css";
 import { makeWorkbook } from "../../test/fixtures/xlsx/makeWorkbook";
 import { render } from "../../test/render";
@@ -98,6 +98,7 @@ function mount(relativePath: string, mode: "work" | "code" = "work") {
 }
 
 async function studioSession(engine: (typeof harness)["engine"]) {
+  await commands.blockExternalNetwork();
   await page.viewport(1280, 900);
   setWorkSheetsStudioFlagForTests(true);
   resetWorkSheetsStudioFallbacksForTests();
@@ -109,6 +110,7 @@ async function studioSession(engine: (typeof harness)["engine"]) {
     [Symbol.asyncDispose]: async () => {
       setWorkSheetsStudioFlagForTests(undefined);
       resetWorkSheetsStudioFallbacksForTests();
+      expect(await commands.externalNetworkRequests()).toEqual([]);
     },
   };
 }

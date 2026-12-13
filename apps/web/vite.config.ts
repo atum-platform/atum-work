@@ -192,7 +192,7 @@ const browserTestProject = {
           networkGuards.set(context, guard);
           await context.route("**/*", (route) => {
             const url = route.request().url();
-            if (url.startsWith(origin) || /^(data|blob):/u.test(url)) {
+            if (new URL(url).origin === origin || /^(data|blob):/u.test(url)) {
               guard.local.push(url.slice(origin.length));
               return route.fallback();
             }
