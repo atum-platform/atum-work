@@ -115,9 +115,8 @@ const namesUnitTest = namedTestFiles?.some((file) => !/\.browser\.test\.tsx?$/.t
 const browserTestApiPort = 20_000 + ((Hash.string(import.meta.dirname) >>> 0) % 4_000);
 
 // Requests the Docs studio browser test refused (see `blockExternalNetwork`).
-const externalRequests: string[] = [];
-const localRequests: string[] = [];
-let networkBlocked = false;
+// One guard per browser context: test files run side by side in separate contexts.
+const networkGuards = new WeakMap<object, { external: string[]; local: string[] }>();
 
 const browserTestProject = {
   extends: true,
@@ -145,6 +144,7 @@ const browserTestProject = {
       "@betteroffice/pptx",
       "@betteroffice/xlsx",
       "@betteroffice/xlsx/headless",
+      "@betteroffice/xlsx-react",
       "fast-xml-parser",
       "parse5",
       "entities",
@@ -181,26 +181,31 @@ const browserTestProject = {
         pointerUp: async ({ page }) => {
           await page.mouse.up();
         },
-        // Work Docs studio offline proof (plan 6.1 BO-3): refuses every request that would
-        // leave the test server, workers included, and lists what was refused.
+        // Work studio offline proof (plan 6.1 BO-3): refuses every request that would leave the
+        // test server, workers included, and lists what was refused. The lists only grow: test
+        // files run side by side, so one file's guard must not erase another's evidence.
         blockExternalNetwork: async ({ page }) => {
           const origin = new URL(page.url()).origin;
-          externalRequests.length = 0;
-          localRequests.length = 0;
-          if (networkBlocked) return;
-          networkBlocked = true;
-          await page.context().route("**/*", (route) => {
+          const context = page.context();
+          if (networkGuards.has(context)) return;
+          const guard = { external: [] as string[], local: [] as string[] };
+          networkGuards.set(context, guard);
+          await context.route("**/*", (route) => {
             const url = route.request().url();
-            if (url.startsWith(origin) || /^(data|blob):/u.test(url)) {
-              localRequests.push(url.slice(origin.length));
+            if (new URL(url).origin === origin || /^(data|blob):/u.test(url)) {
+              guard.local.push(url.slice(origin.length));
               return route.fallback();
             }
-            externalRequests.push(url);
+            guard.external.push(url);
             return route.abort("blockedbyclient");
           });
         },
-        externalNetworkRequests: async () => [...externalRequests],
-        localNetworkRequests: async () => [...localRequests],
+        externalNetworkRequests: async ({ page }) => [
+          ...(networkGuards.get(page.context())?.external ?? []),
+        ],
+        localNetworkRequests: async ({ page }) => [
+          ...(networkGuards.get(page.context())?.local ?? []),
+        ],
         // The engine behind BetterOffice's `office_verify`, run on bytes the browser saved.
         officeVerifyDocx: async (_context, base64: string) => {
           const { createRequire } = await import("node:module");
@@ -216,6 +221,37 @@ const browserTestProject = {
           };
           const document = await agents.openDocx(new Uint8Array(Buffer.from(base64, "base64")));
           return JSON.parse(JSON.stringify(await document.verify())) as unknown;
+        },
+        // The same engine for a workbook the Sheets studio saved: verify, and read ranges back.
+        officeVerifyXlsx: async (
+          _context,
+          base64: string,
+          refs: ReadonlyArray<{ readonly sheet: string; readonly range: string }> = [],
+        ) => {
+          const { createRequire } = await import("node:module");
+          const { pathToFileURL } = await import("node:url");
+          const serverRequire = createRequire(new URL("../server/package.json", import.meta.url));
+          const agents = (await import(
+            pathToFileURL(serverRequire.resolve("@betteroffice/agents")).href
+          )) as {
+            openXlsx: (bytes: Uint8Array) => Promise<{
+              verify: () => Promise<unknown>;
+              readCells: (ref: { sheet: string; range: string }) => unknown;
+              list: () => unknown;
+            }>;
+          };
+          const workbook = await agents.openXlsx(new Uint8Array(Buffer.from(base64, "base64")));
+          return JSON.parse(
+            JSON.stringify({
+              verify: await workbook.verify(),
+              sheets: workbook.list(),
+              reads: refs.map((ref) => workbook.readCells(ref)),
+            }),
+          ) as unknown;
+        },
+        // Types text as an input method would (the grid's cell editor takes composed text).
+        insertText: async ({ page }, text: string) => {
+          await page.keyboard.insertText(text);
         },
       },
     },

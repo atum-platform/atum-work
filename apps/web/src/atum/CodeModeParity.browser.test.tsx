@@ -17,6 +17,7 @@ import {
   timelineRowRenderer,
 } from "./seams";
 import { setWorkDocsStudioFlagForTests } from "./studios/workDocsStudioFlag";
+import { setWorkSheetsStudioFlagForTests } from "./studios/workSheetsStudioFlag";
 import {
   readActivePanelContext,
   usePresentationSlideStore,
@@ -47,6 +48,7 @@ const mocks = vi.hoisted(() => ({
       },
   docxMounts: 0,
   docsStudioMounts: 0,
+  sheetsStudioMounts: 0,
   slideScrollCalls: [] as number[],
   presentationSlideCount: 4,
 }));
@@ -156,6 +158,15 @@ vi.mock(import("./studios/WorkDocsStudio"), () => ({
       mocks.docsStudioMounts += 1;
     }, []);
     return <div data-testid="mock-work-docs-studio" />;
+  },
+}));
+
+vi.mock(import("./studios/WorkSheetsStudio"), () => ({
+  default: () => {
+    useEffect(() => {
+      mocks.sheetsStudioMounts += 1;
+    }, []);
+    return <div data-testid="mock-work-sheets-studio" />;
   },
 }));
 
@@ -390,10 +401,61 @@ describe.runIf(import.meta.env.VITE_ATUM_WORK_BUILD === "1")(
         expect(mocks.docsStudioMounts).toBe(0);
       } finally {
         setWorkDocsStudioFlagForTests(undefined);
-        mocks.serverConfig = null;
         mocks.assetUrlState = { _tag: "Loading" };
         mocks.fileReadError = null;
         await docxScreen.unmount();
+      }
+
+      // A writable .xlsx stays on upstream's read-only spreadsheet viewer in Code mode, even with
+      // the Work Sheets studio switched on: zero studio mounts.
+      setWorkSheetsStudioFlagForTests(true);
+      mocks.sheetsStudioMounts = 0;
+      const xlsxPath = "reports/code-parity.xlsx";
+      mocks.fileReadError = { failure: "binary_file", relativePath: xlsxPath };
+      mocks.assetUrlState = {
+        _tag: "Success",
+        url: "blob:code-parity-xlsx",
+        fileRevision: "rev-1",
+      };
+      const xlsxScreen = await render(
+        <FilePreviewPanel
+          environmentId={envId}
+          cwd="/workspace"
+          projectName="demo"
+          relativePath={xlsxPath}
+          threadRef={ref}
+          composerDraftTarget={ref}
+          keybindings={[] as never}
+          availableEditors={[]}
+          openInShortcutEnabled={false}
+          revealLine={null}
+          revealRequestId={0}
+          revealTarget={undefined}
+          refreshRevision={0}
+          onOpenFile={vi.fn()}
+          onNavigateFolder={vi.fn()}
+          folderTrail={undefined}
+          onPendingChange={vi.fn()}
+          selectedFilePending={false}
+          workspaceMutationId={null}
+        />,
+      );
+      try {
+        await vi.waitFor(() => {
+          expect(
+            xlsxScreen.container.querySelector('[data-testid="mock-readonly-office-xlsx"]'),
+          ).not.toBeNull();
+        });
+        expect(
+          xlsxScreen.container.querySelector('[data-testid="mock-work-sheets-studio"]'),
+        ).toBeNull();
+        expect(mocks.sheetsStudioMounts).toBe(0);
+      } finally {
+        setWorkSheetsStudioFlagForTests(undefined);
+        mocks.serverConfig = null;
+        mocks.assetUrlState = { _tag: "Loading" };
+        mocks.fileReadError = null;
+        await xlsxScreen.unmount();
       }
     });
 

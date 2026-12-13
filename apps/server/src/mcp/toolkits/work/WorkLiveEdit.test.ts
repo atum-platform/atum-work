@@ -1146,3 +1146,285 @@ describe("work_live_edit MCP bridge (W3a Docs studio)", () => {
     }),
   );
 });
+
+/**
+ * The open Sheets studio as the broker sees it: bound to the user's selected range, the engine
+ * version its reads return, and the editor version; structural steps refused as `unsupported`.
+ */
+const connectSimulatedSheetsEditor = (input: {
+  readonly broker: WorkPanelBroker.WorkPanelBroker["Service"];
+  readonly connectionId: string;
+  readonly relativePath: string;
+  readonly baseSha256: string;
+  readonly initialSelection: string;
+}) =>
+  Effect.gen(function* () {
+    const received: WorkPanelBrokerLiveEditRequest[] = [];
+    const appliedEdits: WorkPanelBrokerLiveEditRequest[] = [];
+    let selection = input.initialSelection;
+    let editorVersion = 0;
+    let engineVersion = 1;
+    const column = new Map<string, string>();
+
+    const stream = yield* input.broker.connect(input.connectionId, {
+      threadId,
+      windowId: "win-sheets",
+      openFiles: [
+        {
+          relativePath: input.relativePath,
+          editorInstanceId: "ed-sheets",
+          editorVersion,
+          dirty: false,
+        },
+      ],
+    });
+    const connectedQueue = yield* Queue.unbounded<void>();
+    const stale = (event: WorkPanelBrokerLiveEditRequest, reason: string) =>
+      ({
+        kind: "live_edit",
+        requestId: event.requestId,
+        status: "stale_target",
+        reason,
+        editorVersion,
+        currentSha256: input.baseSha256,
+      }) satisfies WorkPanelBrokerLiveEditResponse;
+
+    const handleLiveEdit = (
+      event: WorkPanelBrokerLiveEditRequest,
+    ): Effect.Effect<WorkPanelBrokerLiveEditResponse> =>
+      Effect.gen(function* () {
+        received.push(event);
+        if (event.relativePath !== input.relativePath) return stale(event, "path");
+        if (event.baseSha256 !== input.baseSha256) return stale(event, "base");
+        const payload = (event.payload ?? {}) as {
+          expectVersion?: string;
+          steps?: Array<{ op: string; range?: string; formulas?: string[][] }>;
+        };
+        if (event.operation === "readCells") {
+          return {
+            kind: "live_edit",
+            requestId: event.requestId,
+            status: "applied",
+            editorVersion,
+            result: {
+              version: `v${engineVersion}`,
+              selection,
+              truncated: false,
+              ranges: [
+                {
+                  range: "'Doanh thu'!E2:E3",
+                  cells: [
+                    [{ a1: "E2", formula: column.get("E2") ?? null }],
+                    [{ a1: "E3", formula: column.get("E3") ?? null }],
+                  ],
+                },
+              ],
+            },
+          };
+        }
+        if (event.operation !== "applyEdits") return stale(event, "unsupported_operation");
+        if (event.expectedVersion !== editorVersion) return stale(event, "version");
+        if (event.selection !== undefined && event.selection !== selection) {
+          return stale(event, "selection");
+        }
+        if (payload.steps?.some((step) => step.op === "insertRows")) {
+          return stale(event, "unsupported");
+        }
+        if (payload.expectVersion !== `v${engineVersion}`) return stale(event, "version");
+        appliedEdits.push(event);
+        for (const step of payload.steps ?? []) {
+          step.formulas?.forEach(([formula], index) => column.set(`E${index + 2}`, formula ?? ""));
+        }
+        editorVersion += 1;
+        engineVersion += 1;
+        yield* input.broker.updateOpenFiles(input.connectionId, threadId, [
+          {
+            relativePath: input.relativePath,
+            editorInstanceId: "ed-sheets",
+            editorVersion,
+            dirty: true,
+          },
+        ]);
+        return {
+          kind: "live_edit",
+          requestId: event.requestId,
+          status: "applied",
+          editorVersion,
+          result: { version: `v${engineVersion}`, applied: true, changedCells: 2 },
+        };
+      });
+
+    const fiber = yield* stream.pipe(
+      Stream.runForEach((event) => {
+        if (event.kind === "connected") {
+          return Queue.offer(connectedQueue, undefined).pipe(Effect.asVoid);
+        }
+        if (event.kind !== "live_edit") return Effect.void;
+        return handleLiveEdit(event).pipe(
+          Effect.flatMap((response) => input.broker.respond(input.connectionId, response)),
+          Effect.ignore,
+        );
+      }),
+      Effect.forkChild,
+    );
+    yield* Queue.take(connectedQueue);
+    return {
+      received,
+      appliedEdits,
+      column,
+      setSelection: (next: string) => {
+        selection = next;
+      },
+      stop: Fiber.interrupt(fiber).pipe(Effect.asVoid),
+    };
+  });
+
+describe("work_live_edit MCP bridge (W3b Sheets studio)", () => {
+  it.effect(
+    "reads cells and writes formulas into the selected range, refusing a moved selection, a stale read and structural steps",
+    () =>
+      Effect.gen(function* () {
+        const workspace = yield* Effect.promise(() =>
+          NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "w3b-live-edit-sheets-")),
+        );
+        try {
+          const bytes = Buffer.from("xlsx-bytes-v1");
+          const sha = sha256Hex(bytes);
+          yield* Effect.promise(() =>
+            NodeFSP.writeFile(NodePath.join(workspace, "Budget.xlsx"), bytes),
+          );
+          yield* Effect.gen(function* () {
+            yield* seedThreadRow(workspace);
+            const server = yield* McpServer.McpServer;
+            const workPanel = yield* WorkPanelService.WorkPanelService;
+            const broker = yield* WorkPanelBroker.WorkPanelBroker;
+            const editor = yield* connectSimulatedSheetsEditor({
+              broker,
+              connectionId: "conn-sheets",
+              relativePath: "Budget.xlsx",
+              baseSha256: sha,
+              initialSelection: "'Doanh thu'!B2:D3",
+            });
+            yield* workPanel.recordTurnConnection(threadId, "conn-sheets");
+            const call = (args: Record<string, unknown>) =>
+              server
+                .callTool({ name: "work_live_edit", arguments: { path: "Budget.xlsx", ...args } })
+                .pipe(
+                  Effect.provideService(McpInvocationContext.McpInvocationContext, makeScope()),
+                );
+            const sumStep = {
+              op: "setFormulas",
+              range: "'Doanh thu'!E2:E3",
+              formulas: [["=SUM(B2:D2)"], ["=SUM(B3:D3)"]],
+            };
+            try {
+              // 1. readCells: the engine version and the user's selection.
+              const read = yield* call({ operation: "readCells", payload: {} });
+              expect(read.isError).toBe(false);
+              expect(read.structuredContent).toMatchObject({
+                ok: true,
+                brokerStatus: "acknowledged",
+                operation: "readCells",
+                editorVersion: 0,
+                result: { version: "v1", selection: "'Doanh thu'!B2:D3" },
+              });
+
+              // 2. The user moved the selection before the edit arrived: STALE_TARGET, nothing applied.
+              editor.setSelection("'Doanh thu'!A7");
+              const moved = yield* call({
+                operation: "applyEdits",
+                expectSha256: sha,
+                expectEditorVersion: 0,
+                expectSelection: "'Doanh thu'!B2:D3",
+                requestId: "sheets-moved",
+                payload: { expectVersion: "v1", steps: [sumStep] },
+              });
+              expect(moved.structuredContent).toMatchObject({
+                ok: false,
+                code: "STALE_TARGET",
+                reason: "selection",
+                requestId: "sheets-moved",
+                retryable: true,
+              });
+              expect(editor.appliedEdits).toHaveLength(0);
+
+              // 3. Back on B2:D3: one applied transaction.
+              editor.setSelection("'Doanh thu'!B2:D3");
+              const applied = yield* call({
+                operation: "applyEdits",
+                expectSha256: sha,
+                expectEditorVersion: 0,
+                expectSelection: "'Doanh thu'!B2:D3",
+                requestId: "sheets-sum",
+                payload: { expectVersion: "v1", steps: [sumStep] },
+              });
+              expect(applied.structuredContent).toEqual({
+                ok: true,
+                brokerStatus: "acknowledged",
+                requestId: "sheets-sum",
+                path: "Budget.xlsx",
+                operation: "applyEdits",
+                applied: true,
+                editorVersion: 1,
+                result: { version: "v2", applied: true, changedCells: 2 },
+              });
+              expect(editor.column.get("E3")).toBe("=SUM(B3:D3)");
+
+              // 4. A duplicate requestId replays the settled result without applying twice.
+              const replay = yield* call({
+                operation: "applyEdits",
+                expectSha256: sha,
+                expectEditorVersion: 0,
+                expectSelection: "'Doanh thu'!B2:D3",
+                requestId: "sheets-sum",
+                payload: { expectVersion: "v1", steps: [sumStep] },
+              });
+              expect(replay.structuredContent).toMatchObject({
+                ok: true,
+                requestId: "sheets-sum",
+                editorVersion: 1,
+                replayed: true,
+              });
+              expect(editor.appliedEdits).toHaveLength(1);
+
+              // 5. A stale engine read is refused.
+              const staleRead = yield* call({
+                operation: "applyEdits",
+                expectSha256: sha,
+                expectEditorVersion: 1,
+                requestId: "sheets-stale",
+                payload: { expectVersion: "v1", steps: [sumStep] },
+              });
+              expect(staleRead.structuredContent).toMatchObject({
+                ok: false,
+                code: "STALE_TARGET",
+                reason: "version",
+                currentEditorVersion: 1,
+              });
+
+              // 6. Structural steps are not live edits: refused, not retryable, with a hint.
+              const structural = yield* call({
+                operation: "applyEdits",
+                expectSha256: sha,
+                expectEditorVersion: 1,
+                requestId: "sheets-rows",
+                payload: { expectVersion: "v2", steps: [{ op: "insertRows", range: "A3" }] },
+              });
+              expect(structural.structuredContent).toMatchObject({
+                ok: false,
+                code: "STALE_TARGET",
+                reason: "unsupported",
+                retryable: false,
+                hint: expect.stringContaining("work_commit_file"),
+              });
+              expect(editor.appliedEdits).toHaveLength(1);
+            } finally {
+              yield* editor.stop;
+            }
+          }).pipe(Effect.provide(makeHarness({ workspaceRoot: workspace })));
+        } finally {
+          yield* Effect.promise(() => NodeFSP.rm(workspace, { recursive: true, force: true }));
+        }
+      }),
+  );
+});

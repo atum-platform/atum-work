@@ -504,6 +504,8 @@ it.effect(
         expect(deckAndSheet?.text).toContain("Q4 Budget Model.xlsx");
         expect(deckAndSheet?.text).toContain("work_commit_file");
         expect(deckAndSheet?.text).toContain("BetterOffice");
+        // The live Sheets studio hint (W3b) stays within the context budget.
+        expect(deckAndSheet?.text).toContain("`readCells` -> `applyEdits` or `proposeChanges`");
         expect(Buffer.byteLength(deckAndSheet!.text, "utf8")).toBeLessThan(4000);
         assertWorkBrandText("work_authoring_runtime", deckAndSheet!.text);
 

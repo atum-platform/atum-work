@@ -1327,6 +1327,12 @@ importers:
       '@betteroffice/xlsx':
         specifier: 0.6.1
         version: 0.6.1(@betteroffice/fonts-cjk@0.5.0)(@betteroffice/fonts-intl@0.5.0)
+      '@betteroffice/xlsx-i18n':
+        specifier: 0.6.1
+        version: 0.6.1
+      '@betteroffice/xlsx-react':
+        specifier: 0.6.1
+        version: 0.6.1(@betteroffice/fonts-cjk@0.5.0)(@betteroffice/fonts-intl@0.5.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
       '@clerk/clerk-js':
         specifier: 6.50.1
         version: 6.50.1(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
@@ -3901,6 +3907,9 @@ packages:
   '@betteroffice/pptx@0.6.1':
     resolution: {integrity: sha512-bq8Js9wCIezSRKXf95/yBlT2Wn7oOiZLqIVFXLPfv7S6uVVwwGXYI2ELNMbCreHmagYfJXHduL7wp7zDfH9nbw==}
 
+  '@betteroffice/xlsx-i18n@0.6.1':
+    resolution: {integrity: sha512-8tNRQKHA6jHINsrMY9B5ZjNHxgkgPwkbKkJeBFbbSaou9zNDmW5p10SL5ihL8nueg/yj4bT3z1WuVnTA3Ral+g==}
+
   '@betteroffice/xlsx-native-darwin-arm64@0.6.1':
     resolution: {integrity: sha512-3jOFhOgKzsJwrOYKwva8EZvqtFofWoUO42oyWnxijva5cUT5u5PRiR8lAuK2grckNTaD22FT4hfU4wByZwfxwQ==}
     engines: {node: ^20.16.0 || >=22.3.0}
@@ -3956,6 +3965,12 @@ packages:
   '@betteroffice/xlsx-native@0.6.1':
     resolution: {integrity: sha512-j262o2TvU/GGYCMX7AWT3IgUcn6lzKSGte2gFyQ+g9pktC/bklIAoVriqXeiLOgSUSZpALwWL5tyV1IAe6o8Xw==}
     engines: {node: ^20.19.0 || >=22.12.0}
+
+  '@betteroffice/xlsx-react@0.6.1':
+    resolution: {integrity: sha512-+/TQsMgCx44XO13y+VPCqQv2pKY3s71AECuN/cwc+/lScTrKAeP0CA9AEgG5Yw+yPFaIfF293+EGJ8Bu8g35XA==}
+    peerDependencies:
+      react: ^18.0.0 || ^19.0.0
+      react-dom: ^18.0.0 || ^19.0.0
 
   '@betteroffice/xlsx@0.6.1':
     resolution: {integrity: sha512-KxN1EA/QuBd8pQgxyNUS7ASqicUOREp/MV5lkLOYzzFD8RsxsPymI5RAJ+xnFFNlbLYUzjYqzy+tUQPJxafpJQ==}
@@ -16628,6 +16643,8 @@ snapshots:
       - '@betteroffice/fonts-cjk'
       - '@betteroffice/fonts-intl'
 
+  '@betteroffice/xlsx-i18n@0.6.1': {}
+
   '@betteroffice/xlsx-native-darwin-arm64@0.6.1':
     optional: true
 
@@ -16667,6 +16684,17 @@ snapshots:
       '@betteroffice/xlsx-native-linux-x64-musl': 0.6.1
       '@betteroffice/xlsx-native-win32-arm64-msvc': 0.6.1
       '@betteroffice/xlsx-native-win32-x64-msvc': 0.6.1
+
+  '@betteroffice/xlsx-react@0.6.1(@betteroffice/fonts-cjk@0.5.0)(@betteroffice/fonts-intl@0.5.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)':
+    dependencies:
+      '@betteroffice/fonts': 0.5.0(@betteroffice/fonts-cjk@0.5.0)(@betteroffice/fonts-intl@0.5.0)
+      '@betteroffice/xlsx': 0.6.1(@betteroffice/fonts-cjk@0.5.0)(@betteroffice/fonts-intl@0.5.0)
+      '@betteroffice/xlsx-i18n': 0.6.1
+      react: 19.3.0
+      react-dom: 19.3.0(react@19.3.0)
+    transitivePeerDependencies:
+      - '@betteroffice/fonts-cjk'
+      - '@betteroffice/fonts-intl'
 
   '@betteroffice/xlsx@0.6.1(@betteroffice/fonts-cjk@0.5.0)(@betteroffice/fonts-intl@0.5.0)':
     dependencies:

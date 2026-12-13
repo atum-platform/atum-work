@@ -95,6 +95,7 @@ import {
 } from "~/reviewCommentContext";
 import { extractDocumentTitleFromText } from "~/atum/documentTitle";
 import { filePreviewRenderer, missingFileRenderer, workFileNotices } from "~/atum/seams";
+import { isWorkSheetsStudioEnabled } from "~/atum/studios/workSheetsStudioFlag";
 import { useActiveAtumSurfaceMode } from "~/atum/surfaceMode";
 import {
   getWorkEditorMountKey,
@@ -160,7 +161,7 @@ import {
   isMarkdownPreviewFile,
   resolveFilePreviewPath,
   shouldShowFileExplorer,
-  workEditableDocxPath,
+  workEditableOfficePath,
   workspaceAssetResource,
 } from "./filePreviewMode";
 import { setMarkdownTaskChecked } from "@t3tools/shared/markdownTaskEdits";
@@ -1688,12 +1689,13 @@ function FilePreviewPanelContent({
         )
       : null;
   const explorerPreference = fileExplorerPreference(workMode);
-  const editableDocxPath = workEditableDocxPath({
+  const editableOfficePath = workEditableOfficePath({
     workMode,
     previewPath,
     hostFile: isHostFile,
     canWriteFiles,
     binaryFileWrites: serverConfig?.environment.capabilities.binaryFileWrites === true,
+    sheetsStudio: isWorkSheetsStudioEnabled(),
   });
   const [explorerOpen, setExplorerOpen] = useState(() => initialExplorerOpen(explorerPreference));
   const [documentActionsSlot, setDocumentActionsSlot] = useState<HTMLElement | null>(null);
@@ -2121,7 +2123,7 @@ function FilePreviewPanelContent({
               cwd,
               relativePath: previewPath,
               changeKey: withRefreshRevision(workspaceMutationId, effectiveRefreshRevision),
-              editorBacked: editableDocxPath !== null,
+              editorBacked: editableOfficePath !== null,
               onRestored: () => {
                 setFileRefreshRevision((revision) => revision + 1);
                 if (!isMedia && !isPdf && !isDocument) file.refresh();
@@ -2279,7 +2281,7 @@ function FilePreviewPanelContent({
               refreshRevision={effectiveRefreshRevision}
               revealTarget={revealTarget}
               revealRequestId={revealRequestId}
-              editableRelativePath={editableDocxPath}
+              editableRelativePath={editableOfficePath}
               surfaceMode={surfaceMode}
               actionsTarget={showsHeader ? documentActionsSlot : undefined}
             />

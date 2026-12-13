@@ -8,12 +8,14 @@ import {
   fileTabTitle,
   filterPanelSurfaces,
   isEditableWorkDocx,
+  isEditableWorkXlsx,
   missingFileRenderer,
   panelSurfaceFilter,
   sidebarRowFilter,
   threadViewStateSync,
   timelineRowRenderer,
 } from "./seams";
+import { setWorkSheetsStudioFlagForTests } from "./studios/workSheetsStudioFlag";
 
 const sampleRef = scopeThreadRef(EnvironmentId.make("env-1"), ThreadId.make("thread-1"));
 
@@ -42,6 +44,27 @@ describe("atum seams (S-1) Code-mode identity defaults", () => {
     });
     expect(isEditableWorkDocx("Memo.DOCX")).toBe(true);
     expect(isEditableWorkDocx("Memo.md")).toBe(false);
+  });
+
+  it("opens .xlsx in the Sheets studio only in Work mode with the flag on, never .csv or .tsv", () => {
+    const workbook = { ...sampleDocxInput, relativePath: "Q4 Budget.xlsx" };
+    setWorkSheetsStudioFlagForTests(undefined);
+    try {
+      // Flag off (the default): the read-only viewer.
+      expect(filePreviewRenderer(workbook, "work")).toBeNull();
+      setWorkSheetsStudioFlagForTests(true);
+      expect(filePreviewRenderer(workbook, "code")).toBeNull();
+      expect(filePreviewRenderer({ ...workbook, canEdit: false }, "work")).toBeNull();
+      expect(filePreviewRenderer({ ...workbook, relativePath: "data.csv" }, "work")).toBeNull();
+      expect(filePreviewRenderer({ ...workbook, relativePath: "data.tsv" }, "work")).toBeNull();
+      expect(filePreviewRenderer(workbook, "work")).toMatchObject({
+        props: { children: { props: { threadRef: sampleRef, relativePath: "Q4 Budget.xlsx" } } },
+      });
+      expect(isEditableWorkXlsx("Budget.XLSX")).toBe(true);
+      expect(isEditableWorkXlsx("Budget.csv")).toBe(false);
+    } finally {
+      setWorkSheetsStudioFlagForTests(undefined);
+    }
   });
 
   it("keeps every right-panel surface visible in Code mode and hides code-only surfaces in Work mode", () => {

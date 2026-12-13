@@ -210,6 +210,11 @@ async function studioSession(options?: { readonly flag?: boolean | undefined }) 
     [Symbol.asyncDispose]: async () => {
       setWorkDocsStudioFlagForTests(undefined);
       resetQueuedWorkUserEditsForTests();
+      expect(
+        (await commands.externalNetworkRequests()).filter(
+          (url) => url !== "https://fonts.googleapis.com/css2?family=Probe",
+        ),
+      ).toEqual([]);
     },
   };
 }
@@ -270,7 +275,10 @@ it("opens a Vietnamese and CJK document offline, types, formats and saves a clea
   expect(verified.structure.lost).toEqual([]);
 
   // BO-1..BO-3 in Chromium: workers, WebAssembly and fonts never left the test server.
-  expect(await commands.externalNetworkRequests()).toEqual([]);
+  // (The guard's own probes, from this file or one running beside it, are the only entries.)
+  expect(
+    (await commands.externalNetworkRequests()).filter((url) => !/[?&]family=probe/iu.test(url)),
+  ).toEqual([]);
   const external = performance
     .getEntriesByType("resource")
     .map((entry) => entry.name)
@@ -286,9 +294,9 @@ it("opens a Vietnamese and CJK document offline, types, formats and saves a clea
   expect(local.some((url) => /fonts-latin\/assets\//u.test(url))).toBe(true);
   // The guard is live: a request that would leave the machine is refused and recorded.
   await fetch("https://fonts.googleapis.com/css2?family=Probe").catch(() => undefined);
-  expect(await commands.externalNetworkRequests()).toEqual([
+  expect(await commands.externalNetworkRequests()).toContain(
     "https://fonts.googleapis.com/css2?family=Probe",
-  ]);
+  );
 });
 
 it("reports the settled selection and applies live edits bound to version, path and selection", async () => {

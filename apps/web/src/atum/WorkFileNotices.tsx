@@ -127,7 +127,7 @@ export function WorkFileNotices(props: WorkFileNoticesProps) {
     const changedOnDisk =
       previous !== null &&
       previous.sha256 !== listing.currentSha256 &&
-      !current.editorBacked &&
+      (!current.editorBacked || !getWorkEditorReload(threadRef, relativePath)) &&
       !consumeOwnWorkWrite(threadRef, relativePath, listing.currentSha256);
     const reloaded = pendingReload.current;
     if (changedOnDisk || reloaded !== null) {
@@ -210,7 +210,7 @@ export function WorkFileNotices(props: WorkFileNoticesProps) {
     });
     if (!mounted.current) return;
     if (outcome.status === "restored") {
-      if (!props.editorBacked) props.onRestored?.();
+      if (!getWorkEditorReload(threadRef, relativePath)) props.onRestored?.();
       setRestore({ status: "done", row });
       toastManager.add({
         type: "success",
@@ -254,7 +254,7 @@ export function WorkFileNotices(props: WorkFileNoticesProps) {
     if (!mounted.current) return;
     setBannerRestoring(false);
     if (outcome.status === "restored") {
-      if (!props.editorBacked) props.onRestored?.();
+      if (!getWorkEditorReload(threadRef, relativePath)) props.onRestored?.();
       toastManager.add({
         type: "success",
         title: copy("work.cowork.w2b.history.restoreSuccess", fileName),

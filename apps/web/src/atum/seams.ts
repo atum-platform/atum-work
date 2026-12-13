@@ -19,9 +19,11 @@ import { WorkFileCards } from "./WorkPresentation";
 import { selectWorkFileDocumentTitle, useWorkFileViewStore } from "./workPanel";
 import { attachLiveWorkThreadViewStateSync } from "./workPanelTransport";
 import { isWorkDocsStudioEnabled } from "./studios/workDocsStudioFlag";
+import { isWorkSheetsStudioEnabled } from "./studios/workSheetsStudioFlag";
 
 const LazyWorkDocxEditor = lazy(() => import("../components/files/WorkDocxEditor"));
 const LazyWorkDocsStudio = lazy(() => import("./studios/WorkDocsStudio"));
+const LazyWorkSheetsStudio = lazy(() => import("./studios/WorkSheetsStudio"));
 
 export interface FilePreviewSeamInput {
   readonly environmentId: EnvironmentId;
@@ -78,19 +80,23 @@ export function isEditableWorkDocx(relativePath: string): boolean {
   return relativePath.toLowerCase().endsWith(".docx");
 }
 
+/** `.xlsx` only: `.csv` and `.tsv` stay on upstream's delimited-table preview. */
+export function isEditableWorkXlsx(relativePath: string): boolean {
+  return relativePath.toLowerCase().endsWith(".xlsx");
+}
+
 /**
- * S-1 file preview seam: returns an Atum studio editor in Work mode, or `null` to fall through to
- * upstream's read-only viewer. Always returns `null` in Code mode.
- *
- * `.docx` opens in the Docs studio when `work.docsStudio.betterOffice` is on (W3a, plan 6.1), and
- * in the EigenPal Word editor exactly as before while it is off (the default until BO-PROOF).
+ * S-1 file preview seam: an Atum studio in Work mode, else `null` (upstream's viewer; always in
+ * Code mode). `.docx`: Docs studio with `work.docsStudio.betterOffice`, else EigenPal. `.xlsx`:
+ * Sheets studio only with `work.sheetsStudio.betterOffice` (both off until BO-PROOF).
  */
 export function filePreviewRenderer(
   file: FilePreviewSeamInput,
   mode: AtumSurfaceMode,
 ): ReactNode | null {
-  if (mode !== "work") return null;
-  if (file.canEdit === false || !isEditableWorkDocx(file.relativePath)) return null;
+  if (mode !== "work" || file.canEdit === false) return null;
+  const sheets = isEditableWorkXlsx(file.relativePath);
+  if (sheets ? !isWorkSheetsStudioEnabled() : !isEditableWorkDocx(file.relativePath)) return null;
   const editorProps = {
     environmentId: file.environmentId,
     threadRef:
@@ -109,6 +115,17 @@ export function filePreviewRenderer(
     navigationRequestId: file.navigationRequestId,
     fallback: file.fallback,
   };
+  if (sheets) {
+    const { initialPage: _page, targetPage: _target, ...sheetsProps } = editorProps;
+    return createElement(
+      Suspense,
+      { fallback: file.loadingFallback ?? null },
+      createElement(LazyWorkSheetsStudio, {
+        ...sheetsProps,
+        loadingFallback: file.loadingFallback,
+      }),
+    );
+  }
   return createElement(
     Suspense,
     { fallback: file.loadingFallback ?? null },

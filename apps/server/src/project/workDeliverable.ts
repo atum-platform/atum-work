@@ -2388,7 +2388,7 @@ export const prepareWorkAuthoringContext = Effect.fn("Work.prepareAuthoringConte
     }
     if (detected.has("xlsx")) {
       guidanceLines.push(
-        "- Spreadsheets (.xlsx): use live Excel formulas for derived values (never hardcode computed totals), use native charts and clean number formatting/column widths, and recalculate (`office_verify` / `xlsx_preview`) to confirm zero formula errors (#REF!, #DIV/0!, #VALUE!, #NAME?).",
+        "- Spreadsheets (.xlsx): use live Excel formulas for derived values (never hardcode computed totals), use native charts and clean number formatting/column widths, and recalculate (`office_verify` / `xlsx_preview`) to confirm zero formula errors (#REF!, #DIV/0!, #VALUE!, #NAME?). When the workbook is open in the live Sheets studio, prefer `work_live_edit` (`readCells` -> `applyEdits` or `proposeChanges`, targeting the user's selected range) over full-file rewrites.",
       );
     }
     if (detected.has("docx")) {
