@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { fileExplorerPreference, workEditableDocxPath } from "../components/files/filePreviewMode";
+import {
+  fileExplorerPreference,
+  workEditableOfficePath,
+} from "../components/files/filePreviewMode";
 
 describe("file explorer preference", () => {
   it("opens Work documents without the file list and remembers each mode apart", () => {
@@ -22,15 +25,26 @@ describe("Work document editing", () => {
   };
 
   it("edits a workspace .docx in Work and keeps the viewer everywhere else", () => {
-    expect(workEditableDocxPath(editable)).toBe("drafts/Untitled.docx");
-    expect(workEditableDocxPath({ ...editable, workMode: false })).toBeNull();
-    expect(workEditableDocxPath({ ...editable, previewPath: "deck.pptx" })).toBeNull();
-    expect(workEditableDocxPath({ ...editable, previewPath: null })).toBeNull();
-    expect(workEditableDocxPath({ ...editable, hostFile: true })).toBeNull();
-    expect(workEditableDocxPath({ ...editable, canWriteFiles: false })).toBeNull();
+    expect(workEditableOfficePath(editable)).toBe("drafts/Untitled.docx");
+    expect(workEditableOfficePath({ ...editable, workMode: false })).toBeNull();
+    expect(workEditableOfficePath({ ...editable, previewPath: "deck.pptx" })).toBeNull();
+    expect(workEditableOfficePath({ ...editable, previewPath: null })).toBeNull();
+    expect(workEditableOfficePath({ ...editable, hostFile: true })).toBeNull();
+    expect(workEditableOfficePath({ ...editable, canWriteFiles: false })).toBeNull();
+  });
+
+  it("edits a workspace .xlsx only while the Sheets studio is on", () => {
+    const workbook = { ...editable, previewPath: "Q4 Budget.xlsx" };
+    expect(workEditableOfficePath(workbook)).toBeNull();
+    expect(workEditableOfficePath({ ...workbook, sheetsStudio: false })).toBeNull();
+    expect(workEditableOfficePath({ ...workbook, sheetsStudio: true })).toBe("Q4 Budget.xlsx");
+    expect(workEditableOfficePath({ ...workbook, sheetsStudio: true, workMode: false })).toBeNull();
+    expect(
+      workEditableOfficePath({ ...workbook, previewPath: "data.csv", sheetsStudio: true }),
+    ).toBeNull();
   });
 
   it("never sends bytes to a server that would write them as text", () => {
-    expect(workEditableDocxPath({ ...editable, binaryFileWrites: false })).toBeNull();
+    expect(workEditableOfficePath({ ...editable, binaryFileWrites: false })).toBeNull();
   });
 });

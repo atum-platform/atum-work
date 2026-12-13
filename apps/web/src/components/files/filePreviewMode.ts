@@ -46,24 +46,29 @@ export function fileExplorerPreference(workMode: boolean) {
     : { storageKey: "t3code.fileExplorerOpen", openByDefault: true };
 }
 
-/** Work edits a .docx in place (owner 2026-11-29) when it may write the file and the server
- * takes binary writes; everything else keeps the read-only viewer. Returns the path to write. */
-export function workEditableDocxPath(input: {
+/** Work edits a .docx in place (owner 2026-11-29), and a .xlsx while the Sheets studio is on
+ * (plan 6.2), when it may write the file and the server takes binary writes; everything else
+ * keeps the read-only viewer. Returns the path to write. */
+export function workEditableOfficePath(input: {
   readonly workMode: boolean;
   readonly previewPath: string | null;
   readonly hostFile: boolean;
   readonly canWriteFiles: boolean;
   readonly binaryFileWrites: boolean;
+  readonly sheetsStudio?: boolean | undefined;
 }): string | null {
   const { previewPath } = input;
-  return input.workMode &&
-    previewPath !== null &&
-    !input.hostFile &&
-    input.canWriteFiles &&
-    input.binaryFileWrites &&
-    officePreviewKind({ name: previewPath }) === "docx"
-    ? previewPath
-    : null;
+  if (
+    !input.workMode ||
+    previewPath === null ||
+    input.hostFile ||
+    !input.canWriteFiles ||
+    !input.binaryFileWrites
+  ) {
+    return null;
+  }
+  const kind = officePreviewKind({ name: previewPath });
+  return kind === "docx" || (kind === "xlsx" && input.sheetsStudio === true) ? previewPath : null;
 }
 
 export function shouldShowFileExplorer(input: {

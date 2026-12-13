@@ -50,6 +50,7 @@ const clampLiveEditTimeoutMs = (timeoutMs: number | undefined): number =>
 
 const NON_RETRYABLE_STALE_REASONS = new Set([
   "unsupported_operation",
+  "unsupported",
   "file_backed_editor",
   "invalid-step",
   "duplicate_request_id_mismatch",
@@ -62,12 +63,14 @@ const liveEditStaleHint = (reason: string | undefined): string => {
       return "The open editor is file-backed and does not accept live edits. Use BetterOffice MCP tools + work_commit_file instead.";
     case "unsupported_operation":
       return "This studio editor does not support the requested operation.";
+    case "unsupported":
+      return "The live editor cannot do this step (for example inserting rows or sheets in the Sheets studio). Use BetterOffice MCP tools + work_commit_file for it.";
     case "invalid-step":
       return "The live-edit payload was rejected as invalid. Check operation parameters (including payload.expectVersion and steps/proposals) and retry with a new requestId.";
     case "duplicate_request_id_mismatch":
       return "This requestId was already used for a different path or operation. Generate a fresh requestId.";
     default:
-      return "Re-read current editor state (work_live_edit readParagraphs / work_panel_state) and retry with the latest expectEditorVersion, expectSha256, and a fresh requestId.";
+      return "Re-read current editor state (work_live_edit readParagraphs or readCells / work_panel_state) and retry with the latest expectEditorVersion, expectSha256, and a fresh requestId.";
   }
 };
 

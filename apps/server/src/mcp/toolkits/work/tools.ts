@@ -250,19 +250,19 @@ const WorkLiveEditErrorResult = Schema.Struct({
 
 export const WorkLiveEditTool = Tool.make("work_live_edit", {
   description:
-    "Send a live studio operation to an open document editor in the Work side panel (Docs studio: readParagraphs/readContent/findText -> validateEdits -> applyEdits or proposeChanges, plus selectText/highlight). Preserves live undo and tracked changes; use BetterOffice MCP tools + work_commit_file instead when no live editor is open or for full-file rewrites.",
+    "Send a live studio operation to an open document editor in the Work side panel (Docs studio: readParagraphs/readContent/findText -> validateEdits -> applyEdits or proposeChanges, plus selectText/highlight; Sheets studio: readCells/findText -> validateEdits -> applyEdits or proposeChanges, plus selectRange/highlight/renderPng). Preserves live undo and tracked changes; use BetterOffice MCP tools + work_commit_file instead when no live editor is open or for full-file rewrites.",
   parameters: Schema.Struct({
     path: RelativeWorkspacePath.annotate({
       description: "Workspace-relative path to the open document (for example 'Brief.docx').",
     }),
     operation: TrimmedNonEmptyString.check(Schema.isMaxLength(128)).annotate({
       description:
-        "Live studio operation name. Docs studio supports readParagraphs, readContent, findText, validateEdits, applyEdits, proposeChanges, selectText, and highlight.",
+        "Live studio operation name. Docs studio supports readParagraphs, readContent, findText, validateEdits, applyEdits, proposeChanges, selectText, and highlight. Sheets studio supports readCells, findText, validateEdits, applyEdits, proposeChanges, selectRange, highlight, and renderPng.",
     }),
     payload: Schema.optional(
       Schema.Record(Schema.String, Schema.Json).annotate({
         description:
-          "Optional JSON object passed to the studio handler (for Docs validateEdits/applyEdits/proposeChanges, include expectVersion from readParagraphs plus steps or proposals).",
+          "Optional JSON object passed to the studio handler (for Docs validateEdits/applyEdits/proposeChanges, include expectVersion from readParagraphs plus steps or proposals; for Sheets, include expectVersion from readCells plus steps such as { op: 'setFormulas', range: 'Sheet1!E2:E9', formulas: [['=SUM(B2:D2)']] }, or proposeChanges edits/range+inputs).",
       }),
     ),
     expectSha256: Schema.optional(

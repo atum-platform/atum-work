@@ -30,7 +30,8 @@ Additional Third-Party Notices (Atum Work)
 
 1. BetterOffice (`@betteroffice/agents`, `@betteroffice/docx`, `@betteroffice/docx-react`,
    `@betteroffice/docx-i18n`, `@betteroffice/pptx`, `@betteroffice/xlsx`,
-   `@betteroffice/docx-native`, `@betteroffice/pptx-native`, `@betteroffice/xlsx-native`)
+   `@betteroffice/xlsx-react`, `@betteroffice/xlsx-i18n`, `@betteroffice/docx-native`,
+   `@betteroffice/pptx-native`, `@betteroffice/xlsx-native`)
    Source: https://github.com/openooxml/betteroffice
    License: Apache-2.0
 
