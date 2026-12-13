@@ -25,7 +25,6 @@ export function ThreadDetailsCard({
   anchor,
   handle,
   contentKey,
-  hideWhenEmpty = false,
   onContextMenu,
   children,
 }: {
@@ -34,13 +33,11 @@ export function ThreadDetailsCard({
   handle: ReturnType<typeof PopoverCreateHandle>;
   /** Changes when the set of rendered items changes, so cached heights are measured again. */
   contentKey: string;
-  /** Collapses the inline card and releases its canvas lane when no section has height. */
-  hideWhenEmpty?: boolean;
   onContextMenu?: MouseEventHandler<HTMLDivElement>;
   children: (density: "full" | "compact" | "essential") => ReactNode;
 }) {
   const gt = useGT();
-  const detailsArea = workspaceAreaProps("details", 3, gt("Thread details"));
+  const detailsArea = workspaceAreaProps("details", 3, gt`Thread details`);
   const canvas = useChatCanvas();
   const preferredPlacement = canvas?.preferredDetailsCard ?? null;
   const placement = canvas?.detailsCardPlacement ?? null;
@@ -56,15 +53,9 @@ export function ThreadDetailsCard({
   const [measurements, setMeasurements] = useState({
     key: measurementKey,
     heights: { full: 0, compact: 0 },
-    empty: true,
-    measured: false,
   });
-  const currentMeasurements =
-    measurements.key === measurementKey
-      ? measurements
-      : { key: measurementKey, heights: { full: 0, compact: 0 }, empty: true, measured: false };
-  const contentHeights = currentMeasurements.heights;
-  const hiddenEmpty = hideWhenEmpty && (!currentMeasurements.measured || currentMeasurements.empty);
+  const contentHeights =
+    measurements.key === measurementKey ? measurements.heights : { full: 0, compact: 0 };
   const height = placement?.height ?? Math.max(0, (canvas?.container.height ?? 0) - 52);
   const density = resolveThreadDetailsCardDensity(height, contentHeights);
   const measureDetailsCard = canvas?.measureDetailsCard;
@@ -89,31 +80,18 @@ export function ThreadDetailsCard({
     const measure = () => {
       const frame = element.closest<HTMLElement>("[data-thread-details-card]");
       const next = element.offsetHeight + (frame ? frame.offsetHeight - frame.clientHeight : 0);
-      const empty = !Array.from(element.querySelectorAll("section")).some(
-        (section) => section.offsetHeight > 0,
-      );
-      // PR lists, servers, lineage, side chats and automations scroll as they grow. Counting them
-      // toward density would hide the section and workspace controls when the user asks to see more.
+      // PR and issue lists, servers, repositories, tasks, lineage, side chats and automations scroll as they grow.
+      // Counting them toward density would hide the section and workspace controls when the user asks to see more.
       const lists = element.querySelectorAll<HTMLElement>(
-        "[data-thread-relationships-panel], [data-thread-side-chats-panel], [data-thread-details-pr-list], [data-thread-automations-panel], [data-thread-details-server-overflow]",
+        "[data-thread-relationships-panel], [data-thread-side-chats-panel], [data-thread-details-pr-list], [data-thread-details-issue-list], [data-thread-automations-panel], [data-thread-details-server-overflow], [data-thread-details-repository-overflow], [data-thread-details-task-list]",
       );
       const fittingHeight =
-        hideWhenEmpty && empty
-          ? 0
-          : next - Array.from(lists).reduce((sum, list) => sum + list.offsetHeight, 0);
+        next - Array.from(lists).reduce((sum, list) => sum + list.offsetHeight, 0);
       setMeasurements((current) => {
         const heights = current.key === measurementKey ? current.heights : { full: 0, compact: 0 };
-        return current.key === measurementKey &&
-          current.measured &&
-          current.empty === empty &&
-          heights[density] === fittingHeight
+        return current.key === measurementKey && heights[density] === fittingHeight
           ? current
-          : {
-              key: measurementKey,
-              heights: { ...heights, [density]: fittingHeight },
-              empty,
-              measured: true,
-            };
+          : { key: measurementKey, heights: { ...heights, [density]: fittingHeight } };
       });
       // Only the laid-out DOM knows the full card height, and the canvas keeps preview
       // frames clear of it, so it is reported from this measure effect.
@@ -121,24 +99,16 @@ export function ThreadDetailsCard({
         measureDetailsCard?.({
           threadRef: { environmentId, threadId },
           width: cardWidth,
-          fullContentHeight: hideWhenEmpty && empty ? 0 : next,
+          fullContentHeight: next,
         });
       }
     };
     measure();
-    const stopResize = observeResize(element, measure);
-    if (!hideWhenEmpty) return stopResize;
-    const observer = new MutationObserver(measure);
-    observer.observe(element, { childList: true, subtree: true });
-    return () => {
-      stopResize();
-      observer.disconnect();
-    };
+    return observeResize(element, measure);
   }, [
     contentElement,
     density,
     measurementKey,
-    hideWhenEmpty,
     cardWidth,
     measureDetailsCard,
     environmentId,
@@ -165,6 +135,17 @@ export function ThreadDetailsCard({
       handle={handle}
       open={mode === "popover" && popoverOpen}
       onOpenChange={(open, details) => {
+        // Escape during a block drag cancels the drag, which listens on the document.
+        if (
+          !open &&
+          details.reason === "escape-key" &&
+          details.event.target instanceof Element &&
+          details.event.target.closest("[aria-roledescription='sortable'][aria-pressed='true']")
+        ) {
+          details.cancel();
+          details.allowPropagation();
+          return;
+        }
         const target =
           details.reason === "focus-out"
             ? (details.event as FocusEvent).relatedTarget
@@ -186,7 +167,6 @@ export function ThreadDetailsCard({
           className={cn(
             "absolute z-20",
             topInset > 0 && "transition-[top] duration-150 ease-out motion-reduce:transition-none",
-            hiddenEmpty && "pointer-events-none invisible",
           )}
           style={{
             right: placement.right,
@@ -194,8 +174,6 @@ export function ThreadDetailsCard({
             width: placement.width,
             maxHeight: height,
           }}
-          inert={hiddenEmpty}
-          data-empty={hiddenEmpty ? "true" : undefined}
           data-density={density}
           data-thread-details-panel="inline"
         >

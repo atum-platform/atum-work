@@ -14,11 +14,12 @@ import { useState, type ReactNode } from "react";
 
 import { T3AppIcon } from "~/components/T3AppIcon";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
-import { useEnvironmentSettings } from "../../hooks/useSettings";
+import { useClientSettings, useEnvironmentSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import { serverEnvironment } from "../../state/server";
 import { sourceControlEnvironment } from "../../state/sourceControl";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { formatShortTimestamp } from "../../timestampFormat";
 import { Button, InlineButton } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { RedactedSensitiveText } from "./RedactedSensitiveText";
@@ -33,9 +34,6 @@ const failureMessage = (cause: Cause.Cause<unknown>) => {
   const error = Cause.squash(cause);
   return error instanceof Error ? (thrownErrorMessage(error, m) ?? error.message) : String(error);
 };
-
-const expiryTime = (expiresAt: number) =>
-  new Date(expiresAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 
 function ExternalLink(props: { readonly href: string; readonly children: ReactNode }) {
   return (
@@ -98,8 +96,9 @@ export function SourceControlAppSignInSettings({
   readonly onChanged: () => void;
 }) {
   const gt = useGT();
-  const workBuild = import.meta.env.VITE_ATUM_WORK_BUILD === "1";
-  const appName = workBuild ? gt("GitHub app account") : appSignIn.appName;
+  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
+  const expiryTime = (expiresAt: number) =>
+    formatShortTimestamp(new Date(expiresAt).toISOString(), timestampFormat);
   const host = appSignIn.hosts[0] ?? "";
   const { signIns, tokens } = useEnvironmentSettings(environmentId, (settings) =>
     readHostCredentialSettings(settings, definition.kind),
@@ -115,7 +114,7 @@ export function SourceControlAppSignInSettings({
   const wait = useAtomCommand(sourceControlEnvironment.waitForSignIn, { reportFailure: false });
   const cancel = useAtomCommand(sourceControlEnvironment.cancelSignIn, { reportFailure: false });
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
-    label: `sign out of ${appName}`,
+    label: `sign out of ${appSignIn.appName}`,
   });
   const { copyToClipboard, isCopied } = useCopyToClipboard({
     timeout: 1500,
@@ -126,7 +125,6 @@ export function SourceControlAppSignInSettings({
     },
   });
   const [state, setState] = useState<SignInState>({ status: "idle" });
-  if (workBuild && !signedIn) return null;
 
   const signIn = async () => {
     setState({ status: "starting" });
@@ -175,16 +173,16 @@ export function SourceControlAppSignInSettings({
             Signed in as
             <RedactedSensitiveText
               value={account}
-              ariaLabel={gt("Signed-in GitHub account")}
-              revealTooltip={gt("Show account")}
-              hideTooltip={gt("Hide account")}
+              ariaLabel={gt`Signed-in GitHub account`}
+              revealTooltip={gt`Show account`}
+              hideTooltip={gt`Hide account`}
             />
           </T>
         </span>
       ) : tokenOverrides ? (
-        gt("Signed in, but the token saved below is used while it can be read.")
+        gt`Signed in, but the token saved below is used while it can be read.`
       ) : (
-        gt("Signed in")
+        gt`Signed in`
       );
     action = (
       <Button size="xs" variant="outline" disabled={!canSignIn} onClick={() => void signOut()}>
@@ -192,7 +190,7 @@ export function SourceControlAppSignInSettings({
       </Button>
     );
   } else if (waiting !== null) {
-    subtitle = gt("Approve the app on GitHub to finish signing in.");
+    subtitle = gt`Approve the app on GitHub to finish signing in.`;
     action = (
       <Button
         size="xs"
@@ -206,7 +204,7 @@ export function SourceControlAppSignInSettings({
       </Button>
     );
   } else {
-    subtitle = gt("A far higher GitHub API rate limit than a personal token or gh login.");
+    subtitle = gt`A far higher GitHub API rate limit than a personal token or gh login.`;
     action = (
       <Button
         size="xs"
@@ -214,7 +212,7 @@ export function SourceControlAppSignInSettings({
         onClick={() => void signIn()}
       >
         {state.status === "starting" ? <Spinner /> : null}
-        {state.status === "failed" ? gt("Try again") : gt("Sign in with GitHub")}
+        {state.status === "failed" ? gt`Try again` : gt`Sign in with GitHub`}
       </Button>
     );
   }
@@ -227,9 +225,9 @@ export function SourceControlAppSignInSettings({
       )}
     >
       <div className="flex items-center gap-3 p-3">
-        {workBuild ? null : <AppMark signedIn={signedIn} />}
+        <AppMark signedIn={signedIn} />
         <div className="min-w-0 flex-1 space-y-0.5">
-          <p className="text-sm font-medium text-foreground">{appName}</p>
+          <p className="text-sm font-medium text-foreground">{appSignIn.appName}</p>
           <div className="text-xs text-muted-foreground">{subtitle}</div>
         </div>
         <div className="shrink-0">{action}</div>
@@ -242,7 +240,7 @@ export function SourceControlAppSignInSettings({
             <Button
               size="icon-xs"
               variant="ghost"
-              aria-label={gt("Copy code")}
+              aria-label={gt`Copy code`}
               onClick={() => copyToClipboard(waiting.userCode, undefined)}
             >
               {isCopied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
@@ -269,7 +267,7 @@ export function SourceControlAppSignInSettings({
         </div>
       ) : null}
 
-      {signedIn && !workBuild ? (
+      {signedIn ? (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
           <span className="min-w-0 flex-1">
             <T>Reaches repositories in accounts and organizations that installed the app.</T>

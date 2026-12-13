@@ -7,6 +7,7 @@ import * as Schema from "effect/Schema";
 
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { routineSpan } from "@t3tools/shared/observability";
 
 export class WorkspaceRootNotExistsError extends Schema.TaggedError<WorkspaceRootNotExistsError>()(
   "WorkspaceRootNotExistsError",
@@ -198,20 +199,22 @@ const make = Effect.gen(function* () {
   });
 
   const resolveRelativePathWithinRoot: WorkspacePaths["Service"]["resolveRelativePathWithinRoot"] =
-    Effect.fn("WorkspacePaths.resolveRelativePathWithinRoot")(function* (input) {
-      const resolved = resolveRelativePathWithinWorkspaceRoot(
-        path,
-        input.workspaceRoot,
-        input.relativePath,
-      );
-      if (resolved === undefined) {
-        return yield* new WorkspacePathOutsideRootError({
-          workspaceRoot: input.workspaceRoot,
-          relativePath: input.relativePath,
-        });
-      }
-      return resolved;
-    });
+    Effect.fn("WorkspacePaths.resolveRelativePathWithinRoot", { attributes: routineSpan })(
+      function* (input) {
+        const resolved = resolveRelativePathWithinWorkspaceRoot(
+          path,
+          input.workspaceRoot,
+          input.relativePath,
+        );
+        if (resolved === undefined) {
+          return yield* new WorkspacePathOutsideRootError({
+            workspaceRoot: input.workspaceRoot,
+            relativePath: input.relativePath,
+          });
+        }
+        return resolved;
+      },
+    );
 
   return WorkspacePaths.of({ normalizeWorkspaceRoot, resolveRelativePathWithinRoot });
 });

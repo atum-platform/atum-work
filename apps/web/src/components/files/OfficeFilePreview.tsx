@@ -1,6 +1,5 @@
 import type { OfficePreviewKind } from "@t3tools/shared/filePreview";
-import { lazy, Suspense } from "react";
-import type { WorkFileRevealTarget } from "~/rightPanelStore";
+import { lazy, Suspense, useState } from "react";
 
 import { FileSurfaceLoading } from "./fileSurfaceChrome";
 
@@ -11,21 +10,18 @@ export function OfficeFilePreview(props: {
   readonly name: string;
   readonly kind: OfficePreviewKind;
   readonly sizeBytes?: number;
-  readonly revealTarget?: WorkFileRevealTarget | undefined;
-  readonly revealRequestId?: number | undefined;
-  readonly initialSlide?: number | undefined;
-  readonly onSlideChange?: (slide: {
-    readonly slideIndex: number;
-    readonly slideCount: number;
-  }) => void;
-  readonly onSlideFeedback?: (slide: {
-    readonly slideIndex: number;
-    readonly slideCount: number;
-  }) => void;
+  readonly isLocalFile?: boolean;
 }) {
+  const [loadAnyway, setLoadAnyway] = useState(false);
+  const allowLargeFile = props.isLocalFile === true || loadAnyway;
   return (
     <Suspense fallback={<FileSurfaceLoading />}>
-      <OfficeViewer key={JSON.stringify([props.src, props.kind, props.sizeBytes])} {...props} />
+      <OfficeViewer
+        key={JSON.stringify([props.src, props.kind, props.sizeBytes, allowLargeFile])}
+        {...props}
+        allowLargeFile={allowLargeFile}
+        onLoadAnyway={() => setLoadAnyway(true)}
+      />
     </Suspense>
   );
 }

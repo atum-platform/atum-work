@@ -86,6 +86,8 @@ it.layer(hostLayer, { excludeTestServices: true })("Kiro Free setup", (it) => {
           Effect.provideService(AcpRegistryCatalog, {
             search: unused,
             prepare: unused,
+            refreshIndex: () => Effect.succeed(false),
+            invalidateIndex: () => Effect.void,
             inspect: unused,
             uninstallManagedBinary: unused,
             resolve: (settings) =>
