@@ -224,6 +224,7 @@ describe("WorkToolkit", () => {
       expect(names).toEqual([
         "work_commit_file",
         "work_deliverable_save",
+        "work_live_edit",
         "work_office_inspect",
         "work_office_render_preview",
         "work_open_file",
@@ -312,6 +313,39 @@ describe("WorkToolkit", () => {
         Effect.flip,
       );
       expect(codeThread.code).toBe(-32602);
+      const liveEditOutside = yield* server
+        .callTool({
+          name: "work_live_edit",
+          arguments: { path: "Brief.docx", operation: "readParagraphs" },
+        })
+        .pipe(
+          Effect.provideService(
+            McpInvocationContext.McpInvocationContext,
+            makeScope({ thread: undefined }),
+          ),
+          Effect.flip,
+        );
+      expect(liveEditOutside.code).toBe(-32602);
+      const liveEditCodeThread = yield* server
+        .callTool({
+          name: "work_live_edit",
+          arguments: { path: "Brief.docx", operation: "readParagraphs" },
+        })
+        .pipe(
+          Effect.provideService(
+            McpInvocationContext.McpInvocationContext,
+            makeScope({
+              thread: {
+                threadId,
+                providerSessionId: "s",
+                providerInstanceId: ProviderInstanceId.make("codex"),
+                workPresentation: false,
+              },
+            }),
+          ),
+          Effect.flip,
+        );
+      expect(liveEditCodeThread.code).toBe(-32602);
     }).pipe(Effect.provide(makeHarness({ workspaceRoot: process.cwd() }))),
   );
 

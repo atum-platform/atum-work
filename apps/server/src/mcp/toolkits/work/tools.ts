@@ -211,6 +211,108 @@ export const WorkCommitFileTool = Tool.make("work_commit_file", {
   .annotate(Tool.OpenWorld, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenOutsideWorkThreads);
 
+const WorkLiveEditFailureCode = Schema.Literals([
+  "STALE_TARGET",
+  "VIEWING_MODE",
+  "RECONCILE_REQUIRED",
+  "NO_CONNECTED_EDITOR",
+  "TIMEOUT",
+  "UNKNOWN_OUTCOME",
+]);
+
+const WorkLiveEditSuccessResult = Schema.Struct({
+  ok: Schema.Literal(true),
+  brokerStatus: Schema.Literal("acknowledged"),
+  requestId: Schema.String,
+  path: Schema.String,
+  operation: Schema.String,
+  applied: Schema.Boolean,
+  editorVersion: Schema.optional(NonNegativeInt),
+  replayed: Schema.optional(Schema.Boolean),
+  result: Schema.optional(Schema.Json),
+});
+
+const WorkLiveEditErrorResult = Schema.Struct({
+  ok: Schema.Literal(false),
+  code: WorkLiveEditFailureCode,
+  brokerStatus: Schema.String,
+  requestId: Schema.String,
+  path: Schema.String,
+  retryable: Schema.Boolean,
+  message: Schema.String,
+  reason: Schema.optional(Schema.String),
+  currentEditorVersion: Schema.optional(NonNegativeInt),
+  currentSha256: Schema.optional(Schema.NullOr(Schema.String)),
+  heldPath: Schema.optional(Schema.String),
+  heldRequestId: Schema.optional(Schema.String),
+  hint: Schema.optional(Schema.String),
+});
+
+export const WorkLiveEditTool = Tool.make("work_live_edit", {
+  description:
+    "Send a live studio operation to an open document editor in the Work side panel (Docs studio: readParagraphs/readContent/findText -> validateEdits -> applyEdits or proposeChanges, plus selectText/highlight). Preserves live undo and tracked changes; use BetterOffice MCP tools + work_commit_file instead when no live editor is open or for full-file rewrites.",
+  parameters: Schema.Struct({
+    path: RelativeWorkspacePath.annotate({
+      description: "Workspace-relative path to the open document (for example 'Brief.docx').",
+    }),
+    operation: TrimmedNonEmptyString.check(Schema.isMaxLength(128)).annotate({
+      description:
+        "Live studio operation name. Docs studio supports readParagraphs, readContent, findText, validateEdits, applyEdits, proposeChanges, selectText, and highlight.",
+    }),
+    payload: Schema.optional(
+      Schema.Record(Schema.String, Schema.Json).annotate({
+        description:
+          "Optional JSON object passed to the studio handler (for Docs validateEdits/applyEdits/proposeChanges, include expectVersion from readParagraphs plus steps or proposals).",
+      }),
+    ),
+    expectSha256: Schema.optional(
+      Sha256Hex.annotate({
+        description:
+          "Optional SHA-256 hex digest the live editor loaded; defaults to the file's current SHA-256 on disk.",
+      }),
+    ),
+    expectEditorVersion: Schema.optional(
+      NonNegativeInt.annotate({
+        description:
+          "Optional non-negative integer editor version from the connected studio (returned as editorVersion by work_live_edit).",
+      }),
+    ),
+    expectSelection: Schema.optional(
+      Schema.String.check(Schema.isMaxLength(2048)).annotate({
+        description:
+          "Optional expected selection label; mutating operations refuse with STALE_TARGET if the user moved their selection.",
+      }),
+    ),
+    requestId: Schema.optional(
+      TrimmedNonEmptyString.check(Schema.isMaxLength(128)).annotate({
+        description:
+          "Optional idempotency key (UUIDv4 generated when omitted). Reusing the same requestId replays a settled result without double-applying.",
+      }),
+    ),
+    timeoutMs: Schema.optional(
+      PositiveInt.annotate({
+        description:
+          "Optional acknowledgement timeout in milliseconds (clamped to 50-30000ms, default 10000ms).",
+      }),
+    ),
+  }),
+  success: Schema.Union([WorkLiveEditSuccessResult, WorkLiveEditErrorResult]),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+    ProjectService.ProjectService,
+    WorkPanelService.WorkPanelService,
+  ],
+})
+  .annotate(Tool.Title, "Edit or inspect open Work studio document live")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenOutsideWorkThreads);
+
 const PptxInspectSuccess = Schema.Struct({
   format: Schema.Literal("pptx"),
   relativePath: Schema.String,
@@ -385,6 +487,7 @@ export const WorkToolkit = Toolkit.make(
   WorkPanelStateTool,
   WorkOpenFileTool,
   WorkCommitFileTool,
+  WorkLiveEditTool,
   WorkOfficeInspectTool,
   WorkOfficeRenderPreviewTool,
   WorkDeliverableSaveTool,

@@ -121,12 +121,24 @@ export interface WorkPanelLiveEditDispatchInput {
   readonly timeoutMs?: number | undefined;
 }
 
+export type WorkPanelConnectedEditorLookup =
+  | {
+      readonly status: "connected";
+      readonly connectionId: string;
+      readonly windowId: string;
+      readonly openFile: WorkPanelBrokerOpenFile;
+    }
+  | {
+      readonly status: "not_connected" | "file_not_open" | "ambiguous";
+    };
+
 export type WorkPanelLiveEditDispatchResult =
   | {
       readonly status: "acknowledged";
       readonly requestId: string;
       readonly editorVersion?: number | undefined;
       readonly result?: unknown;
+      readonly replayed?: boolean | undefined;
     }
   | {
       readonly status: "stale_target";
@@ -145,6 +157,13 @@ export type WorkPanelLiveEditDispatchResult =
       readonly requestId: string;
       readonly path: string;
       readonly baseSha256: string;
+      readonly reason?:
+        | "disconnected"
+        | "timeout"
+        | "failed"
+        | "queue_closed"
+        | "unexpected_response"
+        | undefined;
     };
 
 export type WorkPanelReconcileResult =
@@ -292,6 +311,11 @@ export class WorkPanelBroker extends Context.Service<
       threadId: ThreadId,
       relativePath: string,
     ) => Effect.Effect<number>;
+    readonly getConnectedEditor: (
+      threadId: ThreadId,
+      relativePath: string,
+      connectionId?: string | undefined,
+    ) => Effect.Effect<WorkPanelConnectedEditorLookup>;
     readonly isFileDirty: (threadId: ThreadId, relativePath: string) => Effect.Effect<boolean>;
     readonly rebindOpenFile: (input: {
       readonly threadId: ThreadId;
@@ -315,6 +339,40 @@ export const makeWorkPanelBroker = Effect.fn("WorkPanelBroker.make")(function* (
   // Fallback in-memory write-log mirror when constructed without SQLite (unit tests).
   const memoryLiveRows = new Map<string, LiveLogRow>();
   const memoryKey = (threadId: ThreadId, requestId: string) => `${threadId}\0${requestId}`;
+
+  // Bounded LRU cache of settled live-edit results for idempotent duplicate `requestId` replay.
+  const MAX_COMPLETED_LIVE_EDITS = 512;
+  const completedLiveEdits = new Map<
+    string,
+    {
+      readonly path: string;
+      readonly operation: string;
+      readonly result: Extract<
+        WorkPanelLiveEditDispatchResult,
+        { readonly status: "acknowledged" | "stale_target" }
+      >;
+    }
+  >();
+  const rememberCompletedLiveEdit = (
+    threadId: ThreadId,
+    requestId: string,
+    path: string,
+    operation: string,
+    result: Extract<
+      WorkPanelLiveEditDispatchResult,
+      { readonly status: "acknowledged" | "stale_target" }
+    >,
+  ) => {
+    const key = memoryKey(threadId, requestId);
+    completedLiveEdits.delete(key);
+    completedLiveEdits.set(key, { path, operation, result });
+    if (completedLiveEdits.size > MAX_COMPLETED_LIVE_EDITS) {
+      for (const oldest of completedLiveEdits.keys()) {
+        completedLiveEdits.delete(oldest);
+        if (completedLiveEdits.size <= MAX_COMPLETED_LIVE_EDITS) break;
+      }
+    }
+  };
 
   const stateRef = yield* SynchronizedRef.make<BrokerState>({
     clients: new Map(),
@@ -927,6 +985,26 @@ export const makeWorkPanelBroker = Effect.fn("WorkPanelBroker.make")(function* (
       });
     }
 
+    // Idempotent replay for an already-settled requestId on the same path and operation.
+    if (input.requestId !== undefined) {
+      const replayKey = memoryKey(input.threadId, requestId);
+      const cached = completedLiveEdits.get(replayKey);
+      if (cached !== undefined) {
+        if (cached.path !== normalized || cached.operation !== input.operation) {
+          return {
+            status: "stale_target",
+            requestId,
+            reason: "duplicate_request_id_mismatch",
+          };
+        }
+        completedLiveEdits.delete(replayKey);
+        completedLiveEdits.set(replayKey, cached);
+        return cached.result.status === "acknowledged"
+          ? { ...cached.result, replayed: true }
+          : cached.result;
+      }
+    }
+
     // Bind strictly to the initiating connectionId (never reroute to another window).
     const initialState = yield* SynchronizedRef.get(stateRef);
     const targetConn = initialState.clients.get(memoryKey(input.threadId, input.connectionId));
@@ -943,7 +1021,12 @@ export const makeWorkPanelBroker = Effect.fn("WorkPanelBroker.make")(function* (
       !openFile ||
       (openFile.editorVersion !== undefined && openFile.editorVersion !== input.expectedVersion)
     ) {
-      return { status: "stale_target", requestId, reason: "Editor or version changed." };
+      return {
+        status: "stale_target",
+        requestId,
+        reason: "Editor or version changed.",
+        ...(openFile?.editorVersion === undefined ? {} : { editorVersion: openFile.editorVersion }),
+      };
     }
     const deferred = yield* Deferred.make<
       WorkPanelBrokerRespondInput,
@@ -1064,6 +1147,7 @@ export const makeWorkPanelBroker = Effect.fn("WorkPanelBroker.make")(function* (
         requestId,
         path: normalized,
         baseSha256: input.baseSha256,
+        reason: "queue_closed",
       };
 
     if (hooks?.afterLiveEditDispatched !== undefined) {
@@ -1086,6 +1170,7 @@ export const makeWorkPanelBroker = Effect.fn("WorkPanelBroker.make")(function* (
         requestId,
         path: normalized,
         baseSha256: input.baseSha256,
+        reason: "disconnected",
       };
     }
 
@@ -1103,6 +1188,7 @@ export const makeWorkPanelBroker = Effect.fn("WorkPanelBroker.make")(function* (
         requestId,
         path: normalized,
         baseSha256: input.baseSha256,
+        reason: "timeout",
       };
     }
 
@@ -1114,29 +1200,46 @@ export const makeWorkPanelBroker = Effect.fn("WorkPanelBroker.make")(function* (
         requestId,
         path: normalized,
         baseSha256: input.baseSha256,
+        reason: "unexpected_response",
       };
     }
 
     const liveResp: WorkPanelBrokerLiveEditResponse = resp;
     if (liveResp.status === "applied") {
       yield* updateLiveRowState(input.threadId, requestId, "acknowledged");
-      return {
+      const ackResult: Extract<
+        WorkPanelLiveEditDispatchResult,
+        { readonly status: "acknowledged" }
+      > = {
         status: "acknowledged",
         requestId,
         ...(liveResp.editorVersion === undefined ? {} : { editorVersion: liveResp.editorVersion }),
         ...(liveResp.result === undefined ? {} : { result: liveResp.result }),
       };
+      rememberCompletedLiveEdit(input.threadId, requestId, normalized, input.operation, ackResult);
+      return ackResult;
     }
     if (liveResp.status === "stale_target") {
       // Editor explicitly rejected before applying -> safe to release (acknowledged/not applied).
       yield* updateLiveRowState(input.threadId, requestId, "acknowledged");
-      return {
+      const staleResult: Extract<
+        WorkPanelLiveEditDispatchResult,
+        { readonly status: "stale_target" }
+      > = {
         status: "stale_target",
         requestId,
         ...(liveResp.reason === undefined ? {} : { reason: liveResp.reason }),
         ...(liveResp.currentSha256 === undefined ? {} : { currentSha256: liveResp.currentSha256 }),
         ...(liveResp.editorVersion === undefined ? {} : { editorVersion: liveResp.editorVersion }),
       };
+      rememberCompletedLiveEdit(
+        input.threadId,
+        requestId,
+        normalized,
+        input.operation,
+        staleResult,
+      );
+      return staleResult;
     }
     // Failed with ambiguous state -> treat as unknown_outcome to stay safe.
     yield* updateLiveRowState(input.threadId, requestId, "unknown_outcome");
@@ -1145,6 +1248,7 @@ export const makeWorkPanelBroker = Effect.fn("WorkPanelBroker.make")(function* (
       requestId,
       path: normalized,
       baseSha256: input.baseSha256,
+      reason: "failed",
     };
   });
 
@@ -1293,6 +1397,49 @@ export const makeWorkPanelBroker = Effect.fn("WorkPanelBroker.make")(function* (
     return count;
   });
 
+  const getConnectedEditor = Effect.fn("WorkPanelBroker.getConnectedEditor")(function* (
+    threadId: ThreadId,
+    relativePath: string,
+    connectionId?: string | undefined,
+  ): Effect.fn.Return<WorkPanelConnectedEditorLookup> {
+    const normalized = yield* resolvePath(yield* workspace(threadId), relativePath);
+    const state = yield* SynchronizedRef.get(stateRef);
+    if (connectionId !== undefined) {
+      const conn = state.clients.get(memoryKey(threadId, connectionId));
+      if (conn === undefined || conn.threadId !== threadId) {
+        return { status: "not_connected" };
+      }
+      const openFile = conn.openFiles.get(normalized);
+      if (openFile === undefined) {
+        return { status: "file_not_open" };
+      }
+      return {
+        status: "connected",
+        connectionId: conn.connectionId,
+        windowId: conn.windowId,
+        openFile,
+      };
+    }
+    let matched: ClientConnection | undefined;
+    for (const conn of state.clients.values()) {
+      if (conn.threadId === threadId && conn.openFiles.has(normalized)) {
+        if (matched !== undefined) {
+          return { status: "ambiguous" };
+        }
+        matched = conn;
+      }
+    }
+    if (matched === undefined) {
+      return { status: "not_connected" };
+    }
+    return {
+      status: "connected",
+      connectionId: matched.connectionId,
+      windowId: matched.windowId,
+      openFile: matched.openFiles.get(normalized)!,
+    };
+  });
+
   const isFileDirty = Effect.fn("WorkPanelBroker.isFileDirty")(function* (
     threadId: ThreadId,
     relativePath: string,
@@ -1406,6 +1553,7 @@ export const makeWorkPanelBroker = Effect.fn("WorkPanelBroker.make")(function* (
     listHeldPathsWithOutcomes,
     getHeldPath,
     getConnectedEditorCount,
+    getConnectedEditor,
     isFileDirty,
     rebindOpenFile,
   });
