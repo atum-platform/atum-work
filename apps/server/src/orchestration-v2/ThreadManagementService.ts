@@ -543,10 +543,18 @@ export interface ThreadManagementServiceShape {
   readonly threadEligibility?: (
     threadId: ThreadId,
     scope: PhoneVisibilityScope,
-  ) => Effect.Effect<ThreadEligibilityResult, Orchestrator.OrchestratorV2Error>;
+  ) => Effect.Effect<
+    ThreadEligibilityResult,
+    Orchestrator.OrchestratorV2Error,
+    ManagedProjectFolders.ManagedProjectFolders
+  >;
   readonly listEligibleThreads?: (
     scope: PhoneVisibilityScope,
-  ) => Effect.Effect<ListEligibilityResult, Orchestrator.OrchestratorV2Error>;
+  ) => Effect.Effect<
+    ListEligibilityResult,
+    Orchestrator.OrchestratorV2Error,
+    ManagedProjectFolders.ManagedProjectFolders
+  >;
   readonly listPhoneThreadSummaries?: (
     scope: PhoneVisibilityScope,
     hooks?: { readonly beforeDelivery?: Effect.Effect<void> },
@@ -555,7 +563,8 @@ export interface ThreadManagementServiceShape {
       readonly counts: PhoneListCounts;
       readonly threads: ReadonlyArray<PhoneRowSummary>;
     }>,
-    Orchestrator.OrchestratorV2Error
+    Orchestrator.OrchestratorV2Error,
+    ManagedProjectFolders.ManagedProjectFolders
   >;
   readonly getGatedThreadHistoryPage?: (input: {
     readonly threadId: ThreadId;
@@ -723,7 +732,6 @@ const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
   const worktreeRestore = yield* ThreadWorktreeRestore;
-  const managedFolders = yield* Effect.serviceOption(ManagedProjectFolders.ManagedProjectFolders);
 
   const assertProviderInstanceEnabled: ThreadManagementServiceShape["assertProviderInstanceEnabled"] =
     (input) =>
@@ -978,52 +986,51 @@ const make = Effect.gen(function* () {
       return projection;
     });
 
-  const makeEligibilityDeps =
-    (): EligibilityLookupDeps<Orchestrator.OrchestratorV2Error> | null => {
-      const selectThreadVisibilityRows = readOptionalServiceField(
-        orchestrator,
-        "selectThreadVisibilityRows",
-      );
-      const selectCandidateVisibilityRows = readOptionalServiceField(
-        orchestrator,
-        "selectCandidateVisibilityRows",
-      );
-      const selectThreadOriginProjectId = readOptionalServiceField(
-        orchestrator,
-        "selectThreadOriginProjectId",
-      );
-      const visibilityClock = readOptionalServiceField(orchestrator, "visibilityClock");
-      if (
-        selectThreadVisibilityRows === undefined ||
-        selectCandidateVisibilityRows === undefined ||
-        selectThreadOriginProjectId === undefined ||
-        visibilityClock === undefined
-      ) {
-        return null;
-      }
-      const resolveProjectExists = readOptionalServiceField(orchestrator, "resolveProjectExists");
-      return {
-        loadVisibilityRows: selectThreadVisibilityRows,
-        loadCandidateThreadRows: selectCandidateVisibilityRows,
-        resolveProject: Effect.fn("phoneVisibility.resolveProject")(function* (
-          projectId: ProjectId,
-        ) {
-          const exists =
-            resolveProjectExists === undefined ? false : yield* resolveProjectExists(projectId);
-          if (!exists) return { exists: false, isScratch: false };
-          const isScratch = Option.isNone(managedFolders)
-            ? false
-            : yield* managedFolders.value.isScratchProject(projectId);
-          return { exists: true, isScratch };
-        }),
-        resolveOriginProjectId: selectThreadOriginProjectId,
-        visibilityClock,
-      };
+  // Managed folders and thread management are siblings in layerProduction. Resolve folders
+  // in the phone read's runtime, where the native scratch classifier is available.
+  const makeEligibilityDeps = (
+    managedFolders: ManagedProjectFolders.ManagedProjectFolders["Service"],
+  ): EligibilityLookupDeps<Orchestrator.OrchestratorV2Error> | null => {
+    const selectThreadVisibilityRows = readOptionalServiceField(
+      orchestrator,
+      "selectThreadVisibilityRows",
+    );
+    const selectCandidateVisibilityRows = readOptionalServiceField(
+      orchestrator,
+      "selectCandidateVisibilityRows",
+    );
+    const selectThreadOriginProjectId = readOptionalServiceField(
+      orchestrator,
+      "selectThreadOriginProjectId",
+    );
+    const visibilityClock = readOptionalServiceField(orchestrator, "visibilityClock");
+    if (
+      selectThreadVisibilityRows === undefined ||
+      selectCandidateVisibilityRows === undefined ||
+      selectThreadOriginProjectId === undefined ||
+      visibilityClock === undefined
+    ) {
+      return null;
+    }
+    const resolveProjectExists = readOptionalServiceField(orchestrator, "resolveProjectExists");
+    return {
+      loadVisibilityRows: selectThreadVisibilityRows,
+      loadCandidateThreadRows: selectCandidateVisibilityRows,
+      resolveProject: Effect.fn("phoneVisibility.resolveProject")(function* (projectId: ProjectId) {
+        const exists =
+          resolveProjectExists === undefined ? false : yield* resolveProjectExists(projectId);
+        if (!exists) return { exists: false, isScratch: false };
+        const isScratch = yield* managedFolders.isScratchProject(projectId);
+        return { exists: true, isScratch };
+      }),
+      resolveOriginProjectId: selectThreadOriginProjectId,
+      visibilityClock,
     };
+  };
 
   const threadEligibility: NonNullable<ThreadManagementServiceShape["threadEligibility"]> =
     Effect.fn("ThreadManagementService.threadEligibility")(function* (threadId, scope) {
-      const deps = makeEligibilityDeps();
+      const deps = makeEligibilityDeps(yield* ManagedProjectFolders.ManagedProjectFolders);
       if (deps === null) {
         return { ok: false, reason: "unavailable" } as const;
       }
@@ -1038,7 +1045,7 @@ const make = Effect.gen(function* () {
 
   const listEligibleThreads: NonNullable<ThreadManagementServiceShape["listEligibleThreads"]> =
     Effect.fn("ThreadManagementService.listEligibleThreads")(function* (scope) {
-      const deps = makeEligibilityDeps();
+      const deps = makeEligibilityDeps(yield* ManagedProjectFolders.ManagedProjectFolders);
       if (deps === null) {
         return { ok: false, reason: "unavailable" } as const;
       }

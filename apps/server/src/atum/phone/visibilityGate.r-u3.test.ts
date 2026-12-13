@@ -24,12 +24,14 @@ import { assert, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as CommandReceiptStore from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
@@ -315,7 +317,8 @@ const makeHarness = (
       Layer.provide(Layer.mock(CommandReceiptStore.CommandReceiptStoreV2)({})),
       Layer.provide(Layer.mock(AgentScope)({})),
       Layer.provideMerge(orchestratorLayer),
-      Layer.provideMerge(managedFoldersLayer),
+      // Production builds these as sibling layers. Phone reads run with both services.
+      Layer.merge(managedFoldersLayer),
       Layer.provideMerge(settingsLayer),
       Layer.provideMerge(sinkAndStores),
       Layer.provideMerge(dbLayer),
@@ -332,9 +335,21 @@ const makeHarness = (
     const projects = services.mapUnsafe.get(
       ProjectStore.ProjectStoreV2.key,
     ) as ProjectStore.ProjectStoreV2["Service"];
-    const threads = services.mapUnsafe.get(
+    const nativeThreads = services.mapUnsafe.get(
       ThreadManagementService.ThreadManagementService.key,
     ) as ThreadManagementService.ThreadManagementService["Service"];
+    const withRuntime =
+      <Args extends ReadonlyArray<unknown>, A, E>(
+        read: (...args: Args) => Effect.Effect<A, E, ManagedProjectFolders.ManagedProjectFolders>,
+      ) =>
+      (...args: Args) =>
+        read(...args).pipe(Effect.provide(services));
+    const threads = {
+      ...nativeThreads,
+      threadEligibility: withRuntime(nativeThreads.threadEligibility!),
+      listEligibleThreads: withRuntime(nativeThreads.listEligibleThreads!),
+      listPhoneThreadSummaries: withRuntime(nativeThreads.listPhoneThreadSummaries!),
+    };
     const appEvents = services.mapUnsafe.get(
       OrchestrationEventStore.OrchestrationEventStore.key,
     ) as OrchestrationEventStore.OrchestrationEventStore["Service"];
@@ -1264,6 +1279,136 @@ it.effect(
 );
 
 it.effect(
+  "R-U3 #18: quiet native subscriptions share a Desktop poll and recheck on change, error or timeout",
+  () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness();
+      const threadId = ThreadId.make("quiet-desktop-poll");
+      yield* h.writeEvents([
+        {
+          id: nextEventId("c"),
+          type: "thread.created",
+          threadId,
+          occurredAt: NOW,
+          payload: makeThread(threadId),
+        },
+      ]);
+      const afterSequence = yield* h.appEvents.latestAgentSequence(threadId);
+      for (const reason of ["changed", "error", "timeout"] as const) {
+        const polling = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        let generation = 1;
+        let active = 0;
+        const hub = yield* makePhoneInvalidationHub({
+          desktopScopeLongPoll: {
+            currentScope: () => generation,
+            pollTimeout: "1 second",
+            poll: () =>
+              Effect.gen(function* () {
+                active += 1;
+                yield* Deferred.succeed(polling, undefined);
+                yield* Deferred.await(release);
+                if (reason === "timeout" || generation !== 1) return yield* Effect.never;
+                generation = 2;
+                if (reason === "error")
+                  return yield* new PhoneStreamGateError({
+                    code: "visibility_unavailable",
+                    message: "Desktop offline",
+                  });
+                return generation;
+              }).pipe(
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    active -= 1;
+                  }),
+                ),
+              ),
+          },
+        });
+        const open = Effect.gen(function* () {
+          const ready = yield* Deferred.make<void>();
+          const registered = yield* Deferred.make<void>();
+          const stream = yield* h.provideStreamDeps(
+            subscribeOrchestrationV2Thread({
+              threadId,
+              afterSequence,
+              requestCompletionMarker: true,
+              gate: {
+                wakes: hub.subscribe.pipe(
+                  Stream.tap(() => Deferred.succeed(registered, undefined)),
+                ),
+                check: Effect.suspend(() =>
+                  h.threads
+                    .threadEligibility(threadId, defaultScope(undefined, generation))
+                    .pipe(Effect.orDie),
+                ),
+              },
+            }),
+          );
+          const reader = yield* stream.pipe(
+            Stream.runForEach((item) => {
+              assert.equal(item.kind, "synchronized");
+              return Deferred.succeed(ready, undefined);
+            }),
+            Effect.flip,
+            Effect.forkScoped,
+          );
+          yield* Deferred.await(ready);
+          yield* Deferred.await(registered);
+          return reader;
+        });
+        const first = yield* open;
+        yield* Deferred.await(polling);
+        assert.equal(active, 1, "a stream alone must start the Desktop poll");
+        const second = yield* open;
+        assert.equal(active, 1);
+        if (reason === "timeout") generation = 2;
+        yield* Deferred.succeed(release, undefined);
+        if (reason === "timeout") yield* TestClock.adjust("1 second");
+        for (const fiber of [first, second]) {
+          const err = yield* Fiber.join(fiber);
+          assert.instanceOf(err, PhoneStreamGateError);
+          assert.equal(err.code, "view_changed");
+        }
+        assert.equal(active, 0, "last stream must release the Desktop poll");
+      }
+    }),
+);
+
+it.effect("R-U3 #19: an empty replay rechecks a view changed before the consumer subscribed", () =>
+  Effect.gen(function* () {
+    const h = yield* makeHarness();
+    const threadId = ThreadId.make("quiet-replay-start");
+    yield* h.writeEvents([
+      {
+        id: nextEventId("c"),
+        type: "thread.created",
+        threadId,
+        occurredAt: NOW,
+        payload: makeThread(threadId),
+      },
+    ]);
+    const hub = yield* makePhoneInvalidationHub({
+      visibilityAuthorityTracker: h.visibilityTracker,
+    });
+    const stream = yield* h.provideStreamDeps(
+      subscribeOrchestrationV2Thread({
+        threadId,
+        afterSequence: yield* h.appEvents.latestAgentSequence(threadId),
+        gate: {
+          wakes: hub.subscribe,
+          check: h.threads.threadEligibility(threadId, defaultScope()).pipe(Effect.orDie),
+        },
+      }),
+    );
+    h.visibilityTracker.recordNativeSave({ hideTaggedThreads: true, hiddenThreadTags: [] });
+    const err = yield* stream.pipe(Stream.runHead, Effect.flip);
+    assert.instanceOf(err, PhoneStreamGateError);
+    assert.equal(err.code, "view_changed");
+  }),
+);
+
+it.effect(
   "R-U3 #19 & #20: withdrawal during replay, bounded snapshot, replacement snapshot, and live tail emits one terminal error; gate absent is unchanged",
   () =>
     Effect.scoped(
@@ -1299,6 +1444,40 @@ it.effect(
         assert.equal(ungatedItems.length, 2);
         assert.equal(ungatedItems[0]?.kind, "snapshot");
         assert.equal(ungatedItems[1]?.kind, "synchronized");
+
+        // Backpressure between the snapshot and marker must not deliver a prefetched marker
+        // under the previous view, even when the wake source itself is quiet.
+        let generation = 1;
+        const paused = yield* h.provideStreamDeps(
+          subscribeOrchestrationV2Thread({
+            threadId: t1,
+            acceptBoundedSnapshot: true,
+            requestCompletionMarker: true,
+            gate: {
+              wakes: Stream.never,
+              check: Effect.suspend(() =>
+                h.threads
+                  .threadEligibility(t1, defaultScope(undefined, generation))
+                  .pipe(Effect.orDie),
+              ),
+            },
+          }),
+        );
+        const delivered: Array<string> = [];
+        const pausedErr = yield* paused.pipe(
+          Stream.take(2),
+          Stream.runForEach((item) =>
+            Effect.gen(function* () {
+              delivered.push(item.kind);
+              yield* Effect.yieldNow;
+              generation += 1;
+            }),
+          ),
+          Effect.flip,
+        );
+        assert.instanceOf(pausedErr, PhoneStreamGateError);
+        assert.equal(pausedErr.code, "view_changed");
+        assert.deepEqual(delivered, ["snapshot"]);
 
         // Case 19a: Withdrawal during bounded snapshot (fails on 2nd gate check right before snapshot load)
         let checksBounded = 0;
@@ -1383,17 +1562,19 @@ it.effect(
           }),
         );
         const receivedKinds: Array<string> = [];
+        const synchronized = yield* Deferred.make<void>();
         const streamFiber = yield* gatedStream.pipe(
           Stream.runForEach((item) =>
             Effect.sync(() => {
               receivedKinds.push(item.kind);
+              if (item.kind === "synchronized") Deferred.doneUnsafe(synchronized, Exit.void);
             }),
           ),
           Effect.flip,
           Effect.forkScoped,
         );
-        yield* Effect.yieldNow;
-        yield* Effect.yieldNow;
+        yield* Deferred.await(synchronized);
+        assert.deepEqual(receivedKinds, ["snapshot", "synchronized"]);
 
         // Hide thread while live tail is quiet -> hub wakes -> terminal PhoneStreamGateError("withdrawn")
         yield* h.writeEvents([
@@ -1408,19 +1589,7 @@ it.effect(
         const liveErr = yield* Fiber.join(streamFiber);
         assert.instanceOf(liveErr, PhoneStreamGateError);
         assert.equal(liveErr.code, "withdrawn");
-        // Snapshot + synchronized may have arrived before hiding; zero items after withdrawal!
-        const countAtWithdrawal = receivedKinds.length;
-        // Emit another event on the hidden thread — nothing further is received
-        yield* h.writeEvents([
-          {
-            id: nextEventId("m"),
-            type: "message.updated",
-            threadId: t1,
-            occurredAt: NOW,
-            payload: makeUserMessage(t1, MessageId.make("m-after-withdraw"), "secret after"),
-          },
-        ]);
-        assert.equal(receivedKinds.length, countAtWithdrawal);
+        assert.deepEqual(receivedKinds, ["snapshot", "synchronized"]);
       }),
     ),
 );
@@ -1503,6 +1672,41 @@ it.effect(
         counters.dispose();
       }
     }),
+);
+
+it.effect("R-U3 #24: a moved thread tracks both its original project and its current project", () =>
+  Effect.gen(function* () {
+    const h = yield* makeHarness();
+    const threadId = ThreadId.make("moved-thread");
+    yield* h.writeEvents([
+      {
+        id: nextEventId("c"),
+        type: "thread.created",
+        threadId,
+        occurredAt: NOW,
+        payload: makeThread(threadId),
+      },
+      {
+        id: nextEventId("move"),
+        type: "thread.metadata-updated",
+        threadId,
+        occurredAt: NOW,
+        payload: makeThread(threadId, { projectId: PERSONAL_PROJECT_2 }),
+      },
+    ]);
+    const read = h.threads.threadEligibility(threadId, defaultScope());
+    const before = yield* read;
+    assert.isTrue(before.ok);
+    yield* h.deleteProject(PERSONAL_PROJECT);
+    assert.isFalse((yield* read).ok);
+    yield* h.createProject(PERSONAL_PROJECT, "/Users/test/personal-1");
+    const after = yield* read;
+    assert.isTrue(after.ok);
+    if (before.ok && after.ok) {
+      assert.equal(after.view.vis, before.view.vis);
+      assert.isAbove(after.view.rev, before.view.rev);
+    }
+  }),
 );
 
 it.effect(

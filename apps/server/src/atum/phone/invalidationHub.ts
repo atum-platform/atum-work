@@ -48,6 +48,7 @@ export interface PhoneReadGate {
 }
 
 export type PhoneInvalidationEvent =
+  | { readonly source: "subscribed" }
   | { readonly source: "visibility-authority"; readonly authority: VisibilityAuthority }
   | { readonly source: "visibility-clock"; readonly event: VisibilityClockEvent }
   | {
@@ -69,6 +70,11 @@ export interface DesktopScopeLongPoll {
 export interface PhoneInvalidationHub {
   readonly publish: (event: PhoneInvalidationEvent) => Effect.Effect<void>;
   readonly publishUnsafe: (event: PhoneInvalidationEvent) => void;
+  /**
+   * Each reader gets an initial wake after registration. Re-read the view on that wake
+   * and on subsequent changes. Streams and waiting reads share one Desktop poll until
+   * the last reader finishes, including cancellation.
+   */
   readonly subscribe: Stream.Stream<PhoneInvalidationEvent>;
   /**
    * Run a waiting read while holding the Desktop scope long-poll (if configured) and racing
@@ -172,10 +178,7 @@ export const makePhoneInvalidationHub = Effect.fn("phoneVisibility.makePhoneInva
             }),
           );
           yield* publish(outcome);
-          // Yield briefly after error/timeout to prevent tight spin loops.
-          if (outcome.reason !== "changed") {
-            yield* Effect.yieldNow;
-          }
+          if (outcome.reason === "error") yield* Effect.sleep("1 second");
         }),
       ).pipe(Effect.forkIn(hubScope));
     });
@@ -190,7 +193,17 @@ export const makePhoneInvalidationHub = Effect.fn("phoneVisibility.makePhoneInva
       }
     });
 
-    const subscribe = Stream.fromPubSub(pubSub);
+    const subscribe = Stream.unwrap(
+      Effect.gen(function* () {
+        const subscription = yield* PubSub.subscribe(pubSub);
+        yield* Effect.acquireRelease(ensureScopePollRunning, () => releaseScopePoll);
+        // A quiet replay may have no first item. Recheck after registration to cover
+        // changes between preparing the stream and the consumer starting it.
+        return Stream.make({ source: "subscribed" } as const).pipe(
+          Stream.concat(Stream.fromSubscription(subscription)),
+        );
+      }),
+    );
 
     const evaluateWake = (
       initialView: PhoneViewRevision,
@@ -368,15 +381,14 @@ export function gateThreadStream<Item, E, R>(
   gate: PhoneReadGate,
   activeView: PhoneViewRevision,
 ): Stream.Stream<Item, E | PhoneStreamGateError, R> {
-  const checkedItems: Stream.Stream<Item, E | PhoneStreamGateError, R> = stream.pipe(
-    Stream.mapEffect((item) => evaluateGateMatch(gate, activeView, "live").pipe(Effect.as(item))),
-  );
-  if (gate.wakes === undefined) {
-    return checkedItems;
-  }
-  const wakeGuard: Stream.Stream<never, PhoneStreamGateError, never> = gate.wakes.pipe(
+  const wakeGuard = gate.wakes?.pipe(
     Stream.mapEffect(() => evaluateGateMatch(gate, activeView, "live")),
     Stream.drain,
   );
-  return Stream.merge(checkedItems, wakeGuard, { haltStrategy: "left" });
+  // Merge can read ahead. Check each item downstream of its buffer, at consumer demand.
+  const live =
+    wakeGuard === undefined ? stream : Stream.merge(stream, wakeGuard, { haltStrategy: "left" });
+  return live.pipe(
+    Stream.mapEffect((item) => evaluateGateMatch(gate, activeView, "live").pipe(Effect.as(item))),
+  );
 }

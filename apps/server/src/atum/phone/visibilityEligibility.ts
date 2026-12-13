@@ -244,6 +244,7 @@ export const evaluateThreadEligibility = Effect.fn("phoneVisibility.evaluateThre
       checkedForScopeAndOrigin.push(sourceRow);
     }
 
+    const originProjects = new Set<ProjectId>();
     for (const row of checkedForScopeAndOrigin) {
       // E4: Listed lineage and not delegated app thread.
       if (!isListedVisibilitySnapshot(row)) {
@@ -270,14 +271,20 @@ export const evaluateThreadEligibility = Effect.fn("phoneVisibility.evaluateThre
       if (!originInfo.exists || originInfo.isScratch) {
         return { ok: false, reason: "not-eligible" } as const;
       }
+      if (originProjectId !== row.projectId) originProjects.add(originProjectId);
     }
 
     const chainValues = [...chainRows.values()];
+    // E7 still depends on a moved thread's original project, including a fork source's.
+    let rev = deps.visibilityClock.chainRevision(chainValues);
+    for (const projectId of originProjects) {
+      rev = Math.max(rev, deps.visibilityClock.projectStamp(projectId));
+    }
     const view: PhoneViewRevision = {
       epoch: authority.epoch,
       settings: authority.generation,
       scope: scope.scopeGeneration,
-      rev: deps.visibilityClock.chainRevision(chainValues),
+      rev,
       vis: computeVisibilityRowsHash(chainValues),
     };
 
@@ -480,15 +487,16 @@ export type FinalDeliveryResult<A> =
  * Re-read the view immediately before delivering any prepared response body (§6.3).
  * If eligibility failed or the view moved, discards the prepared body and returns the refusal.
  */
-export function verifyBeforeDelivery<A, E>(
+export function verifyBeforeDelivery<A, E, R>(
   preparedView: PhoneViewRevision,
   preparedValue: A,
   recheck: Effect.Effect<
     | { readonly ok: true; readonly view: PhoneViewRevision }
     | { readonly ok: false; readonly reason: EligibilityFailureReason },
-    E
+    E,
+    R
   >,
-): Effect.Effect<FinalDeliveryResult<A>, E> {
+): Effect.Effect<FinalDeliveryResult<A>, E, R> {
   return recheck.pipe(
     Effect.map((current): FinalDeliveryResult<A> => {
       if (!current.ok) {
