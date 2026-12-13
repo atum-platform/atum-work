@@ -27,6 +27,7 @@ import {
 } from "@t3tools/contracts";
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -63,6 +64,14 @@ import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 import { secretProviderDefinitions } from "./secrets/secretProviderDefinitions.ts";
 import { watchDirectoryReplacements } from "./watchDirectoryReplacements.ts";
+import {
+  evaluateEffectiveVisibilityFilter,
+  extractVisibilityFilter,
+  makeVisibilityAuthorityTracker,
+  visibilityLockedPaths,
+  type VisibilityAuthority,
+  type VisibilityLoadOutcome,
+} from "./atum/phone/visibilityAuthority.ts";
 import {
   readSecretFieldValues,
   sourceControlHostSecretName,
@@ -392,6 +401,12 @@ export class ServerSettingsService extends Context.Service<
 
     /** Subscribe before reading a snapshot to retain changes before lazy stream startup. */
     readonly subscribeChanges: Effect.Effect<Stream.Stream<ServerSettings>, never, Scope.Scope>;
+
+    /** Verified visibility filter authority with explicit watcher health (RD-7 §6.1). */
+    readonly visibilityAuthority?: Effect.Effect<VisibilityAuthority>;
+
+    /** Wake signal stream for visibility authority state transitions (RD-7 §6.1). */
+    readonly visibilityAuthorityChanges?: Stream.Stream<VisibilityAuthority>;
   }
 >()("t3/serverSettings/ServerSettingsService") {
   static readonly layerTest = (
@@ -419,6 +434,16 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
   const currentSettingsRef = yield* Ref.make<ServerSettings>(initialSettings);
   const writeSemaphore = yield* Semaphore.make(1);
   const getSettings = Ref.get(currentSettingsRef).pipe(Effect.map(resolveTextGenerationProvider));
+  const visibilityTracker = yield* makeVisibilityAuthorityTracker({
+    lockedPaths: visibilityLockedPaths(managedPolicy?.lockedSettings),
+  });
+  visibilityTracker.markStarted();
+  visibilityTracker.onPrimaryRegistered();
+  visibilityTracker.completeLoad(visibilityTracker.beginLoad(), {
+    state: "valid",
+    filter: extractVisibilityFilter(resolveTextGenerationProvider(initialSettings)),
+    source: "absent",
+  });
 
   const updateTestSettings = (
     update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
@@ -429,6 +454,11 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
         Effect.flatMap(normalizeServerSettings),
         Effect.tap((nextSettings) => Ref.set(currentSettingsRef, nextSettings)),
         Effect.map(resolveTextGenerationProvider),
+        Effect.tap((resolved) =>
+          Effect.sync(() => {
+            visibilityTracker.recordNativeSave(extractVisibilityFilter(resolved));
+          }),
+        ),
       ),
     );
 
@@ -457,6 +487,10 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
       writeSemaphore.withPermits(1)(getSettings.pipe(Effect.flatMap(use))),
     streamChanges: Stream.empty,
     subscribeChanges: Effect.succeed(Stream.empty),
+    visibilityAuthority: Effect.sync(() => visibilityTracker.current()),
+    get visibilityAuthorityChanges() {
+      return visibilityTracker.changes;
+    },
   } satisfies ServerSettingsService["Service"];
 });
 
@@ -944,6 +978,10 @@ const make = Effect.gen(function* () {
   const writeSemaphore = yield* Semaphore.make(1);
   const cacheKey = "settings" as const;
   const changesPubSub = yield* PubSub.unbounded<ServerSettings>();
+  const visibilityTracker = yield* makeVisibilityAuthorityTracker({
+    lockedPaths: visibilityLockedPaths(managedPolicy?.lockedSettings),
+  });
+  const postRegistrationReloadPubSub = yield* PubSub.unbounded<void>();
   const startedRef = yield* Ref.make(false);
   const startedDeferred = yield* Deferred.make<void, ServerSettingsError>();
   const watcherScope = yield* Scope.make("sequential");
@@ -1057,39 +1095,49 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const loadSettingsFromDisk = Effect.gen(function* () {
-    let settings = managed.defaults;
-    let legacyProviders: Readonly<Record<string, unknown>> | undefined;
-    let legacySourceControl: Parameters<typeof migrateLegacySourceControlSettings>[1] = {};
-    let parseFailure = Option.none<unknown>();
+  const loadSettingsFromDisk = Effect.suspend(() => {
+    const visibilityLoadToken = visibilityTracker.beginLoad();
+    return Effect.gen(function* () {
+      let settings = managed.defaults;
+      let legacyProviders: Readonly<Record<string, unknown>> | undefined;
+      let legacySourceControl: Parameters<typeof migrateLegacySourceControlSettings>[1] = {};
+      let parseFailure = Option.none<unknown>();
+      let visibilityOutcome: VisibilityLoadOutcome;
 
-    if (yield* readConfigExists) {
-      const file = decodeSettingsFile(yield* readRawConfig, managed);
-      if (file.legacy !== undefined) {
-        legacyProviders = file.legacy.providers;
-        legacySourceControl = { bitbucket: file.legacy.bitbucket, github: file.legacy.github };
+      if (yield* readConfigExists) {
+        const rawConfig = yield* readRawConfig;
+        const parsedRaw = decodeSettingsFileJsonExit(rawConfig);
+        visibilityOutcome = Exit.isFailure(parsedRaw)
+          ? { state: "invalid", reason: "parse-failed" }
+          : evaluateEffectiveVisibilityFilter(parsedRaw.value, managed, "file");
+        const file = decodeSettingsFile(rawConfig, managed);
+        if (file.legacy !== undefined) {
+          legacyProviders = file.legacy.providers;
+          legacySourceControl = { bitbucket: file.legacy.bitbucket, github: file.legacy.github };
+        }
+        settings = file.settings;
+        if (file.failure !== undefined) {
+          parseFailure = Option.some(Cause.squash(file.failure));
+          yield* Effect.logWarning("failed to parse settings.json, using defaults", {
+            path: settingsPath,
+            issues: Cause.pretty(file.failure),
+            cause: file.failure,
+          });
+        }
+      } else {
+        visibilityOutcome = evaluateEffectiveVisibilityFilter(undefined, managed, "absent");
       }
-      settings = file.settings;
-      if (file.failure !== undefined) {
-        parseFailure = Option.some(Cause.squash(file.failure));
-        yield* Effect.logWarning("failed to parse settings.json, using defaults", {
-          path: settingsPath,
-          issues: Cause.pretty(file.failure),
-          cause: file.failure,
-        });
-      }
-    }
-    // Settings saved by a server that kept the mode in `compactIdleThreads` move
-    // it to `idleCompaction`, so that switch goes to clients as a boolean. The
-    // defaults gain the field too, which tells clients this server reads modes.
-    settings = withIdleCompaction(settings, globalIdleCompaction(settings));
+      // Settings saved by a server that kept the mode in `compactIdleThreads` move
+      // it to `idleCompaction`, so that switch goes to clients as a boolean. The
+      // defaults gain the field too, which tells clients this server reads modes.
+      settings = withIdleCompaction(settings, globalIdleCompaction(settings));
 
-    // A file that failed to decode must stay on disk for the user to repair.
-    const settingsFileTrusted = Option.isNone(parseFailure);
-    const readProviderHistory = sql<{
-      readonly providerName: string;
-      readonly providerInstanceId: string | null;
-    }>`
+      // A file that failed to decode must stay on disk for the user to repair.
+      const settingsFileTrusted = Option.isNone(parseFailure);
+      const readProviderHistory = sql<{
+        readonly providerName: string;
+        readonly providerInstanceId: string | null;
+      }>`
       SELECT DISTINCT
         provider_name AS "providerName",
         provider_instance_id AS "providerInstanceId"
@@ -1102,21 +1150,21 @@ const make = Effect.gen(function* () {
       FROM provider_session_runtime
       WHERE provider_name IN ('cursor', 'opencode')
     `.pipe(
-      NodeSqliteClient.readOnly,
-      Effect.mapError(
-        (cause) =>
-          new ServerSettingsError({
-            settingsPath,
-            operation: "read-provider-history",
-            cause,
-          }),
-      ),
-    );
+        NodeSqliteClient.readOnly,
+        Effect.mapError(
+          (cause) =>
+            new ServerSettingsError({
+              settingsPath,
+              operation: "read-provider-history",
+              cause,
+            }),
+        ),
+      );
 
-    const legacyProjectRows =
-      settings.projectSettingsFolded || !settingsFileTrusted
-        ? []
-        : yield* sql<LegacyProjectSettingsRow>`
+      const legacyProjectRows =
+        settings.projectSettingsFolded || !settingsFileTrusted
+          ? []
+          : yield* sql<LegacyProjectSettingsRow>`
           SELECT
             project_id AS "projectId",
             default_model_selection_json AS "defaultModelSelection",
@@ -1126,66 +1174,78 @@ const make = Effect.gen(function* () {
           FROM projection_projects
           WHERE deleted_at IS NULL
         `.pipe(
-            NodeSqliteClient.readOnly,
-            Effect.mapError(
-              (cause) =>
-                new ServerSettingsError({
-                  settingsPath,
-                  operation: "read-project-settings",
-                  cause,
-                }),
-            ),
-          );
+              NodeSqliteClient.readOnly,
+              Effect.mapError(
+                (cause) =>
+                  new ServerSettingsError({
+                    settingsPath,
+                    operation: "read-project-settings",
+                    cause,
+                  }),
+              ),
+            );
 
-    const loaded = migrateProviderDisplayNames(
-      normalizeProviderInstances(
-        legacyProviders === undefined
-          ? settings
-          : migrateLegacyProviderSettings(settings, legacyProviders, yield* readProviderHistory),
+      const loaded = migrateProviderDisplayNames(
+        normalizeProviderInstances(
+          legacyProviders === undefined
+            ? settings
+            : migrateLegacyProviderSettings(settings, legacyProviders, yield* readProviderHistory),
+        ),
+      );
+      const folded = settingsFileTrusted
+        ? foldLegacyProjectSettings(loaded, legacyProjectRows)
+        : loaded;
+      // Remove retired keys only after copying secrets and writing the new file; failures retry on next load.
+      const legacySecretsCopied = yield* Effect.forEach(
+        settingsFileTrusted
+          ? migrateLegacySourceControlSettings(folded, legacySourceControl).secretMoves
+          : [],
+        (move) =>
+          secretStore.get(move.from).pipe(
+            Effect.flatMap((secret) =>
+              Option.isNone(secret) ? Effect.void : secretStore.set(move.to, secret.value),
+            ),
+            Effect.as(true),
+            Effect.catch(() =>
+              Effect.logWarning("failed to copy a source control secret to its new name", {
+                secretName: move.to,
+              }).pipe(Effect.as(false)),
+            ),
+          ),
+      ).pipe(Effect.map((copied) => copied.every(Boolean)));
+      const hasLegacySourceControl =
+        settingsFileTrusted &&
+        legacySecretsCopied &&
+        (legacySourceControl.bitbucket !== undefined || legacySourceControl.github !== undefined);
+      const sourceControlMigration = hasLegacySourceControl
+        ? migrateLegacySourceControlSettings(folded, legacySourceControl)
+        : { settings: folded, secretMoves: [] };
+      const migrated = settingsFileTrusted
+        ? yield* moveInlineSettingsSecrets(sourceControlMigration.settings)
+        : folded;
+      if (
+        migrated !== loaded ||
+        (settingsFileTrusted && legacyProviders !== undefined) ||
+        hasLegacySourceControl
+      ) {
+        yield* writeSettingsAtomically(migrated);
+        for (const move of sourceControlMigration.secretMoves) {
+          yield* secretStore.remove(move.from).pipe(Effect.ignore);
+        }
+      }
+      visibilityTracker.completeLoad(visibilityLoadToken, visibilityOutcome);
+      return { settings: migrated, parseFailure };
+    }).pipe(
+      Effect.tapError((error) =>
+        Effect.sync(() => {
+          const reason =
+            error.operation === "read-file" || error.operation === "check-exists"
+              ? "read-failed"
+              : "reload-failed";
+          visibilityTracker.completeLoad(visibilityLoadToken, { state: "invalid", reason });
+        }),
       ),
     );
-    const folded = settingsFileTrusted
-      ? foldLegacyProjectSettings(loaded, legacyProjectRows)
-      : loaded;
-    // Remove retired keys only after copying secrets and writing the new file; failures retry on next load.
-    const legacySecretsCopied = yield* Effect.forEach(
-      settingsFileTrusted
-        ? migrateLegacySourceControlSettings(folded, legacySourceControl).secretMoves
-        : [],
-      (move) =>
-        secretStore.get(move.from).pipe(
-          Effect.flatMap((secret) =>
-            Option.isNone(secret) ? Effect.void : secretStore.set(move.to, secret.value),
-          ),
-          Effect.as(true),
-          Effect.catch(() =>
-            Effect.logWarning("failed to copy a source control secret to its new name", {
-              secretName: move.to,
-            }).pipe(Effect.as(false)),
-          ),
-        ),
-    ).pipe(Effect.map((copied) => copied.every(Boolean)));
-    const hasLegacySourceControl =
-      settingsFileTrusted &&
-      legacySecretsCopied &&
-      (legacySourceControl.bitbucket !== undefined || legacySourceControl.github !== undefined);
-    const sourceControlMigration = hasLegacySourceControl
-      ? migrateLegacySourceControlSettings(folded, legacySourceControl)
-      : { settings: folded, secretMoves: [] };
-    const migrated = settingsFileTrusted
-      ? yield* moveInlineSettingsSecrets(sourceControlMigration.settings)
-      : folded;
-    if (
-      migrated !== loaded ||
-      (settingsFileTrusted && legacyProviders !== undefined) ||
-      hasLegacySourceControl
-    ) {
-      yield* writeSettingsAtomically(migrated);
-      for (const move of sourceControlMigration.secretMoves) {
-        yield* secretStore.remove(move.from).pipe(Effect.ignore);
-      }
-    }
-    return { settings: migrated, parseFailure };
   });
 
   const settingsCache = yield* Cache.makeWith((_key: typeof cacheKey) => loadSettingsFromDisk, {
@@ -1564,6 +1624,8 @@ const make = Effect.gen(function* () {
               parseFailure: Option.none(),
             });
             materialized = { source: next, value: toEffective(materializedExit.value) };
+            // Native save updates validated data under the current incarnation, never watch health (§6.1 edit 7).
+            visibilityTracker.recordNativeSave(extractVisibilityFilter(materialized.value));
             return materialized.value;
           }).pipe(Effect.ensuring(bumpSecretWriteGeneration)),
         );
@@ -1594,12 +1656,23 @@ const make = Effect.gen(function* () {
   );
 
   // `ready` completes once the watch is registered, or once it fails to be.
-  const watchFileChanges = (filePath: string, ready: Deferred.Deferred<void>) => {
+  const watchFileChanges = (
+    filePath: string,
+    ready: Deferred.Deferred<void>,
+    lifecycle?: {
+      readonly onRegistered?: () => void;
+      readonly onLost?: () => void;
+    },
+  ) => {
     const directory = pathService.dirname(filePath);
     const fileName = pathService.basename(filePath);
     const resolvedFilePath = pathService.resolve(filePath);
     const markReady = () => Deferred.doneUnsafe(ready, Exit.void);
-    return fs.watch(directory, { onReady: markReady }).pipe(
+    const handleReady = () => {
+      lifecycle?.onRegistered?.();
+      markReady();
+    };
+    return fs.watch(directory, { onReady: handleReady }).pipe(
       Stream.filter(
         (event) =>
           event.path === fileName ||
@@ -1607,8 +1680,59 @@ const make = Effect.gen(function* () {
           pathService.resolve(directory, event.path) === resolvedFilePath,
       ),
       Stream.as(undefined),
-      Stream.ensuring(Effect.sync(markReady)),
+      Stream.ensuring(
+        Effect.sync(() => {
+          lifecycle?.onLost?.();
+          markReady();
+        }),
+      ),
     );
+  };
+
+  const watchRecoveryDelay = (attempt: number) =>
+    Duration.millis(Math.min(1_000 * 2 ** Math.min(attempt, 5), 30_000));
+
+  const watchFileWithRecovery = (
+    filePath: string,
+    ready: Deferred.Deferred<void>,
+    lifecycle: {
+      readonly onRegistered: (isRecovery: boolean) => void;
+      readonly onLost: () => void;
+    },
+  ): Stream.Stream<undefined> => {
+    let attempt = 0;
+    let firstAttempt = true;
+    const runAttempt = (): Stream.Stream<undefined> =>
+      Stream.unwrap(
+        Effect.sync(() => {
+          const isRecovery = !firstAttempt;
+          firstAttempt = false;
+          let registeredThisAttempt = false;
+          return watchFileChanges(filePath, ready, {
+            onRegistered: () => {
+              registeredThisAttempt = true;
+              attempt = 0;
+              lifecycle.onRegistered(isRecovery);
+            },
+            onLost: () => {
+              lifecycle.onLost();
+            },
+          }).pipe(
+            Stream.ignoreCause({ log: true }),
+            Stream.concat(
+              Stream.unwrap(
+                Effect.gen(function* () {
+                  const delay = watchRecoveryDelay(registeredThisAttempt ? 0 : attempt);
+                  attempt += 1;
+                  yield* Effect.sleep(delay);
+                  return runAttempt();
+                }),
+              ),
+            ),
+          );
+        }),
+      );
+    return runAttempt();
   };
 
   // A directory watch follows the directory's inode, so when the target's
@@ -1619,16 +1743,19 @@ const make = Effect.gen(function* () {
       Stream.unwrap(
         Effect.gen(function* () {
           const registered = yield* Deferred.make<void>();
-          return Stream.merge(
-            watchFileChanges(linkTargetPath, registered).pipe(Stream.ignoreCause({ log: true })),
-            // Startup reloads once ready. Later watches trigger their own reload.
-            Stream.fromEffect(
-              Deferred.await(registered).pipe(Effect.andThen(Deferred.succeed(ready, undefined))),
-            ).pipe(
-              Stream.filter((completedStartup) => !completedStartup),
-              Stream.as(undefined),
-            ),
-          );
+          return watchFileWithRecovery(linkTargetPath, registered, {
+            onRegistered: () => {
+              visibilityTracker.onTargetRegistered();
+              const completedStartup = Deferred.doneUnsafe(ready, Exit.void);
+              if (!completedStartup) {
+                PubSub.publishUnsafe(postRegistrationReloadPubSub, undefined);
+              }
+            },
+            onLost: () => {
+              visibilityTracker.onTargetLost();
+              Deferred.doneUnsafe(ready, Exit.void);
+            },
+          });
         }),
       ),
     );
@@ -1647,57 +1774,140 @@ const make = Effect.gen(function* () {
       ),
     );
 
-    const revalidateAndEmitSafely = revalidateAndEmit.pipe(Effect.ignoreCause({ log: true }));
+    const revalidateAndEmitSafely = revalidateAndEmit.pipe(
+      Effect.tapCause(() =>
+        Effect.sync(() => {
+          const current = visibilityTracker.snapshotState().data;
+          if (current.state !== "invalid") {
+            const token = visibilityTracker.beginLoad();
+            visibilityTracker.completeLoad(token, { state: "invalid", reason: "reload-failed" });
+          }
+        }),
+      ),
+      Effect.ignoreCause({ log: true }),
+    );
+
+    type LinkTargetResolution =
+      | { readonly _tag: "RegularFile" }
+      | { readonly _tag: "SymlinkTarget"; readonly path: string }
+      | { readonly _tag: "ResolutionFailed" };
+
+    const linkTargetResolutionsEqual = (
+      left: LinkTargetResolution,
+      right: LinkTargetResolution,
+    ): boolean =>
+      left._tag === right._tag &&
+      (left._tag !== "SymlinkTarget" ||
+        (right._tag === "SymlinkTarget" && left.path === right.path));
 
     // Watch symlink targets' directories for rewrites; re-resolve link changes to follow repointing.
-    const watchLinkTarget = Effect.gen(function* () {
+    // A failed symlink resolution is watch-lost, never "no target" (§6.1 edit 4a).
+    const watchLinkTarget: Effect.Effect<LinkTargetResolution> = Effect.gen(function* () {
       const linkTargetPath = yield* resolveSymlinkTarget(settingsPath).pipe(
         Effect.provideService(FileSystem.FileSystem, fs),
         Effect.provideService(Path.Path, pathService),
       );
       if (linkTargetPath === pathService.resolve(settingsPath)) {
-        return Option.none<string>();
+        return { _tag: "RegularFile" } as const;
       }
       yield* fs
         .makeDirectory(pathService.dirname(linkTargetPath), { recursive: true })
         .pipe(Effect.ignore({ log: true }));
-      return Option.some(linkTargetPath);
-    }).pipe(Effect.orElseSucceed(() => Option.none<string>()));
+      return { _tag: "SymlinkTarget", path: linkTargetPath } as const;
+    }).pipe(Effect.orElseSucceed(() => ({ _tag: "ResolutionFailed" }) as const));
 
     const settingsReady = yield* Deferred.make<void>();
     const linkTargetReady = yield* Deferred.make<void>();
+    const resolutionRetryPubSub = yield* PubSub.unbounded<void>();
     yield* Effect.gen(function* () {
-      const [settingsEvents, resolveEvents] = yield* watchFileChanges(
+      const [settingsEvents, resolveEvents] = yield* watchFileWithRecovery(
         settingsPath,
         settingsReady,
-      ).pipe(
-        Stream.ignoreCause({ log: true }),
-        Stream.broadcastN({ n: 2, capacity: 1, strategy: "sliding" }),
-      );
+        {
+          onRegistered: (isRecovery) => {
+            visibilityTracker.onPrimaryRegistered();
+            if (isRecovery) {
+              PubSub.publishUnsafe(postRegistrationReloadPubSub, undefined);
+              PubSub.publishUnsafe(resolutionRetryPubSub, undefined);
+            }
+          },
+          onLost: () => {
+            visibilityTracker.onPrimaryLost();
+          },
+        },
+      ).pipe(Stream.broadcastN({ n: 2, capacity: 1, strategy: "sliding" }));
       // Buffer settings path changes while resolving the first target.
+      const resolveTriggers = Stream.merge(resolveEvents, Stream.fromPubSub(resolutionRetryPubSub));
       const linkTargetEvents = Stream.fromEffect(
         Deferred.await(settingsReady).pipe(Effect.andThen(watchLinkTarget)),
       ).pipe(
-        Stream.concat(resolveEvents.pipe(Stream.mapEffect(() => watchLinkTarget))),
-        Stream.changes,
-        Stream.switchMap(
-          Option.match({
-            onNone: () =>
-              Stream.fromEffect(Deferred.succeed(linkTargetReady, undefined)).pipe(Stream.drain),
-            onSome: (linkTargetPath) => watchLinkTargetChanges(linkTargetPath, linkTargetReady),
-          }),
-        ),
+        Stream.concat(resolveTriggers.pipe(Stream.mapEffect(() => watchLinkTarget))),
+        Stream.changesWith(linkTargetResolutionsEqual),
+        Stream.switchMap((resolution) => {
+          switch (resolution._tag) {
+            case "RegularFile":
+              return Stream.fromEffect(
+                Effect.sync(() => {
+                  const hadTarget = visibilityTracker.snapshotState().watch.target !== "none";
+                  visibilityTracker.onTargetNone();
+                  const completedStartup = Deferred.doneUnsafe(linkTargetReady, Exit.void);
+                  if (!completedStartup && hadTarget) {
+                    PubSub.publishUnsafe(postRegistrationReloadPubSub, undefined);
+                  }
+                }),
+              ).pipe(Stream.drain);
+            case "ResolutionFailed":
+              return Stream.unwrap(
+                Effect.sync(() => {
+                  visibilityTracker.onTargetLost();
+                  Deferred.doneUnsafe(linkTargetReady, Exit.void);
+                  let retryAttempt = 0;
+                  const retryLoop = (): Stream.Stream<never> =>
+                    Stream.unwrap(
+                      Effect.gen(function* () {
+                        const delay = watchRecoveryDelay(retryAttempt);
+                        retryAttempt += 1;
+                        yield* Effect.sleep(delay);
+                        PubSub.publishUnsafe(resolutionRetryPubSub, undefined);
+                        return retryLoop();
+                      }),
+                    );
+                  return retryLoop();
+                }),
+              );
+            case "SymlinkTarget":
+              return Stream.unwrap(
+                Effect.sync(() => {
+                  visibilityTracker.onTargetRetargeting();
+                  return watchLinkTargetChanges(resolution.path, linkTargetReady);
+                }),
+              );
+          }
+        }),
       );
 
-      // Saves emit multiple events; fs.watch may fire before content is flushed.
-      yield* Stream.merge(settingsEvents, linkTargetEvents).pipe(
+      // Pending before debounce (§6.1 edit 2); post-registration reloads run directly (§6.1 edit 3).
+      const observedChanges = Stream.merge(settingsEvents, linkTargetEvents).pipe(
+        Stream.tap(() =>
+          Clock.currentTimeMillis.pipe(
+            Effect.map((now) => {
+              visibilityTracker.observeChange(now);
+            }),
+          ),
+        ),
         Stream.debounce(Duration.millis(100)),
+      );
+      yield* Stream.merge(observedChanges, Stream.fromPubSub(postRegistrationReloadPubSub)).pipe(
         Stream.runForEach(() => revalidateAndEmitSafely),
       );
     }).pipe(
       Effect.scoped,
       Effect.ignoreCause({ log: true }),
-      Effect.ensuring(Deferred.succeed(linkTargetReady, undefined)),
+      Effect.ensuring(
+        Effect.sync(() => {
+          visibilityTracker.onPrimaryLost();
+        }).pipe(Effect.andThen(Deferred.succeed(linkTargetReady, undefined))),
+      ),
       Effect.forkIn(watcherScope),
     );
     // Edits made once `start` returns must reach a registered watch.
@@ -1711,6 +1921,7 @@ const make = Effect.gen(function* () {
     }
 
     const startup = Effect.gen(function* () {
+      visibilityTracker.markStarted();
       yield* startWatcher;
       yield* reloadSettings;
     });
@@ -1756,6 +1967,10 @@ const make = Effect.gen(function* () {
       return PubSub.subscribe(changesPubSub).pipe(
         Effect.map((subscription) => Stream.fromSubscription(subscription)),
       );
+    },
+    visibilityAuthority: Effect.sync(() => visibilityTracker.current()),
+    get visibilityAuthorityChanges() {
+      return visibilityTracker.changes;
     },
   } satisfies ServerSettingsService["Service"];
 });

@@ -18,6 +18,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlSchema from "effect/sql/SqlSchema";
+import { visibilityClockForSql } from "../atum/phone/visibilityClock.ts";
 
 export class ProjectStoreV2Error extends Schema.TaggedError<ProjectStoreV2Error>()(
   "ProjectStoreV2Error",
@@ -113,6 +114,7 @@ export class ProjectStoreV2 extends Context.Service<
 /** @public */
 export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const visibilityClock = visibilityClockForSql(sql);
   const encodeRow = Schema.encodeEffect(ProjectDbRow);
 
   const selectRows = SqlSchema.findAll({
@@ -269,6 +271,14 @@ export const make = Effect.gen(function* () {
     function* (event) {
       if (event.type === "project.created") {
         const payload = event.payload;
+        const previous = yield* get(payload.projectId, { includeDeleted: true });
+        visibilityClock.recordProjectTransition(
+          payload.projectId,
+          Option.isSome(previous)
+            ? { deletedAt: previous.value.deletedAt, workspaceRoot: previous.value.workspaceRoot }
+            : null,
+          { deletedAt: null, workspaceRoot: payload.workspaceRoot },
+        );
         return yield* upsertRow({
           projectId: payload.projectId,
           title: payload.title,
@@ -292,6 +302,11 @@ export const make = Effect.gen(function* () {
       if (Option.isNone(existing)) return;
       const row = existing.value;
       if (event.type === "project.deleted") {
+        visibilityClock.recordProjectTransition(
+          event.payload.projectId,
+          { deletedAt: row.deletedAt, workspaceRoot: row.workspaceRoot },
+          { deletedAt: event.payload.deletedAt, workspaceRoot: row.workspaceRoot },
+        );
         return yield* upsertRow({
           ...row,
           deletedAt: event.payload.deletedAt,
@@ -299,6 +314,13 @@ export const make = Effect.gen(function* () {
         }).pipe(mapError("apply"));
       }
       const payload = event.payload;
+      const nextWorkspaceRoot =
+        payload.workspaceRoot === undefined ? row.workspaceRoot : payload.workspaceRoot;
+      visibilityClock.recordProjectTransition(
+        event.payload.projectId,
+        { deletedAt: row.deletedAt, workspaceRoot: row.workspaceRoot },
+        { deletedAt: row.deletedAt, workspaceRoot: nextWorkspaceRoot },
+      );
       yield* upsertRow({
         ...row,
         ...(payload.title === undefined ? {} : { title: payload.title, hasCustomTitle: true }),

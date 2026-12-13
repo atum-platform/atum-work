@@ -41,6 +41,15 @@ import * as Stream from "effect/Stream";
 import { rpcInitialItems } from "./rpcInitialItems.ts";
 import { subscribeChatGptHandoff } from "./provider/CodexChatGptHandoff.ts";
 import {
+  evaluateGateInitial,
+  evaluateGateMatch,
+  gateThreadStream,
+  PhoneStreamGateError,
+  type PhoneReadGate,
+} from "./atum/phone/invalidationHub.ts";
+import { readOptionalServiceField } from "./atum/phone/visibilityAuthority.ts";
+import type { PhoneViewRevision } from "./atum/phone/viewRevision.ts";
+import {
   AcpRegistryOperationError,
   CommandId,
   authScopeResponse,
@@ -1376,23 +1385,26 @@ const enrichProjectShells = Effect.fn("ws.orchestrationV2.enrichProjectShells")(
     ),
 );
 
-export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subscribeThread")(
-  function* (input: {
-    readonly threadId: ThreadId;
-    readonly afterSequence?: number;
-    readonly requestCompletionMarker?: boolean;
-    readonly acceptBoundedSnapshot?: boolean;
-    readonly acceptDeferredWork?: boolean;
-    readonly acceptDeferredTurns?: boolean;
-    readonly acceptCompactTurnItems?: boolean;
-    readonly acceptDedupedBodies?: boolean;
-    readonly acceptCompactIds?: boolean;
-    readonly acceptTextDeltas?: boolean;
-    readonly acceptCompactItemBodies?: boolean;
-    readonly acceptPrunedOffWindowMessages?: boolean;
-  }) {
+export interface SubscribeOrchestrationV2ThreadInput {
+  readonly threadId: ThreadId;
+  readonly afterSequence?: number;
+  readonly requestCompletionMarker?: boolean;
+  readonly acceptBoundedSnapshot?: boolean;
+  readonly acceptDeferredWork?: boolean;
+  readonly acceptDeferredTurns?: boolean;
+  readonly acceptCompactTurnItems?: boolean;
+  readonly acceptDedupedBodies?: boolean;
+  readonly acceptCompactIds?: boolean;
+  readonly acceptTextDeltas?: boolean;
+  readonly acceptCompactItemBodies?: boolean;
+  readonly acceptPrunedOffWindowMessages?: boolean;
+}
+
+const subscribeOrchestrationV2ThreadImpl = Effect.fn("ws.orchestrationV2.subscribeThread")(
+  function* (input: SubscribeOrchestrationV2ThreadInput & { readonly gate?: PhoneReadGate }) {
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
     const workPanelService = yield* Effect.serviceOption(WorkPanelService.WorkPanelService);
+    const gate = input.gate;
     const dedupeBodies = input.acceptDedupedBodies === true;
     const textDeltas = input.acceptTextDeltas === true;
     const compactItemBodies = input.acceptCompactItemBodies === true;
@@ -1431,6 +1443,10 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
     yield* Effect.annotateCurrentSpan({
       "orchestration_v2.thread_id": input.threadId,
     });
+    // Gate point 1: BEFORE ensureLegacyTranscript, replay, or snapshot (§6.3).
+    const activeView: PhoneViewRevision | undefined =
+      gate === undefined ? undefined : yield* evaluateGateInitial(gate);
+
     yield* threadManagement.ensureLegacyTranscript(input.threadId).pipe(
       Effect.mapError(
         (cause) =>
@@ -1461,8 +1477,14 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
           ),
         );
 
-    const loadReplayThrough = (afterSequence: number, throughSequence: number) =>
-      applicationEvents
+    const loadReplayThrough = Effect.fn("ws.orchestrationV2.loadReplayThrough")(function* (
+      afterSequence: number,
+      throughSequence: number,
+    ) {
+      if (gate !== undefined && activeView !== undefined) {
+        yield* evaluateGateMatch(gate, activeView, "prepare");
+      }
+      const items = yield* applicationEvents
         .readAgentEvents({
           threadId: input.threadId,
           afterSequence,
@@ -1478,7 +1500,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
             event: projectDomainEventForWire(stored.event),
           })),
           Stream.runCollect,
-          Effect.map((items) => Array.from(items)),
+          Effect.map((collected) => Array.from(collected)),
           Effect.mapError(
             (cause) =>
               new OrchestrationV2GetThreadProjectionError({
@@ -1488,19 +1510,32 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
               }),
           ),
         );
+      if (gate !== undefined && activeView !== undefined) {
+        yield* evaluateGateMatch(gate, activeView, "prepare");
+      }
+      return items;
+    });
 
     // The marker shares the initial chunk, so RPC sends it without waiting for an Ack.
     const initialThenLive = (
       items: ReadonlyArray<OrchestrationV2ThreadStreamItem>,
       liveAfterSequence: number,
-    ) =>
-      rpcInitialItems(
+    ) => {
+      const base = rpcInitialItems(
         input.requestCompletionMarker === true
           ? [...items, { kind: "synchronized" as const }]
           : items,
       ).pipe(Stream.concat(eventStreamFrom(liveAfterSequence)), withLiveDedupe);
+      return gate !== undefined && activeView !== undefined
+        ? gateThreadStream(base, gate, activeView)
+        : base;
+    };
 
     const snapshotThenLive = Effect.fn("ws.orchestrationV2.threadSnapshotThenLive")(function* () {
+      if (gate !== undefined && activeView !== undefined) {
+        // Gate point 2: BEFORE getThreadSnapshotWindow / getThreadSnapshot (§6.3).
+        yield* evaluateGateMatch(gate, activeView, "prepare");
+      }
       const useBoundedSnapshot = shouldUseBoundedThreadSnapshot(input);
       const snapshot = yield* (
         useBoundedSnapshot
@@ -1546,6 +1581,10 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
               projection: dedupeBodies ? dedupeSnapshotBodies(projection) : projection,
             };
           })();
+      if (gate !== undefined && activeView !== undefined) {
+        // Gate point 3: AGAIN BEFORE rpcInitialItems (§6.3).
+        yield* evaluateGateMatch(gate, activeView, "prepare");
+      }
       return initialThenLive([snapshotItem], snapshotSequence);
     });
 
@@ -1603,18 +1642,46 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
         return yield* snapshotThenLive();
       }
       if (stats.hasCreateEvent) {
-        const shell = yield* threadManagement.getThreadShell(input.threadId).pipe(
-          Effect.mapError(
-            (cause) =>
-              new OrchestrationV2GetThreadProjectionError({
-                threadId: input.threadId,
-                message: `Failed to locate recreated orchestration V2 thread ${input.threadId}`,
-                cause,
-              }),
-          ),
-        );
-        // Retained creation events may describe deleted threads; replace replay only if a snapshot exists.
-        if (shell !== null) return yield* snapshotThenLive();
+        if (gate !== undefined) {
+          // Replace full getThreadShell probe with narrow metadata select when gated (§6.3).
+          const selectVisRows = readOptionalServiceField(
+            threadManagement,
+            "selectThreadVisibilityRows",
+          );
+          if (selectVisRows === undefined) {
+            return yield* new PhoneStreamGateError({
+              code: "visibility_unavailable",
+              message: "Visibility narrow select is unavailable.",
+            });
+          }
+          const rows = yield* selectVisRows([input.threadId]).pipe(
+            Effect.mapError(
+              (cause) =>
+                new OrchestrationV2GetThreadProjectionError({
+                  threadId: input.threadId,
+                  message: `Failed to locate recreated orchestration V2 thread ${input.threadId}`,
+                  cause,
+                }),
+            ),
+          );
+          const row = rows.get(input.threadId);
+          if (row !== undefined && row.deletedAt === null) {
+            return yield* snapshotThenLive();
+          }
+        } else {
+          const shell = yield* threadManagement.getThreadShell(input.threadId).pipe(
+            Effect.mapError(
+              (cause) =>
+                new OrchestrationV2GetThreadProjectionError({
+                  threadId: input.threadId,
+                  message: `Failed to locate recreated orchestration V2 thread ${input.threadId}`,
+                  cause,
+                }),
+            ),
+          );
+          // Retained creation events may describe deleted threads; replace replay only if a snapshot exists.
+          if (shell !== null) return yield* snapshotThenLive();
+        }
       }
       const replayed = yield* loadReplayThrough(input.afterSequence, highWater);
       // Pruning publishes its boundary before deleting, so a pass during the read shows up here.
@@ -1648,12 +1715,45 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
       if (plan.mode === "snapshot") {
         return yield* snapshotThenLive();
       }
+      if (gate !== undefined && activeView !== undefined) {
+        yield* evaluateGateMatch(gate, activeView, "prepare");
+      }
       return initialThenLive(replay, highWater);
     }
 
     return yield* snapshotThenLive();
   },
 );
+
+export function subscribeOrchestrationV2Thread(
+  input: SubscribeOrchestrationV2ThreadInput & { readonly gate: PhoneReadGate },
+): Effect.Effect<
+  Stream.Stream<
+    OrchestrationV2ThreadStreamItem,
+    OrchestrationV2GetThreadProjectionError | PhoneStreamGateError
+  >,
+  OrchestrationV2GetThreadProjectionError | PhoneStreamGateError,
+  ThreadManagementService.ThreadManagementService | OrchestrationEventStore.OrchestrationEventStore
+>;
+export function subscribeOrchestrationV2Thread(
+  input: SubscribeOrchestrationV2ThreadInput,
+): Effect.Effect<
+  Stream.Stream<OrchestrationV2ThreadStreamItem, OrchestrationV2GetThreadProjectionError>,
+  OrchestrationV2GetThreadProjectionError,
+  ThreadManagementService.ThreadManagementService | OrchestrationEventStore.OrchestrationEventStore
+>;
+export function subscribeOrchestrationV2Thread(
+  input: SubscribeOrchestrationV2ThreadInput & { readonly gate?: PhoneReadGate },
+): Effect.Effect<
+  Stream.Stream<
+    OrchestrationV2ThreadStreamItem,
+    OrchestrationV2GetThreadProjectionError | PhoneStreamGateError
+  >,
+  OrchestrationV2GetThreadProjectionError | PhoneStreamGateError,
+  ThreadManagementService.ThreadManagementService | OrchestrationEventStore.OrchestrationEventStore
+> {
+  return subscribeOrchestrationV2ThreadImpl(input);
+}
 
 const SHELL_EVENT_BATCH_SIZE = 512;
 

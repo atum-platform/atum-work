@@ -110,6 +110,9 @@ import { outputRequestProblem } from "./runOutput.ts";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { withoutParentSpan } from "../serverActivation.ts";
+import { readOptionalServiceField } from "../atum/phone/visibilityAuthority.ts";
+import type { VisibilityClock } from "../atum/phone/visibilityClock.ts";
+import type { PhoneRowSummary, ThreadVisibilityRow } from "../atum/phone/visibilityEligibility.ts";
 import { recordThreadOpen } from "@t3tools/shared/paletteSearch";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
 import {
@@ -633,6 +636,23 @@ export interface OrchestratorV2Shape {
     readonly eventType?: OrchestrationV2DomainEvent["type"];
   }) => Stream.Stream<OrchestrationV2StoredEvent, OrchestratorV2Error>;
   readonly streamDomainEvents: Stream.Stream<OrchestrationV2DomainEvent, OrchestratorV2Error>;
+  /** Narrow visibility helpers for RD-7 mobile preflight and summaries (§6.2–§6.4). */
+  readonly visibilityClock?: VisibilityClock;
+  readonly selectThreadVisibilityRows?: (
+    threadIds: ReadonlyArray<ThreadId>,
+  ) => Effect.Effect<ReadonlyMap<ThreadId, ThreadVisibilityRow>, OrchestratorV2Error>;
+  readonly selectCandidateVisibilityRows?: (
+    projectIds: ReadonlyArray<ProjectId>,
+  ) => Effect.Effect<ReadonlyArray<ThreadVisibilityRow>, OrchestratorV2Error>;
+  readonly selectThreadOriginProjectId?: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ProjectId | null, OrchestratorV2Error>;
+  readonly selectPhoneRowSummaries?: (
+    eligibleIds: ReadonlyArray<ThreadId>,
+  ) => Effect.Effect<ReadonlyArray<PhoneRowSummary>, OrchestratorV2Error>;
+  readonly resolveProjectExists?: (
+    projectId: ProjectId,
+  ) => Effect.Effect<boolean, OrchestratorV2Error>;
 }
 
 export class OrchestratorV2 extends Context.Service<OrchestratorV2, OrchestratorV2Shape>()(
@@ -19230,6 +19250,49 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return projectionStore
         .getThreadShell(threadId)
         .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
+    }),
+    ...(() => {
+      const clock = readOptionalServiceField(projectionStore, "visibilityClock");
+      const selectVisRows = readOptionalServiceField(projectionStore, "selectThreadVisibilityRows");
+      const selectCandRows = readOptionalServiceField(
+        projectionStore,
+        "selectCandidateVisibilityRows",
+      );
+      const selectOrigin = readOptionalServiceField(projectionStore, "selectThreadOriginProjectId");
+      const selectSummaries = readOptionalServiceField(projectionStore, "selectPhoneRowSummaries");
+      return {
+        ...(clock === undefined ? {} : { visibilityClock: clock }),
+        ...(selectVisRows === undefined
+          ? {}
+          : {
+              selectThreadVisibilityRows: (threadIds: ReadonlyArray<ThreadId>) =>
+                selectVisRows(threadIds).pipe(Effect.mapError(shellProjectionError)),
+            }),
+        ...(selectCandRows === undefined
+          ? {}
+          : {
+              selectCandidateVisibilityRows: (projectIds: ReadonlyArray<ProjectId>) =>
+                selectCandRows(projectIds).pipe(Effect.mapError(shellProjectionError)),
+            }),
+        ...(selectOrigin === undefined
+          ? {}
+          : {
+              selectThreadOriginProjectId: (threadId: ThreadId) =>
+                selectOrigin(threadId).pipe(Effect.mapError(shellProjectionError)),
+            }),
+        ...(selectSummaries === undefined
+          ? {}
+          : {
+              selectPhoneRowSummaries: (eligibleIds: ReadonlyArray<ThreadId>) =>
+                selectSummaries(eligibleIds).pipe(Effect.mapError(shellProjectionError)),
+            }),
+      };
+    })(),
+    resolveProjectExists: Effect.fn("OrchestratorV2.resolveProjectExists")(function* (
+      projectId: ProjectId,
+    ) {
+      const found = yield* projects.get(projectId).pipe(Effect.mapError(shellProjectionError));
+      return Option.isSome(found);
     }),
     findGuestShareThreadId: Effect.fn("OrchestratorV2.findGuestShareThreadId")(function (shareId) {
       return projectionStore
