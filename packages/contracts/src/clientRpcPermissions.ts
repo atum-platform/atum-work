@@ -117,6 +117,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.threadHandoffAdopt]: AuthOrchestrationOperateScope,
   // Send stores and sends a report from a thread's turn: the bar of running that thread.
   [WS_METHODS.agentFeedbackAnswerRequest]: AuthOrchestrationOperateScope,
+  // Persists durable Work thread view state on the server.
+  [WS_METHODS.workPanelReport]: AuthOrchestrationOperateScope,
 } as const;
 export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 

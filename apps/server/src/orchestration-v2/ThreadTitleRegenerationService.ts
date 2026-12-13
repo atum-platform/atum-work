@@ -26,9 +26,63 @@ import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import type { OrchestratorV2Error } from "./Orchestrator.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import { forkInheritedRunOrdinals, ProjectionStoreThreadNotFoundError } from "./ProjectionStore.ts";
+import { isUntitledThreadTitle } from "./placeholderThreadTitle.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 
 import { formatThreadTitleContext } from "@t3tools/provider-core/server/threadTitleContext";
+
+const DETERMINISTIC_FALLBACK_MAX_WORDS = 8;
+const DETERMINISTIC_FALLBACK_MAX_CHARS = 80;
+
+/**
+ * Deterministic title fallback (first 8 words, trimmed at word boundary) used when title model
+ * generation fails or returns a placeholder on an untitled thread so no session stays
+ * "New thread" / "Untitled" after its first turn.
+ */
+export function deriveDeterministicFallbackThreadTitle(
+  message: string,
+  attachments?: ReadonlyArray<Pick<ChatAttachment, "name">>,
+): string | undefined {
+  const cleanedLine = message
+    .replace(/\r\n/gu, "\n")
+    .split("\n")
+    .map((line) =>
+      line
+        .trim()
+        .replace(/^(?:#{1,6}\s+|[-*+]\s+|>\s+|\d+\.\s+)/u, "")
+        .replace(/`+/gu, "")
+        .trim(),
+    )
+    .find((line) => line.length > 0 && !line.startsWith("```"));
+
+  let candidate = cleanedLine ?? "";
+  if (candidate.length === 0 && attachments !== undefined && attachments.length > 0) {
+    const firstName = attachments[0]?.name.trim() ?? "";
+    const base = firstName.split(/[\\/]/u).at(-1) ?? "";
+    const dot = base.lastIndexOf(".");
+    const stem = dot > 0 ? base.slice(0, dot) : base;
+    candidate = stem.replace(/[_-]+/gu, " ").trim();
+  }
+  const words = candidate
+    .replace(/\s+/gu, " ")
+    .trim()
+    .split(" ")
+    .filter((word) => word.length > 0)
+    .slice(0, DETERMINISTIC_FALLBACK_MAX_WORDS);
+  if (words.length === 0) return undefined;
+
+  let joined = words
+    .join(" ")
+    .replace(/[,;:]+$/u, "")
+    .trim();
+  if (joined.length > DETERMINISTIC_FALLBACK_MAX_CHARS) {
+    const slice = joined.slice(0, DETERMINISTIC_FALLBACK_MAX_CHARS);
+    const lastSpace = slice.lastIndexOf(" ");
+    joined = (lastSpace >= 12 ? slice.slice(0, lastSpace) : slice).replace(/[,;:]+$/u, "").trim();
+  }
+  if (joined.length === 0 || isUntitledThreadTitle(joined)) return undefined;
+  return joined;
+}
 
 export class ThreadTitleRegenerationService extends Context.Service<
   ThreadTitleRegenerationService,
@@ -41,6 +95,17 @@ export class ThreadTitleRegenerationService extends Context.Service<
         | { readonly type: "regenerate" };
     }) => Effect.Effect<
       void,
+      | OrchestratorV2Error
+      | ProjectStore.ProjectStoreV2Error
+      | ServerSettingsError
+      | ThreadManagementService.ThreadManagementProviderInstanceDisabledError
+    >;
+    readonly retitleForFirstArtifact?: (input: {
+      readonly threadId: ThreadId;
+      readonly artifactTitle: string;
+      readonly relativePath?: string;
+    }) => Effect.Effect<
+      boolean,
       | OrchestratorV2Error
       | ProjectStore.ProjectStoreV2Error
       | ServerSettingsError
@@ -86,6 +151,8 @@ const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const textGeneration = yield* TextGeneration.TextGeneration;
   const fileSystem = yield* FileSystem.FileSystem;
+  const retitledArtifactThreads = new Set<ThreadId>();
+  const ARTIFACT_RETITLE_REQUEST_PREFIX = "artifact-retitle:";
 
   const complete = (input: {
     readonly threadId: ThreadId;
@@ -158,6 +225,7 @@ const make = Effect.gen(function* () {
   const execute: ThreadTitleRegenerationService["Service"]["execute"] = Effect.fn(
     "ThreadTitleRegenerationService.execute",
   )(function* (input) {
+    let deterministicFallbackTitle: string | undefined;
     const outcome: Outcome | { readonly status: "stale" } = yield* Effect.gen(function* () {
       const projection = yield* threads.getThreadRecords(
         input.threadId,
@@ -194,6 +262,16 @@ const make = Effect.gen(function* () {
       } else {
         context = formatThreadTitleContext(
           projection.messages.filter((message) => !message.streaming),
+        );
+      }
+      if (
+        input.kind.type === "initial" &&
+        projection.thread.titleRenamed !== true &&
+        isUntitledThreadTitle(projection.thread.title)
+      ) {
+        deterministicFallbackTitle = deriveDeterministicFallbackThreadTitle(
+          context.message,
+          context.attachments,
         );
       }
       // A deleted source should not cost the fork its title.
@@ -237,8 +315,13 @@ const make = Effect.gen(function* () {
         projectId: projection.thread.projectId,
       });
       const generatedTitle = result.title.trim();
-      return generatedTitle === "New thread" ||
-        (input.kind.type === "regenerate" && generatedTitle === projection.thread.title.trim())
+      if (generatedTitle.length === 0 || isUntitledThreadTitle(generatedTitle)) {
+        if (deterministicFallbackTitle !== undefined) {
+          return { status: "renamed" as const, title: deterministicFallbackTitle };
+        }
+        return { status: "unchanged" as const };
+      }
+      return input.kind.type === "regenerate" && generatedTitle === projection.thread.title.trim()
         ? { status: "unchanged" as const }
         : { status: "renamed" as const, title: result.title };
     }).pipe(
@@ -254,7 +337,13 @@ const make = Effect.gen(function* () {
               threadId: input.threadId,
               requestId: input.requestId,
               cause,
-            }).pipe(Effect.as({ status: "failed" as const, message: failureMessage(cause) })),
+            }).pipe(
+              Effect.as(
+                deterministicFallbackTitle !== undefined
+                  ? ({ status: "renamed" as const, title: deterministicFallbackTitle } as const)
+                  : ({ status: "failed" as const, message: failureMessage(cause) } as const),
+              ),
+            ),
       ),
     );
 
@@ -264,7 +353,119 @@ const make = Effect.gen(function* () {
     yield* complete({ ...input, outcome });
   });
 
-  return ThreadTitleRegenerationService.of({ execute });
+  const retitleForFirstArtifact: NonNullable<
+    ThreadTitleRegenerationService["Service"]["retitleForFirstArtifact"]
+  > = Effect.fn("ThreadTitleRegenerationService.retitleForFirstArtifact")(function* (input) {
+    const cleanArtifactTitle = input.artifactTitle.replace(/\s+/gu, " ").trim();
+    if (cleanArtifactTitle.length === 0 || isUntitledThreadTitle(cleanArtifactTitle)) {
+      return false;
+    }
+    if (retitledArtifactThreads.has(input.threadId)) {
+      return false;
+    }
+    const projection = yield* threads
+      .getThreadRecords(input.threadId, ["messages"], {
+        messageRoles: ["user", "assistant"],
+      })
+      .pipe(
+        Effect.catchTags({
+          OrchestratorProjectionError: (error) =>
+            isProjectionStoreThreadNotFoundError(error.cause)
+              ? Effect.succeed(null)
+              : Effect.fail(error),
+        }),
+      );
+    if (projection === null) return false;
+    // Strictly preserve user-renamed titles.
+    if (projection.thread.titleRenamed === true) {
+      retitledArtifactThreads.add(input.threadId);
+      return false;
+    }
+    // Durable once-per-thread guard across restarts.
+    if (
+      projection.thread.lastTitleRegeneration?.requestId.startsWith(
+        ARTIFACT_RETITLE_REQUEST_PREFIX,
+      ) === true
+    ) {
+      retitledArtifactThreads.add(input.threadId);
+      return false;
+    }
+    retitledArtifactThreads.add(input.threadId);
+
+    const requestId = CommandId.make(`${ARTIFACT_RETITLE_REQUEST_PREFIX}${input.threadId}:1`);
+    yield* threads.dispatch({
+      type: "thread.metadata.update",
+      commandId: requestId,
+      threadId: input.threadId,
+      regenerateTitle: true,
+    });
+
+    const project = yield* projects.get(projection.thread.projectId);
+    const context = formatThreadTitleContext(
+      projection.messages.filter((message) => !message.streaming),
+    );
+    const artifactNote =
+      input.relativePath !== undefined
+        ? `Primary artifact produced: "${cleanArtifactTitle}" (${input.relativePath})`
+        : `Primary artifact produced: "${cleanArtifactTitle}"`;
+    const combinedMessage =
+      context.message.length > 0 ? `${context.message}\n\n${artifactNote}` : artifactNote;
+
+    let finalTitle = cleanArtifactTitle;
+    if (Option.isSome(project)) {
+      const settings = resolveProjectSettings(
+        yield* serverSettings.getSettings,
+        projection.thread.projectId,
+      ).settings;
+      const worktreePath = projection.thread.worktreePath;
+      const worktreeExists =
+        worktreePath !== null &&
+        (yield* fileSystem.exists(worktreePath).pipe(Effect.orElseSucceed(() => false)));
+      const generated = yield* textGeneration
+        .generateThreadTitle({
+          cwd: worktreeExists ? worktreePath : project.value.workspaceRoot,
+          message: combinedMessage,
+          projectTitle: project.value.title,
+          attachments: context.attachments,
+          previousTitle: projection.thread.title,
+          instructions: [
+            settings.threadTitleInstructions,
+            `Name this session cleanly after its settled artifact ("${cleanArtifactTitle}").`,
+          ]
+            .filter((part): part is string => part !== undefined && part.trim().length > 0)
+            .join("\n"),
+          modelSelection: settings.textGenerationModelSelection,
+          threadModelSelection: projection.thread.modelSelection,
+          projectId: projection.thread.projectId,
+        })
+        .pipe(
+          Effect.map((res) => res.title.trim()),
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.succeed(""),
+          ),
+        );
+      if (generated.length > 0 && !isUntitledThreadTitle(generated)) {
+        finalTitle = generated;
+      }
+    }
+
+    const latest = yield* threads.getThreadRecords(input.threadId, []);
+    if (
+      latest.thread.titleRenamed === true ||
+      latest.thread.titleRegeneration?.requestId !== requestId
+    ) {
+      return false;
+    }
+    yield* complete({
+      threadId: input.threadId,
+      requestId,
+      kind: { type: "regenerate" },
+      outcome: { status: "renamed", title: finalTitle },
+    });
+    return true;
+  });
+
+  return ThreadTitleRegenerationService.of({ execute, retitleForFirstArtifact });
 });
 
 export const layer = Layer.effect(ThreadTitleRegenerationService, make);

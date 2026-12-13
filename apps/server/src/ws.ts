@@ -142,6 +142,7 @@ import {
   RpcClientId,
   EnvironmentAuthorizationError,
   ThreadId,
+  WorkPanelReportError,
   type TerminalMetadataStreamEvent,
   type PullRequestRef,
   WS_METHODS,
@@ -1418,11 +1419,19 @@ const subscribeOrchestrationV2ThreadImpl = Effect.fn("ws.orchestrationV2.subscri
         ? stream
         : Stream.merge(
             stream,
-            workPanelService.value.subscribeOpenFile(input.threadId).pipe(
-              Stream.map((request): OrchestrationV2ThreadStreamItem => ({
-                kind: "work-panel-open",
-                request,
-              })),
+            Stream.merge(
+              workPanelService.value.subscribeOpenFile(input.threadId).pipe(
+                Stream.map((request): OrchestrationV2ThreadStreamItem => ({
+                  kind: "work-panel-open",
+                  request,
+                })),
+              ),
+              workPanelService.value.subscribeState(input.threadId).pipe(
+                Stream.map((state): OrchestrationV2ThreadStreamItem => ({
+                  kind: "work-panel-state",
+                  state,
+                })),
+              ),
             ),
             { haltStrategy: "left" },
           );
@@ -1517,15 +1526,30 @@ const subscribeOrchestrationV2ThreadImpl = Effect.fn("ws.orchestrationV2.subscri
       return items;
     });
 
+    const initialWorkPanelState =
+      Option.isSome(workPanelService) && gate === undefined
+        ? yield* workPanelService.value.getState(input.threadId)
+        : undefined;
+
     // The marker shares the initial chunk, so RPC sends it without waiting for an Ack.
     const initialThenLive = (
       items: ReadonlyArray<OrchestrationV2ThreadStreamItem>,
       liveAfterSequence: number,
     ) => {
+      const initialItems: ReadonlyArray<OrchestrationV2ThreadStreamItem> =
+        initialWorkPanelState === undefined
+          ? items
+          : [
+              ...items,
+              {
+                kind: "work-panel-state" as const,
+                state: initialWorkPanelState,
+              },
+            ];
       const base = rpcInitialItems(
         input.requestCompletionMarker === true
-          ? [...items, { kind: "synchronized" as const }]
-          : items,
+          ? [...initialItems, { kind: "synchronized" as const }]
+          : initialItems,
       ).pipe(Stream.concat(eventStreamFrom(liveAfterSequence)), withLiveDedupe);
       return gate !== undefined && activeView !== undefined
         ? gateThreadStream(base, gate, activeView)
@@ -2294,19 +2318,41 @@ export const layerWsRpc = (
       const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
       const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
       const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
+      const workPanelService = yield* Effect.serviceOption(WorkPanelService.WorkPanelService);
+      const workPanelConnectionPrefix = yield* random.uuidV4();
+      const workPanelConnectionId = (metadata: { readonly client: { readonly id: number } }) =>
+        `${workPanelConnectionPrefix}:${metadata.client.id}`;
+      const workPanelConnectionIds = yield* Ref.make(new Set<string>());
       const rpcClientIds = yield* Ref.make(new Set<RpcClientId>());
       yield* Effect.addFinalizer(() =>
-        Ref.get(rpcClientIds).pipe(
-          Effect.flatMap((clientIds) =>
-            Effect.forEach(
-              clientIds,
-              (clientId) => backgroundPolicy.removeRpcClient(currentSessionId, clientId),
-              {
-                discard: true,
-              },
+        Effect.all(
+          [
+            Ref.get(rpcClientIds).pipe(
+              Effect.flatMap((clientIds) =>
+                Effect.forEach(
+                  clientIds,
+                  (clientId) => backgroundPolicy.removeRpcClient(currentSessionId, clientId),
+                  {
+                    discard: true,
+                  },
+                ),
+              ),
+              Effect.ignore,
             ),
-          ),
-          Effect.ignore,
+            Option.isNone(workPanelService)
+              ? Effect.void
+              : Ref.get(workPanelConnectionIds).pipe(
+                  Effect.flatMap((connectionIds) =>
+                    Effect.forEach(
+                      connectionIds,
+                      (connectionId) => workPanelService.value.disconnectConnection(connectionId),
+                      { discard: true },
+                    ),
+                  ),
+                  Effect.ignore,
+                ),
+          ],
+          { discard: true },
         ),
       );
       const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
@@ -2850,6 +2896,11 @@ export const layerWsRpc = (
                             },
                           )
                     ).pipe(Effect.provide(intakeContext));
+                    if (command.type === "thread.delete" && Option.isSome(workPanelService)) {
+                      return dispatch.pipe(
+                        Effect.tap(() => workPanelService.value.deleteThread(command.threadId)),
+                      );
+                    }
                     if (command.type !== "message.dispatch" || Option.isNone(threadMcp))
                       return dispatch;
                     return threadMcp.value.aroundStandalone(
@@ -3338,6 +3389,23 @@ export const layerWsRpc = (
           ),
         [ORCHESTRATION_V2_WS_METHODS.subscribePromptSuggestion]: (input) =>
           providerSessionManager.subscribePromptSuggestion(input.threadId),
+        [WS_METHODS.workPanelReport]: (input, metadata) => {
+          if (Option.isNone(workPanelService)) {
+            return Effect.fail(
+              new WorkPanelReportError({
+                code: "unavailable",
+                message: "Work panel service is unavailable.",
+              }),
+            );
+          }
+          const connectionId = workPanelConnectionId(metadata);
+          return Ref.update(workPanelConnectionIds, (ids) => {
+            if (ids.has(connectionId)) return ids;
+            const next = new Set(ids);
+            next.add(connectionId);
+            return next;
+          }).pipe(Effect.andThen(workPanelService.value.reportState(connectionId, input)));
+        },
         [WS_METHODS.workflowsSubscribe]: (input) =>
           input.changes === true ? workflows.watch : Workflows.wholeLists(workflows.watch),
         [WS_METHODS.workflowsCounts]: (_input) => workflows.counts,

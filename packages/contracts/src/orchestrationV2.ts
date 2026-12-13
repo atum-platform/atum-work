@@ -1,6 +1,8 @@
 import { OrchestrationMessageContext } from "./composerContext.ts";
 import { withRecordIdTable } from "./orchestrationV2IdTable.ts";
 import { withCompactShellWire } from "./orchestrationV2ShellWire.ts";
+import { ThreadWorkspaceState } from "./workPanel.ts";
+export * from "./workPanel.ts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -5084,6 +5086,10 @@ export const OrchestrationV2ThreadStreamItem = withRecordIdTable(
     Schema.Struct({
       kind: Schema.Literal("work-panel-open"),
       request: WorkPanelOpenRequest,
+    }),
+    Schema.Struct({
+      kind: Schema.Literal("work-panel-state"),
+      state: ThreadWorkspaceState,
     }),
     ...OrchestrationV2ThreadTextDelta.members,
     OrchestrationV2UnknownThreadStreamEvent,

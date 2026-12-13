@@ -129,6 +129,10 @@ export function AttachmentFilePreview(props: {
   revealTarget?: WorkFileRevealTarget | undefined;
   revealRequestId?: number | undefined;
   initialSlide?: number | undefined;
+  initialPage?: number | undefined;
+  initialSheet?: string | undefined;
+  onSheetChange?: ((sheetName: string) => void) | undefined;
+  onDocumentTitle?: ((title: string) => void) | undefined;
   onSlideChange?: (slide: { readonly slideIndex: number; readonly slideCount: number }) => void;
   onSlideFeedback?: (slide: { readonly slideIndex: number; readonly slideCount: number }) => void;
   onAttachFile?: AttachPreviewFile | undefined;
@@ -442,6 +446,10 @@ export function AttachmentFilePreview(props: {
         revealTarget={props.revealTarget}
         revealRequestId={props.revealRequestId}
         initialSlide={props.initialSlide}
+        initialPage={props.initialPage}
+        initialSheet={props.initialSheet}
+        {...(props.onSheetChange === undefined ? {} : { onSheetChange: props.onSheetChange })}
+        {...(props.onDocumentTitle === undefined ? {} : { onDocumentTitle: props.onDocumentTitle })}
         {...(props.onSlideChange === undefined ? {} : { onSlideChange: props.onSlideChange })}
         {...(props.onSlideFeedback === undefined ? {} : { onSlideFeedback: props.onSlideFeedback })}
       />

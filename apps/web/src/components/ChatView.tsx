@@ -2037,7 +2037,14 @@ export default function ChatView(props: ChatViewProps) {
     !embedded && !backgroundThread,
   );
   const atumWork = atumMode.mode === "work";
-  threadViewStateSync(routeThreadDetailRef, atumMode.mode);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Attaches W1b server-backed thread view-state sync via the S-1 seam in Work mode (no-op in Code mode).
+  useEffect(() => {
+    if (workPanelEnvironmentId === null || workPanelThreadId === null) return;
+    return threadViewStateSync(
+      scopeThreadRef(workPanelEnvironmentId, workPanelThreadId),
+      atumMode.mode,
+    )?.attach();
+  }, [workPanelEnvironmentId, workPanelThreadId, atumMode.mode]);
   const hostNamesThread =
     isAtumWorkBuild &&
     atumWork &&
@@ -4783,6 +4790,8 @@ export default function ChatView(props: ChatViewProps) {
       {rightPanelPresent && activeThreadRef && !embedded ? (
         <ChatRightPanel
           ref={rightPanelTabsRef}
+          threadRef={routeThreadDetailRef}
+          surfaceMode={atumMode.mode}
           sheet={shouldUsePlanSidebarSheet}
           workspaceLayoutElement={workspaceLayoutElement}
           widthStorageKey={`t3code:preview-panel-width:${activeThreadKey}`}

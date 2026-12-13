@@ -10,6 +10,8 @@ import * as Schema from "effect/Schema";
 import * as ProjectEnrichment from "../project/ProjectEnrichmentService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import { settleWorkDeliverable, workDeliverablesEnabled } from "../project/workDeliverable.ts";
+import { resolveArtifactTitleFromFile } from "../project/workDocumentTitle.ts";
+import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationService.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import * as WorkspaceEntries from "../workspace/WorkspaceEntries.ts";
@@ -99,11 +101,34 @@ const make = Effect.gen(function* () {
           ),
         );
       if (run?.status === "completed" && run.workDeliverableId !== undefined) {
-        yield* settleWorkDeliverable(
+        const settled = yield* settleWorkDeliverable(
           { threadId: input.threadId, runId: input.runId, artifactId: run.workDeliverableId },
           cwd,
           run.workDeliverableFormat,
         );
+        if (settled !== undefined) {
+          const titleRegeneration = yield* Effect.serviceOption(
+            ThreadTitleRegenerationService.ThreadTitleRegenerationService,
+          );
+          if (
+            Option.isSome(titleRegeneration) &&
+            titleRegeneration.value.retitleForFirstArtifact !== undefined
+          ) {
+            const artifactTitle = yield* resolveArtifactTitleFromFile(
+              settled.absolutePath,
+              settled.relativePath,
+            );
+            if (artifactTitle !== undefined) {
+              yield* titleRegeneration.value
+                .retitleForFirstArtifact({
+                  threadId: input.threadId,
+                  artifactTitle,
+                  relativePath: settled.relativePath,
+                })
+                .pipe(Effect.ignore);
+            }
+          }
+        }
       }
     }
     if (cwd !== undefined) {

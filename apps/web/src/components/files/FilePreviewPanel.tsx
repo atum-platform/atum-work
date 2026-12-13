@@ -93,11 +93,15 @@ import {
   buildSlideReviewComment,
   type ReviewCommentContext,
 } from "~/reviewCommentContext";
-import { filePreviewRenderer } from "~/atum/seams";
+import { extractDocumentTitleFromText } from "~/atum/documentTitle";
+import { filePreviewRenderer, missingFileRenderer } from "~/atum/seams";
 import { useActiveAtumSurfaceMode } from "~/atum/surfaceMode";
 import {
+  isWorkPanelHydrated,
   selectPresentationSlide,
+  selectWorkFileViewState,
   usePresentationSlideStore,
+  useWorkFileViewStore,
   type WorkFileRevealTarget,
 } from "~/atum/workPanel";
 import { assetEnvironment } from "~/state/assets";
@@ -371,10 +375,16 @@ export function WorkspaceBrowserPreview(props: {
   }, [frame]);
   const workMode = props.surfaceMode === "work";
   const slideRelativePath = props.relativePath ?? props.title;
+  const savedFileView = useWorkFileViewStore((state) =>
+    workMode
+      ? selectWorkFileViewState(state.byFileKey, props.threadRef, slideRelativePath)
+      : undefined,
+  );
   const savedSlide = usePresentationSlideStore((state) =>
     pdf || !workMode
       ? undefined
-      : selectPresentationSlide(state.byFileKey, props.threadRef, slideRelativePath)?.slideIndex,
+      : (selectPresentationSlide(state.byFileKey, props.threadRef, slideRelativePath)?.slideIndex ??
+        savedFileView?.slide),
   );
   const revision = pdf ? latestRevision : (frame?.revision ?? latestRevision);
   const url =
@@ -413,6 +423,28 @@ export function WorkspaceBrowserPreview(props: {
       isLocalFile={isLocalFile}
       threadRef={props.threadRef}
       targetPage={props.revealTarget?.page}
+      initialPage={pdf && workMode ? savedFileView?.page : undefined}
+      initialZoom={pdf && workMode ? savedFileView?.zoom : undefined}
+      {...(pdf && workMode
+        ? {
+            onPdfViewChange: (view: {
+              readonly page: number;
+              readonly zoom?: number;
+              readonly scroll?: { readonly x: number; readonly y: number };
+            }) => {
+              useWorkFileViewStore.getState().updateFileView(props.threadRef, slideRelativePath, {
+                page: view.page,
+                ...(view.zoom === undefined ? {} : { zoom: view.zoom }),
+                ...(view.scroll === undefined ? {} : { scroll: view.scroll }),
+              });
+            },
+            onDocumentTitle: (docTitle: string) => {
+              useWorkFileViewStore
+                .getState()
+                .setDocumentTitle(props.threadRef, slideRelativePath, docTitle);
+            },
+          }
+        : {})}
       initialSlide={savedSlide}
       targetSlide={pdf ? undefined : props.revealTarget?.slide}
       navigationRequestId={props.revealRequestId}
@@ -423,6 +455,7 @@ export function WorkspaceBrowserPreview(props: {
               readonly slideIndex: number;
               readonly slideCount: number;
             }) => {
+              if (!isWorkPanelHydrated(props.threadRef)) return;
               usePresentationSlideStore
                 .getState()
                 .setPresentationSlide(
@@ -652,9 +685,15 @@ function WorkspaceDocumentPreview(props: {
       ? `failure:${props.workspaceMutationId}`
       : (resolved ?? shown);
   const workMode = props.surfaceMode === "work";
+  const savedFileView = useWorkFileViewStore((state) =>
+    workMode
+      ? selectWorkFileViewState(state.byFileKey, props.threadRef, props.relativePath)
+      : undefined,
+  );
   const savedSlide = usePresentationSlideStore((state) =>
     workMode
-      ? selectPresentationSlide(state.byFileKey, props.threadRef, props.relativePath)?.slideIndex
+      ? (selectPresentationSlide(state.byFileKey, props.threadRef, props.relativePath)
+          ?.slideIndex ?? savedFileView?.slide)
       : undefined,
   );
   // Waiting on the first revision keeps the preview from mounting twice when it opens.
@@ -674,12 +713,25 @@ function WorkspaceDocumentPreview(props: {
       revealTarget={props.revealTarget}
       revealRequestId={props.revealRequestId}
       initialSlide={savedSlide}
+      initialPage={workMode ? savedFileView?.page : undefined}
+      initialSheet={workMode ? savedFileView?.sheet : undefined}
       {...(workMode
         ? {
+            onSheetChange: (sheet: string) => {
+              useWorkFileViewStore
+                .getState()
+                .updateFileView(props.threadRef, props.relativePath, { sheet });
+            },
+            onDocumentTitle: (docTitle: string) => {
+              useWorkFileViewStore
+                .getState()
+                .setDocumentTitle(props.threadRef, props.relativePath, docTitle);
+            },
             onSlideChange: (slide: {
               readonly slideIndex: number;
               readonly slideCount: number;
             }) => {
+              if (!isWorkPanelHydrated(props.threadRef)) return;
               usePresentationSlideStore
                 .getState()
                 .setPresentationSlide(
@@ -722,11 +774,13 @@ function WorkspaceDocumentPreview(props: {
       : filePreviewRenderer(
           {
             environmentId: props.environmentId,
+            threadRef: props.threadRef,
             resource,
             cwd: props.workspaceRoot,
             relativePath: props.editableRelativePath,
             revision: revision ?? null,
             refreshRevision: props.refreshRevision,
+            initialPage: savedFileView?.page,
             targetPage: props.revealTarget?.page,
             navigationRequestId: props.revealRequestId,
             canEdit: true,
@@ -1589,6 +1643,43 @@ function FilePreviewPanelContent({
   const previewPath = isFolder ? null : relativePath;
   const surfaceMode = useActiveAtumSurfaceMode();
   const workMode = surfaceMode === "work";
+  const loadedFileText = file.data?.contents ?? null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Extract human document title from loaded Markdown/HTML/SVG contents in Work mode for tab display.
+  useEffect(() => {
+    if (!workMode || attachment !== undefined || previewPath === null || loadedFileText === null) {
+      return;
+    }
+    const extracted = extractDocumentTitleFromText(previewPath, loadedFileText);
+    if (extracted !== null) {
+      useWorkFileViewStore.getState().setDocumentTitle(threadRef, previewPath, extracted);
+    }
+  }, [workMode, attachment, previewPath, loadedFileText, threadRef]);
+  const workMissingFileNode =
+    attachment === undefined &&
+    relativePath !== null &&
+    file.readError?.failure === "operation_failed" &&
+    file.readError.operation !== "realpath-workspace-root" &&
+    file.data === null
+      ? missingFileRenderer(
+          {
+            relativePath,
+            onFindInDrive: () => {
+              const bridge = window.atumWork as
+                | (typeof window.atumWork & { readonly openDrive?: () => Promise<boolean> })
+                | undefined;
+              if (typeof bridge?.openDrive === "function") {
+                void bridge.openDrive().catch(() => false);
+                return;
+              }
+              useRightPanelStore.getState().open(threadRef, "files");
+            },
+            onClose: () => {
+              useRightPanelStore.getState().closeSurface(threadRef, `file:${relativePath}`);
+            },
+          },
+          surfaceMode,
+        )
+      : null;
   const explorerPreference = fileExplorerPreference(workMode);
   const editableDocxPath = workEditableDocxPath({
     workMode,
@@ -2049,7 +2140,9 @@ function FilePreviewPanelContent({
               onFocus={() => queueMicrotask(focusEditorFromContent)}
             />
           ) : null}
-          {isFolder ? null : relativePath && attachment ? (
+          {isFolder ? null : workMissingFileNode !== null ? (
+            workMissingFileNode
+          ) : relativePath && attachment ? (
             <AttachmentFilePreview
               key={`${environmentId}:${attachment.id}`}
               name={attachment.name}

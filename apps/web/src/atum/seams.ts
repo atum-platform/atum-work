@@ -10,17 +10,22 @@ import { createElement, lazy, Suspense, type ReactNode } from "react";
 import type { RightPanelSurface } from "../rightPanelStore";
 import type { TurnDiffFileChange } from "../types";
 import { isWorkModeHiddenSurface } from "./surfaceMode.logic";
+import { WorkMissingFileState, type WorkMissingFileStateProps } from "./WorkMissingFileState";
 import { WorkFileCards } from "./WorkPresentation";
+import { selectWorkFileDocumentTitle, useWorkFileViewStore } from "./workPanel";
+import { attachLiveWorkThreadViewStateSync } from "./workPanelTransport";
 
 const LazyWorkDocxEditor = lazy(() => import("../components/files/WorkDocxEditor"));
 
 export interface FilePreviewSeamInput {
   readonly environmentId: EnvironmentId;
+  readonly threadRef?: ScopedThreadRef | undefined;
   readonly resource: AssetResource;
   readonly cwd: string;
   readonly relativePath: string;
   readonly revision: string | null;
   readonly refreshRevision?: number | undefined;
+  readonly initialPage?: number | undefined;
   readonly targetPage?: number | undefined;
   readonly navigationRequestId?: number | undefined;
   readonly canEdit?: boolean | undefined;
@@ -81,11 +86,13 @@ export function filePreviewRenderer(
     { fallback: file.loadingFallback ?? null },
     createElement(LazyWorkDocxEditor, {
       environmentId: file.environmentId,
+      threadRef: file.threadRef,
       resource: file.resource,
       cwd: file.cwd,
       relativePath: file.relativePath,
       revision: file.revision,
       refreshRevision: file.refreshRevision,
+      initialPage: file.initialPage,
       targetPage: file.targetPage,
       navigationRequestId: file.navigationRequestId,
       fallback: file.fallback,
@@ -168,12 +175,69 @@ export function timelineRowRenderer(
 }
 
 /**
- * S-1 W1b view-state sync seam slot. Identity no-op until W1b attaches server-backed
- * `WorkThreadViewState` synchronization.
+ * S-1 W1b view-state sync seam. Returns `null` in Code mode (identity default) and a
+ * lifecycle handle in Work mode that attaches server-backed `ThreadWorkspaceState` sync.
  */
+export interface ThreadViewStateSyncHandle {
+  readonly ref: ScopedThreadRef;
+  readonly mode: "work";
+  readonly attach: () => () => void;
+}
+
 export function threadViewStateSync(
-  _ref: ScopedThreadRef | null,
-  _mode: AtumSurfaceMode = "code",
-): null {
-  return null;
+  ref: ScopedThreadRef | null,
+  mode: AtumSurfaceMode = "code",
+): ThreadViewStateSyncHandle | null {
+  if (mode !== "work" || ref === null) return null;
+  return {
+    ref,
+    mode: "work",
+    attach: () => {
+      const controller = attachLiveWorkThreadViewStateSync(ref);
+      return () => controller.dispose();
+    },
+  };
+}
+
+/**
+ * S-1 W1b tab title seam: in Work mode returns the extracted document title with the filename
+ * as tooltip when available; in Code mode returns `null` (identity default).
+ */
+export function fileTabTitle(
+  input: {
+    readonly threadRef: ScopedThreadRef | null | undefined;
+    readonly relativePath: string;
+    readonly documentTitle?: string | undefined;
+  },
+  mode: AtumSurfaceMode,
+): { readonly title: string; readonly tooltip: string } | null {
+  if (mode !== "work") return null;
+  const basename = input.relativePath.slice(
+    Math.max(input.relativePath.lastIndexOf("/"), input.relativePath.lastIndexOf("\\")) + 1,
+  );
+  const resolvedTitle =
+    input.documentTitle ??
+    selectWorkFileDocumentTitle(
+      useWorkFileViewStore.getState().byFileKey,
+      input.threadRef,
+      input.relativePath,
+    );
+  const trimmed = resolvedTitle?.trim();
+  if (!trimmed || trimmed.length === 0) return null;
+  return {
+    title: trimmed,
+    tooltip: basename || input.relativePath,
+  };
+}
+
+/**
+ * S-1 W1b missing-file tab seam: renders honest moved-or-deleted state in Work mode with
+ * Find in Drive + Close actions; returns `null` in Code mode (identity default).
+ */
+export function missingFileRenderer(
+  input: WorkMissingFileStateProps,
+  mode: AtumSurfaceMode,
+): ReactNode | null {
+  if (mode !== "work") return null;
+  return createElement(WorkMissingFileState, input);
 }

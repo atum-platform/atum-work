@@ -1,5 +1,12 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ThreadId,
+  type ThreadWorkspaceState,
+  type WorkPanelReportInput,
+  type WorkPanelReportResult,
+} from "@t3tools/contracts";
+import JSZip from "jszip";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { useClosedViewStore } from "../closedViewStore";
@@ -10,8 +17,12 @@ import {
   selectThreadRightPanelState,
   useRightPanelStore,
 } from "../rightPanelStore";
+import { extractDocumentTitleFromOoxmlBytes, extractDocumentTitleFromText } from "./documentTitle";
 import {
   applyWorkPanelOpenRequest,
+  createThreadViewStateSyncController,
+  extractWorkPanelViewState,
+  isWorkPanelHydrated,
   migratePersistedPresentationSlideState,
   PRESENTATION_SLIDE_MAX_ENTRIES,
   PRESENTATION_SLIDE_STORAGE_KEY,
@@ -19,7 +30,11 @@ import {
   readActivePanelContext,
   resetAppliedWorkPanelRequestsForTests,
   selectPresentationSlide,
+  selectWorkFileViewState,
   usePresentationSlideStore,
+  useWorkFileViewStore,
+  type ThreadViewStateServerSnapshot,
+  type ThreadViewStateSyncTransport,
 } from "./workPanel";
 
 const refA = scopeThreadRef("env-1" as EnvironmentId, ThreadId.make("thread-A"));
@@ -39,6 +54,7 @@ beforeEach(() => {
   resetAppliedWorkPanelRequestsForTests();
   useClosedViewStore.setState({ entries: [] });
   usePresentationSlideStore.setState({ byFileKey: {} });
+  useWorkFileViewStore.setState({ byFileKey: {}, hydratedThreads: {} });
   useRightPanelStore.setState({
     byThreadKey: {},
     threadPanelVisibilityByThreadKey: {},
@@ -434,5 +450,303 @@ describe("workPanel (S-2)", () => {
       activeSurfaceId: null,
       surfaces: [],
     });
+  });
+
+  it("hydrates from newer server state without emitting a premature slide-1 report", async () => {
+    vi.useFakeTimers();
+    try {
+      let emitServer: ((snapshot: ThreadViewStateServerSnapshot) => void) | null = null;
+      const reported: WorkPanelReportInput[] = [];
+      const transport: ThreadViewStateSyncTransport = {
+        subscribeServerState: (_ref, listener) => {
+          emitServer = listener;
+          return () => {
+            emitServer = null;
+          };
+        },
+        report: async (_envId, input): Promise<WorkPanelReportResult> => {
+          reported.push(input);
+          return { revision: input.baseRevision + 1 };
+        },
+      };
+
+      const controller = createThreadViewStateSyncController(refA, transport, {
+        windowId: "win-hydrate",
+        debounceMs: 500,
+      });
+
+      // Before hydration completes, thread is marked unhydrated and any slide-1 noise is NOT reported.
+      expect(controller.isHydrated()).toBe(false);
+      expect(isWorkPanelHydrated(refA)).toBe(false);
+      usePresentationSlideStore.getState().setPresentationSlide(refA, "decks/pitch.pptx", 1, 12);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(reported).toHaveLength(0);
+
+      // Server snapshot arrives at revision 3 with slide 7 saved.
+      const serverState: ThreadWorkspaceState = {
+        version: 1,
+        revision: 3,
+        panel: {
+          isOpen: true,
+          maximized: false,
+          widthPx: 620,
+          activeSurfaceId: "file:decks/pitch.pptx",
+          surfaces: [
+            {
+              id: "file:decks/pitch.pptx",
+              kind: "file",
+              relativePath: "decks/pitch.pptx",
+              documentTitle: "Q4 Investor Pitch",
+            },
+          ],
+        },
+        files: {
+          "decks/pitch.pptx": {
+            slide: 7,
+            slideCount: 12,
+            zoom: 1.2,
+            documentTitle: "Q4 Investor Pitch",
+          },
+        },
+        userEdits: [],
+        journalAckedSeq: 0,
+      };
+      emitServer!({ workPanelState: serverState, streamLive: true });
+
+      expect(controller.isHydrated()).toBe(true);
+      expect(isWorkPanelHydrated(refA)).toBe(true);
+      expect(controller.getLastRevision()).toBe(3);
+      expect(
+        selectPresentationSlide(
+          usePresentationSlideStore.getState().byFileKey,
+          refA,
+          "decks/pitch.pptx",
+        ),
+      ).toEqual({ slideIndex: 7, slideCount: 12 });
+      expect(
+        selectWorkFileViewState(
+          useWorkFileViewStore.getState().byFileKey,
+          refA,
+          "decks/pitch.pptx",
+        ),
+      ).toMatchObject({ slide: 7, slideCount: 12, zoom: 1.2, documentTitle: "Q4 Investor Pitch" });
+      expect(
+        selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA)
+          .activeSurfaceId,
+      ).toBe("file:decks/pitch.pptx");
+
+      // Hydration itself must NOT echo a loopback report.
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(reported).toHaveLength(0);
+
+      // Subsequent user slide navigation IS debounced by 500 ms and sent with baseRevision=3.
+      usePresentationSlideStore.getState().setPresentationSlide(refA, "decks/pitch.pptx", 9, 12);
+      await vi.advanceTimersByTimeAsync(499);
+      expect(reported).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(2);
+      expect(reported).toHaveLength(1);
+      expect(reported[0]).toMatchObject({
+        threadId: refA.threadId,
+        windowId: "win-hydrate",
+        baseRevision: 3,
+        seq: 1,
+        patch: {
+          files: {
+            "decks/pitch.pptx": {
+              slide: 9,
+              slideCount: 12,
+            },
+          },
+        },
+      });
+      expect(controller.getLastRevision()).toBe(4);
+      controller.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("rebases local changes and retries cleanly on stale CAS mismatch and flushes immediately on pagehide", async () => {
+    vi.useFakeTimers();
+    try {
+      let emitServer: ((snapshot: ThreadViewStateServerSnapshot) => void) | null = null;
+      const reported: WorkPanelReportInput[] = [];
+      let callCount = 0;
+
+      const transport: ThreadViewStateSyncTransport = {
+        subscribeServerState: (_ref, listener) => {
+          emitServer = listener;
+          return () => {
+            emitServer = null;
+          };
+        },
+        report: async (_envId, input): Promise<WorkPanelReportResult> => {
+          reported.push(input);
+          callCount += 1;
+          if (callCount === 1) {
+            // Simulate concurrent update from Window B advancing server to revision 2.
+            return {
+              stale: true,
+              revision: 2,
+              state: {
+                version: 1,
+                revision: 2,
+                panel: {
+                  isOpen: true,
+                  maximized: false,
+                  activeSurfaceId: "file:models/budget.xlsx",
+                  surfaces: [
+                    { id: "file:decks/pitch.pptx", kind: "file", relativePath: "decks/pitch.pptx" },
+                    {
+                      id: "file:models/budget.xlsx",
+                      kind: "file",
+                      relativePath: "models/budget.xlsx",
+                    },
+                  ],
+                },
+                files: {
+                  "decks/pitch.pptx": { slide: 2, slideCount: 10 },
+                  "models/budget.xlsx": { sheet: "Forecast" },
+                },
+                userEdits: [],
+                journalAckedSeq: 0,
+              },
+            };
+          }
+          return { revision: input.baseRevision + 1 };
+        },
+      };
+
+      const controller = createThreadViewStateSyncController(refA, transport, {
+        windowId: "win-A",
+        debounceMs: 500,
+      });
+
+      // Hydrate at revision 1 with pitch.pptx open.
+      emitServer!({
+        workPanelState: {
+          version: 1,
+          revision: 1,
+          panel: {
+            isOpen: true,
+            maximized: false,
+            activeSurfaceId: "file:decks/pitch.pptx",
+            surfaces: [
+              { id: "file:decks/pitch.pptx", kind: "file", relativePath: "decks/pitch.pptx" },
+            ],
+          },
+          files: { "decks/pitch.pptx": { slide: 2, slideCount: 10 } },
+          userEdits: [],
+          journalAckedSeq: 0,
+        },
+        streamLive: true,
+      });
+
+      // Window A opens notes.md and moves pitch.pptx to slide 6.
+      useRightPanelStore.getState().openFile(refA, "notes.md");
+      usePresentationSlideStore.getState().setPresentationSlide(refA, "decks/pitch.pptx", 6, 10);
+
+      // Flush immediately via pagehide (before 500 ms debounce fires!).
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event("pagehide"));
+        await Promise.resolve();
+        await Promise.resolve();
+      } else {
+        await controller.flush();
+      }
+
+      // First attempt hit stale CAS (baseRevision=1, seq=1); controller rebased and retried (baseRevision=2, seq=2).
+      expect(reported).toHaveLength(2);
+      expect(reported[0]?.baseRevision).toBe(1);
+      expect(reported[0]?.seq).toBe(1);
+      expect(reported[1]?.baseRevision).toBe(2);
+      expect(reported[1]?.seq).toBe(2);
+      // Both Window B's budget.xlsx AND Window A's notes.md survive the rebase!
+      const rebasedIds = reported[1]?.patch.panel?.surfaces.map((s) => s.id) ?? [];
+      expect(rebasedIds).toContain("file:decks/pitch.pptx");
+      expect(rebasedIds).toContain("file:models/budget.xlsx");
+      expect(rebasedIds).toContain("file:notes.md");
+      expect(reported[1]?.patch.files?.["decks/pitch.pptx"]?.slide).toBe(6);
+      expect(controller.getLastRevision()).toBe(3);
+
+      // Live update from another window preserves Window A's own activeSurfaceId and selection.
+      useWorkFileViewStore
+        .getState()
+        .updateFileView(refA, "notes.md", { selection: "Paragraph 2" });
+      emitServer!({
+        workPanelState: {
+          version: 1,
+          revision: 4,
+          panel: {
+            isOpen: true,
+            maximized: false,
+            activeSurfaceId: "file:models/budget.xlsx",
+            surfaces: [
+              { id: "file:decks/pitch.pptx", kind: "file", relativePath: "decks/pitch.pptx" },
+              { id: "file:models/budget.xlsx", kind: "file", relativePath: "models/budget.xlsx" },
+              { id: "file:notes.md", kind: "file", relativePath: "notes.md" },
+            ],
+          },
+          files: {
+            "decks/pitch.pptx": { slide: 8, slideCount: 10 },
+            "models/budget.xlsx": { sheet: "Summary" },
+            "notes.md": { page: 1 },
+          },
+          userEdits: [],
+          journalAckedSeq: 0,
+        },
+        streamLive: true,
+      });
+      expect(
+        selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA)
+          .activeSurfaceId,
+      ).toBe("file:notes.md");
+      expect(
+        selectWorkFileViewState(useWorkFileViewStore.getState().byFileKey, refA, "notes.md")
+          ?.selection,
+      ).toBe("Paragraph 2");
+      expect(
+        selectPresentationSlide(
+          usePresentationSlideStore.getState().byFileKey,
+          refA,
+          "decks/pitch.pptx",
+        ),
+      ).toEqual({ slideIndex: 8, slideCount: 10 });
+
+      controller.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("strips Code-only surfaces (diff, terminal, pull-request, issue) from Work panel snapshots", () => {
+    useRightPanelStore.getState().open(refA, "diff");
+    useRightPanelStore.getState().openFile(refA, "Memo.docx");
+    const extracted = extractWorkPanelViewState(refA);
+    expect(extracted.surfaces.map((s) => s.kind)).toEqual(["file"]);
+    expect(extracted.activeSurfaceId).toBe("file:Memo.docx");
+  });
+
+  it("extracts document titles from HTML, Markdown, SVG, and OOXML bytes on the client", async () => {
+    expect(extractDocumentTitleFromText("notes.md", "# Q4 Operating Plan\nBody")).toBe(
+      "Q4 Operating Plan",
+    );
+    expect(
+      extractDocumentTitleFromText(
+        "deck.html",
+        "<html><head><title>Launch Deck</title></head></html>",
+      ),
+    ).toBe("Launch Deck");
+    expect(
+      extractDocumentTitleFromText("diagram.svg", "<svg><title>System Map</title></svg>"),
+    ).toBe("System Map");
+
+    const zip = new JSZip();
+    zip.file(
+      "docProps/core.xml",
+      `<cp:coreProperties xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Q4 Board Deck</dc:title></cp:coreProperties>`,
+    );
+    const bytes = await zip.generateAsync({ type: "uint8array" });
+    expect(await extractDocumentTitleFromOoxmlBytes("Deck.pptx", bytes)).toBe("Q4 Board Deck");
   });
 });

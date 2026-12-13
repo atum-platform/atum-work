@@ -93,10 +93,41 @@ function PdfDocument(props: {
   isLocalFile: boolean;
   threadRef: ScopedThreadRef | undefined;
   actions?: ReactNode;
+  initialPage?: number | undefined;
+  initialZoom?: number | undefined;
+  onPdfViewChange?:
+    | ((view: {
+        readonly page: number;
+        readonly zoom?: number;
+        readonly scroll?: { readonly x: number; readonly y: number };
+      }) => void)
+    | undefined;
+  onDocumentTitle?: ((title: string) => void) | undefined;
   targetPage?: number | undefined;
   navigationRequestId?: number | undefined;
 }) {
-  const [view, setView] = useState<PdfViewState>({ page: 0, offset: 0, zoom: null, left: 0 });
+  const [view, setView] = useState<PdfViewState>(() => ({
+    page:
+      props.initialPage !== undefined &&
+      Number.isFinite(props.initialPage) &&
+      props.initialPage >= 1
+        ? Math.trunc(props.initialPage) - 1
+        : 0,
+    offset: 0,
+    zoom:
+      props.initialZoom !== undefined && Number.isFinite(props.initialZoom) && props.initialZoom > 0
+        ? props.initialZoom
+        : null,
+    left: 0,
+  }));
+  const handleViewChange = (next: PdfViewState) => {
+    setView(next);
+    props.onPdfViewChange?.({
+      page: next.page + 1,
+      ...(next.zoom !== null ? { zoom: next.zoom } : {}),
+      scroll: { x: next.left, y: next.offset },
+    });
+  };
   return (
     <PdfDocumentRevision
       key={props.documentKey}
@@ -105,7 +136,8 @@ function PdfDocument(props: {
       isLocalFile={props.isLocalFile}
       positionKey={props.documentKey}
       initialView={view}
-      onViewChange={setView}
+      onViewChange={handleViewChange}
+      onDocumentTitle={props.onDocumentTitle}
       threadRef={props.threadRef}
       actions={props.actions}
       targetPage={props.targetPage}
@@ -122,6 +154,7 @@ function PdfDocumentRevision(props: {
   positionKey: string;
   initialView: PdfViewState;
   onViewChange: (view: PdfViewState) => void;
+  onDocumentTitle?: ((title: string) => void) | undefined;
   threadRef: ScopedThreadRef | undefined;
   actions?: ReactNode;
   targetPage?: number | undefined;
@@ -162,6 +195,7 @@ function PdfDocumentRevision(props: {
         positionKey={props.positionKey}
         initialView={props.initialView}
         onViewChange={props.onViewChange}
+        onDocumentTitle={props.onDocumentTitle}
         onOpenLink={(url, event) => {
           void openLink(url, { event }).catch((cause: unknown) => console.error(cause));
         }}
@@ -190,6 +224,16 @@ export function BrowserDocumentFrame(props: {
   readonly documentId?: string | undefined;
   /** Toolbar actions for the in-app PDF viewer; Chromium's own viewer brings its own. */
   readonly pdfActions?: ReactNode;
+  readonly initialPage?: number | undefined;
+  readonly initialZoom?: number | undefined;
+  readonly onPdfViewChange?:
+    | ((view: {
+        readonly page: number;
+        readonly zoom?: number;
+        readonly scroll?: { readonly x: number; readonly y: number };
+      }) => void)
+    | undefined;
+  readonly onDocumentTitle?: ((title: string) => void) | undefined;
   readonly targetPage?: number | undefined;
   readonly initialSlide?: number | undefined;
   readonly targetSlide?: number | undefined;
@@ -208,6 +252,10 @@ export function BrowserDocumentFrame(props: {
       title={props.title}
       threadRef={props.threadRef}
       actions={props.pdfActions}
+      initialPage={props.initialPage}
+      initialZoom={props.initialZoom}
+      onPdfViewChange={props.onPdfViewChange}
+      onDocumentTitle={props.onDocumentTitle}
       targetPage={props.targetPage}
       navigationRequestId={props.navigationRequestId}
     />

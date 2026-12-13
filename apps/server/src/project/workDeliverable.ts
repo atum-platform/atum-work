@@ -498,6 +498,10 @@ export const settleWorkDeliverable = Effect.fn("Work.settleDeliverable")(functio
     result: { path: filenames[format], format, preview: null },
   }).pipe(Effect.timeoutOption("3 seconds"));
   markArtifactSettled(identity.artifactId);
+  return {
+    relativePath: filenames[format],
+    absolutePath: NodePath.join(workspace, folderName(identity.artifactId), filenames[format]),
+  };
 });
 
 export interface WorkDeliverableValidationFinding {
@@ -2304,7 +2308,7 @@ export const prepareWorkAuthoringContext = Effect.fn("Work.prepareAuthoringConte
     }
     lines.push("Authoring standards:", ...guidanceLines);
     lines.push(
-      "File naming & delivery: when modifying an already-open or existing workspace file, edit that file in place unless asked for a new copy. When creating a new deliverable, choose a short semantic filename matching the topic (for example `investor-pitch-deck.pptx`, `q4-budget-model.xlsx`, `product-brief.docx`, or `q4-deck.html`) rather than trapping new work in `Untitled.*`. Save in the workspace and link the saved file by its absolute path in Markdown so it opens cleanly in the right-hand side panel.",
+      "File naming & delivery: when modifying an already-open or existing workspace file, edit that file in place unless asked for a new copy. When creating a new deliverable, choose a short, human-readable filename with spaces matching the topic (for example `Q4 Investor Pitch.pptx`, `Q4 Budget Model.xlsx`, `Product Brief.docx`, or `Q4 Launch Deck.html`) rather than kebab-case slugs or `Untitled.*`. Save in the workspace and link the saved file by its absolute path in Markdown so it opens cleanly in the right-hand side panel.",
     );
 
     return {

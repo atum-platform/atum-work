@@ -22,6 +22,7 @@ import {
   visibleThreadPullRequests,
 } from "@t3tools/client-runtime/thread-pull-requests";
 import type {
+  AtumSurfaceMode,
   ContextMenuItem,
   EnvironmentId,
   IssueTrackerKind,
@@ -29,6 +30,7 @@ import type {
   ProjectId,
   PullRequestState,
   ResolvedKeybindingsConfig,
+  ScopedThreadRef,
   ThreadId,
 } from "@t3tools/contracts";
 import { getTerminalLabel } from "@t3tools/shared/terminalLabelsCopy";
@@ -131,6 +133,8 @@ import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { observeResize } from "~/lib/observeResize";
 import { surfaceShortcutKey } from "~/lib/surfaceShortcutKey";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
+import { fileTabTitle } from "~/atum/seams";
+import { selectWorkFileDocumentTitle, useWorkFileViewStore } from "~/atum/workPanel";
 
 export interface RightPanelTabsHandle {
   closeSelectedTabs: () => boolean;
@@ -151,6 +155,8 @@ export interface RightPanelTabsProps {
   selectionScope?: string | null;
   surfaces: readonly RightPanelSurface[];
   environmentId: EnvironmentId | null;
+  threadRef?: ScopedThreadRef | null;
+  surfaceMode?: AtumSurfaceMode;
   activeSurfaceId: string | null;
   pendingSurfaceIds: ReadonlySet<string>;
   previewSessions: Readonly<Record<string, PreviewSessionSnapshot>>;
@@ -1035,6 +1041,8 @@ function RightPanelTab(
     previewCapturedUrl: string | null;
     theme: "light" | "dark";
     environmentId: EnvironmentId | null;
+    threadRef: ScopedThreadRef | null | undefined;
+    surfaceMode: AtumSurfaceMode;
     pullRequestStatusSeed: PullRequestTabStatusSeed | undefined;
     renaming: boolean;
     canRename: boolean;
@@ -1079,12 +1087,30 @@ function RightPanelTab(
       ? scopeThreadRef(props.environmentId, surface.threadId)
       : null,
   );
+  const workDocumentTitle = useWorkFileViewStore((state) =>
+    props.surfaceMode === "work" && surface.kind === "file"
+      ? selectWorkFileDocumentTitle(state.byFileKey, props.threadRef, surface.relativePath)
+      : undefined,
+  );
+  const workFileTab =
+    surface.kind === "file"
+      ? fileTabTitle(
+          {
+            threadRef: props.threadRef,
+            relativePath: surface.relativePath,
+            documentTitle: workDocumentTitle,
+          },
+          props.surfaceMode,
+        )
+      : null;
   const title =
-    sideChatShell === null
+    workFileTab?.title ??
+    (sideChatShell === null
       ? props.title
       : sideChatShell.lineage.sideChat === true
         ? sideChatShell.title
-        : formatSubagentDisplayTitle(sideChatShell.title);
+        : formatSubagentDisplayTitle(sideChatShell.title));
+  const tabTooltip = workFileTab?.tooltip ?? title;
   const sideChatState = sideChatTabState(sideChatShell);
   const content = (
     <>
@@ -1187,7 +1213,7 @@ function RightPanelTab(
                 title={title}
               />
             ) : (
-              title
+              tabTooltip
             )
           }
         />
@@ -1727,6 +1753,8 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                       previewCapturedUrl={favicon.capturedUrl}
                       theme={resolvedTheme}
                       environmentId={props.environmentId}
+                      threadRef={props.threadRef}
+                      surfaceMode={props.surfaceMode ?? "code"}
                       pullRequestStatusSeed={props.pullRequestStatusSeeds?.[surface.id]}
                       renaming={renamingDevice === surface.id}
                       canRename={props.onRenameDevice !== undefined}

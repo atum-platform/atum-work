@@ -1,4 +1,4 @@
-import type { AssetResource, EnvironmentId } from "@t3tools/contracts";
+import type { AssetResource, EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -19,6 +19,8 @@ import { useTheme } from "~/hooks/useTheme";
 import { projectEnvironment } from "~/state/projects";
 import { useAtomCommand } from "~/state/use-atom-command";
 
+import { extractDocumentTitleFromOoxmlBytes } from "~/atum/documentTitle";
+import { useWorkFileViewStore } from "~/atum/workPanel";
 import {
   bytesToBase64,
   DocxFileSync,
@@ -31,6 +33,7 @@ import { OFFICE_PREVIEW_MAX_BYTES } from "./officePreviewProtocol";
 
 export interface WorkDocxEditorProps {
   readonly environmentId: EnvironmentId;
+  readonly threadRef?: ScopedThreadRef | undefined;
   readonly resource: AssetResource;
   readonly cwd: string;
   readonly relativePath: string;
@@ -38,6 +41,7 @@ export interface WorkDocxEditorProps {
   readonly revision: string | null;
   /** Increments when an explicit refresh is requested (e.g. work_open_file refresh: true). */
   readonly refreshRevision?: number | undefined;
+  readonly initialPage?: number | undefined;
   readonly targetPage?: number | undefined;
   readonly navigationRequestId?: number | undefined;
   /** The read-only viewer, shown when the editor cannot open this file. */
@@ -128,7 +132,27 @@ export default function WorkDocxEditor(props: WorkDocxEditorProps) {
     void readDisk()
       .then(async (bytes) => {
         const sha256 = await sha256Hex(bytes);
-        if (!cancelled) setInitial({ status: "ready", bytes, sha256 });
+        if (!cancelled) {
+          setInitial({ status: "ready", bytes, sha256 });
+          const currentProps = latest.current.props;
+          if (currentProps.threadRef !== undefined) {
+            useWorkFileViewStore
+              .getState()
+              .updateFileView(currentProps.threadRef, currentProps.relativePath, {
+                mode: "edit",
+                baseSha256: sha256,
+              });
+            void extractDocumentTitleFromOoxmlBytes(currentProps.relativePath, bytes).then(
+              (title) => {
+                if (!cancelled && title !== null && currentProps.threadRef !== undefined) {
+                  useWorkFileViewStore
+                    .getState()
+                    .setDocumentTitle(currentProps.threadRef, currentProps.relativePath, title);
+                }
+              },
+            );
+          }
+        }
       })
       .catch(() => {
         if (!cancelled) setInitial({ status: "failed" });
@@ -206,19 +230,20 @@ export default function WorkDocxEditor(props: WorkDocxEditorProps) {
     props.navigationRequestId,
   ]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Scrolls the mounted DOCX editor to the requested target page without remounting.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Scrolls the mounted DOCX editor to the requested target page or restored initial page without remounting.
   useEffect(() => {
     const editor = editorRef.current;
-    if (
-      !editorReady ||
-      !editor ||
-      props.targetPage === undefined ||
-      !Number.isFinite(props.targetPage)
-    ) {
+    const effectivePage =
+      props.targetPage !== undefined && Number.isFinite(props.targetPage)
+        ? props.targetPage
+        : props.initialPage !== undefined && Number.isFinite(props.initialPage)
+          ? props.initialPage
+          : undefined;
+    if (!editorReady || !editor || effectivePage === undefined) {
       return;
     }
-    const requested = Math.max(1, Math.trunc(props.targetPage));
-    const navKey = `${props.navigationRequestId ?? 0}:${requested}:${reloadScrollTick}`;
+    const requested = Math.max(1, Math.trunc(effectivePage));
+    const navKey = `${props.targetPage !== undefined ? (props.navigationRequestId ?? 0) : "init"}:${requested}:${reloadScrollTick}`;
     if (lastHandledNavKeyRef.current === navKey) return;
     const tryScroll = () => {
       if (editor.snapshot().isOpening) return false;
@@ -227,6 +252,11 @@ export default function WorkDocxEditor(props: WorkDocxEditorProps) {
       const target = Math.min(requested, totalPages);
       if (editor.scrollToPage(target)) {
         lastHandledNavKeyRef.current = navKey;
+        if (props.threadRef !== undefined) {
+          useWorkFileViewStore
+            .getState()
+            .updateFileView(props.threadRef, props.relativePath, { page: target });
+        }
         return true;
       }
       return false;
@@ -253,7 +283,15 @@ export default function WorkDocxEditor(props: WorkDocxEditorProps) {
       cancelAnimationFrame(frameId);
       cleanup();
     };
-  }, [editorReady, props.targetPage, props.navigationRequestId, reloadScrollTick]);
+  }, [
+    editorReady,
+    props.initialPage,
+    props.targetPage,
+    props.navigationRequestId,
+    props.threadRef,
+    props.relativePath,
+    reloadScrollTick,
+  ]);
 
   if (initial.status === "failed") return props.fallback;
   if (initial.status === "loading") return <FileSurfaceLoading />;

@@ -9,8 +9,10 @@ import * as Option from "effect/Option";
 import * as HtmlRender from "../../../htmlRender/HtmlRender.ts";
 import * as ProcessRunner from "../../../processRunner.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadTitleRegenerationService from "../../../orchestration-v2/ThreadTitleRegenerationService.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as WorkPanelService from "../../../project/WorkPanelService.ts";
+import { resolveArtifactTitleFromFile } from "../../../project/workDocumentTitle.ts";
 import {
   inferWorkDeliverableFormat,
   readBoundedRegularWorkspaceFile,
@@ -327,6 +329,27 @@ export const makeHandlers = Effect.fn("WorkToolkit.makeHandlers")(function* (opt
             code: "invalid_request",
             message: saved.message,
           });
+        }
+        const titleRegeneration = yield* Effect.serviceOption(
+          ThreadTitleRegenerationService.ThreadTitleRegenerationService,
+        );
+        if (
+          Option.isSome(titleRegeneration) &&
+          titleRegeneration.value.retitleForFirstArtifact !== undefined
+        ) {
+          const artifactTitle = yield* resolveArtifactTitleFromFile(
+            saved.saved.absolutePath,
+            saved.saved.relativePath,
+          );
+          if (artifactTitle !== undefined) {
+            yield* titleRegeneration.value
+              .retitleForFirstArtifact({
+                threadId: scope.thread.threadId,
+                artifactTitle,
+                relativePath: saved.saved.relativePath,
+              })
+              .pipe(Effect.ignore);
+          }
         }
         return {
           artifactId: saved.saved.artifactId,

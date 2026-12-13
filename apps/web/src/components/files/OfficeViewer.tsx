@@ -50,6 +50,10 @@ export default function OfficeViewer(
     readonly revealTarget?: WorkFileRevealTarget | undefined;
     readonly revealRequestId?: number | undefined;
     readonly initialSlide?: number | undefined;
+    readonly initialPage?: number | undefined;
+    readonly initialSheet?: string | undefined;
+    readonly onSheetChange?: ((sheetName: string) => void) | undefined;
+    readonly onDocumentTitle?: ((title: string) => void) | undefined;
     readonly onSlideChange?: (slide: {
       readonly slideIndex: number;
       readonly slideCount: number;
