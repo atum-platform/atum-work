@@ -6,7 +6,17 @@ import {
   DATABASE_MIGRATIONS_FINISHED_MESSAGE,
   DATABASE_MIGRATIONS_STARTED_MESSAGE,
 } from "@t3tools/shared/databaseMigrationLog";
-import { reconcileV2PreviewMigration } from "./reconcileV2PreviewMigration.ts";
+import {
+  reconciledV2PreviewHistory,
+  reconcileV2PreviewMigration,
+} from "./reconcileV2PreviewMigration.ts";
+import {
+  ATUM_FORK_COLLISION_START_ID,
+  hasPendingAtumMigrations,
+  projectValidatedAtumForkHistory,
+  reconcileAtumForkHistory,
+  runAtumMigrations,
+} from "./AtumMigrations/AtumMigrations.ts";
 
 import Migration0001 from "./Migrations/001_OrchestrationEvents.ts";
 import Migration0002 from "./Migrations/002_OrchestrationCommandReceipts.ts";
@@ -118,9 +128,6 @@ import Migration0107 from "./Migrations/107_DeferredSlashCommandIndex.ts";
 import Migration0108 from "./Migrations/108_AgentFeedback.ts";
 import Migration0109 from "./Migrations/109_IssueTrackerAccounts.ts";
 import Migration0110 from "./Migrations/110_Workflows.ts";
-import Migration0112 from "./Migrations/112_WorkPresentation.ts";
-import Migration0111 from "./Migrations/111_NativeForwardConsent.ts";
-import Migration0113 from "./Migrations/113_McpLaunchReceipts.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -234,9 +241,6 @@ const migrationEntries = [
   [108, "AgentFeedback", Migration0108],
   [109, "IssueTrackerAccounts", Migration0109],
   [110, "Workflows", Migration0110],
-  [111, "NativeForwardConsent", Migration0111],
-  [112, "WorkPresentation", Migration0112],
-  [113, "McpLaunchReceipts", Migration0113],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -311,7 +315,11 @@ export const hasPendingMigrations = Effect.fn("hasPendingMigrations")(function* 
     FROM effect_sql_migrations
   `;
   const row = rows[0];
-  return (row?.latestId ?? 0) < latestMigrationId || (row?.previewRows ?? 0) > 0;
+  return (
+    (row?.latestId ?? 0) < latestMigrationId ||
+    (row?.previewRows ?? 0) > 0 ||
+    (yield* hasPendingAtumMigrations())
+  );
 });
 
 const run = Migrator.make({});
@@ -320,9 +328,57 @@ export interface RunMigrationsOptions {
   readonly toMigrationInclusive?: number | undefined;
 }
 
+/**
+ * Pure read-only validation of recorded migration history (including projected V2-preview and
+ * Atum fork reconciliations). Runs before persistent SQLite WAL setup and before any ledger
+ * write so incompatible databases fail with BadState while remaining byte-identical on disk.
+ */
+export const assertMigrationHistoryCompatible = Effect.fn("assertMigrationHistoryCompatible")(
+  function* (throughId?: number) {
+    const sql = yield* SqlClient.SqlClient;
+    const tables = yield* sql`
+      SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
+    `;
+    if (tables.length === 0) return;
+    const recorded = yield* sql<{
+      readonly migration_id: number;
+      readonly name: string;
+    }>`SELECT migration_id, name FROM effect_sql_migrations`;
+    const includesV2 = throughId === undefined || throughId >= FIRST_V2_MIGRATION_ID;
+    let projected: ReadonlyArray<{ readonly id: number; readonly name: string }> = recorded.map(
+      (row) => ({ id: row.migration_id, name: row.name }),
+    );
+    if (includesV2) {
+      const afterPreview = reconciledV2PreviewHistory(projected);
+      if (afterPreview === null) {
+        return yield* new Migrator.MigrationError({
+          kind: "BadState",
+          message: "Cannot upgrade V2 preview with unexpected later migrations.",
+        });
+      }
+      projected = afterPreview;
+    }
+    if (throughId === undefined || throughId >= ATUM_FORK_COLLISION_START_ID) {
+      projected = yield* projectValidatedAtumForkHistory(projected);
+    }
+    if (includesV2) {
+      const skipped = skippedV2Migrations(projected, throughId);
+      const latestRecordedId = Math.max(0, ...projected.map((row) => row.id));
+      if (skipped.length > 0) {
+        return yield* new Migrator.MigrationError({
+          kind: "BadState",
+          message: `This database's migration history would skip required schema migrations: ${skipped.join(", ")}. The migrator skips every id up to the highest recorded id (${latestRecordedId}), regardless of name. It was probably written by a different build. Start the build that wrote it, or report this migration history so an upgrade path can be added.`,
+        });
+      }
+    }
+  },
+);
+
 export const runMigrations = Effect.fn("runMigrations")(function* ({
   toMigrationInclusive,
 }: RunMigrationsOptions = {}) {
+  // Validate projected compatibility read-only before any reconciliation write can mutate the DB.
+  yield* assertMigrationHistoryCompatible(toMigrationInclusive);
   // The desktop waits past its readiness budget until the finished line follows this one.
   const hasPending = yield* hasPendingMigrations();
   if (hasPending) yield* Effect.log(DATABASE_MIGRATIONS_STARTED_MESSAGE);
@@ -330,6 +386,9 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
     toMigrationInclusive === undefined || toMigrationInclusive >= FIRST_V2_MIGRATION_ID;
   // The reconcile takes the write lock; CLI startup must not contend with the server for a no-op.
   const previewMigrations = includesV2 && hasPending ? yield* reconcileV2PreviewMigration() : [];
+  if (toMigrationInclusive === undefined || toMigrationInclusive >= ATUM_FORK_COLLISION_START_ID) {
+    yield* reconcileAtumForkHistory();
+  }
   if (includesV2) {
     yield* assertV2MigrationsCanRun(toMigrationInclusive);
   }
@@ -362,8 +421,12 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
     }
     executedMigrations.push(...(yield* run({ loader: makeMigrationLoader(id) })));
   }
-  const migrations = executedMigrations.map(([id, name]) => `${id}_${name}`);
-  yield* migrations.length === 0
+  const atumMigrations = toMigrationInclusive === undefined ? yield* runAtumMigrations() : [];
+  const migrations = [
+    ...executedMigrations.map(([id, name]) => `${id}_${name}`),
+    ...atumMigrations.map(([id, name]) => `atum:${id}_${name}`),
+  ];
+  yield* !hasPending && migrations.length === 0
     ? Effect.logDebug("Database schema is current")
     : Effect.log(DATABASE_MIGRATIONS_FINISHED_MESSAGE).pipe(Effect.annotateLogs({ migrations }));
 
