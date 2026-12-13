@@ -26,7 +26,8 @@ it.live("keeps migration warnings out of JSON thread output", () =>
     yield* Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* runMigrations();
-      const futureId = Math.max(...migrationManifest.map(([id]) => id)) + 1;
+      // Ids 111-113 are reserved for Atum fork history reconciliation until upstream v0.1.15 lands.
+      const futureId = Math.max(113, ...migrationManifest.map(([id]) => id)) + 1;
       yield* sql`
         INSERT INTO effect_sql_migrations (migration_id, name)
         VALUES (${futureId}, 'FutureMigration')

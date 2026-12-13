@@ -10,7 +10,8 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { migrationManifest, runMigrations } from "./Migrations.ts";
 
 const v2Migrations = migrationManifest.filter(([id]) => id >= 55);
-const newerMigrationId = Math.max(...migrationManifest.map(([id]) => id)) + 1;
+// Ids 111-113 are reserved for Atum fork history reconciliation until upstream v0.1.15 lands.
+const newerMigrationId = Math.max(113, ...migrationManifest.map(([id]) => id)) + 1;
 
 const history = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;

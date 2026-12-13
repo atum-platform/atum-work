@@ -1,0 +1,318 @@
+import * as Effect from "effect/Effect";
+import * as Migrator from "effect/sql/Migrator";
+import * as SqlClient from "effect/sql/SqlClient";
+
+import AtumMigration0001 from "./001_NativeForwardConsent.ts";
+import AtumMigration0002 from "./002_WorkPresentation.ts";
+import AtumMigration0003 from "./003_McpLaunchReceipts.ts";
+
+export const ATUM_MIGRATIONS_TABLE = "atum_sql_migrations";
+
+export const ATUM_FORK_COLLISION_START_ID = 111;
+const ATUM_FORK_COLLISION_END_ID = 113;
+
+const ATUM_FORK_COLLISION_ENTRIES = [
+  {
+    legacyId: 111,
+    atumId: 1,
+    name: "NativeForwardConsent",
+    upstreamName: "SupersededRunAttemptIndex",
+  },
+  {
+    legacyId: 112,
+    atumId: 2,
+    name: "WorkPresentation",
+    upstreamName: "LayoutCommandApprovals",
+  },
+  {
+    legacyId: 113,
+    atumId: 3,
+    name: "McpLaunchReceipts",
+    upstreamName: "WorkflowSkippedRuns",
+  },
+] as const;
+
+type ForkCollisionEntry = (typeof ATUM_FORK_COLLISION_ENTRIES)[number];
+
+const collisionEntryByLegacyId = new Map<number, ForkCollisionEntry>(
+  ATUM_FORK_COLLISION_ENTRIES.map((entry) => [entry.legacyId, entry]),
+);
+
+const atumMigrationEntries = [
+  [1, "NativeForwardConsent", AtumMigration0001],
+  [2, "WorkPresentation", AtumMigration0002],
+  [3, "McpLaunchReceipts", AtumMigration0003],
+] as const;
+
+export const atumMigrationManifest = atumMigrationEntries.map(([id, name]) => [id, name] as const);
+
+const latestAtumMigrationId = Math.max(...atumMigrationEntries.map(([id]) => id));
+
+const makeAtumMigrationLoader = (throughId?: number) =>
+  Migrator.fromRecord(
+    Object.fromEntries(
+      atumMigrationEntries
+        .filter(([id]) => throughId === undefined || id <= throughId)
+        .map(([id, name, migration]) => [`${id}_${name}`, migration]),
+    ),
+  );
+
+type MigrationRow = { readonly id: number; readonly name: string };
+
+type LedgerRowWithTimestamp = {
+  readonly migration_id: number;
+  readonly name: string;
+  readonly created_at: string;
+};
+
+type ForkHistoryAnalysis<Row extends MigrationRow> =
+  | {
+      readonly status: "noop";
+      readonly forkRows: readonly [];
+    }
+  | {
+      readonly status: "reconcile";
+      readonly forkRows: ReadonlyArray<{ readonly entry: ForkCollisionEntry; readonly row: Row }>;
+    }
+  | {
+      readonly status: "invalid";
+      readonly reason: string;
+    };
+
+function formatRow(row: MigrationRow): string {
+  return `${row.id}_${row.name}`;
+}
+
+function analyzeAtumForkHistory<Row extends MigrationRow>(
+  rowsAtOrAbove111: ReadonlyArray<Row>,
+  existingAtumIds?: ReadonlySet<number>,
+): ForkHistoryAnalysis<Row> {
+  const forkRows: Array<{ readonly entry: ForkCollisionEntry; readonly row: Row }> = [];
+  const upstreamCollisionRows: Array<Row> = [];
+  const unknownCollisionRows: Array<Row> = [];
+  const rowsAbove113: Array<Row> = [];
+
+  for (const row of rowsAtOrAbove111) {
+    if (row.id > ATUM_FORK_COLLISION_END_ID) {
+      rowsAbove113.push(row);
+      continue;
+    }
+    const entry = collisionEntryByLegacyId.get(row.id);
+    if (entry === undefined) continue;
+    if (row.name === entry.name) {
+      forkRows.push({ entry, row });
+    } else if (row.name === entry.upstreamName) {
+      upstreamCollisionRows.push(row);
+    } else {
+      unknownCollisionRows.push(row);
+    }
+  }
+
+  if (unknownCollisionRows.length > 0) {
+    return {
+      status: "invalid",
+      reason: `Unexpected migration rows in Atum fork collision range (${ATUM_FORK_COLLISION_START_ID}-${ATUM_FORK_COLLISION_END_ID}): ${unknownCollisionRows.map(formatRow).join(", ")}.`,
+    };
+  }
+
+  if (forkRows.length === 0) {
+    return { status: "noop", forkRows: [] };
+  }
+
+  if (rowsAbove113.length > 0) {
+    return {
+      status: "invalid",
+      reason: `Cannot reconcile Atum fork migration rows (${forkRows.map(({ row }) => formatRow(row)).join(", ")}) alongside later migrations (${rowsAbove113.map(formatRow).join(", ")}).`,
+    };
+  }
+
+  if (upstreamCollisionRows.length > 0) {
+    return {
+      status: "invalid",
+      reason: `Cannot reconcile mixed Atum fork (${forkRows.map(({ row }) => formatRow(row)).join(", ")}) and upstream (${upstreamCollisionRows.map(formatRow).join(", ")}) migration rows.`,
+    };
+  }
+
+  const coveredAtumIds = new Set<number>(existingAtumIds);
+  for (const { entry } of forkRows) {
+    coveredAtumIds.add(entry.atumId);
+  }
+  const highestAtumId = Math.max(...forkRows.map(({ entry }) => entry.atumId));
+  const missingPrior = ATUM_FORK_COLLISION_ENTRIES.filter(
+    (entry) => entry.atumId < highestAtumId && !coveredAtumIds.has(entry.atumId),
+  );
+  if (missingPrior.length > 0) {
+    return {
+      status: "invalid",
+      reason: `Cannot reconcile non-contiguous Atum fork migration rows (${forkRows.map(({ row }) => formatRow(row)).join(", ")}); missing prior Atum migration(s): ${missingPrior.map((entry) => `${entry.legacyId}_${entry.name}`).join(", ")}.`,
+    };
+  }
+
+  return { status: "reconcile", forkRows };
+}
+
+/** The upstream ledger history as startup's Atum fork reconciliation leaves it, or an error reason. */
+export function reconciledAtumForkHistory(
+  history: ReadonlyArray<MigrationRow>,
+):
+  | { readonly ok: true; readonly history: ReadonlyArray<MigrationRow> }
+  | { readonly ok: false; readonly reason: string } {
+  const later = history.filter((row) => row.id >= ATUM_FORK_COLLISION_START_ID);
+  const analysis = analyzeAtumForkHistory(later);
+  if (analysis.status === "invalid") {
+    return { ok: false, reason: analysis.reason };
+  }
+  if (analysis.status === "noop") {
+    return { ok: true, history };
+  }
+  const removedIds = new Set(analysis.forkRows.map(({ row }) => row.id));
+  return {
+    ok: true,
+    history: history.filter((row) => !removedIds.has(row.id)),
+  };
+}
+
+const readAtumLedgerIds = Effect.fn("AtumMigrations.readAtumLedgerIds")(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const tables = yield* sql`
+    SELECT name FROM sqlite_master WHERE type = 'table' AND name = ${ATUM_MIGRATIONS_TABLE}
+  `;
+  if (tables.length === 0) return new Set<number>();
+  const rows = yield* sql<{ readonly migration_id: number }>`
+    SELECT migration_id FROM ${sql(ATUM_MIGRATIONS_TABLE)}
+  `;
+  return new Set(rows.map((row) => row.migration_id));
+});
+
+const readForkRangeAnalysis = Effect.fn("AtumMigrations.readForkRangeAnalysis")(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const tables = yield* sql`
+    SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
+  `;
+  if (tables.length === 0) return { status: "noop", forkRows: [] } as const;
+  const rows = yield* sql<LedgerRowWithTimestamp>`
+    SELECT migration_id, name, created_at
+    FROM effect_sql_migrations
+    WHERE migration_id >= ${ATUM_FORK_COLLISION_START_ID}
+    ORDER BY migration_id
+  `;
+  if (rows.length === 0) return { status: "noop", forkRows: [] } as const;
+  const existingAtumIds = yield* readAtumLedgerIds();
+  return analyzeAtumForkHistory(
+    rows.map((row) => ({
+      id: row.migration_id,
+      name: row.name,
+      created_at: row.created_at,
+    })),
+    existingAtumIds,
+  );
+});
+
+export const hasPendingAtumMigrations = Effect.fn("hasPendingAtumMigrations")(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const upstreamTables = yield* sql`
+    SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
+  `;
+  if (upstreamTables.length > 0) {
+    const forkRows = yield* sql<{ readonly count: number }>`
+      SELECT COUNT(*) AS count
+      FROM effect_sql_migrations
+      WHERE (migration_id = 111 AND name = 'NativeForwardConsent')
+         OR (migration_id = 112 AND name = 'WorkPresentation')
+         OR (migration_id = 113 AND name = 'McpLaunchReceipts')
+    `;
+    if ((forkRows[0]?.count ?? 0) > 0) return true;
+  }
+  const atumTables = yield* sql`
+    SELECT name FROM sqlite_master WHERE type = 'table' AND name = ${ATUM_MIGRATIONS_TABLE}
+  `;
+  if (atumTables.length === 0) return true;
+  const rows = yield* sql<{ readonly latestId: number | null }>`
+    SELECT MAX(migration_id) AS latestId FROM ${sql(ATUM_MIGRATIONS_TABLE)}
+  `;
+  return (rows[0]?.latestId ?? 0) < latestAtumMigrationId;
+});
+
+/**
+ * Moves pre-split Atum fork ledger rows (111-113) from effect_sql_migrations into
+ * atum_sql_migrations (1-3) in a single transaction, leaving upstream ids 111-113 free.
+ * Read-only validation runs first so invalid histories and no-ops perform zero writes.
+ */
+export const reconcileAtumForkHistory = Effect.fn("reconcileAtumForkHistory")(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const precheck = yield* readForkRangeAnalysis();
+  if (precheck.status === "invalid") {
+    return yield* new Migrator.MigrationError({
+      kind: "BadState",
+      message: precheck.reason,
+    });
+  }
+  if (precheck.status === "noop") {
+    return [] as ReadonlyArray<readonly [id: number, name: string]>;
+  }
+
+  return yield* sql.withTransaction(
+    Effect.gen(function* () {
+      const analysis = yield* readForkRangeAnalysis();
+      if (analysis.status === "invalid") {
+        return yield* new Migrator.MigrationError({
+          kind: "BadState",
+          message: analysis.reason,
+        });
+      }
+      if (analysis.status === "noop") {
+        return [] as ReadonlyArray<readonly [id: number, name: string]>;
+      }
+
+      // Match effect/sql/Migrator's SQLite ledger schema verbatim.
+      yield* sql`
+        CREATE TABLE IF NOT EXISTS ${sql(ATUM_MIGRATIONS_TABLE)} (
+          migration_id integer PRIMARY KEY NOT NULL,
+          created_at datetime NOT NULL DEFAULT current_timestamp,
+          name VARCHAR(255) NOT NULL
+        )
+      `;
+
+      const moved: Array<readonly [id: number, name: string]> = [];
+      for (const { entry, row } of analysis.forkRows) {
+        yield* sql`
+          INSERT OR IGNORE INTO ${sql(ATUM_MIGRATIONS_TABLE)} (migration_id, created_at, name)
+          VALUES (${entry.atumId}, ${row.created_at}, ${entry.name})
+        `;
+        yield* sql`
+          DELETE FROM effect_sql_migrations
+          WHERE migration_id = ${entry.legacyId} AND name = ${entry.name}
+        `;
+        moved.push([entry.atumId, entry.name]);
+      }
+      return moved;
+    }),
+  );
+});
+
+const run = Migrator.make({});
+
+export const runAtumMigrations = Effect.fn("runAtumMigrations")(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const ledger = yield* sql`
+    SELECT name FROM sqlite_master WHERE type = 'table' AND name = ${ATUM_MIGRATIONS_TABLE}
+  `;
+  const [latest] =
+    ledger.length === 0
+      ? []
+      : yield* sql<{ readonly id: number | null }>`
+          SELECT MAX(migration_id) AS id FROM ${sql(ATUM_MIGRATIONS_TABLE)}
+        `;
+  const latestRecordedId = latest?.id ?? 0;
+  const pending = atumMigrationEntries.filter(([id]) => id > latestRecordedId);
+  const executedMigrations: Array<readonly [id: number, name: string]> = [];
+  for (const [id] of pending) {
+    executedMigrations.push(
+      ...(yield* run({
+        loader: makeAtumMigrationLoader(id),
+        table: ATUM_MIGRATIONS_TABLE,
+      })),
+    );
+  }
+  return executedMigrations;
+});
