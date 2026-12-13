@@ -30,9 +30,9 @@ describe("Work version history labels", () => {
     // Oldest first: a user save, a turn snapshot, an assistant commit, a restore.
     const entries = [
       entry(4, "restore", "d"),
-      entry(3, "assistant", "c"),
+      { ...entry(3, "assistant", "c"), resultSha256: "d".repeat(64) },
       entry(2, "turnstart", "c"),
-      entry(1, "user", "a"),
+      { ...entry(1, "user", "a"), resultSha256: "c".repeat(64) },
     ];
     const rows = describeHistoryEntries(entries);
     expect(rows.map((row) => row.source)).toEqual(["assistant", "you", "beforeTurn", null]);
@@ -43,11 +43,14 @@ describe("Work version history labels", () => {
 
   it("calls a change the assistant's only when the shown version is its preserved predecessor", () => {
     const shown = "a".repeat(64);
-    expect(replacementKind(shown, [entry(2, "assistant", "a")])).toBe("assistant");
-    expect(replacementKind(shown, [entry(2, "assistant", "b")])).toBe("disk");
-    expect(replacementKind(shown, [entry(2, "turnstart", "a")])).toBe("disk");
-    expect(replacementKind(null, [entry(2, "assistant", "a")])).toBe("disk");
-    expect(replacementKind(shown, [])).toBe("disk");
+    const current = "b".repeat(64);
+    const assistant = { ...entry(2, "assistant", "a"), resultSha256: current };
+    expect(replacementKind(shown, current, [assistant])).toBe("assistant");
+    expect(replacementKind(shown, "c".repeat(64), [assistant])).toBe("disk");
+    expect(replacementKind(shown, current, [entry(2, "assistant", "a")])).toBe("disk");
+    expect(replacementKind(null, current, [assistant])).toBe("disk");
+    expect(replacementKind(shown, current, [])).toBe("disk");
+    expect(describeHistoryEntries([entry(3, "user", "c"), assistant])[0]?.source).toBeNull();
   });
 
   it("parses history timestamps and formats them for the locale", () => {

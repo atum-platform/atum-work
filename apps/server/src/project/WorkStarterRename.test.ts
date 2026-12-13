@@ -198,10 +198,12 @@ describe("Atomic Starter Rename (W2b §4.3 item 1, §5.6)", () => {
 
             // History moved to Q4 Investor Pitch.pptx and old history is gone.
             const historyAfter = yield* writer.listHistory({
+              threadId,
               workspaceRoot: workspace,
               relativePath: "Q4 Investor Pitch.pptx",
             });
             expect(historyAfter).toHaveLength(1);
+            expect(historyAfter[0]?.resultSha256).toBe(sha256Hex(v1));
             expect(historyAfter[0]?.sha256).toBe(sha256Hex(v0));
 
             // View state moved tab, files entry, and journal entries in ONE revision.
@@ -404,6 +406,39 @@ describe("Atomic Starter Rename (W2b §4.3 item 1, §5.6)", () => {
                 NodeFSP.readFile(NodePath.join(workspace, "Q4 Investor Pitch.pptx")),
               ),
             ).toEqual(existingBytes);
+            // Preserve another file's history even when the destination itself was deleted.
+            const targetHistory = NodePath.join(workspace, ".atum/history/Q4 Investor Pitch.pptx");
+            yield* Effect.promise(async () => {
+              await NodeFSP.unlink(NodePath.join(workspace, "Q4 Investor Pitch.pptx"));
+              await NodeFSP.mkdir(targetHistory, { recursive: true });
+            });
+            const rename = () =>
+              writer.renameStarter({
+                threadId,
+                workspaceRoot: workspace,
+                fromRelativePath: "Deck.pptx",
+                toRelativePath: "Q4 Investor Pitch.pptx",
+                workPanel: panel,
+              });
+            expect(yield* rename()).toMatchObject({ status: "noop", reason: "target_exists" });
+            // A rejected view-state commit must roll back both the file and history.
+            const sql = yield* SqlClient.SqlClient;
+            yield* sql`CREATE TRIGGER reject_rename BEFORE INSERT ON work_thread_view_state
+              BEGIN SELECT RAISE(ABORT, 'simulated state write failure'); END`;
+            yield* Effect.promise(async () => {
+              await NodeFSP.rmdir(targetHistory);
+              await NodeFSP.mkdir(NodePath.join(workspace, ".atum/history/Deck.pptx"));
+            });
+            expect((yield* Effect.flip(rename()))._tag).toBe("WorkFileIoError");
+            expect(
+              yield* Effect.promise(() => NodeFSP.readFile(NodePath.join(workspace, "Deck.pptx"))),
+            ).toEqual(starterBytes);
+            expect(
+              yield* Effect.promise(() =>
+                NodeFSP.readdir(NodePath.join(workspace, ".atum/history")),
+              ),
+            ).toEqual(["Deck.pptx"]);
+            expect(yield* panel.getState(threadId)).toBeUndefined();
           }).pipe(Effect.provide(makeLayer()));
         } finally {
           yield* Effect.promise(() => NodeFSP.rm(workspace, { recursive: true, force: true }));

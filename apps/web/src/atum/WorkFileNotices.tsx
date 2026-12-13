@@ -47,6 +47,7 @@ export interface WorkFileNoticesProps {
   readonly changeKey: string | null;
   /** An editor owns this file: it reports reloads itself, and its own saves are not replacements. */
   readonly editorBacked: boolean;
+  readonly onRestored?: () => void;
 }
 
 const HOLD_POLL_MS = 10_000;
@@ -59,13 +60,14 @@ type ListState =
 
 type RestoreState =
   | { readonly status: "idle" }
-  | { readonly status: "confirm"; readonly row: WorkHistoryRow }
+  | { readonly status: "confirm"; readonly row: WorkHistoryRow; readonly base: string | null }
   | { readonly status: "restoring"; readonly row: WorkHistoryRow }
   | { readonly status: "done"; readonly row: WorkHistoryRow }
   | {
       readonly status: "error";
       readonly row: WorkHistoryRow;
       readonly stale: boolean;
+      readonly base: string | null;
       readonly requestId: string;
     };
 
@@ -100,6 +102,15 @@ export function WorkFileNotices(props: WorkFileNoticesProps) {
   } | null>(null);
   const pendingReload = useRef<{ readonly previousSha256: string } | null>(null);
   const generation = useRef(0);
+  const mounted = useRef(true);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Invalidate outstanding requests when the active file unmounts.
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      generation.current++;
+    };
+  }, []);
 
   const refresh = async (): Promise<WorkHistoryListing | null> => {
     const run = ++generation.current;
@@ -121,18 +132,19 @@ export function WorkFileNotices(props: WorkFileNoticesProps) {
     const reloaded = pendingReload.current;
     if (changedOnDisk || reloaded !== null) {
       pendingReload.current = null;
-      setWorkFileReplaced(
-        threadRef,
-        relativePath,
-        replacementKind(reloaded?.previousSha256 ?? previous?.sha256 ?? null, listing.entries),
-      );
+      const previousSha256 = reloaded?.previousSha256 ?? previous?.sha256 ?? null;
+      setWorkFileReplaced(threadRef, relativePath, {
+        kind: replacementKind(previousSha256, listing.currentSha256, listing.entries),
+        previousSha256,
+        currentSha256: listing.currentSha256,
+      });
     }
     if (previous?.held && listing.held === null) {
       const outcome = previous.held.reconciliationOutcome;
       const key =
         outcome === "applied"
           ? "work.cowork.w2b.reconcile.resolvedAppliedToast"
-          : outcome === "not_applied" || outcome === "not_on_disk"
+          : outcome === "not_applied"
             ? "work.cowork.w2b.reconcile.resolvedClearToast"
             : null;
       if (key !== null) {
@@ -163,23 +175,28 @@ export function WorkFileNotices(props: WorkFileNoticesProps) {
   }, [notice.reloaded]);
 
   const held = list.status === "ready" ? list.listing.held : null;
-  const isHeld = held !== null;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Polls while an assistant edit is held so the notice clears once the edit is confirmed.
+  // A lost acknowledgement need not change disk. Check the broker even on an idle tab.
+  const pollHold = useEffectEvent(async () => {
+    if (held || !known.current) return refresh();
+    const run = generation.current;
+    const status = await transport.list({ ...target, holdOnly: true }).catch(() => null);
+    if (mounted.current && generation.current === run && status?.held) return refresh();
+    return null;
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- The active file owns one broker status timer.
   useEffect(() => {
-    if (!isHeld) return;
-    const timer = setInterval(() => refreshFromEffect(), HOLD_POLL_MS);
+    const timer = setInterval(() => void pollHold(), HOLD_POLL_MS);
     return () => clearInterval(timer);
-  }, [isHeld]);
+  }, []);
 
   const listing = list.status === "ready" ? list.listing : null;
   const rows = listing === null ? [] : describeHistoryEntries(listing.entries);
   const timeOf = (row: WorkHistoryRow) => formatHistoryTime(row.at, locale);
 
-  const runRestore = async (row: WorkHistoryRow, retryOf: string | null) => {
-    const fresh = await refresh();
-    const base = fresh?.currentSha256 ?? null;
+  const runRestore = async (row: WorkHistoryRow, base: string | null, retryOf: string | null) => {
+    // Keep the original confirmation's base even when the listing updates or a reply is lost.
     if (base === null) {
-      setRestore({ status: "error", row, stale: false, requestId: retryOf ?? "" });
+      setRestore({ status: "error", row, base, stale: false, requestId: retryOf ?? "" });
       return;
     }
     setRestore({ status: "restoring", row });
@@ -191,7 +208,9 @@ export function WorkFileNotices(props: WorkFileNoticesProps) {
       baseSha256: base,
       retryOf: retryOf === null ? null : { entryId: row.entry.entryId, requestId: retryOf },
     });
+    if (!mounted.current) return;
     if (outcome.status === "restored") {
+      if (!props.editorBacked) props.onRestored?.();
       setRestore({ status: "done", row });
       toastManager.add({
         type: "success",
@@ -201,6 +220,7 @@ export function WorkFileNotices(props: WorkFileNoticesProps) {
       setRestore({
         status: "error",
         row,
+        base,
         stale: outcome.status === "stale",
         requestId: outcome.requestId,
       });
@@ -208,11 +228,19 @@ export function WorkFileNotices(props: WorkFileNoticesProps) {
     void refresh();
   };
 
+  // Later snapshots may be newer than the replacement. Restore only the bytes the user saw.
+  const replacement = notice.replaced;
+  const previousRow = rows.find((row) => row.entry.sha256 === replacement?.previousSha256);
   const restoreFromBanner = async () => {
-    const fresh = await refresh();
-    const newest = fresh?.entries[0];
-    if (!fresh || !newest || fresh.currentSha256 === null) {
+    const row = previousRow;
+    const base = replacement?.currentSha256 ?? null;
+    if (!row || base === null) {
       toastManager.add({ type: "error", title: copy("work.cowork.w2b.history.restoreError") });
+      return;
+    }
+    if (getWorkEditorReload(threadRef, relativePath)?.dirty) {
+      setRestore({ status: "confirm", row, base });
+      openWorkVersionHistory(threadRef, relativePath);
       return;
     }
     setBannerRestoring(true);
@@ -220,16 +248,26 @@ export function WorkFileNotices(props: WorkFileNoticesProps) {
       transport,
       target,
       threadRef,
-      entry: newest,
-      baseSha256: fresh.currentSha256,
+      entry: row.entry,
+      baseSha256: base,
     });
+    if (!mounted.current) return;
     setBannerRestoring(false);
     if (outcome.status === "restored") {
+      if (!props.editorBacked) props.onRestored?.();
       toastManager.add({
         type: "success",
         title: copy("work.cowork.w2b.history.restoreSuccess", fileName),
       });
     } else {
+      setRestore({
+        status: "error",
+        row,
+        base,
+        requestId: outcome.requestId,
+        stale: outcome.status === "stale",
+      });
+      openWorkVersionHistory(threadRef, relativePath);
       toastManager.add({
         type: "error",
         title: copy(
@@ -259,12 +297,12 @@ export function WorkFileNotices(props: WorkFileNoticesProps) {
           onViewHistory={() => openWorkVersionHistory(threadRef, relativePath)}
         />
       ) : null}
-      {notice.replaced !== null ? (
+      {replacement !== null && replacement.currentSha256 === listing?.currentSha256 ? (
         <ReplacedBanner
           copy={copy}
           fileName={fileName}
-          kind={notice.replaced}
-          canRestore={(listing?.entries.length ?? 0) > 0}
+          kind={replacement.kind}
+          canRestore={previousRow !== undefined}
           restoring={bannerRestoring}
           onRestore={() => void restoreFromBanner()}
           onViewHistory={() => openWorkVersionHistory(threadRef, relativePath)}
@@ -308,16 +346,21 @@ export function WorkFileNotices(props: WorkFileNoticesProps) {
               setList({ status: "loading" });
               void refresh();
             }}
-            onAsk={(row) => setRestore({ status: "confirm", row })}
-            onCancel={() => setRestore({ status: "idle" })}
-            onConfirm={(row) =>
-              void runRestore(
-                row,
-                restore.status === "error" && restore.row.entry.entryId === row.entry.entryId
-                  ? restore.requestId || null
-                  : null,
-              )
+            onAsk={(row) =>
+              setRestore({ status: "confirm", row, base: listing?.currentSha256 ?? null })
             }
+            onCancel={() => setRestore({ status: "idle" })}
+            onConfirm={(row) => {
+              if (restore.status === "error" && restore.stale) {
+                setRestore({ status: "confirm", row, base: listing?.currentSha256 ?? null });
+              } else if (restore.status === "confirm" || restore.status === "error") {
+                void runRestore(
+                  row,
+                  restore.base,
+                  restore.status === "error" ? restore.requestId || null : null,
+                );
+              }
+            }}
           />
           <p className="border-t px-5 py-3 text-2xs text-muted-foreground">
             {copy("work.cowork.w2b.history.retentionNote", WORK_HISTORY_RETAINED_VERSIONS)}

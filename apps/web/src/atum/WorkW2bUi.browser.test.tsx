@@ -13,7 +13,7 @@ import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import fixtureUrl from "../../test/fixtures/docx/python-docx-report.docx?url";
-import { render } from "../../test/render";
+import { act, fakeTimers, render } from "../../test/render";
 
 import { sha256Hex } from "~/components/files/artifactFileSync";
 import { toastManager } from "~/components/ui/toast";
@@ -68,6 +68,7 @@ async function serverWrite(
       writer,
       sizeBytes: server.bytes.byteLength,
       sha256: current,
+      resultSha256: await sha256Hex(bytes),
     },
     bytes: server.bytes,
   });
@@ -271,6 +272,47 @@ describe("W2b-UI version history, replacement banner, conflict dialog and hold n
     expectNoUndo();
   });
 
+  it("keeps the confirmed base across a concurrent change and retries a lost answer with the same id", async () => {
+    using _state = freshState();
+    const original = new TextEncoder().encode("original");
+    server.bytes = original;
+    await serverWrite(new TextEncoder().encode("listed"), "assistant", undefined);
+    const base = await sha256Hex(server.bytes);
+    await using screen = await mount("r1", false);
+    openWorkFileVersionHistory(threadRef, fileSurface);
+    const drawer = page.getByRole("dialog");
+    await userEvent.click(drawer.getByRole("button", { name: "Restore this version" }));
+    server.bytes = new TextEncoder().encode("changed since confirmation");
+    await userEvent.click(
+      drawer.getByRole("group").getByRole("button", { name: "Restore this version" }),
+    );
+    await expect.element(drawer.getByRole("alert")).toBeVisible();
+    expect(server.restores[0]?.baseSha256).toBe(base);
+    expect(new TextDecoder().decode(server.bytes)).toBe("changed since confirmation");
+    await userEvent.click(drawer.getByRole("alert").getByRole("button").last());
+    const restore = transport.restore;
+    const spy = vi
+      .spyOn(transport, "restore")
+      .mockImplementationOnce(async (input) => {
+        await restore(input);
+        throw new Error("lost answer");
+      })
+      .mockResolvedValueOnce({ status: "restored", resultSha256: await sha256Hex(original) });
+    try {
+      await userEvent.click(
+        drawer.getByRole("group").getByRole("button", { name: "Restore this version" }),
+      );
+      await userEvent.click(drawer.getByRole("alert").getByRole("button").last());
+      await expect.element(drawer.getByText(/^Restored Brief/)).toBeVisible();
+      expect(spy).toHaveBeenCalledTimes(2);
+      expect(spy.mock.calls[1]?.[0]).toEqual(spy.mock.calls[0]?.[0]);
+      expect(server.history).toHaveLength(2);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(screen.container.querySelector("[data-work-docx-editor]")).toBeNull();
+  });
+
   it("shows Restore previous version (never Undo) after an assistant replacement and restores it", async () => {
     using _state = freshState();
     const original = await fixtureBytes();
@@ -344,6 +386,22 @@ describe("W2b-UI version history, replacement banner, conflict dialog and hold n
       )
       .toBeVisible();
     expect(banner.element().textContent).not.toMatch(/safe|atomic|merged|undo/i);
+    // A subsequent turn snapshots the new bytes before the original banner is clicked.
+    const snapshot = server.history[0]!;
+    server.history.unshift({
+      entry: {
+        ...snapshot.entry,
+        entryId: "20261214T090002000Z-0002-turnstart.docx",
+        sha256: await sha256Hex(server.bytes),
+      },
+      bytes: server.bytes,
+    });
+    openWorkFileVersionHistory(threadRef, fileSurface);
+    await vi.waitFor(() =>
+      expect(document.querySelectorAll("[data-work-version-history] li")).toHaveLength(3),
+    );
+    closeWorkVersionHistory(threadRef, relativePath);
+    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
     await userEvent.click(banner.getByRole("button", { name: "Restore previous version" }));
     await vi.waitFor(() => expect(new TextDecoder().decode(server.bytes)).toBe("pre-turn bytes"));
   });
@@ -379,6 +437,12 @@ describe("W2b-UI version history, replacement banner, conflict dialog and hold n
     await expect.element(dialog.getByRole("button", { name: "Keep mine" })).toBeVisible();
     await expect.element(dialog.getByRole("button", { name: "Use the newer file" })).toBeVisible();
     await expect.element(dialog.getByRole("button", { name: "See changes" })).toBeVisible();
+    // A switch away and back must retain the unresolved draft and its original base.
+    await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+    await screen.rerender(<Harness revision="r2" withEditor={false} />);
+    await screen.rerender(<Harness revision="r2" withEditor />);
+    await expect.element(dialog.getByRole("button", { name: "Keep mine" })).toBeVisible();
+    expect(server.userWrites).toHaveLength(0);
     // The unsaved edit stays in the editor while the person decides.
     await expect.element(screen.getByText(/Quarterly Report mine/).first()).toBeVisible();
 
@@ -432,6 +496,35 @@ describe("W2b-UI version history, replacement banner, conflict dialog and hold n
     await expect.element(screen.getByText("Newer Heading").first()).toBeVisible();
     expect(toasts).toContain("Loaded the newer file for Brief.docx.");
     expect(screen.container.querySelector("[data-work-conflict-bar]")).toBeNull();
+  });
+
+  it("detects a hold without a disk change and stops polling on unmount", async () => {
+    using _state = freshState();
+    using _clock = fakeTimers();
+    const spy = vi.spyOn(transport, "list").mockImplementation(async () => ({
+      entries: [],
+      currentSha256: "a".repeat(64),
+      held: server.held && {
+        requestId: server.held.requestId,
+        reconciliationOutcome: server.held.outcome,
+      },
+    }));
+    try {
+      {
+        await using screen = await mount("idle", false);
+        await act(() => vi.advanceTimersByTimeAsync(1));
+        expect(screen.container.querySelector("[data-work-reconcile-notice]")).toBeNull();
+        server.held = { requestId: "lost", outcome: "unknown_outcome" };
+        await act(() => vi.advanceTimersByTimeAsync(10_000));
+        expect(spy.mock.calls.some(([input]) => input.holdOnly)).toBe(true);
+        expect(screen.container.querySelector("[data-work-reconcile-notice]")).not.toBeNull();
+      }
+      const calls = spy.mock.calls.length;
+      await act(() => vi.advanceTimersByTimeAsync(20_000));
+      expect(spy.mock.calls).toHaveLength(calls);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("shows the live-edit hold notice while an assistant edit waits to be confirmed", async () => {

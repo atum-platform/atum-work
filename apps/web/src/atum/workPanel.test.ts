@@ -936,6 +936,60 @@ describe("workPanel (S-2)", () => {
     expect(await extractDocumentTitleFromOoxmlBytes("Deck.pptx", bytes)).toBe("Q4 Board Deck");
   });
 
+  it("keeps an active file explorer mounted during a background open", () => {
+    useRightPanelStore.getState().open(refA, "files");
+    applyWorkPanelOpenRequest(refA, {
+      requestId: "background-from-files",
+      threadId: refA.threadId,
+      relativePath: "Budget.xlsx",
+      activate: false,
+    });
+    const panel = extractWorkPanelViewState(refA);
+    expect(panel.activeSurfaceId).toBe("files");
+    expect(panel.surfaces.map((surface) => surface.id)).toEqual(["files", "file:Budget.xlsx"]);
+  });
+
+  it("rebinds before a rename revision hydrates the panel and moves pending edits with it", async () => {
+    const from = "Untitled.docx";
+    const to = "Project Brief.docx";
+    const state = (path: string, revision: number): ThreadWorkspaceState => ({
+      version: 1,
+      revision,
+      files: {},
+      userEdits: [],
+      journalAckedSeq: 0,
+      panel: {
+        isOpen: true,
+        maximized: false,
+        activeSurfaceId: `file:${path}`,
+        surfaces: [{ kind: "file", id: `file:${path}`, relativePath: path }],
+      },
+    });
+    let emit!: (snapshot: ThreadViewStateServerSnapshot) => void;
+    const reports: WorkPanelReportInput[] = [];
+    const controller = createThreadViewStateSyncController(refA, {
+      subscribeServerState: (_, listener) => {
+        emit = listener;
+        listener({ streamLive: true, workPanelState: state(from, 1) });
+        return () => {};
+      },
+      report: async (_, input) => {
+        reports.push(input);
+        return { revision: input.baseRevision + 1 };
+      },
+    });
+    const key = getWorkEditorMountKey(refA, from);
+    useWorkFileViewStore.getState().updateFileView(refA, from, { dirty: true });
+    const renamed = { from, to, threadId: refA.threadId, revision: 2 };
+    emit({ streamLive: true, workPanelState: { ...state(to, 2), renamed } });
+    expect(getWorkEditorMountKey(refA, to)).toBe(key);
+    expect(getWorkEditorMountKey(refA, from)).not.toBe(key);
+    expect(applyWorkPanelRenamed(refA, renamed)).toBe(false);
+    await controller.flush();
+    expect(reports[0]?.patch.files).toEqual({ [to]: { dirty: true } });
+    controller.dispose();
+  });
+
   it("opens tabs in the background when activate: false and preserves highlight targets (W2b)", () => {
     expect(
       applyWorkPanelOpenRequest(refA, {

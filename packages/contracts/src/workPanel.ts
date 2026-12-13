@@ -227,6 +227,8 @@ export type WorkPanelViewState = typeof WorkPanelViewState.Type;
 export const ThreadWorkspaceState = Schema.Struct({
   version: Schema.Literal(WORK_THREAD_VIEW_STATE_VERSION),
   revision: NonNegativeInt,
+  /** Delivered with the live revision so the editor can rebind before hydrating its tabs. */
+  renamed: Schema.optionalKey(WorkPanelRenamedEvent),
   panel: WorkPanelViewState,
   files: Schema.Record(Schema.String, WorkFileViewState),
   userEdits: Schema.Array(WorkUserEditEntry),
@@ -440,12 +442,16 @@ export const WorkFileHistoryEntry = Schema.Struct({
   relativePath: TrimmedNonEmptyString,
   timestamp: TrimmedNonEmptyString,
   writer: WorkFileHistoryWriter,
+  /** Verified result of the write that preserved these bytes, when still in the write log. */
+  resultSha256: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))),
   sizeBytes: NonNegativeInt,
   sha256: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
 });
 export type WorkFileHistoryEntry = typeof WorkFileHistoryEntry.Type;
 
 export const WorkFilesListHistoryInput = Schema.Struct({
+  /** Poll for a new live hold without hashing the file and all of its predecessors. */
+  holdOnly: Schema.optionalKey(Schema.Boolean),
   threadId: ThreadId,
   cwd: TrimmedNonEmptyString,
   relativePath: TrimmedNonEmptyString,

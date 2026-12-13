@@ -23,34 +23,16 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const MAX_ACTIVE_SESSIONS = 64;
 
-/**
- * Unmodified BetterOffice tools that only inspect, render, or verify documents without
- * mutating open state or exporting files. All other BetterOffice tools require write admission.
- */
-export const BETTEROFFICE_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
-  "office_files",
-  "office_open",
-  "office_outline",
-  "office_grep",
-  "office_read",
-  "docx_read_runs",
-  "office_cells",
-  "office_render",
-  "office_verify",
-  "office_close",
-  "office_review",
-  "xlsx_outline",
-  "xlsx_list_defined_names",
-  "xlsx_read_range",
-  "xlsx_list_charts",
-  "xlsx_read_chart_text",
-  "xlsx_list_conditional_formats",
-  "xlsx_read_conditional_format_formula",
-  "xlsx_preview",
-  "pptx_outline",
-  "pptx_read_slide",
-  "pptx_preview",
-]);
+/** The session map is ordered by last use. A busy entry must retain its native handles. */
+export function oldestIdleOfficeThread(
+  sessions: ReadonlyMap<ThreadId, unknown>,
+  busy: ReadonlySet<ThreadId>,
+): ThreadId | undefined {
+  for (const id of sessions.keys()) {
+    if (!busy.has(id)) return id;
+  }
+  return undefined;
+}
 
 /**
  * Fork MCP admission guard (§3.5): requires a Work thread, enforces `toolAllowList`, and
@@ -247,6 +229,7 @@ export const layerBetterOfficeToolkit = Layer.effectDiscard(
 
     const lock = yield* KeyedLock.make<ThreadId>();
     const sessions = new Map<ThreadId, ThreadOfficeSession>();
+    const busy = new Set<ThreadId>();
 
     const closeSession = async (session: ThreadOfficeSession) => {
       await session.client.close().catch(() => undefined);
@@ -266,16 +249,6 @@ export const layerBetterOfficeToolkit = Layer.effectDiscard(
         }
         sessions.delete(threadId);
         await closeSession(existing);
-      }
-      if (sessions.size >= MAX_ACTIVE_SESSIONS) {
-        const oldestKey = sessions.keys().next().value;
-        if (oldestKey !== undefined) {
-          const evicted = sessions.get(oldestKey);
-          sessions.delete(oldestKey);
-          if (evicted !== undefined) {
-            await closeSession(evicted);
-          }
-        }
       }
       const runtime = loadBetterOfficeMcpRuntime();
       const officeServer = await runtime.createOfficeMcpServer({
@@ -304,9 +277,7 @@ export const layerBetterOfficeToolkit = Layer.effectDiscard(
     );
 
     for (const descriptor of catalog) {
-      const readOnly =
-        descriptor.annotations?.readOnlyHint === true ||
-        BETTEROFFICE_READ_ONLY_TOOLS.has(descriptor.name);
+      const readOnly = descriptor.annotations?.readOnlyHint === true;
       // oxlint-disable-next-line t3code/no-raw-mcp-registration -- Dynamic catalogue is mounted inside McpHttpServer's Work layer and enforces admitBetterOfficeWorkCaller + hiddenOutsideWorkThreads on every tool.
       yield* server.addTool({
         tool: new McpSchema.Tool({
@@ -350,12 +321,25 @@ export const layerBetterOfficeToolkit = Layer.effectDiscard(
                   threadId,
                   Effect.tryPromise({
                     try: async () => {
-                      const session = await getOrCreateSession(threadId, canonicalRoot);
-                      const response = await session.client.callTool({
-                        name: descriptor.name,
-                        arguments: args,
-                      });
-                      return toMcpCallToolResult(response);
+                      busy.add(threadId);
+                      try {
+                        const session = await getOrCreateSession(threadId, canonicalRoot);
+                        const response = await session.client.callTool({
+                          name: descriptor.name,
+                          arguments: args,
+                        });
+                        return toMcpCallToolResult(response);
+                      } finally {
+                        busy.delete(threadId);
+                        // Never evict an in-flight call, even during concurrent session creation.
+                        while (sessions.size > MAX_ACTIVE_SESSIONS) {
+                          const id = oldestIdleOfficeThread(sessions, busy);
+                          if (id === undefined) break;
+                          const session = sessions.get(id)!;
+                          sessions.delete(id);
+                          await closeSession(session);
+                        }
+                      }
                     },
                     catch: (error) =>
                       new OrchestratorMcpFailure({
@@ -365,7 +349,7 @@ export const layerBetterOfficeToolkit = Layer.effectDiscard(
                             ? error.message
                             : `BetterOffice tool '${descriptor.name}' failed.`,
                       }),
-                  }),
+                  }).pipe(Effect.uninterruptible),
                 ),
               ),
               Effect.catch((failure) => Effect.succeed(failureResult(failure))),

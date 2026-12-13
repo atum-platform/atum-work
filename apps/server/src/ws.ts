@@ -1554,18 +1554,16 @@ const subscribeOrchestrationV2ThreadImpl = Effect.fn("ws.orchestrationV2.subscri
     });
 
     // Pre-W2 titled Work sessions rename any remaining default starter file on first open after W2 (§4.3 item 1).
-    if (gate === undefined && Option.isSome(workFileWriter)) {
+    if (gate === undefined && Option.isSome(workFileWriter) && Option.isSome(serverSettings)) {
       yield* Effect.gen(function* () {
         const shell = yield* threadManagement.getThreadShell(input.threadId);
         if (shell === null || shell.deletedAt !== null || isUntitledThreadTitle(shell.title))
           return;
-        if (Option.isSome(serverSettings)) {
-          const settings = resolveProjectSettings(
-            yield* serverSettings.value.getSettings,
-            shell.projectId,
-          ).settings;
-          if (settings.atumSurfaceMode !== "work") return;
-        }
+        const settings = resolveProjectSettings(
+          yield* serverSettings.value.getSettings,
+          shell.projectId,
+        ).settings;
+        if (settings.atumSurfaceMode !== "work") return;
         let workspaceRoot = shell.worktreePath;
         if (workspaceRoot === null && Option.isSome(projectsService)) {
           const project = yield* projectsService.value.getById(shell.projectId);
@@ -3597,10 +3595,27 @@ export const layerWsRpc = (
                 .assertContains(input.cwd)
                 .pipe(Effect.mapError(mapWorkFileWriteErrorToHistoryError))
             : Effect.void;
+          if (input.holdOnly) {
+            return verifyWorkspace.pipe(
+              Effect.andThen(
+                Option.isSome(workPanelBroker)
+                  ? workPanelBroker.value.getHeldPath(input.threadId, input.relativePath)
+                  : Effect.undefined,
+              ),
+              Effect.map((hold) => ({
+                relativePath: input.relativePath,
+                entries: [],
+                held: hold
+                  ? { requestId: hold.requestId, reconciliationOutcome: hold.state }
+                  : null,
+              })),
+            );
+          }
           return verifyWorkspace.pipe(
             Effect.andThen(
               Effect.all([
                 workFileWriter.value.listHistory({
+                  threadId: input.threadId,
                   workspaceRoot: input.cwd,
                   relativePath: input.relativePath,
                 }),

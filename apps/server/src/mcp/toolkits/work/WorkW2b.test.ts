@@ -42,7 +42,7 @@ import * as McpHttpServer from "../../McpHttpServer.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
 import { WorkToolView } from "../../WorkToolView.ts";
-import { layerBetterOfficeToolkit } from "./betterOfficeMcp.ts";
+import { layerBetterOfficeToolkit, oldestIdleOfficeThread } from "./betterOfficeMcp.ts";
 import * as WorkHandlers from "./handlers.ts";
 import { WorkToolkit } from "./tools.ts";
 
@@ -165,6 +165,7 @@ const makeW2bHarness = (input: {
   readonly workspaceRoot: string;
   readonly threadTitle?: string;
   readonly includeBetterOffice?: boolean;
+  readonly otherThread?: { readonly id: ThreadId; readonly root: string };
 }) => {
   const shell = {
     ...McpToolAccessTestkit.liveThreadShell(threadId),
@@ -187,7 +188,14 @@ const makeW2bHarness = (input: {
   );
   const threadsLayer = Layer.mock(ThreadManagementService.ThreadManagementService)({
     dispatch: () => Effect.succeed({ sequence: 1, storedEvents: [] } as never),
-    getThreadShell: (id) => Effect.succeed(id === threadId ? shell : null),
+    getThreadShell: (id) =>
+      Effect.succeed(
+        id === threadId
+          ? shell
+          : id === input.otherThread?.id
+            ? { ...shell, threadId: id, worktreePath: input.otherThread.root }
+            : null,
+      ),
     getThreadRecords: () => Effect.succeed({ messages: [] } as never),
   });
   const projectsLayer = Layer.mock(ProjectService.ProjectService)({
@@ -786,6 +794,63 @@ describe("W2b-Core Work MCP & BetterOffice Suite", () => {
   );
 
   it.live(
+    "keeps concurrent BetterOffice sessions rooted independently and evicts only idle handles",
+    () =>
+      Effect.gen(function* () {
+        const second = ThreadId.make("thread-w2b-2");
+        const sessions = new Map([
+          [threadId, 1],
+          [second, 2],
+        ]);
+        expect(oldestIdleOfficeThread(sessions, new Set([threadId]))).toBe(second);
+        expect(oldestIdleOfficeThread(sessions, new Set([threadId, second]))).toBeUndefined();
+        const root = yield* Effect.promise(() =>
+          NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "w2b-roots-")),
+        );
+        const firstRoot = NodePath.join(root, "one");
+        const secondRoot = NodePath.join(root, "two");
+        try {
+          yield* Effect.promise(async () => {
+            await NodeFSP.mkdir(firstRoot);
+            await NodeFSP.mkdir(secondRoot);
+            await NodeFSP.writeFile(NodePath.join(firstRoot, "First.docx"), sampleDocx());
+            await NodeFSP.writeFile(NodePath.join(secondRoot, "Second.xlsx"), sampleXlsx());
+          });
+          yield* Effect.gen(function* () {
+            const server = yield* McpServer.McpServer;
+            const list = (id: ThreadId) =>
+              server.callTool({ name: "office_files", arguments: {} }).pipe(
+                Effect.provideService(
+                  McpInvocationContext.McpInvocationContext,
+                  makeScope({ thread: { ...makeScope().thread!, threadId: id } }),
+                ),
+                Effect.map((result) => JSON.stringify(result.content)),
+              );
+            const [one, two, again] = yield* Effect.all(
+              [list(threadId), list(second), list(threadId)],
+              { concurrency: "unbounded" },
+            );
+            expect(one).toContain("First.docx");
+            expect(one).not.toContain("Second.xlsx");
+            expect(two).toContain("Second.xlsx");
+            expect(two).not.toContain("First.docx");
+            expect(again).toBe(one);
+          }).pipe(
+            Effect.provide(
+              makeW2bHarness({
+                workspaceRoot: firstRoot,
+                otherThread: { id: second, root: secondRoot },
+                includeBetterOffice: true,
+              }),
+            ),
+          );
+        } finally {
+          yield* Effect.promise(() => NodeFSP.rm(root, { recursive: true, force: true }));
+        }
+      }),
+  );
+
+  it.live(
     "BetterOffice MCP hosts the unmodified tool catalogue for Work threads, executes real .docx/.xlsx/.pptx round-trips with work_commit_file, and enforces Work visibility & fork guard",
     () =>
       Effect.gen(function* () {
@@ -807,6 +872,9 @@ describe("W2b-Core Work MCP & BetterOffice Suite", () => {
 
             // 1. Verify unmodified BetterOffice catalogue is registered and brand-clean.
             const toolNames = new Set(server.tools.map(({ tool }) => tool.name));
+            expect(
+              [...toolNames].filter((name) => /^(office|docx|xlsx|pptx)_/u.test(name)),
+            ).toHaveLength(39);
             for (const expectedTool of [
               "office_open",
               "office_outline",
@@ -895,6 +963,21 @@ describe("W2b-Core Work MCP & BetterOffice Suite", () => {
               (docxOpen.content[0] as { readonly text: string }).text,
             ) as { readonly document: string };
 
+            // Closing a document discards in-memory proposals and is a write.
+            const readOnlyClose = yield* server
+              .callTool({
+                name: "office_close",
+                arguments: { document: docxHandle.document },
+              })
+              .pipe(
+                Effect.provideService(
+                  McpInvocationContext.McpInvocationContext,
+                  makeScope({
+                    client: { label: "reader", sessionId: "reader", access: "read-only" },
+                  }),
+                ),
+              );
+            expect(readOnlyClose.isError).toBe(true);
             const docxOutline = yield* server
               .callTool({
                 name: "office_outline",
@@ -917,13 +1000,14 @@ describe("W2b-Core Work MCP & BetterOffice Suite", () => {
               .pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, makeScope()));
             expect(docxExport.isError).toBe(false);
 
+            const exportRequestId = `bo-commit-${NodeCrypto.randomUUID()}`;
             const commitRes = yield* server
               .callTool({
                 name: "work_commit_file",
                 arguments: {
                   relativePath: "Quarterly Memo.docx",
                   baseSha256: initialDocxHash,
-                  requestId: `bo-commit-${NodeCrypto.randomUUID()}`,
+                  requestId: exportRequestId,
                   sourcePath: "Quarterly Memo.export.docx",
                 },
               })
@@ -934,6 +1018,22 @@ describe("W2b-Core Work MCP & BetterOffice Suite", () => {
               relativePath: "Quarterly Memo.docx",
               previousSha256: initialDocxHash,
             });
+
+            yield* Effect.promise(() =>
+              NodeFSP.unlink(NodePath.join(workspace, "Quarterly Memo.export.docx")),
+            );
+            const replay = yield* server
+              .callTool({
+                name: "work_commit_file",
+                arguments: {
+                  relativePath: "Quarterly Memo.docx",
+                  baseSha256: initialDocxHash,
+                  requestId: exportRequestId,
+                  sourcePath: "Quarterly Memo.export.docx",
+                },
+              })
+              .pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, makeScope()));
+            expect(replay.structuredContent).toMatchObject({ status: "already_committed" });
 
             // 4. Real XLSX open -> xlsx_outline -> xlsx_preview (returns PNG without @napi-rs/canvas).
             const xlsxOpen = yield* server

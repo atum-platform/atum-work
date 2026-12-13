@@ -499,9 +499,9 @@ export function openWorkFile(ref: ScopedThreadRef, target: WorkFileOpenTarget): 
 
   useRightPanelStore.setState((state) => {
     const current = state.byThreadKey[hostKey] ?? EMPTY_PANEL_STATE;
-    const withoutStandaloneExplorer = current.surfaces.filter(
-      (surface) => surface.kind !== "files",
-    );
+    const withoutStandaloneExplorer = activate
+      ? current.surfaces.filter((surface) => surface.kind !== "files")
+      : current.surfaces;
     const surfaceId = `file:${relativePath}` as const;
     const existing = withoutStandaloneExplorer.find(
       (surface): surface is Extract<RightPanelSurface, { kind: "file" }> =>
@@ -733,8 +733,9 @@ export function getWorkEditorMountKey(
   const mapKey = `${hostKey}:${relativePath}`;
   const existing = workEditorMountKeys.get(mapKey);
   if (existing !== undefined) return existing;
-  workEditorMountKeys.set(mapKey, mapKey);
-  return mapKey;
+  const mountKey = `${mapKey}:${randomUUID()}`;
+  workEditorMountKeys.set(mapKey, mountKey);
+  return mountKey;
 }
 
 /**
@@ -745,7 +746,7 @@ export function applyWorkPanelRenamed(ref: ScopedThreadRef, event: WorkPanelRena
   const from = event.from.trim();
   const to = event.to.trim();
   if (from.length === 0 || to.length === 0 || from === to) return false;
-  const dedupKey = `${event.threadId}:${event.revision}:${from}->${to}`;
+  const dedupKey = `${scopedThreadKey(ref)}:${event.revision}:${from}->${to}`;
   if (appliedWorkPanelRenames.has(dedupKey)) return false;
   appliedWorkPanelRenames.add(dedupKey);
   if (appliedWorkPanelRenames.size > MAX_APPLIED_WORK_PANEL_RENAMES) {
@@ -1357,6 +1358,20 @@ export function createThreadViewStateSyncController(
       // Viewers have not mounted yet. Ignore any pre-hydration default position.
       dirtyFiles = {};
       dirtyPresence = false;
+    }
+    // State and the dedicated rename notification travel on independent streams.
+    // Transfer editor identity and any unreported edits before hydrating the new tab.
+    if (!disposed && state.renamed) {
+      const { from, to } = state.renamed;
+      suppressLocalReport = true;
+      try {
+        applyWorkPanelRenamed(hostRef, state.renamed);
+        const pending = dirtyFiles[from];
+        if (pending) dirtyFiles[to] = { ...pending, ...dirtyFiles[to] };
+        delete dirtyFiles[from];
+      } finally {
+        suppressLocalReport = false;
+      }
     }
     const panel = dirtyPanel
       ? mergePanelSurfacesForRebase(

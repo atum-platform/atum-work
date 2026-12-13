@@ -194,6 +194,8 @@ export default defineConfig({
       "infra/task-cache/vendor/**",
       // Macroscope requires one glob per line; Markdown formatting corrupts it.
       ".macroscope/ignore.md",
+      // The Work copy-lock test verifies this vendored source byte for byte.
+      "docs/atum/copy/work-cowork-w2b-copy-lock-20261214.md",
       ".alchemy",
       "dist",
       "dist-electron",

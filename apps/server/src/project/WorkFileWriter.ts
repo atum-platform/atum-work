@@ -3,6 +3,7 @@ import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
+import { WorkPanelReportError } from "@t3tools/contracts";
 import type {
   IsoDateTime,
   ThreadId,
@@ -324,6 +325,12 @@ export class WorkFileWriter extends Context.Service<
     readonly write: (
       input: WorkFileWriteInput,
     ) => Effect.Effect<WorkFileWriteResult, WorkFileWriteError>;
+    readonly replayWrite: (
+      input: Pick<WorkFileWriteInput, "threadId" | "workspaceRoot" | "relativePath" | "requestId">,
+    ) => Effect.Effect<
+      Extract<WorkFileWriteResult, { status: "already_committed" }> | undefined,
+      WorkFileWriteError
+    >;
     readonly recover: (options?: {
       readonly knownWorkspaceRoots?: ReadonlyArray<string> | undefined;
     }) => Effect.Effect<WorkFileRecoveryReport>;
@@ -339,6 +346,7 @@ export class WorkFileWriter extends Context.Service<
       readonly openRelativePaths: ReadonlyArray<string>;
     }) => Effect.Effect<ReadonlyArray<string>>;
     readonly listHistory: (input: {
+      readonly threadId?: ThreadId;
       readonly workspaceRoot: string;
       readonly relativePath: string;
     }) => Effect.Effect<ReadonlyArray<WorkFileHistoryEntry>, WorkFileWriteError>;
@@ -426,7 +434,10 @@ export const makeWorkFileWriter = Effect.fn("WorkFileWriter.make")(function* (
   const replayCommitted = Effect.fn("WorkFileWriter.replayCommitted")(function* (
     row: WriteLogRow,
     realTargetPath: string,
-  ): Effect.fn.Return<WorkFileWriteResult, WorkFileIoError> {
+  ): Effect.fn.Return<
+    Extract<WorkFileWriteResult, { status: "already_committed" }>,
+    WorkFileIoError
+  > {
     if (!row.result_sha256) {
       return yield* new WorkFileIoError({
         relativePath: row.path,
@@ -1386,6 +1397,7 @@ export const makeWorkFileWriter = Effect.fn("WorkFileWriter.make")(function* (
   });
 
   const listHistory = Effect.fn("WorkFileWriter.listHistory")(function* (input: {
+    readonly threadId?: ThreadId;
     readonly workspaceRoot: string;
     readonly relativePath: string;
   }): Effect.fn.Return<ReadonlyArray<WorkFileHistoryEntry>, WorkFileWriteError> {
@@ -1393,6 +1405,15 @@ export const makeWorkFileWriter = Effect.fn("WorkFileWriter.make")(function* (
       try: () => resolveWorkFileTarget(input.workspaceRoot, input.relativePath),
       catch: (cause) => mapPathError(input.relativePath, cause),
     });
+    const writes =
+      input.threadId === undefined
+        ? []
+        : yield* sql<Pick<WriteLogRow, "writer" | "at" | "base_sha256" | "result_sha256">>`
+      SELECT writer, at, base_sha256, result_sha256 FROM work_file_write_log
+      WHERE thread_id = ${input.threadId} AND path = ${target.canonicalRelativePath}
+        AND kind = 'write' AND state = 'committed'
+      ORDER BY at DESC LIMIT ${WORK_HISTORY_RING_BUFFER_MAX + 1}
+    `.pipe(Effect.orElseSucceed(() => []));
     return yield* Effect.tryPromise({
       try: async () => {
         const historyDir = await verifiedHistoryDirectory(
@@ -1415,7 +1436,16 @@ export const makeWorkFileWriter = Effect.fn("WorkFileWriter.make")(function* (
           const filePath = NodePath.join(historyDir, entryId);
           const read = await readRegularFileNoFollow(filePath).catch(() => null);
           if (read === null || !read.exists) continue;
+          // A snapshot names the writer who replaced it, not the producer of its bytes.
+          const matches = writes.filter(
+            (row) =>
+              row.writer === parsed.writer &&
+              row.base_sha256 === read.sha256 &&
+              row.at.replace(/[-:.]/gu, "") === parsed.timestamp,
+          );
+          const resultSha256 = matches.length === 1 ? matches[0]?.result_sha256 : undefined;
           entries.push({
+            ...(resultSha256 ? { resultSha256 } : {}),
             entryId,
             relativePath: target.canonicalRelativePath,
             timestamp: parsed.timestamp,
@@ -1460,6 +1490,31 @@ export const makeWorkFileWriter = Effect.fn("WorkFileWriter.make")(function* (
     };
   });
 
+  // A retry may outlive its source export or a history ring entry.
+  const replayWrite = Effect.fn("WorkFileWriter.replayWrite")(function* (
+    input: Pick<WorkFileWriteInput, "threadId" | "workspaceRoot" | "relativePath" | "requestId">,
+  ) {
+    yield* ensureRecovered();
+    const target = yield* Effect.tryPromise({
+      try: () => resolveWorkFileTarget(input.workspaceRoot, input.relativePath),
+      catch: (cause) => mapPathError(input.relativePath, cause),
+    });
+    return yield* locks.withCanonicalFileLock(
+      target.realTargetPath,
+      Effect.gen(function* () {
+        const existing = yield* lookupWriteLogRow(input.threadId, input.requestId);
+        if (
+          existing?.kind === "write" &&
+          existing.path === target.canonicalRelativePath &&
+          existing.state === "committed"
+        ) {
+          return yield* replayCommitted(existing, target.realTargetPath);
+        }
+        return undefined;
+      }),
+    );
+  });
+
   const restoreHistory = Effect.fn("WorkFileWriter.restoreHistory")(function* (input: {
     readonly threadId: ThreadId;
     readonly workspaceRoot: string;
@@ -1490,21 +1545,7 @@ export const makeWorkFileWriter = Effect.fn("WorkFileWriter.make")(function* (
       try: () => resolveWorkFileTarget(input.workspaceRoot, input.relativePath),
       catch: (cause) => mapPathError(input.relativePath, cause),
     });
-    // A replay still succeeds after the ring has evicted the restored entry.
-    const replay = yield* locks.withCanonicalFileLock(
-      target.realTargetPath,
-      Effect.gen(function* () {
-        const existing = yield* lookupWriteLogRow(input.threadId, input.requestId);
-        if (
-          existing?.kind === "write" &&
-          existing.path === target.canonicalRelativePath &&
-          existing.state === "committed"
-        ) {
-          return yield* replayCommitted(existing, target.realTargetPath);
-        }
-        return undefined;
-      }),
-    );
+    const replay = yield* replayWrite(input);
     if (replay) return replay;
     const read = yield* Effect.tryPromise({
       try: async () =>
@@ -1576,141 +1617,106 @@ export const makeWorkFileWriter = Effect.fn("WorkFileWriter.make")(function* (
       locks.withCanonicalFileLocks(
         [fromTarget.realTargetPath, toTarget.realTargetPath],
         Effect.gen(function* () {
-          const fromStat = yield* Effect.promise(() =>
-            NodeFSP.lstat(fromTarget.realTargetPath).catch((error: NodeJS.ErrnoException) => {
+          const from = fromTarget.canonicalRelativePath;
+          const to = toTarget.canonicalRelativePath;
+          const source = fromTarget.realTargetPath;
+          const destination = toTarget.realTargetPath;
+          const root = fromTarget.realWorkspaceRoot;
+          const fromHistory = historyDirectoryForFile(root, from);
+          const toHistory = historyDirectoryForFile(root, to);
+          const stat = (path: string) =>
+            NodeFSP.lstat(path).catch((error: NodeJS.ErrnoException) => {
               if (error.code === "ENOENT") return null;
               throw error;
-            }),
-          ).pipe(
-            Effect.mapError(
-              (cause) =>
-                new WorkFileIoError({
-                  relativePath: fromTarget.canonicalRelativePath,
-                  operation: "stat-source",
-                  message: `Could not stat source file '${fromTarget.canonicalRelativePath}': ${String(cause)}`,
-                  cause,
-                }),
-            ),
-          );
-          if (fromStat === null || !fromStat.isFile() || fromStat.isSymbolicLink()) {
-            return {
-              status: "noop" as const,
-              reason: "source_missing" as const,
-              from: fromTarget.canonicalRelativePath,
-              to: toTarget.canonicalRelativePath,
-            };
-          }
-
-          const toStat = yield* Effect.promise(() =>
-            NodeFSP.lstat(toTarget.realTargetPath).catch((error: NodeJS.ErrnoException) => {
-              if (error.code === "ENOENT") return null;
-              throw error;
-            }),
-          ).pipe(
-            Effect.mapError(
-              (cause) =>
-                new WorkFileIoError({
-                  relativePath: toTarget.canonicalRelativePath,
-                  operation: "stat-destination",
-                  message: `Could not stat destination file '${toTarget.canonicalRelativePath}': ${String(cause)}`,
-                  cause,
-                }),
-            ),
-          );
-          if (toStat !== null) {
-            return {
-              status: "noop" as const,
-              reason: "target_exists" as const,
-              from: fromTarget.canonicalRelativePath,
-              to: toTarget.canonicalRelativePath,
-            };
-          }
-
-          // Atomic no-replace rename via hard link + unlink so an existing target can never be overwritten.
-          const moved = yield* Effect.tryPromise({
+            });
+          let linked = false;
+          let unlinked = false;
+          let historyMoved = false;
+          const rollback = Effect.promise(async () => {
+            if (!linked) return;
+            // Recreate the old name exclusively before dropping our new one.
+            if (unlinked) await NodeFSP.link(destination, source);
+            if (historyMoved) await NodeFSP.rename(toHistory, fromHistory);
+            await NodeFSP.unlink(destination);
+          });
+          const move = Effect.tryPromise({
             try: async () => {
-              const fromDir = NodePath.dirname(fromTarget.realTargetPath);
-              const toDir = NodePath.dirname(toTarget.realTargetPath);
-              await NodeFSP.mkdir(toDir, { recursive: true });
+              if (!(await stat(source))?.isFile()) return "source_missing" as const;
+              if (await stat(destination)) return "target_exists" as const;
+              await verifiedHistoryDirectory(root, from, false);
+              await verifiedHistoryDirectory(root, to, false);
+              // An existing history belongs to another file, even if its live path is vacant.
+              if (await stat(toHistory)) return "target_exists" as const;
+              await NodeFSP.mkdir(NodePath.dirname(destination), { recursive: true });
               try {
-                await NodeFSP.link(fromTarget.realTargetPath, toTarget.realTargetPath);
-                try {
-                  await NodeFSP.unlink(fromTarget.realTargetPath);
-                } catch (unlinkError) {
-                  await NodeFSP.unlink(toTarget.realTargetPath).catch(() => undefined);
-                  throw unlinkError;
-                }
-              } catch (linkError) {
-                const code = (linkError as NodeJS.ErrnoException).code;
-                if (code === "EEXIST") {
+                await NodeFSP.link(source, destination);
+                linked = true;
+              } catch (error) {
+                if ((error as NodeJS.ErrnoException).code === "EEXIST")
                   return "target_exists" as const;
-                }
-                if (code === "EXDEV" || code === "EPERM" || code === "ENOSYS") {
-                  const recheck = await NodeFSP.lstat(toTarget.realTargetPath).catch(() => null);
-                  if (recheck !== null) return "target_exists" as const;
-                  await NodeFSP.rename(fromTarget.realTargetPath, toTarget.realTargetPath);
-                } else {
-                  throw linkError;
-                }
+                // A check followed by rename could overwrite a concurrently created file.
+                throw error;
               }
-              await fsyncDirectory(toDir);
-              if (fromDir !== toDir) {
-                await fsyncDirectory(fromDir);
+              if (await stat(fromHistory)) {
+                await NodeFSP.mkdir(NodePath.dirname(toHistory), { recursive: true });
+                await NodeFSP.rename(fromHistory, toHistory);
+                historyMoved = true;
+                await fsyncDirectory(NodePath.dirname(toHistory));
+              }
+              await NodeFSP.unlink(source);
+              unlinked = true;
+              await fsyncDirectory(NodePath.dirname(destination));
+              if (NodePath.dirname(source) !== NodePath.dirname(destination)) {
+                await fsyncDirectory(NodePath.dirname(source));
               }
               return "renamed" as const;
             },
             catch: (cause) =>
               new WorkFileIoError({
-                relativePath: fromTarget.canonicalRelativePath,
+                relativePath: from,
                 operation: "rename-starter",
-                message: `Could not rename '${fromTarget.canonicalRelativePath}' to '${toTarget.canonicalRelativePath}': ${String(cause)}`,
+                message: `Could not rename '${from}' to '${to}': ${String(cause)}`,
                 cause,
               }),
           });
-          if (moved === "target_exists") {
-            return {
-              status: "noop" as const,
-              reason: "target_exists" as const,
-              from: fromTarget.canonicalRelativePath,
-              to: toTarget.canonicalRelativePath,
-            };
-          }
+          const moved = yield* move.pipe(Effect.onError(() => rollback));
+          if (moved !== "renamed") return { status: "noop" as const, reason: moved, from, to };
 
-          // Move `.atum/history/<from>` folder together with the file.
-          const historyMoved = yield* Effect.tryPromise({
-            try: async () => {
-              const fromHistoryDir = historyDirectoryForFile(
-                fromTarget.realWorkspaceRoot,
-                fromTarget.canonicalRelativePath,
-              );
-              const fromHistStat = await NodeFSP.lstat(fromHistoryDir).catch(() => null);
-              if (fromHistStat === null || !fromHistStat.isDirectory()) return false;
-              const toHistoryDir = historyDirectoryForFile(
-                toTarget.realWorkspaceRoot,
-                toTarget.canonicalRelativePath,
-              );
-              const toHistStat = await NodeFSP.lstat(toHistoryDir).catch(() => null);
-              if (toHistStat !== null) return false;
-              const toHistParent = NodePath.dirname(toHistoryDir);
-              await NodeFSP.mkdir(toHistParent, { recursive: true });
-              await NodeFSP.rename(fromHistoryDir, toHistoryDir);
-              await fsyncDirectory(toHistParent);
-              await fsyncDirectory(NodePath.dirname(fromHistoryDir)).catch(() => undefined);
-              return true;
-            },
-            catch: () => false,
-          }).pipe(Effect.orElseSucceed(() => false));
-
-          // Rebind durable write-log records to the new path so replay/holds follow the renamed file.
-          yield* withFullSyncTransaction(
-            sql,
-            sql`
-              UPDATE work_file_write_log
-              SET path = ${toTarget.canonicalRelativePath}
-              WHERE thread_id = ${input.threadId}
-                AND path = ${fromTarget.canonicalRelativePath}
-            `,
-          ).pipe(Effect.orDie);
+          const commit = (save: Effect.Effect<void, WorkPanelReportError>) =>
+            withFullSyncTransaction(
+              sql,
+              Effect.gen(function* () {
+                yield* sql`
+                UPDATE work_file_write_log SET path = ${to}
+                WHERE thread_id = ${input.threadId} AND path = ${from}
+              `;
+                yield* save;
+              }),
+            ).pipe(
+              Effect.mapError(
+                () =>
+                  new WorkPanelReportError({
+                    code: "unavailable",
+                    message: "Could not commit the starter rename.",
+                  }),
+              ),
+            );
+          const renamedEvent = yield* (
+            input.workPanel
+              ? input.workPanel.applyFileRename({ threadId: input.threadId, from, to, commit })
+              : commit(Effect.void).pipe(Effect.as(undefined))
+          ).pipe(
+            Effect.onError(() => rollback),
+            Effect.mapError(
+              (cause) =>
+                new WorkFileIoError({
+                  relativePath: from,
+                  operation: "rename-records",
+                  message: cause.message,
+                  cause,
+                }),
+            ),
+          );
 
           // Update artifact record (`artifactId -> path`) in the same atomic step.
           const artifactId = rebindWorkArtifactPath(
@@ -1728,17 +1734,6 @@ export const makeWorkFileWriter = Effect.fn("WorkFileWriter.make")(function* (
             });
           }
 
-          // Move open tab, files entry, and userEdits journal together in ONE view-state revision,
-          // and emit `work-panel-renamed { threadId, from, to, revision }`.
-          const renamedEvent =
-            input.workPanel !== undefined
-              ? yield* input.workPanel.applyFileRename({
-                  threadId: input.threadId,
-                  from: fromTarget.canonicalRelativePath,
-                  to: toTarget.canonicalRelativePath,
-                })
-              : undefined;
-
           return {
             status: "renamed" as const,
             from: fromTarget.canonicalRelativePath,
@@ -1747,7 +1742,7 @@ export const makeWorkFileWriter = Effect.fn("WorkFileWriter.make")(function* (
             artifactId,
             historyMoved,
           };
-        }),
+        }).pipe(Effect.uninterruptible),
       ),
     );
   });
@@ -1762,6 +1757,7 @@ export const makeWorkFileWriter = Effect.fn("WorkFileWriter.make")(function* (
 
   return WorkFileWriter.of({
     write,
+    replayWrite,
     recover: recoverPublic,
     pruneWriteLog,
     deleteThreadLog,

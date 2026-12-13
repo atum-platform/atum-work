@@ -468,6 +468,15 @@ export const makeHandlers = Effect.fn("WorkToolkit.makeHandlers")(function* (opt
 
         let bytes: Uint8Array;
         if (input.sourcePath !== undefined) {
+          const replay = yield* workFileWriter
+            .replayWrite({
+              threadId: scope.thread.threadId,
+              workspaceRoot,
+              relativePath: input.relativePath,
+              requestId: input.requestId,
+            })
+            .pipe(Effect.mapError(mapWorkFileWriteError));
+          if (replay) return { ...replay, requestId: input.requestId };
           const readResult = yield* Effect.promise(() =>
             readBoundedRegularWorkspaceFile(
               workspaceRoot,

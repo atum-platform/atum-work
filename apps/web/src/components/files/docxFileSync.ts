@@ -130,8 +130,8 @@ export class DocxFileSync {
     this.#sync.reload();
   }
 
-  reloadFromDisk(): Promise<void> {
-    return this.#sync.reloadFromDisk();
+  reloadFromDisk(version?: number): Promise<void> {
+    return this.#sync.reloadFromDisk(version);
   }
 
   keepMine(): Promise<ArtifactFlushResult> {

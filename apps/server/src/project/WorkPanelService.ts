@@ -662,6 +662,16 @@ const renameFileInWorkspaceState = (
   };
 };
 
+interface FileRenameInput {
+  readonly threadId: ThreadId;
+  readonly from: string;
+  readonly to: string;
+  /** Commit the view revision and writer records together while holding the thread lock. */
+  readonly commit: (
+    save: Effect.Effect<void, WorkPanelReportError>,
+  ) => Effect.Effect<void, WorkPanelReportError>;
+}
+
 interface StateBroadcastEvent {
   readonly threadId: ThreadId;
   readonly state: ThreadWorkspaceState;
@@ -714,11 +724,9 @@ export class WorkPanelService extends Context.Service<
     ) => Effect.Effect<number>;
     readonly publishOpenFile: (request: WorkPanelOpenRequest) => Effect.Effect<void>;
     readonly subscribeOpenFile: (threadId: ThreadId) => Stream.Stream<WorkPanelOpenRequest>;
-    readonly applyFileRename: (input: {
-      readonly threadId: ThreadId;
-      readonly from: string;
-      readonly to: string;
-    }) => Effect.Effect<WorkPanelRenamedEvent>;
+    readonly applyFileRename: (
+      input: FileRenameInput,
+    ) => Effect.Effect<WorkPanelRenamedEvent, WorkPanelReportError>;
     readonly subscribeRenamed: (threadId: ThreadId) => Stream.Stream<WorkPanelRenamedEvent>;
   }
 >()("t3/project/WorkPanelService") {}
@@ -1273,14 +1281,30 @@ const make = Effect.fn("WorkPanelService.make")(function* (sql: SqlClient.SqlCli
           ),
         ),
       ),
-    applyFileRename: Effect.fn("WorkPanelService.applyFileRename")(function* (input: {
-      readonly threadId: ThreadId;
-      readonly from: string;
-      readonly to: string;
-    }) {
+    applyFileRename: Effect.fn("WorkPanelService.applyFileRename")(function* (
+      input: FileRenameInput,
+    ) {
       const event = yield* withThreadLock(
         input.threadId,
         Effect.gen(function* () {
+          const current = (yield* readPersistedState(input.threadId)) ?? makeEmptyWorkspaceState(0);
+          const next = renameFileInWorkspaceState(current, input.from, input.to);
+          const openFilePaths = new Set(
+            next.panel.surfaces
+              .filter(
+                (surface): surface is Extract<WorkPanelSurface, { kind: "file" }> =>
+                  surface.kind === "file",
+              )
+              .map((surface) => surface.relativePath),
+          );
+          const serialized = serializeBoundedWorkspaceState(next, openFilePaths);
+          if (!serialized.ok) return yield* storageError();
+          const timestamp = yield* nowIso;
+          yield* input.commit(
+            writePersistedState(input.threadId, serialized.state, serialized.json, timestamp).pipe(
+              Effect.flatMap((saved) => (saved ? Effect.void : Effect.fail(storageError()))),
+            ),
+          );
           const legacy = legacyPanelByThreadId.get(input.threadId);
           if (legacy !== undefined) {
             const fromSurfaceId = `file:${input.from}`;
@@ -1315,40 +1339,17 @@ const make = Effect.fn("WorkPanelService.make")(function* (sql: SqlClient.SqlCli
             }
           }
 
-          const current = (yield* readPersistedState(input.threadId)) ?? makeEmptyWorkspaceState(0);
-          const next = renameFileInWorkspaceState(current, input.from, input.to);
-          const openFilePaths = new Set(
-            next.panel.surfaces
-              .filter(
-                (surface): surface is Extract<WorkPanelSurface, { kind: "file" }> =>
-                  surface.kind === "file",
-              )
-              .map((surface) => surface.relativePath),
-          );
-          const serialized = serializeBoundedWorkspaceState(next, openFilePaths);
-          let revision = current.revision;
-          if (serialized.ok) {
-            const timestamp = yield* nowIso;
-            const saved = yield* writePersistedState(
-              input.threadId,
-              serialized.state,
-              serialized.json,
-              timestamp,
-            ).pipe(Effect.orElseSucceed(() => false));
-            if (saved) {
-              revision = serialized.state.revision;
-              yield* PubSub.publish(statePubSub, {
-                threadId: input.threadId,
-                state: serialized.state,
-              });
-            }
-          }
-          return {
+          const renamed = {
             threadId: input.threadId,
             from: input.from,
             to: input.to,
-            revision,
-          } satisfies WorkPanelRenamedEvent;
+            revision: serialized.state.revision,
+          };
+          yield* PubSub.publish(statePubSub, {
+            threadId: input.threadId,
+            state: { ...serialized.state, renamed },
+          });
+          return renamed;
         }),
       );
       yield* PubSub.publish(renamedPubSub, event);

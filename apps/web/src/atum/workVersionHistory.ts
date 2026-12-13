@@ -49,7 +49,9 @@ export type WorkHistoryRestoreOutcome =
 
 export interface WorkHistoryTransport {
   /** Rejects when the history cannot be read. */
-  readonly list: (target: WorkHistoryTarget) => Promise<WorkHistoryListing>;
+  readonly list: (
+    target: WorkHistoryTarget & { readonly holdOnly?: boolean },
+  ) => Promise<WorkHistoryListing>;
   readonly restore: (
     target: WorkHistoryTarget & {
       readonly entryId: string;
@@ -98,6 +100,12 @@ export const liveWorkHistoryTransport: WorkHistoryTransport = {
     ).catch(() => null);
     if (result === null || isAtomCommandInterrupted(result)) return { status: "failed" };
     if (result._tag === "Success") {
+      if (
+        result.value.alreadyCommitted &&
+        result.value.currentSha256 !== result.value.resultSha256
+      ) {
+        return { status: "stale" };
+      }
       return { status: "restored", resultSha256: result.value.resultSha256 };
     }
     const failure = squashAtomCommandFailure(result) as { readonly code?: unknown };
@@ -120,7 +128,11 @@ interface WorkFileNoticeEntry {
   readonly historyOpen: boolean;
   /** Set by an open editor that reloaded bytes someone else wrote over `previousSha256`. */
   readonly reloaded: { readonly nonce: number; readonly previousSha256: string } | null;
-  readonly replaced: "assistant" | "disk" | null;
+  readonly replaced: {
+    readonly kind: "assistant" | "disk";
+    readonly previousSha256: string | null;
+    readonly currentSha256: string | null;
+  } | null;
   /** The hash our own restore or "Keep mine" will leave on disk; that change is not a replacement. */
   readonly ownWriteSha256: string | null;
 }
@@ -216,16 +228,19 @@ export function reportWorkEditorReloaded(
 export function setWorkFileReplaced(
   ref: ScopedThreadRef,
   relativePath: string,
-  replaced: "assistant" | "disk" | null,
+  replaced: WorkFileNoticeEntry["replaced"],
 ): void {
-  useWorkFileNoticeStore.getState().patch(workFileNoticeKey(ref, relativePath), { replaced });
+  useWorkFileNoticeStore
+    .getState()
+    .patch(workFileNoticeKey(ref, relativePath), { replaced, reloaded: null });
 }
 
 /** What the restore flow needs from an open editor of the file. */
 export interface WorkEditorReloadHandle {
   readonly dirty: boolean;
-  /** Reads the file and loads it, dropping unsaved edits. */
-  readonly reloadFromDisk: () => Promise<void>;
+  readonly editorVersion: number;
+  readonly reloadFromDisk: (version?: number) => Promise<void>;
+  readonly diskChanged: () => Promise<void>;
 }
 
 const editorHandles = new Map<string, WorkEditorReloadHandle>();
@@ -270,22 +285,28 @@ export async function restoreWorkHistoryEntry(input: {
 }): Promise<WorkHistoryRestoreOutcome & { readonly requestId: string }> {
   const requestId =
     input.retryOf?.entryId === input.entry.entryId ? input.retryOf.requestId : newRequestId();
+  const editor = getWorkEditorReload(input.threadRef, input.target.relativePath);
+  const version = editor?.editorVersion;
   expectOwnWorkWrite(input.threadRef, input.target.relativePath, input.entry.sha256);
-  const outcome = await input.transport.restore({
-    ...input.target,
-    entryId: input.entry.entryId,
-    baseSha256: input.baseSha256,
-    requestId,
-  });
+  const outcome = await input.transport
+    .restore({
+      ...input.target,
+      entryId: input.entry.entryId,
+      baseSha256: input.baseSha256,
+      requestId,
+    })
+    .catch(() => ({ status: "failed" as const }));
   if (outcome.status !== "restored") {
     expectOwnWorkWrite(input.threadRef, input.target.relativePath, null);
     return { ...outcome, requestId };
   }
   setWorkFileReplaced(input.threadRef, input.target.relativePath, null);
-  const editor = getWorkEditorReload(input.threadRef, input.target.relativePath);
-  if (editor !== undefined) {
-    // The editor loads the restored bytes as the person's choice, so nothing is left to expect.
-    await editor.reloadFromDisk().catch(() => undefined);
+  const current = getWorkEditorReload(input.threadRef, input.target.relativePath);
+  if (current !== undefined) {
+    // A retry or newly mounted editor may contain edits made after the original choice.
+    await (
+      current === editor && !input.retryOf ? current.reloadFromDisk(version) : current.diskChanged()
+    ).catch(() => undefined);
     expectOwnWorkWrite(input.threadRef, input.target.relativePath, null);
   }
   return { ...outcome, requestId };

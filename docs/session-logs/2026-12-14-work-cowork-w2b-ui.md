@@ -68,3 +68,36 @@ Code mode: every seam returns `null` outside Work mode (tested), S-4 gate 204/20
 
 See the commit message for exact counts (web unit + Chromium browser suites, server writer/broker
 suites, S-4 Code-mode gate, typecheck 3/3, repo-wide lint, fork-surface check, `git diff --check`).
+
+## Single-pass W2b review and fixes
+
+Reviewed W2b-Core and W2b-UI together from `c006688325` through `db24d5aaa3` against
+Rev 4 and the five-locale copy lock. This checkpoint stays local on the requested branch.
+
+- The starter move now fails closed when the filesystem cannot link exclusively or another
+  file's history occupies the destination. Under the existing ordered locks it moves history,
+  commits the write-log path and panel revision in one SQLite transaction, and rolls back the
+  filesystem move on failure. Live panel revisions carry the rename so either stream delivery
+  order preserves the mounted editor and its pending edits. Recreating the old filename gets
+  a distinct editor identity. Background opens leave the file explorer in place.
+- BetterOffice follows the pinned catalogue's own write classifications, including closing a
+  document with pending proposals. Eviction skips busy sessions. File commits check durable
+  replay before reopening a potentially expired export.
+- The history listing matches each predecessor to its committed write by thread, path,
+  timestamp, writer and base hash. The optional result hash verifies the producer of the next
+  version. Missing or ambiguous evidence leaves authorship unknown. A banner restores only
+  the displayed predecessor, even after another turn snapshot. A restore retains the original
+  confirmed base and retry ID. A stale answer calls for fresh confirmation.
+- The browser reports successful saves as clean, refreshes viewers after restore, and protects
+  renewed typing during reload. Unresolved DOCX conflicts retain their serialized draft and
+  original base across tab unmounts in this renderer. That temporary draft is memory-only.
+  The active file checks for new holds without rehashing history and stops polling on unmount.
+- The staged Markdown formatter had altered the locked table. Restored the source byte for
+  byte and excluded this single vendored file from formatting. All 83 keys and 415 values pass.
+- Focused checks covered real Office calls in two workspaces, read-only close denial, deleted
+  export replay, SQLite rejection during rename, state-first delivery, restore retry and stale
+  confirmation, conflict remount and timer cleanup. The installed agent dependency tree had
+  119 distinct package/version pairs and no AGPL or GPL-only package. JSZip 3.10.1 uses the
+  MIT election in NOTICE. The signed DMG size test remains a release-artifact check.
+- Run the full requested server, web, S-4, typecheck, lint and surface gates on the resulting
+  commit. No changes to the migration ledger, upstream panel store or workspace filesystem.

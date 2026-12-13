@@ -299,12 +299,19 @@ export class ArtifactFileSync {
   }
 
   /** Loads the file as it is on disk now, dropping unsaved edits (after a version restore). */
-  async reloadFromDisk(): Promise<void> {
+  async reloadFromDisk(version = this.#editorVersion): Promise<void> {
+    const instance = this.#editorInstanceId;
     if (this.#saving) await this.#saving;
     if (this.#disposed) return;
     const bytes = await this.#ports.readDisk();
-    if (this.#disposed) return;
-    this.#adopt(bytes, await sha256Hex(bytes), "choice");
+    const hash = await sha256Hex(bytes);
+    if (this.#disposed || instance !== this.#editorInstanceId) return;
+    if (this.#saving || version !== this.#editorVersion) {
+      // The choice predates these keystrokes. Apply the normal dirty-editor rule instead.
+      await this.diskChanged();
+      return;
+    }
+    this.#adopt(bytes, hash, "choice");
   }
 
   /** Conflict choice: write the editor's document over the newer file. */
@@ -477,7 +484,8 @@ export class ArtifactFileSync {
       this.#clearPersistedLiveIds(includedLiveIds);
       this.#baseSha256 = outcome.resultSha256 ?? sha256;
       this.#savedEdits = editsAtStart;
-      this.#setSaveFailed(false);
+      this.#saveFailed = false;
+      this.#emit();
       // Edits made during serialize() or write() keep `this.dirty === true` and schedule next save.
       if (this.dirty) this.#schedule();
       return;
@@ -488,7 +496,8 @@ export class ArtifactFileSync {
       this.#clearPersistedLiveIds(includedLiveIds);
       this.#baseSha256 = outcome.resultSha256;
       this.#savedEdits = editsAtStart;
-      this.#setSaveFailed(false);
+      this.#saveFailed = false;
+      this.#emit();
       // C6: If disk moved since this write (e.g., user restored H0), run external-change rule!
       if (outcome.currentSha256 !== outcome.resultSha256) {
         const disk = await this.#ports.readDisk().catch(() => null);

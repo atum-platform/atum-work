@@ -52,7 +52,11 @@ export function describeHistoryEntries(
       return { entry, source: "beforeTurn", at: preservedAt };
     }
     const producer = entries.slice(index + 1).find((older) => older.writer !== "turnstart");
-    if (producer === undefined || producer.writer === "turnstart") {
+    if (
+      producer === undefined ||
+      producer.writer === "turnstart" ||
+      producer.resultSha256 !== entry.sha256
+    ) {
       return { entry, source: null, at: preservedAt };
     }
     return {
@@ -63,20 +67,18 @@ export function describeHistoryEntries(
   });
 }
 
-/**
- * The assistant replaced the file through Work exactly when the version that was showing
- * (`previousSha256`) is the newest history entry and an assistant write preserved it. Anything
- * else changed the file directly on disk, and the UI must not claim the earlier version was kept.
- */
+/** Require evidence of both ends of the write. A later shell write can leave history unchanged. */
 export function replacementKind(
   previousSha256: string | null,
+  currentSha256: string | null,
   entries: ReadonlyArray<WorkFileHistoryEntry>,
 ): "assistant" | "disk" {
   const newest = entries[0];
   return newest !== undefined &&
     newest.writer === "assistant" &&
     previousSha256 !== null &&
-    newest.sha256 === previousSha256
+    newest.sha256 === previousSha256 &&
+    newest.resultSha256 === currentSha256
     ? "assistant"
     : "disk";
 }

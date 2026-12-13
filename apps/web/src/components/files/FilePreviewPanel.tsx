@@ -2122,6 +2122,10 @@ function FilePreviewPanelContent({
               relativePath: previewPath,
               changeKey: withRefreshRevision(workspaceMutationId, effectiveRefreshRevision),
               editorBacked: editableDocxPath !== null,
+              onRestored: () => {
+                setFileRefreshRevision((revision) => revision + 1);
+                if (!isMedia && !isPdf && !isDocument) file.refresh();
+              },
             },
             surfaceMode,
           )

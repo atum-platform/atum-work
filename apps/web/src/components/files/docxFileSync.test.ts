@@ -69,6 +69,22 @@ describe("diskChangeAction", () => {
 });
 
 describe("DocxFileSync", () => {
+  it("publishes the clean state after an ordinary save and protects typing during a restore", async () => {
+    const { disk, editor, loads, states, sync, type } = await harness(bytes(1));
+    type(bytes(2));
+    await sync.flush();
+    expect(states.at(-1)).toEqual({ conflict: false, saveFailed: false });
+    const version = sync.editorVersion;
+    disk.bytes = bytes(3);
+    const loading = sync.reloadFromDisk(version);
+    type(bytes(4));
+    await loading;
+    expect(loads).toEqual([]);
+    expect(editor.bytes).toEqual(bytes(4));
+    expect(sync.dirty).toBe(true);
+    expect(sync.conflictDisk?.bytes).toEqual(bytes(3));
+  });
+
   it("saves a burst of typing once, after the pause", async () => {
     const { disk, writes, type } = await harness(bytes(1));
     type(bytes(1, 2));
