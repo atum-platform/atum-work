@@ -1428,3 +1428,293 @@ describe("work_live_edit MCP bridge (W3b Sheets studio)", () => {
       }),
   );
 });
+
+/**
+ * The open Slides studio as the broker sees it: bound to the user's selected shape, the engine
+ * version its reads return, and the editor version; slide and shape creation refused as
+ * `unsupported` (edit batches change text, formatting, notes and a shape's rectangle and fill).
+ */
+const connectSimulatedSlidesEditor = (input: {
+  readonly broker: WorkPanelBroker.WorkPanelBroker["Service"];
+  readonly connectionId: string;
+  readonly relativePath: string;
+  readonly baseSha256: string;
+  readonly initialSelection: string;
+}) =>
+  Effect.gen(function* () {
+    const appliedEdits: WorkPanelBrokerLiveEditRequest[] = [];
+    let selection = input.initialSelection;
+    let editorVersion = 0;
+    let engineVersion = 1;
+    let title = "Kế hoạch quý 4";
+
+    const stream = yield* input.broker.connect(input.connectionId, {
+      threadId,
+      windowId: "win-slides",
+      openFiles: [
+        {
+          relativePath: input.relativePath,
+          editorInstanceId: "ed-slides",
+          editorVersion,
+          dirty: false,
+        },
+      ],
+    });
+    const connectedQueue = yield* Queue.unbounded<void>();
+    const stale = (event: WorkPanelBrokerLiveEditRequest, reason: string) =>
+      ({
+        kind: "live_edit",
+        requestId: event.requestId,
+        status: "stale_target",
+        reason,
+        editorVersion,
+        currentSha256: input.baseSha256,
+      }) satisfies WorkPanelBrokerLiveEditResponse;
+
+    const handleLiveEdit = (
+      event: WorkPanelBrokerLiveEditRequest,
+    ): Effect.Effect<WorkPanelBrokerLiveEditResponse> =>
+      Effect.gen(function* () {
+        if (event.relativePath !== input.relativePath) return stale(event, "path");
+        if (event.baseSha256 !== input.baseSha256) return stale(event, "base");
+        const payload = (event.payload ?? {}) as {
+          expectVersion?: string;
+          steps?: Array<{ op: string; text?: string }>;
+        };
+        if (event.operation === "readSlides") {
+          return {
+            kind: "live_edit",
+            requestId: event.requestId,
+            status: "applied",
+            editorVersion,
+            result: {
+              version: `v${engineVersion}`,
+              slideCount: 4,
+              selection,
+              selected: { slide: 4, slideId: "slide:3:259", shapeId: "slide:3:259:shape:0" },
+              slides: [
+                {
+                  slide: 4,
+                  shapes: [
+                    { shapeId: "slide:3:259:shape:0", name: "Tiêu đề", stories: [{ text: title }] },
+                  ],
+                },
+              ],
+            },
+          };
+        }
+        if (event.operation === "renderPng") return stale(event, "unsupported");
+        if (event.operation !== "applyEdits") return stale(event, "unsupported_operation");
+        if (event.expectedVersion !== editorVersion) return stale(event, "version");
+        if (event.selection !== undefined && event.selection !== selection) {
+          return stale(event, "selection");
+        }
+        if (payload.steps?.some((step) => step.op === "insertSlide")) {
+          return stale(event, "unsupported");
+        }
+        if (payload.expectVersion !== `v${engineVersion}`) return stale(event, "version");
+        appliedEdits.push(event);
+        title = payload.steps?.find((step) => step.op === "replaceText")?.text ?? title;
+        editorVersion += 1;
+        engineVersion += 1;
+        yield* input.broker.updateOpenFiles(input.connectionId, threadId, [
+          {
+            relativePath: input.relativePath,
+            editorInstanceId: "ed-slides",
+            editorVersion,
+            dirty: true,
+          },
+        ]);
+        return {
+          kind: "live_edit",
+          requestId: event.requestId,
+          status: "applied",
+          editorVersion,
+          result: { version: `v${engineVersion}`, applied: true, changedSlides: ["slide:3:259"] },
+        };
+      });
+
+    const fiber = yield* stream.pipe(
+      Stream.runForEach((event) => {
+        if (event.kind === "connected") {
+          return Queue.offer(connectedQueue, undefined).pipe(Effect.asVoid);
+        }
+        if (event.kind !== "live_edit") return Effect.void;
+        return handleLiveEdit(event).pipe(
+          Effect.flatMap((response) => input.broker.respond(input.connectionId, response)),
+          Effect.ignore,
+        );
+      }),
+      Effect.forkChild,
+    );
+    yield* Queue.take(connectedQueue);
+    return {
+      appliedEdits,
+      title: () => title,
+      setSelection: (next: string) => {
+        selection = next;
+      },
+      stop: Fiber.interrupt(fiber).pipe(Effect.asVoid),
+    };
+  });
+
+describe("work_live_edit MCP bridge (W3c Slides studio)", () => {
+  it.effect(
+    "reads slides and rewrites the selected shape, refusing a moved selection, a stale read, slide creation and slide images",
+    () =>
+      Effect.gen(function* () {
+        const workspace = yield* Effect.promise(() =>
+          NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "w3c-live-edit-slides-")),
+        );
+        try {
+          const bytes = Buffer.from("pptx-bytes-v1");
+          const sha = sha256Hex(bytes);
+          yield* Effect.promise(() =>
+            NodeFSP.writeFile(NodePath.join(workspace, "Deck.pptx"), bytes),
+          );
+          yield* Effect.gen(function* () {
+            yield* seedThreadRow(workspace);
+            const server = yield* McpServer.McpServer;
+            const workPanel = yield* WorkPanelService.WorkPanelService;
+            const broker = yield* WorkPanelBroker.WorkPanelBroker;
+            const selected = "Slide 4 › Tiêu đề (slide:3:259:shape:0): “Kế hoạch quý 4”";
+            const editor = yield* connectSimulatedSlidesEditor({
+              broker,
+              connectionId: "conn-slides",
+              relativePath: "Deck.pptx",
+              baseSha256: sha,
+              initialSelection: selected,
+            });
+            yield* workPanel.recordTurnConnection(threadId, "conn-slides");
+            const call = (args: Record<string, unknown>) =>
+              server
+                .callTool({ name: "work_live_edit", arguments: { path: "Deck.pptx", ...args } })
+                .pipe(
+                  Effect.provideService(McpInvocationContext.McpInvocationContext, makeScope()),
+                );
+            // "Make this shorter": no shape named, so the studio targets the selected one.
+            const shorter = { op: "replaceText", text: "Kế hoạch Q4" };
+            try {
+              // 1. readSlides: the engine version and the user's selected shape on slide 4.
+              const read = yield* call({ operation: "readSlides", payload: {} });
+              expect(read.isError).toBe(false);
+              expect(read.structuredContent).toMatchObject({
+                ok: true,
+                brokerStatus: "acknowledged",
+                operation: "readSlides",
+                editorVersion: 0,
+                result: { version: "v1", selection: selected, selected: { slide: 4 } },
+              });
+
+              // 2. The user selected another shape before the edit arrived: nothing applied.
+              editor.setSelection("Slide 4 › Nội dung (slide:3:259:shape:1)");
+              const moved = yield* call({
+                operation: "applyEdits",
+                expectSha256: sha,
+                expectEditorVersion: 0,
+                expectSelection: selected,
+                requestId: "slides-moved",
+                payload: { expectVersion: "v1", steps: [shorter] },
+              });
+              expect(moved.structuredContent).toMatchObject({
+                ok: false,
+                code: "STALE_TARGET",
+                reason: "selection",
+                requestId: "slides-moved",
+                retryable: true,
+              });
+              expect(editor.appliedEdits).toHaveLength(0);
+
+              // 3. Back on the title: one applied transaction.
+              editor.setSelection(selected);
+              const applied = yield* call({
+                operation: "applyEdits",
+                expectSha256: sha,
+                expectEditorVersion: 0,
+                expectSelection: selected,
+                requestId: "slides-shorter",
+                payload: { expectVersion: "v1", steps: [shorter] },
+              });
+              expect(applied.structuredContent).toEqual({
+                ok: true,
+                brokerStatus: "acknowledged",
+                requestId: "slides-shorter",
+                path: "Deck.pptx",
+                operation: "applyEdits",
+                applied: true,
+                editorVersion: 1,
+                result: { version: "v2", applied: true, changedSlides: ["slide:3:259"] },
+              });
+              expect(editor.title()).toBe("Kế hoạch Q4");
+
+              // 4. A duplicate requestId replays the settled result without applying twice.
+              const replay = yield* call({
+                operation: "applyEdits",
+                expectSha256: sha,
+                expectEditorVersion: 0,
+                expectSelection: selected,
+                requestId: "slides-shorter",
+                payload: { expectVersion: "v1", steps: [shorter] },
+              });
+              expect(replay.structuredContent).toMatchObject({
+                ok: true,
+                requestId: "slides-shorter",
+                editorVersion: 1,
+                replayed: true,
+              });
+              expect(editor.appliedEdits).toHaveLength(1);
+
+              // 5. A stale engine read is refused.
+              const staleRead = yield* call({
+                operation: "applyEdits",
+                expectSha256: sha,
+                expectEditorVersion: 1,
+                requestId: "slides-stale",
+                payload: { expectVersion: "v1", steps: [shorter] },
+              });
+              expect(staleRead.structuredContent).toMatchObject({
+                ok: false,
+                code: "STALE_TARGET",
+                reason: "version",
+                currentEditorVersion: 1,
+              });
+
+              // 6. Creating slides is not a live edit: refused, not retryable, with a hint.
+              const structural = yield* call({
+                operation: "applyEdits",
+                expectSha256: sha,
+                expectEditorVersion: 1,
+                requestId: "slides-insert",
+                payload: { expectVersion: "v2", steps: [{ op: "insertSlide" }] },
+              });
+              expect(structural.structuredContent).toMatchObject({
+                ok: false,
+                code: "STALE_TARGET",
+                reason: "unsupported",
+                retryable: false,
+                hint: expect.stringContaining("work_commit_file"),
+              });
+              // 7. Slide images come from the file-backed render tools.
+              const png = yield* call({
+                operation: "renderPng",
+                expectSha256: sha,
+                expectEditorVersion: 1,
+                payload: { slide: 4 },
+              });
+              expect(png.structuredContent).toMatchObject({
+                ok: false,
+                code: "STALE_TARGET",
+                reason: "unsupported",
+                retryable: false,
+              });
+              expect(editor.appliedEdits).toHaveLength(1);
+            } finally {
+              yield* editor.stop;
+            }
+          }).pipe(Effect.provide(makeHarness({ workspaceRoot: workspace })));
+        } finally {
+          yield* Effect.promise(() => NodeFSP.rm(workspace, { recursive: true, force: true }));
+        }
+      }),
+  );
+});

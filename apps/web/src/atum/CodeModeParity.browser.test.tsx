@@ -18,6 +18,7 @@ import {
 } from "./seams";
 import { setWorkDocsStudioFlagForTests } from "./studios/workDocsStudioFlag";
 import { setWorkSheetsStudioFlagForTests } from "./studios/workSheetsStudioFlag";
+import { setWorkSlidesStudioFlagForTests } from "./studios/workSlidesStudioFlag";
 import {
   readActivePanelContext,
   usePresentationSlideStore,
@@ -49,6 +50,7 @@ const mocks = vi.hoisted(() => ({
   docxMounts: 0,
   docsStudioMounts: 0,
   sheetsStudioMounts: 0,
+  slidesStudioMounts: 0,
   slideScrollCalls: [] as number[],
   presentationSlideCount: 4,
 }));
@@ -167,6 +169,15 @@ vi.mock(import("./studios/WorkSheetsStudio"), () => ({
       mocks.sheetsStudioMounts += 1;
     }, []);
     return <div data-testid="mock-work-sheets-studio" />;
+  },
+}));
+
+vi.mock(import("./studios/WorkSlidesStudio"), () => ({
+  default: () => {
+    useEffect(() => {
+      mocks.slidesStudioMounts += 1;
+    }, []);
+    return <div data-testid="mock-work-slides-studio" />;
   },
 }));
 
@@ -298,6 +309,10 @@ describe.runIf(import.meta.env.VITE_ATUM_WORK_BUILD === "1")(
       mocks.slideScrollCalls.length = 0;
       mocks.presentationSlideCount = 4;
       mocks.docxMounts = 0;
+      // A writable .pptx stays on upstream's read-only presentation viewer in Code mode, even
+      // with the Work Slides studio switched on: zero studio mounts.
+      setWorkSlidesStudioFlagForTests(true);
+      mocks.slidesStudioMounts = 0;
 
       const threadId = ThreadId.make("thread-code-mode-pptx");
       const ref = scopeThreadRef(envId, threadId);
@@ -346,7 +361,12 @@ describe.runIf(import.meta.env.VITE_ATUM_WORK_BUILD === "1")(
         expect(mocks.slideScrollCalls).not.toContain(2);
         expect(setSlideSpy).not.toHaveBeenCalled();
         expect(screen.container.querySelector('button[aria-label^="Ask about slide"]')).toBeNull();
+        expect(
+          screen.container.querySelector('[data-testid="mock-work-slides-studio"]'),
+        ).toBeNull();
+        expect(mocks.slidesStudioMounts).toBe(0);
       } finally {
+        setWorkSlidesStudioFlagForTests(undefined);
         setSlideSpy.mockRestore();
         await screen.unmount();
       }

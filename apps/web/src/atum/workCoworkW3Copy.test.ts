@@ -28,7 +28,9 @@ function parseLockedTable(markdown: string): Map<string, ReadonlyArray<string>> 
   const rows = new Map<string, ReadonlyArray<string>>();
   for (const line of markdown.split("\n")) {
     const match =
-      /^\| `(work\.cowork\.w3\.(?:common|docs|sheets)\.[A-Za-z.]+)` \| (.*) \|\s*$/.exec(line);
+      /^\| `(work\.cowork\.w3\.(?:common|docs|sheets|slides)\.[A-Za-z.]+)` \| (.*) \|\s*$/.exec(
+        line,
+      );
     if (!match) continue;
     const cells = match[2]!.split(" | ").map((cell) => cell.trim());
     expect(cells, match[1]).toHaveLength(6);
@@ -49,15 +51,15 @@ const LIVE_UNDO_KEYS = new Set<WorkCoworkW3Key>([
   "work.cowork.w3.common.liveUndoHint",
 ]);
 
-describe("Work cowork W3 copy lock (shared studio + Docs + Sheets)", () => {
+describe("Work cowork W3 copy lock (shared studio + Docs + Sheets + Slides)", () => {
   it("vendors the owner's locked copy file byte for byte", () => {
     if (!NodeFS.existsSync(SESSION_MEMORY_LOCK)) return;
     expect(lockMarkdown).toBe(NodeFS.readFileSync(SESSION_MEMORY_LOCK, "utf8"));
   });
 
-  it("matches all 110 keys x 5 locales = 550 strings verbatim", () => {
-    expect(locked.size).toBe(110);
-    expect(keys).toHaveLength(110);
+  it("matches all 147 keys x 5 locales = 735 strings verbatim", () => {
+    expect(locked.size).toBe(147);
+    expect(keys).toHaveLength(147);
     expect(new Set(keys)).toEqual(new Set(locked.keys()));
     let compared = 0;
     for (const key of keys) {
@@ -67,8 +69,8 @@ describe("Work cowork W3 copy lock (shared studio + Docs + Sheets)", () => {
         compared += 1;
       });
     }
-    expect(compared).toBe(550);
-    expect(allStrings).toHaveLength(550);
+    expect(compared).toBe(735);
+    expect(allStrings).toHaveLength(735);
   });
 
   it("keeps the section totals from the lock", () => {
@@ -76,6 +78,7 @@ describe("Work cowork W3 copy lock (shared studio + Docs + Sheets)", () => {
     expect(count("work.cowork.w3.common.")).toBe(29);
     expect(count("work.cowork.w3.docs.")).toBe(38);
     expect(count("work.cowork.w3.sheets.")).toBe(43);
+    expect(count("work.cowork.w3.slides.")).toBe(37);
   });
 
   it("says Undo only on the two live-editor keys, never on a replacement or restore", () => {
@@ -105,7 +108,7 @@ describe("Work cowork W3 copy lock (shared studio + Docs + Sheets)", () => {
 
   it("uses no vendor or internal jargon in any locale", () => {
     const jargon =
-      /OOXML|BetterOffice|EigenPal|OpenDesign|PptxGenJS|dom-to-pptx|TipTap|IronCalc|Univer|WASM|WebAssembly|\bCSP\b|iframe|srcdoc|DOMParser|XMLSerializer|SHA-256|sha256|baseSha256|expectedSha256|sourceSha256|STALE_TARGET|STALE_BASE|RECONCILE_REQUIRED|\bMCP\b|parse5|data-od-|WorkFileWriter|WorkPanelBroker|ArtifactFileSync|BrowserDocumentFrame|Web Worker|nonce|sandbox|postMessage|patcher|settlement|allow-list|BO-PROOF|\bG-[678]\b|\bW3[abc]\b|\bAPI\b|\bRPC\b|requestId|editorInstanceId|docx-react|xlsx-react|@docx-editor/i;
+      /OOXML|BetterOffice|EigenPal|OpenDesign|PptxGenJS|dom-to-pptx|TipTap|IronCalc|Univer|WASM|WebAssembly|\bCSP\b|iframe|srcdoc|DOMParser|XMLSerializer|SHA-256|sha256|baseSha256|expectedSha256|sourceSha256|STALE_TARGET|STALE_BASE|RECONCILE_REQUIRED|\bMCP\b|parse5|data-od-|WorkFileWriter|WorkPanelBroker|ArtifactFileSync|BrowserDocumentFrame|Web Worker|nonce|sandbox|postMessage|patcher|settlement|allow-list|BO-PROOF|\bG-[678]\b|\bW3[abc]\b|\bAPI\b|\bRPC\b|requestId|editorInstanceId|docx-react|xlsx-react|pptx-react|@docx-editor/i;
     expect(allStrings.filter((value) => jargon.test(value))).toEqual([]);
   });
 
@@ -164,6 +167,21 @@ describe("Work cowork W3 copy lock (shared studio + Docs + Sheets)", () => {
         "work.cowork.w3.sheets.proposalCellsCount",
       ),
     ).toBe("1 cell updated");
+    expect(formatWorkCoworkW3Copy("work.cowork.w3.slides.slideCounter", "en", 3, 12)).toBe(
+      "Slide 3 of 12",
+    );
+    expect(formatWorkCoworkW3Copy("work.cowork.w3.slides.slideCounter", "zh", 3, 12)).toBe(
+      "第 3 张幻灯片，共 12 张",
+    );
+    expect(
+      formatWorkCoworkW3Copy("work.cowork.w3.slides.selectionShapeBadge", "ja", "タイトル"),
+    ).toBe("選択中：タイトル");
+    expect(formatWorkCoworkW3Copy("work.cowork.w3.slides.deleteSlideConfirmTitle", "vi", 4)).toBe(
+      "Xóa trang trình bày 4?",
+    );
+    expect(formatWorkCoworkW3Copy("work.cowork.w3.slides.slideshowExitHint", "en", "Esc")).toBe(
+      "Press Esc to exit slideshow",
+    );
     expect(shortcutChord("Z", "MacIntel")).toBe("⌘Z");
     expect(shortcutChord("Z", "Win32")).toBe("Ctrl+Z");
   });

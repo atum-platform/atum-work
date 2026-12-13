@@ -2383,7 +2383,7 @@ export const prepareWorkAuthoringContext = Effect.fn("Work.prepareAuthoringConte
     }
     if (detected.has("pptx")) {
       guidanceLines.push(
-        "- Slides (.pptx): author editable PowerPoint text and shapes, preserve any existing slide master or theme, keep every element cleanly within slide bounds, and validate/render slides (`pptx_preview` / `work_office_render_preview`) before finishing.",
+        "- Slides (.pptx): author editable PowerPoint text and shapes, preserve any existing slide master or theme, keep every element cleanly within slide bounds, and validate/render slides (`pptx_preview` / `work_office_render_preview`) before finishing. When the deck is open in the live Slides studio, prefer `work_live_edit` (`readSlides` -> `applyEdits` or `proposeChanges`, targeting the user's selected shape) for text, formatting and notes.",
       );
     }
     if (detected.has("xlsx")) {
