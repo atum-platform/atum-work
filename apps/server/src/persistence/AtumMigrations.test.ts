@@ -1039,4 +1039,67 @@ describe("AtumMigrations", () => {
       );
     }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "applies Atum migration 5 (WorkThreadViewState) and cleans up state rows when a thread is deleted",
+    () =>
+      Effect.gen(function* () {
+        const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "atum-mig-005-"));
+        const dbPath = NodePath.join(tempDir, "statev2.sqlite");
+        try {
+          yield* Effect.gen(function* () {
+            yield* runMigrations();
+            const sql = yield* SqlClient.SqlClient;
+            const atumRows = yield* sql<{ readonly migration_id: number; readonly name: string }>`
+              SELECT migration_id, name FROM ${sql(ATUM_MIGRATIONS_TABLE)} ORDER BY migration_id
+            `;
+            assert.deepStrictEqual(
+              atumRows.map((row) => [row.migration_id, row.name] as const),
+              atumMigrationManifest,
+            );
+            assert.deepStrictEqual(atumRows.at(-1), {
+              migration_id: 5,
+              name: "WorkThreadViewState",
+            });
+
+            const columns = yield* sql<{ readonly name: string }>`
+              PRAGMA table_info(work_thread_view_state)
+            `;
+            assert.deepStrictEqual(
+              columns.map((col) => col.name),
+              ["thread_id", "revision", "state_json", "updated_at"],
+            );
+
+            const now = "2026-12-13T12:00:00.000Z";
+            yield* sql`
+              INSERT INTO orchestration_v2_projection_threads (
+                thread_id, project_id, title, default_provider, runtime_mode,
+                interaction_mode, active_provider_thread_id, created_at, updated_at,
+                archived_at, deleted_at, payload_json
+              ) VALUES (
+                't-005', 'p-005', 'Deck', 'codex', 'full-access',
+                'default', NULL, ${now}, ${now},
+                NULL, NULL, '{}'
+              )
+            `;
+            yield* sql`
+              INSERT INTO work_thread_view_state (thread_id, revision, state_json, updated_at)
+              VALUES ('t-005', 1, '{"version":1,"revision":1}', ${now})
+            `;
+
+            yield* sql`
+              UPDATE orchestration_v2_projection_threads
+              SET deleted_at = ${now}
+              WHERE thread_id = 't-005'
+            `;
+            const remaining = yield* sql<{ readonly thread_id: string }>`
+              SELECT thread_id FROM work_thread_view_state WHERE thread_id = 't-005'
+            `;
+            assert.deepStrictEqual(remaining, []);
+          }).pipe(Effect.provide(layerFromPath(dbPath).pipe(Layer.provide(NodeServices.layer))));
+        } finally {
+          NodeFS.rmSync(tempDir, { recursive: true, force: true });
+        }
+      }),
+  );
 });

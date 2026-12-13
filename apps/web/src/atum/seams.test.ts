@@ -5,8 +5,10 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import {
   composerExtras,
   filePreviewRenderer,
+  fileTabTitle,
   filterPanelSurfaces,
   isEditableWorkDocx,
+  missingFileRenderer,
   panelSurfaceFilter,
   sidebarRowFilter,
   threadViewStateSync,
@@ -110,9 +112,44 @@ describe("atum seams (S-1) Code-mode identity defaults", () => {
     expect(timelineRowRenderer(approvalRow, "work")).toBe("work-approval-node");
   });
 
-  it("keeps threadViewStateSync as an identity no-op slot before W1b", () => {
+  it("keeps threadViewStateSync, fileTabTitle, and missingFileRenderer as identity no-ops in Code mode and active in Work mode", () => {
     expect(threadViewStateSync(sampleRef, "code")).toBeNull();
-    expect(threadViewStateSync(sampleRef, "work")).toBeNull();
-    expect(threadViewStateSync(null)).toBeNull();
+    expect(threadViewStateSync(null, "work")).toBeNull();
+    const handle = threadViewStateSync(sampleRef, "work");
+    expect(handle).not.toBeNull();
+    expect(handle?.mode).toBe("work");
+    expect(typeof handle?.attach).toBe("function");
+
+    expect(
+      fileTabTitle(
+        {
+          threadRef: sampleRef,
+          relativePath: "decks/Deck.pptx",
+          documentTitle: "Q4 Investor Pitch",
+        },
+        "code",
+      ),
+    ).toBeNull();
+    expect(
+      fileTabTitle(
+        {
+          threadRef: sampleRef,
+          relativePath: "decks/Deck.pptx",
+          documentTitle: "Q4 Investor Pitch",
+        },
+        "work",
+      ),
+    ).toEqual({
+      title: "Q4 Investor Pitch",
+      tooltip: "Deck.pptx",
+    });
+
+    const missingInput = {
+      relativePath: "decks/Deck.pptx",
+      onFindInDrive: vi.fn(),
+      onClose: vi.fn(),
+    };
+    expect(missingFileRenderer(missingInput, "code")).toBeNull();
+    expect(missingFileRenderer(missingInput, "work")).not.toBeNull();
   });
 });

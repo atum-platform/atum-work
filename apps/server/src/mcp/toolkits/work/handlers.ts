@@ -9,6 +9,7 @@ import * as Option from "effect/Option";
 import * as HtmlRender from "../../../htmlRender/HtmlRender.ts";
 import * as ProcessRunner from "../../../processRunner.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadTitleRegenerationService from "../../../orchestration-v2/ThreadTitleRegenerationService.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as WorkPanelService from "../../../project/WorkPanelService.ts";
 import {
@@ -327,6 +328,16 @@ export const makeHandlers = Effect.fn("WorkToolkit.makeHandlers")(function* (opt
             code: "invalid_request",
             message: saved.message,
           });
+        }
+        if (saved.saved.settled) {
+          const artifactTitle = saved.saved.artifactTitle;
+          if (artifactTitle !== undefined) {
+            const threads = yield* ThreadManagementService.ThreadManagementService;
+            yield* ThreadTitleRegenerationService.retitleForFirstArtifact(threads, {
+              threadId: scope.thread.threadId,
+              artifactTitle,
+            }).pipe(Effect.ignore);
+          }
         }
         return {
           artifactId: saved.saved.artifactId,

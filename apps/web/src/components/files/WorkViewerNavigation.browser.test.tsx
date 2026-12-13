@@ -409,6 +409,45 @@ describe("Work viewer navigation and refresh on already-open files", () => {
     }
   });
 
+  it("keeps a deleted Work file in the panel until Close is chosen", async () => {
+    const ref = scopeThreadRef(envId, ThreadId.make("thread-w1b-missing"));
+    useRightPanelStore.getState().openFile(ref, "notes/memo.md");
+    mocks.surfaceMode = "work";
+    mocks.fileReadError = { failure: "operation_failed", operation: "realpath-target" };
+    try {
+      await using screen = await render(
+        <FilePreviewPanel
+          environmentId={envId}
+          cwd="/workspace"
+          projectName="demo"
+          relativePath="notes/memo.md"
+          threadRef={ref}
+          composerDraftTarget={ref}
+          keybindings={[] as never}
+          availableEditors={[]}
+          openInShortcutEnabled={false}
+          folderTrail={undefined}
+          revealLine={null}
+          revealRequestId={0}
+          refreshRevision={0}
+          onOpenFile={vi.fn()}
+          onNavigateFolder={vi.fn()}
+          onPendingChange={vi.fn()}
+          selectedFilePending={false}
+          workspaceMutationId={null}
+        />,
+      );
+      await expect.element(screen.getByText("This file was moved or deleted")).toBeVisible();
+      await expect.element(screen.getByRole("button", { name: "Find in Drive" })).toBeVisible();
+      expect(readActivePanelContext(ref)?.activeFile?.relativePath).toBe("notes/memo.md");
+      await screen.getByRole("button", { name: "Close", exact: true }).click();
+      expect(readActivePanelContext(ref)?.activeFile).toBeUndefined();
+    } finally {
+      mocks.surfaceMode = "code";
+      mocks.fileReadError = null;
+    }
+  });
+
   it("keeps writable DOCX WorkDocxEditor mounted across refresh and forwards page and refreshRevision props", async () => {
     mocks.surfaceMode = "work";
     mocks.serverConfig = {

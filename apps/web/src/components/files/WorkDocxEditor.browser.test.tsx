@@ -7,6 +7,7 @@ import "~/index.css";
 import fixtureUrl from "../../../test/fixtures/docx/python-docx-report.docx?url";
 import { render } from "../../../test/render";
 
+import { selectWorkFileViewState, useWorkFileViewStore } from "~/atum/workPanel";
 import { sha256Hex } from "./docxFileSync";
 
 const disk = vi.hoisted(() => ({
@@ -79,6 +80,7 @@ function editorElement(options: {
   return (
     <WorkDocxEditor
       environmentId={environmentId}
+      threadRef={{ environmentId, threadId: resource.threadId }}
       resource={resource}
       cwd="/workspace"
       relativePath="report.docx"
@@ -241,6 +243,18 @@ it("scrolls writable DOCX to targetPage (with clamping) and restores scroll on r
     expect(viewport!.scrollTop).toBeGreaterThan(page2ScrollTop);
   });
   const page3ScrollTop = viewport!.scrollTop;
+
+  // A user scroll updates the saved position without another reveal command.
+  viewport!.scrollTop = 0;
+  await vi.waitFor(() => {
+    expect(
+      selectWorkFileViewState(
+        useWorkFileViewStore.getState().byFileKey,
+        { environmentId, threadId: resource.threadId },
+        "report.docx",
+      )?.page,
+    ).toBe(1);
+  });
 
   // Combined agent refresh + page navigation reloads the clean document and scrolls to page 2.
   disk.bytes = await replaceDocumentXml(multiPageBytes, (xml) =>

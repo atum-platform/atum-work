@@ -30,6 +30,8 @@ import {
 import { readBoundedDocument } from "./readBoundedDocument";
 import { previewErrorText } from "./previewFailureMessages";
 import { previewDownloadFailure, type PreviewFailure } from "./previewFailure";
+import { cleanDocumentTitle } from "~/atum/documentTitle";
+import { useStableCallback } from "~/hooks/useStableCallback";
 import { openPdf } from "./pdfDocument";
 import {
   currentPdfPage,
@@ -264,6 +266,7 @@ export default function PdfViewer(props: {
   positionKey?: string;
   initialView?: PdfViewState;
   onViewChange?: (view: PdfViewState) => void;
+  onDocumentTitle?: ((title: string) => void) | undefined;
   onOpenLink?: (url: string, event: MouseEvent) => void;
   actions?: ReactNode;
   targetPage?: number | undefined;
@@ -278,6 +281,10 @@ export default function PdfViewer(props: {
     () => savedPosition ?? props.initialView ?? { page: 0, offset: 0, zoom: null, left: 0 },
   );
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
+  const reportDocumentTitle = useStableCallback((title: string) => {
+    props.onDocumentTitle?.(title);
+  });
+  const hasDocumentTitleListener = props.onDocumentTitle !== undefined;
   const [error, setError] = useState<string | null>(null);
   const [downloadTooLarge, setDownloadTooLarge] = useState<PreviewFailure | null>(null);
   const [loadAnyway, setLoadAnyway] = useState(false);
@@ -353,6 +360,18 @@ export default function PdfViewer(props: {
           setIncorrectPassword(reason === PasswordResponses.INCORRECT_PASSWORD);
         };
         const document = await task.promise;
+        if (hasDocumentTitleListener && typeof document.getMetadata === "function") {
+          void document
+            .getMetadata()
+            .then((meta) => {
+              if (controller.signal.aborted) return;
+              const info = meta?.info as Record<string, unknown> | undefined;
+              const rawTitle = typeof info?.Title === "string" ? info.Title : null;
+              const cleaned = cleanDocumentTitle(rawTitle);
+              if (cleaned !== null) reportDocumentTitle(cleaned);
+            })
+            .catch(() => undefined);
+        }
         if (document.numPages > MAX_PAGES)
           throw new Error(
             m(msg("Preview limited to 2,000 pages. Save this PDF to read it in full.")),
@@ -390,7 +409,15 @@ export default function PdfViewer(props: {
       clearTimeout(timeout);
       void task?.destroy();
     };
-  }, [src, revision, initialPage, savedPosition, allowLargeFile]);
+  }, [
+    src,
+    revision,
+    initialPage,
+    savedPosition,
+    allowLargeFile,
+    hasDocumentTitleListener,
+    reportDocumentTitle,
+  ]);
   const retry = () => {
     closeFind();
     setError(null);

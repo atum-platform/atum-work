@@ -1,6 +1,8 @@
 import { OrchestrationMessageContext } from "./composerContext.ts";
 import { withRecordIdTable } from "./orchestrationV2IdTable.ts";
 import { withCompactShellWire } from "./orchestrationV2ShellWire.ts";
+import { ThreadWorkspaceState } from "./workPanel.ts";
+export * from "./workPanel.ts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -653,6 +655,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
     Schema.NullOr(
       Schema.Struct({
         requestId: CommandId,
+        workArtifactTitle: Schema.optional(TrimmedNonEmptyString),
         startedAt: Schema.DateTimeUtc,
       }),
     ),
@@ -3056,6 +3059,7 @@ export const OrchestrationV2AppThreadJson = OrchestrationV2AppThread.mapFields((
     Schema.NullOr(
       Schema.Struct({
         requestId: CommandId,
+        workArtifactTitle: Schema.optional(TrimmedNonEmptyString),
         startedAt: Schema.DateTimeUtcFromString,
       }),
     ),
@@ -3903,6 +3907,7 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     title: Schema.optional(TrimmedNonEmptyString),
     regenerateTitle: Schema.optional(Schema.Boolean),
+    workArtifactTitle: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(120))),
     branch: Schema.optional(Schema.NullOr(GitRefName)),
     worktreePath: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
     expectedWorktreePath: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
@@ -5084,6 +5089,10 @@ export const OrchestrationV2ThreadStreamItem = withRecordIdTable(
     Schema.Struct({
       kind: Schema.Literal("work-panel-open"),
       request: WorkPanelOpenRequest,
+    }),
+    Schema.Struct({
+      kind: Schema.Literal("work-panel-state"),
+      state: ThreadWorkspaceState,
     }),
     ...OrchestrationV2ThreadTextDelta.members,
     OrchestrationV2UnknownThreadStreamEvent,

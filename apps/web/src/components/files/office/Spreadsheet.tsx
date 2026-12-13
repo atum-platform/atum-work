@@ -54,10 +54,21 @@ export default function Spreadsheet(props: {
   view: WorkbookView;
   onDetails: (text: string) => void;
   onError: (cause: unknown) => void;
+  initialSheet?: string | undefined;
   targetSheet?: string | undefined;
   navigationRequestId?: number | undefined;
+  onSheetChange?: ((sheetName: string) => void) | undefined;
 }) {
-  const { onError, bytes: source, onDetails, view, targetSheet, navigationRequestId } = props;
+  const {
+    onError,
+    bytes: source,
+    onDetails,
+    view,
+    initialSheet,
+    targetSheet,
+    navigationRequestId,
+    onSheetChange,
+  } = props;
   const gt = useGT();
   const [preview, setPreview] = useState<{ opened: Opened; error?: string | undefined }>();
   const picking = useRef<AbortController | null>(null);
@@ -163,8 +174,11 @@ export default function Spreadsheet(props: {
     void opened.engine
       .call("show", { sheet }, { signal: controller.signal })
       .then((layout) => {
-        if (!controller.signal.aborted)
+        if (!controller.signal.aborted) {
           setPreview({ opened: { ...opened, layout, target, selection: undefined } });
+          const nextTab = opened.tabs.find((candidate) => candidate.index === sheet);
+          if (nextTab) onSheetChange?.(nextTab.name);
+        }
       })
       .catch(() => {
         if (controller.signal.aborted) return;
@@ -174,12 +188,13 @@ export default function Spreadsheet(props: {
           setRestart({ source, sheet: opened.layout.info.activeSheet, error });
       });
   };
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Switch to the requested sheet tab when a navigation request arrives (including while already open).
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Switch to the requested or restored sheet tab when a navigation request or initial sheet arrives.
   useEffect(() => {
-    if (!preview || !targetSheet) return;
-    const normalized = targetSheet.trim().toLowerCase();
+    const effectiveSheet = targetSheet ?? initialSheet;
+    if (!preview || !effectiveSheet) return;
+    const normalized = effectiveSheet.trim().toLowerCase();
     if (!normalized) return;
-    const navKey = `${navigationRequestId ?? 0}:${normalized}`;
+    const navKey = `${targetSheet !== undefined ? (navigationRequestId ?? 0) : "init"}:${normalized}`;
     if (lastAppliedNavigationRef.current === navKey) return;
     lastAppliedNavigationRef.current = navKey;
     const tab = preview.opened.tabs.find(
@@ -193,13 +208,16 @@ export default function Spreadsheet(props: {
     void opened.engine
       .call("show", { sheet: tab.index }, { signal: controller.signal })
       .then((layout) => {
-        if (!controller.signal.aborted) setPreview({ opened: { ...opened, layout } });
+        if (!controller.signal.aborted) {
+          setPreview({ opened: { ...opened, layout } });
+          onSheetChange?.(tab.name);
+        }
       })
       .catch(() => {
         if (!controller.signal.aborted)
           setPreview({ opened, error: m(msg("This sheet could not be opened.")) });
       });
-  }, [preview, targetSheet, navigationRequestId]);
+  }, [preview, initialSheet, targetSheet, navigationRequestId, onSheetChange]);
   if (!preview) return <FileSurfaceLoading />;
   const { opened, error } = preview;
   return (

@@ -1,4 +1,8 @@
-import type { OrchestrationV2ThreadProjection, WorkPanelOpenRequest } from "@t3tools/contracts";
+import type {
+  OrchestrationV2ThreadProjection,
+  ThreadWorkspaceState,
+  WorkPanelOpenRequest,
+} from "@t3tools/contracts";
 import * as Option from "effect/Option";
 
 import { EMPTY_THREAD_HISTORY_META, type ThreadHistoryMeta } from "./threadHistoryMerge.ts";
@@ -18,6 +22,8 @@ export interface EnvironmentThreadState {
   readonly sequence: number;
   /** Latest live server->client request to open or refresh a file in the side panel. */
   readonly latestWorkPanelOpenRequest?: WorkPanelOpenRequest | undefined;
+  /** Latest durable server->client Work thread workspace state snapshot/update. */
+  readonly workPanelState?: ThreadWorkspaceState | undefined;
 }
 
 export const EMPTY_ENVIRONMENT_THREAD_STATE: EnvironmentThreadState = {

@@ -23,6 +23,7 @@ const NON_LOCAL_STORAGE_T3CODE_IDENTIFIERS: ReadonlySet<string> = new Set([
   // `sessionStorage` keys (tab-lifetime only).
   "t3code:boot-failed-at",
   "t3code:chunk-load-reloaded",
+  "t3code:work-window-id:v1",
   // CustomEvent / BroadcastChannel names.
   "t3code:focus-composer",
   "t3code:github-routing-changed",

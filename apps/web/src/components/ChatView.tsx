@@ -8,7 +8,7 @@ import {
   useAtumSurfaceModeController,
   workModeDisabledShortcuts,
 } from "../atum/surfaceMode";
-import { applyWorkPanelOpenRequest } from "../atum/workPanel";
+import { applyWorkPanelOpenRequest, useWorkFileViewStore } from "../atum/workPanel";
 import { offerAtumRightPanel } from "../atum/rightPanel";
 import { atumOpenThreadFrom, offerAtumOpenThread } from "../atum/openThread";
 import { atumDraftOverlayStyle } from "../atum/bannerAnchor";
@@ -2037,7 +2037,20 @@ export default function ChatView(props: ChatViewProps) {
     !embedded && !backgroundThread,
   );
   const atumWork = atumMode.mode === "work";
-  threadViewStateSync(routeThreadDetailRef, atumMode.mode);
+  const panelReady = useWorkFileViewStore(
+    (state) =>
+      !atumWork ||
+      !routeThreadDetailRef ||
+      state.hydratedThreads[scopedThreadKey(routeThreadDetailRef)] === true,
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Attaches W1b server-backed thread view-state sync via the S-1 seam in Work mode (no-op in Code mode).
+  useLayoutEffect(() => {
+    if (embedded || workPanelEnvironmentId === null || workPanelThreadId === null) return;
+    return threadViewStateSync(
+      scopeThreadRef(workPanelEnvironmentId, workPanelThreadId),
+      atumMode.mode,
+    )?.attach();
+  }, [embedded, workPanelEnvironmentId, workPanelThreadId, atumMode.mode]);
   const hostNamesThread =
     isAtumWorkBuild &&
     atumWork &&
@@ -4780,9 +4793,11 @@ export default function ChatView(props: ChatViewProps) {
         ) : null}
       </div>
 
-      {rightPanelPresent && activeThreadRef && !embedded ? (
+      {panelReady && rightPanelPresent && activeThreadRef && !embedded ? (
         <ChatRightPanel
           ref={rightPanelTabsRef}
+          threadRef={routeThreadDetailRef}
+          surfaceMode={atumMode.mode}
           sheet={shouldUsePlanSidebarSheet}
           workspaceLayoutElement={workspaceLayoutElement}
           widthStorageKey={`t3code:preview-panel-width:${activeThreadKey}`}

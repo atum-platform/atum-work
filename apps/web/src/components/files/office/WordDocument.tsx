@@ -28,10 +28,11 @@ export default function WordDocument(props: {
   bytes: ArrayBuffer;
   onDetails: (text: string) => void;
   onError: (cause: unknown) => void;
+  initialPage?: number | undefined;
   targetPage?: number | undefined;
   navigationRequestId?: number | undefined;
 }) {
-  const { onError, bytes, onDetails, targetPage, navigationRequestId } = props;
+  const { onError, bytes, onDetails, initialPage, targetPage, navigationRequestId } = props;
   const [opened, setOpened] = useState<Opened>();
   const scroll = useRef<((index: number, y?: number) => void) | null>(null);
   const lastAppliedNavigationRef = useRef<string | null>(null);
@@ -148,17 +149,17 @@ export default function WordDocument(props: {
       engine.close();
     };
   }, [bytes, onDetails, onError]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Scroll to requested page once laid out or whenever a new navigation request arrives while already open.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Scroll to requested or restored page once laid out or whenever a new navigation request arrives while already open.
   useEffect(() => {
-    if (
-      !opened ||
-      opened.pages.length === 0 ||
-      targetPage === undefined ||
-      !Number.isFinite(targetPage)
-    )
-      return;
-    const requested = Math.max(1, Math.trunc(targetPage));
-    const navKey = `${navigationRequestId ?? 0}:${requested}`;
+    const effectivePage =
+      targetPage !== undefined && Number.isFinite(targetPage)
+        ? targetPage
+        : initialPage !== undefined && Number.isFinite(initialPage)
+          ? initialPage
+          : undefined;
+    if (!opened || opened.pages.length === 0 || effectivePage === undefined) return;
+    const requested = Math.max(1, Math.trunc(effectivePage));
+    const navKey = `${targetPage !== undefined ? (navigationRequestId ?? 0) : "init"}:${requested}`;
     if (lastAppliedNavigationRef.current === navKey) return;
     const clampedIndex = Math.min(requested, opened.pages.length) - 1;
     scroll.current?.(clampedIndex);
@@ -166,7 +167,7 @@ export default function WordDocument(props: {
     if (!opened.loading || opened.pages.length >= requested) {
       lastAppliedNavigationRef.current = navKey;
     }
-  }, [opened, targetPage, navigationRequestId]);
+  }, [opened, initialPage, targetPage, navigationRequestId]);
   if (!opened) return <FileSurfaceLoading />;
   const follow = (link: WordLink) => {
     if (link.kind === "external") {
