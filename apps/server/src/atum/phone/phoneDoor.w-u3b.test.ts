@@ -324,6 +324,7 @@ const makeDoorHarness = (options: {
   readonly dbPath?: string;
   readonly connector: StubConnectorController;
   readonly now?: () => number;
+  readonly prunedReply?: CommandId;
 }) =>
   Effect.gen(function* () {
     const visibilityTracker = yield* makeVisibilityAuthorityTracker();
@@ -510,7 +511,7 @@ const makeDoorHarness = (options: {
             return {
               sequence: committed.receipt.resultSequence,
               ...(committed.committed ? {} : { replayed: true as const }),
-              storedEvents: committed.storedEvents,
+              storedEvents: command.commandId === options.prunedReply ? [] : committed.storedEvents,
             };
           }
 
@@ -725,7 +726,16 @@ const makeDoorHarness = (options: {
       projectionStore: projections,
       projectStore: projects,
       commandReceipts: receipts,
-      eventSink: sink,
+      eventSink:
+        options.prunedReply === undefined
+          ? sink
+          : {
+              ...sink,
+              readByCommandId: (input) =>
+                input.commandId === options.prunedReply
+                  ? Stream.empty
+                  : sink.readByCommandId(input),
+            },
       applicationEvents: appEvents,
       serverSettings,
       managedFolders,
@@ -1640,13 +1650,21 @@ describe("RD-7 W-U3b — Full Offline Proof Suite (§6.5–§6.9, §9, §13.1)",
             authorization: `AtumWorkPhone ${readJwt}`,
             [WORK_PHONE_CONTRACT_HEADER]: "1",
           };
-          const dPending = (yield* Effect.promise(() =>
-            fetch(`${h.baseUrl}${WORK_PHONE_DOOR_PREFIX}/threads/${threadId}`, {
-              headers: readHeaders,
-            }).then((r) => r.json()),
-          )) as {
-            items: Array<{ id: string; resolver: string | null; delivery: string | null }>;
-          };
+          const readDetail = () =>
+            Effect.promise(async () => {
+              const response = await fetch(
+                `${h.baseUrl}${WORK_PHONE_DOOR_PREFIX}/threads/${threadId}`,
+                {
+                  headers: readHeaders,
+                },
+              );
+              assert.strictEqual(response.status, 200);
+              return (await response.json()) as {
+                events: string;
+                items: Array<{ id: string; resolver: string | null; delivery: string | null }>;
+              };
+            });
+          const dPending = yield* readDetail();
           const cmdItemBefore = dPending.items.find((i) => i.id === cmdReqId);
           assert.strictEqual(cmdItemBefore?.resolver, "this_phone");
           assert.strictEqual(cmdItemBefore?.delivery, "pending");
@@ -1658,13 +1676,19 @@ describe("RD-7 W-U3b — Full Offline Proof Suite (§6.5–§6.9, §9, §13.1)",
           WHERE thread_id = ${threadId}
             AND effect_id LIKE ${`%:runtime-request.respond:${cmdReqId}`}
         `;
-          const dDelivered = (yield* Effect.promise(() =>
-            fetch(`${h.baseUrl}${WORK_PHONE_DOOR_PREFIX}/threads/${threadId}`, {
-              headers: readHeaders,
-            }).then((r) => r.json()),
-          )) as {
-            items: Array<{ id: string; delivery: string | null }>;
-          };
+          const poll = (cursor: string) =>
+            Effect.promise(() =>
+              fetch(
+                `${h.baseUrl}${WORK_PHONE_DOOR_PREFIX}/threads/${threadId}/events?after=${encodeURIComponent(cursor)}&wait=0`,
+                { headers: readHeaders },
+              ).then((r) => r.json()),
+            );
+          assert.deepStrictEqual(yield* poll(dPending.events), { replaced: true });
+          const dDelivered = yield* readDetail();
+          assert.deepStrictEqual(
+            ((yield* poll(dDelivered.events)) as { events: unknown[] }).events,
+            [],
+          );
           assert.strictEqual(
             dDelivered.items.find((i) => i.id === cmdReqId)?.delivery,
             "delivered",
@@ -1735,6 +1759,25 @@ describe("RD-7 W-U3b — Full Offline Proof Suite (§6.5–§6.9, §9, §13.1)",
             ((yield* Effect.promise(() => denyRes.json())) as { recorded: { decision: string } })
               .recorded.decision,
             "deny",
+          );
+
+          const replay = (yield* poll(dDelivered.events)) as {
+            events: Array<{ item?: { id: string; delivery: string | null } }>;
+            cursor: string;
+          };
+          assert.isTrue(
+            replay.events.some(({ item }) => item?.id === fileReqId && item.delivery === "pending"),
+          );
+          yield* h.sql`
+            UPDATE orchestration_v2_effect_outbox SET status = 'failed'
+            WHERE thread_id = ${threadId}
+              AND effect_id LIKE ${`%:runtime-request.respond:${fileReqId}`}
+          `;
+          assert.deepStrictEqual(yield* poll(replay.cursor), { replaced: true });
+          const failed = yield* readDetail();
+          assert.strictEqual(
+            failed.items.find((item) => item.id === fileReqId)?.delivery,
+            "failed",
           );
 
           // 3. Approval resolved on Mac first -> 409 already_resolved with resolver: "elsewhere"!
@@ -1853,7 +1896,11 @@ describe("RD-7 W-U3b — Full Offline Proof Suite (§6.5–§6.9, §9, §13.1)",
           let firstOutcome: unknown;
           yield* Effect.scoped(
             Effect.gen(function* () {
-              const h1 = yield* makeDoorHarness({ dbPath, connector });
+              const h1 = yield* makeDoorHarness({
+                dbPath,
+                connector,
+                prunedReply: CommandId.make("phone:msg-pruned"),
+              });
               yield* h1.createProject(PERSONAL_PROJECT, "Personal Repo", "/tmp/personal");
               yield* h1.writeThreadEvents(threadId, [
                 {
@@ -1906,6 +1953,19 @@ describe("RD-7 W-U3b — Full Offline Proof Suite (§6.5–§6.9, §9, §13.1)",
                 recorded: { state: string };
               };
               assert.strictEqual(busyOutcome.recorded.state, "queued");
+
+              // The current projection cannot prove what happened when the command committed.
+              const pruned = yield* Effect.promise(() =>
+                fetch(`${h1.baseUrl}${WORK_PHONE_DOOR_PREFIX}/threads/${threadId}/reply`, {
+                  method: "POST",
+                  headers: replyHeaders,
+                  body: JSON.stringify(makeReplyBody("msg-pruned", "Missing command history")),
+                }).then((response) => response.json()),
+              );
+              assert.strictEqual(
+                (pruned as { recorded: { state: string } }).recorded.state,
+                "unknown",
+              );
 
               // Simulate crash AFTER native commit and BEFORE Step 3 recorded outcome for msg-crash-3:
               const crashMsgId = "msg-crash-3";
@@ -2171,6 +2231,31 @@ describe("RD-7 W-U3b — Full Offline Proof Suite (§6.5–§6.9, §9, §13.1)",
               occurredAt: NOW,
               payload: recoveredTurnItem,
             },
+            ...Array.from({ length: 80 }, (_, index): OrchestrationV2DomainEvent => ({
+              id: nextEventId("work"),
+              type: "turn-item.updated",
+              threadId,
+              occurredAt: NOW,
+              payload: {
+                id: TurnItemId.make(`work-${index}`),
+                threadId,
+                runId: null,
+                nodeId: null,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: index + 4,
+                status: "completed",
+                title: null,
+                startedAt: NOW,
+                completedAt: NOW,
+                updatedAt: NOW,
+                type: "reasoning",
+                text: "work after the question",
+                streaming: false,
+              },
+            })),
           ]);
 
           const nowSec = Math.floor((yield* Clock.currentTimeMillis) / 1000);
@@ -2186,6 +2271,10 @@ describe("RD-7 W-U3b — Full Offline Proof Suite (§6.5–§6.9, §9, §13.1)",
             items: Array<{ id: string; remote: { answer: boolean; reason: string | null } }>;
           };
           const claudeWire = readRes.items.find((i) => i.id === claudeQReq);
+          assert.lengthOf(
+            readRes.items.filter((i) => i.id === claudeQReq),
+            1,
+          );
           const acpWire = readRes.items.find((i) => i.id === acpQReq);
           const recWire = readRes.items.find((i) => i.id === recoveredQReq);
           assert.strictEqual(claudeWire?.remote.answer, true);

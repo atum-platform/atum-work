@@ -340,6 +340,25 @@ function deriveDecisionOutcomeFromEvents(
   };
 }
 
+interface PhoneEventPosition {
+  readonly sequence: number;
+  readonly pendingDelivery: ReadonlyArray<RuntimeRequestId>;
+}
+
+function pendingDeliveries(
+  items: ReadonlyArray<WirePhoneItem>,
+  previous: ReadonlyArray<RuntimeRequestId> = [],
+): ReadonlyArray<RuntimeRequestId> {
+  const ids = new Set(previous);
+  for (const item of items) {
+    if (item.type !== "request") continue;
+    const id = RuntimeRequestId.make(item.id);
+    if (item.delivery === "pending") ids.add(id);
+    else ids.delete(id);
+  }
+  return Array.from(ids);
+}
+
 export const makePhoneDoorService = Effect.fn("phoneDoor.makePhoneDoorService")(function* (
   deps: PhoneDoorServiceDeps,
 ): Effect.fn.Return<PhoneDoorServiceShape, never, Scope.Scope> {
@@ -807,13 +826,24 @@ export const makePhoneDoorService = Effect.fn("phoneDoor.makePhoneDoorService")(
       }
     }
 
+    // Native snapshots retain pending cards separately when their turn has paged out.
+    const visibleLocalIds = new Set(
+      visibleEntries
+        .filter((entry) => entry.sourceThreadId === typedThreadId)
+        .map((entry) => entry.sourceItemId),
+    );
+    const retainedCards = bounded.projection.turnItems.filter(
+      (item) =>
+        (item.type === "approval_request" || item.type === "user_input_request") &&
+        !visibleLocalIds.has(item.id),
+    );
     const projected = yield* projectItemsForThread({
       admitted,
       threadId: typedThreadId,
-      entries: visibleEntries.map((entry) => ({
-        sourceThreadId: entry.sourceThreadId,
-        item: entry.item,
-      })),
+      entries: [
+        ...retainedCards.map((item) => ({ sourceThreadId: typedThreadId, item })),
+        ...visibleEntries,
+      ],
       messages: allMessages,
       runtimeRequests: bounded.projection.runtimeRequests,
     });
@@ -840,7 +870,10 @@ export const makePhoneDoorService = Effect.fn("phoneDoor.makePhoneDoorService")(
       grantGeneration: admitted.answer.grantGeneration,
       view: initialEligibility.view,
       subject: threadId,
-      position: { sequence: snapshotWindow.snapshotSequence },
+      position: {
+        sequence: snapshotWindow.snapshotSequence,
+        pendingDelivery: pendingDeliveries(projected.items),
+      },
     });
 
     const finalCheck = yield* verifyBeforeDelivery(
@@ -1098,7 +1131,7 @@ export const makePhoneDoorService = Effect.fn("phoneDoor.makePhoneDoorService")(
         : refusal("not_available");
     }
 
-    const verified = cursorSigner.verify<{ readonly sequence: number }>(after, {
+    const verified = cursorSigner.verify<PhoneEventPosition>(after, {
       expectedKind: "events",
       contract: PHONE_DOOR_CONTRACT,
       macId: admitted.assertion.macId,
@@ -1112,17 +1145,35 @@ export const makePhoneDoorService = Effect.fn("phoneDoor.makePhoneDoorService")(
       verified.payload.position === null ||
       typeof verified.payload.position !== "object" ||
       typeof verified.payload.position.sequence !== "number" ||
+      !Array.isArray(verified.payload.position.pendingDelivery) ||
       !Number.isInteger(verified.payload.position.sequence) ||
       verified.payload.position.sequence < 0
     ) {
       return refusal("cursor_stale");
     }
 
-    const afterSequence = verified.payload.position.sequence;
+    const { sequence: afterSequence, pendingDelivery } = verified.payload.position;
+    // Outbox settlement has no native thread sequence. Refresh the detail when a card
+    // changes between polls instead of inventing a sequence for a synthetic event.
+    const deliveryChanged = Effect.gen(function* () {
+      if (pendingDelivery.length === 0) return false;
+      const current = yield* loadRequestDeliveryMap(typedThreadId, pendingDelivery);
+      return pendingDelivery.some((id) => current.get(id) !== "pending");
+    });
+    const nextPosition = (
+      sequence: number,
+      events: ReadonlyArray<WirePhoneEvent>,
+    ): PhoneEventPosition => ({
+      sequence,
+      pendingDelivery: pendingDeliveries(
+        events.flatMap((event) => ("item" in event ? [event.item] : [])),
+        pendingDelivery,
+      ),
+    });
     const prunedThrough = yield* deps.applicationEvents.prunedThroughSequence.pipe(
       Effect.orElseSucceed(() => 0),
     );
-    if (afterSequence < prunedThrough) {
+    if (afterSequence < prunedThrough || (yield* deliveryChanged)) {
       const recheck = yield* verifyBeforeDelivery(
         initialEligibility.view,
         { replaced: true as const },
@@ -1181,7 +1232,7 @@ export const makePhoneDoorService = Effect.fn("phoneDoor.makePhoneDoorService")(
         grantGeneration: admitted.answer.grantGeneration,
         view: initialEligibility.view,
         subject: threadId,
-        position: { sequence: nextSeq },
+        position: nextPosition(nextSeq, wireEvents),
       });
       const finalCheck = yield* verifyBeforeDelivery(
         initialEligibility.view,
@@ -1208,7 +1259,7 @@ export const makePhoneDoorService = Effect.fn("phoneDoor.makePhoneDoorService")(
         grantGeneration: admitted.answer.grantGeneration,
         view: initialEligibility.view,
         subject: threadId,
-        position: { sequence: afterSequence },
+        position: verified.payload.position,
       });
       const finalCheck = yield* verifyBeforeDelivery(
         initialEligibility.view,
@@ -1259,12 +1310,14 @@ export const makePhoneDoorService = Effect.fn("phoneDoor.makePhoneDoorService")(
       grantGeneration: admitted.answer.grantGeneration,
       view: waitOutcome.view,
       subject: threadId,
-      position: { sequence: nextSeq },
+      position: nextPosition(nextSeq, wireEvents),
     });
 
     const finalCheck = yield* verifyBeforeDelivery(
       waitOutcome.view,
-      { view: waitOutcome.view, events: wireEvents, cursor: nextCursor },
+      (yield* deliveryChanged)
+        ? { replaced: true as const }
+        : { view: waitOutcome.view, events: wireEvents, cursor: nextCursor },
       checkThreadEligibility(typedThreadId, scope),
     );
     return finalCheck.ok ? { status: 200, body: finalCheck.value } : refusal(finalCheck.code);
@@ -1426,11 +1479,10 @@ export const makePhoneDoorService = Effect.fn("phoneDoor.makePhoneDoorService")(
             .pipe(Effect.ignore);
 
           // Step 3: Derive outcome from the command's own `run.created` event (§6.8).
-          const storedEvents = yield* readStoredCommandEvents(commandId);
+          const storedEvents = sendResult.value.dispatch.storedEvents;
           const outcome = deriveReplyOutcomeFromEvents(storedEvents, messageIdRaw) ?? {
             recorded: {
-              state:
-                sendResult.value.delivery === "queued" ? ("queued" as const) : ("started" as const),
+              state: "unknown" as const,
               messageId: messageIdRaw,
               at: DateTime.formatIso(sendResult.value.message.createdAt),
             },
@@ -1636,11 +1688,9 @@ export const makePhoneDoorService = Effect.fn("phoneDoor.makePhoneDoorService")(
           return refusal("unavailable");
         }
 
-        const storedEvents = yield* readStoredCommandEvents(commandId);
-        const nowIso = DateTime.formatIso(yield* DateTime.now);
-        const outcome = deriveAnswerOutcomeFromEvents(storedEvents) ?? {
-          recorded: { at: nowIso },
-          delivery: "pending" as const,
+        const outcome = deriveAnswerOutcomeFromEvents(dispatched.value.storedEvents) ?? {
+          recorded: { at: DateTime.formatIso(yield* DateTime.now) },
+          delivery: "unknown" as const,
         };
 
         yield* deps.phoneStore
@@ -1941,11 +1991,12 @@ export const makePhoneDoorService = Effect.fn("phoneDoor.makePhoneDoorService")(
         challengeStore.consume(challengeRaw);
         challengeStore.voidForRequest(typedRequestId);
 
-        const storedEvents = yield* readStoredCommandEvents(commandId);
-        const nowIso = DateTime.formatIso(yield* DateTime.now);
-        const outcome = deriveDecisionOutcomeFromEvents(storedEvents, decisionRaw) ?? {
-          recorded: { decision: decisionRaw, at: nowIso },
-          delivery: "pending" as const,
+        const outcome = deriveDecisionOutcomeFromEvents(
+          dispatched.value.storedEvents,
+          decisionRaw,
+        ) ?? {
+          recorded: { decision: decisionRaw, at: DateTime.formatIso(yield* DateTime.now) },
+          delivery: "unknown" as const,
         };
 
         yield* deps.phoneStore
