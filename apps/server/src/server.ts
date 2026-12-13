@@ -104,6 +104,10 @@ import * as ProjectSettingsOverrideSweep from "./provider/ProjectSettingsOverrid
 import * as TerminalManager from "./terminal/Manager.ts";
 import * as McpHttpServer from "./mcp/McpHttpServer.ts";
 import * as AtumAdmission from "./mcp/toolkits/atum/admission.ts";
+import * as PhoneDoorHttp from "./atum/phone/http.ts";
+import * as PhoneOwnerSessionRegistry from "./atum/phone/ownerSessionRegistry.ts";
+import * as PhoneDoorStore from "./atum/phone/phoneStore.ts";
+import * as CommandReceiptStore from "./orchestration-v2/CommandReceiptStore.ts";
 import * as PeerForwarding from "./peer/PeerForwarding.ts";
 import * as RemoteDelegation from "./peer/RemoteDelegation.ts";
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
@@ -973,6 +977,19 @@ const layerMakeRoutes = Layer.mergeAll(
     ),
   ),
   AtumAdmission.layer,
+  PhoneDoorHttp.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        PhoneDoorStore.layer,
+        ProjectionStoreV2.layer,
+        ProjectStore.layer,
+        RuntimeLayer.layerEventSink,
+        CommandReceiptStore.layerFromApplicationReceipts.pipe(
+          Layer.provide(RuntimeLayer.layerEventInfrastructure),
+        ),
+      ),
+    ),
+  ),
   McpHttpServer.layer.pipe(
     Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
     Layer.provide(McpOAuth.layerMcpClientAuthenticator),
@@ -1039,6 +1056,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ),
   ),
   Layer.provide(layerServerSettings),
+  Layer.provide(PhoneOwnerSessionRegistry.layer),
   Layer.provide(PreviewAutomationBroker.layer),
   Layer.provide(ServerSelfUpdate.layer.pipe(Layer.provide(layerDesktopAppUpdate))),
   Layer.provide(ProviderMaintenanceRunner.layer),

@@ -5,6 +5,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import AtumMigration0001 from "./001_NativeForwardConsent.ts";
 import AtumMigration0002 from "./002_WorkPresentation.ts";
 import AtumMigration0003 from "./003_McpLaunchReceipts.ts";
+import AtumMigration0004 from "./004_PhoneDoor.ts";
 
 export const ATUM_MIGRATIONS_TABLE = "atum_sql_migrations";
 
@@ -42,6 +43,7 @@ const atumMigrationEntries = [
   [1, "NativeForwardConsent", AtumMigration0001],
   [2, "WorkPresentation", AtumMigration0002],
   [3, "McpLaunchReceipts", AtumMigration0003],
+  [4, "PhoneDoor", AtumMigration0004],
 ] as const;
 
 export const atumMigrationManifest = atumMigrationEntries.map(([id, name]) => [id, name] as const);

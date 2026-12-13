@@ -305,12 +305,26 @@ describe("AtumMigrations", () => {
 
       const atumTables = yield* sql<{ readonly name: string }>`
         SELECT name FROM sqlite_master
-        WHERE type = 'table' AND name IN ('work_thread_presentation', 'mcp_launch_receipts')
+        WHERE type = 'table' AND name IN (
+          'atum_phone_actions',
+          'atum_phone_approval_evidence',
+          'atum_phone_owner_intake',
+          'atum_phone_question_support',
+          'mcp_launch_receipts',
+          'work_thread_presentation'
+        )
         ORDER BY name
       `;
       assert.deepStrictEqual(
         atumTables.map((row) => row.name),
-        ["mcp_launch_receipts", "work_thread_presentation"],
+        [
+          "atum_phone_actions",
+          "atum_phone_approval_evidence",
+          "atum_phone_owner_intake",
+          "atum_phone_question_support",
+          "mcp_launch_receipts",
+          "work_thread_presentation",
+        ],
       );
 
       const beforeChanges = yield* readTotalChanges;
@@ -348,7 +362,12 @@ describe("AtumMigrations", () => {
             (yield* readUpstreamLedger).map((row) => [row.migration_id, row.name] as const),
             migrationManifest,
           );
-          assert.deepStrictEqual(yield* readAtumLedger, [
+          const atumLedger = yield* readAtumLedger;
+          assert.deepStrictEqual(
+            atumLedger.map((row) => [row.migration_id, row.name] as const),
+            atumMigrationManifest,
+          );
+          assert.deepStrictEqual(atumLedger.slice(0, 3), [
             {
               migration_id: 1,
               name: "NativeForwardConsent",

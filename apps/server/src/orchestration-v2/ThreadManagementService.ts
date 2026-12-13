@@ -1,6 +1,7 @@
 import type {
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
+  OrchestrationV2ThreadHistoryPage,
 } from "@t3tools/contracts";
 import type {
   ActiveThreadListEntry,
@@ -73,6 +74,32 @@ import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import { DispatchModeLimit, exceededDispatchModeLimit } from "./DispatchModeLimit.ts";
 import { projectTurnItemForDetail } from "./WireProjection.ts";
 import { cancelledBeforeStart, latestRestartContinuation } from "./RestartBackgroundNote.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
+import { recordInstrumentedRead } from "../atum/phone/readInstrumentation.ts";
+import {
+  readOptionalServiceField,
+  readVisibilityAuthority,
+} from "../atum/phone/visibilityAuthority.ts";
+import {
+  computePhoneListCounts,
+  evaluateEligibleThreadList,
+  evaluateThreadEligibility,
+  verifyBeforeDelivery,
+  type EligibilityLookupDeps,
+  type FinalDeliveryResult,
+  type ListEligibilityResult,
+  type PhoneListCounts,
+  type PhoneRowSummary,
+  type PhoneVisibilityScope,
+  type ThreadEligibilityResult,
+} from "../atum/phone/visibilityEligibility.ts";
+import {
+  evaluateGateInitial,
+  evaluateGateMatch,
+  type PhoneReadGate,
+  type PhoneStreamGateError,
+} from "../atum/phone/invalidationHub.ts";
+import type { PhoneViewRevision } from "../atum/phone/viewRevision.ts";
 import { contextBoundaryOrdinal } from "./contextBoundary.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -436,7 +463,26 @@ export interface ThreadManagementServiceShape {
     Orchestrator.OrchestratorV2DispatchResult,
     Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
   >;
-  readonly getThreadHistoryPage: Orchestrator.OrchestratorV2["Service"]["getThreadHistoryPage"];
+  readonly getThreadHistoryPage: {
+    (
+      threadId: ThreadId,
+      cursor: string,
+      throughEntryId?: string,
+      conversationOnly?: boolean,
+      workMode?: "deferred" | "deferred-turns" | "work" | "detached" | "detached-turns",
+    ): Effect.Effect<OrchestrationV2ThreadHistoryPage, Orchestrator.OrchestratorV2Error>;
+    (
+      threadId: ThreadId,
+      cursor: string,
+      throughEntryId: string | undefined,
+      conversationOnly: boolean | undefined,
+      workMode: "deferred" | "deferred-turns" | "work" | "detached" | "detached-turns" | undefined,
+      gate: PhoneReadGate,
+    ): Effect.Effect<
+      OrchestrationV2ThreadHistoryPage,
+      Orchestrator.OrchestratorV2Error | PhoneStreamGateError
+    >;
+  };
   readonly getTimelinePage: Orchestrator.OrchestratorV2["Service"]["getTimelinePage"];
   readonly getMessageCount: Orchestrator.OrchestratorV2["Service"]["getMessageCount"];
   readonly getRunCount: Orchestrator.OrchestratorV2["Service"]["getRunCount"];
@@ -492,6 +538,46 @@ export interface ThreadManagementServiceShape {
   readonly findAppOwnedTaskThreadId: Orchestrator.OrchestratorV2["Service"]["findAppOwnedTaskThreadId"];
   readonly getThreadLinkMetadata: Orchestrator.OrchestratorV2["Service"]["getThreadLinkMetadata"];
   readonly getThreadTitles: Orchestrator.OrchestratorV2["Service"]["getThreadTitles"];
+  /** Narrow visibility & eligibility helpers for RD-7 mobile work (§6.2–§6.4). */
+  readonly selectThreadVisibilityRows?: Orchestrator.OrchestratorV2["Service"]["selectThreadVisibilityRows"];
+  readonly threadEligibility?: (
+    threadId: ThreadId,
+    scope: PhoneVisibilityScope,
+  ) => Effect.Effect<
+    ThreadEligibilityResult,
+    Orchestrator.OrchestratorV2Error,
+    ManagedProjectFolders.ManagedProjectFolders
+  >;
+  readonly listEligibleThreads?: (
+    scope: PhoneVisibilityScope,
+  ) => Effect.Effect<
+    ListEligibilityResult,
+    Orchestrator.OrchestratorV2Error,
+    ManagedProjectFolders.ManagedProjectFolders
+  >;
+  readonly listPhoneThreadSummaries?: (
+    scope: PhoneVisibilityScope,
+    hooks?: { readonly beforeDelivery?: Effect.Effect<void> },
+  ) => Effect.Effect<
+    FinalDeliveryResult<{
+      readonly counts: PhoneListCounts;
+      readonly threads: ReadonlyArray<PhoneRowSummary>;
+    }>,
+    Orchestrator.OrchestratorV2Error,
+    ManagedProjectFolders.ManagedProjectFolders
+  >;
+  readonly getGatedThreadHistoryPage?: (input: {
+    readonly threadId: ThreadId;
+    readonly cursor: string;
+    readonly throughEntryId?: string;
+    readonly conversationOnly?: boolean;
+    readonly workMode?: "deferred" | "deferred-turns" | "work" | "detached" | "detached-turns";
+    readonly gate: PhoneReadGate;
+    readonly beforeDelivery?: Effect.Effect<void>;
+  }) => Effect.Effect<
+    { readonly view: PhoneViewRevision; readonly page: OrchestrationV2ThreadHistoryPage },
+    Orchestrator.OrchestratorV2Error | PhoneStreamGateError
+  >;
   /** Omit `projectId` to list every project's threads. Side chats are never listed. */
   readonly listProjectThreads: (input: {
     readonly projectId?: ProjectId | undefined;
@@ -687,6 +773,7 @@ const make = Effect.gen(function* () {
     "orchestrationV2.threadManagement.ensureLegacyTranscript",
     { attributes: routineSpan },
   )(function* (threadId: ThreadId) {
+    recordInstrumentedRead("ensureTranscript");
     yield* legacyImporter.ensureTranscript(threadId).pipe(
       Effect.tapError((cause) =>
         Effect.logWarning("Unable to hydrate migrated v1 thread transcript", {
@@ -847,31 +934,178 @@ const make = Effect.gen(function* () {
       Effect.andThen(orchestrator.dispatch(command)),
     );
 
-  const getProjectThreadRecords: ThreadManagementServiceShape["getProjectThreadRecords"] = (
-    input,
-    fields,
-    filter,
-  ) =>
-    ensureProjectionTranscript(input.threadId).pipe(
-      Effect.andThen(orchestrator.getThreadRecords(input.threadId, fields, filter)),
-      Effect.mapError(
-        (cause) =>
-          new ThreadManagementProjectionLoadError({
+  const getProjectThreadRecords: ThreadManagementServiceShape["getProjectThreadRecords"] =
+    Effect.fn("ThreadManagementService.getProjectThreadRecords")(function* (input, fields, filter) {
+      const selectVisibilityRows = readOptionalServiceField(
+        orchestrator,
+        "selectThreadVisibilityRows",
+      );
+      if (selectVisibilityRows !== undefined) {
+        const rows = yield* selectVisibilityRows([input.threadId]).pipe(
+          Effect.mapError(
+            (cause) =>
+              new ThreadManagementProjectionLoadError({
+                projectId: input.projectId,
+                threadId: input.threadId,
+                cause,
+              }),
+          ),
+        );
+        const row = rows.get(input.threadId);
+        if (row === undefined) {
+          return yield* new ThreadManagementProjectionLoadError({
             projectId: input.projectId,
             threadId: input.threadId,
-            cause,
-          }),
-      ),
-      Effect.filterOrFail(
-        (projection) =>
-          projection.thread.projectId === input.projectId && projection.thread.deletedAt === null,
-        (_projection) =>
-          new ThreadManagementThreadNotFoundError({
+            cause: new Error(`Thread ${input.threadId} not found`),
+          });
+        }
+        if (row.projectId !== input.projectId || row.deletedAt !== null) {
+          return yield* new ThreadManagementThreadNotFoundError({
             projectId: input.projectId,
             threadId: input.threadId,
-          }),
+          });
+        }
+      }
+      const projection = yield* ensureProjectionTranscript(input.threadId).pipe(
+        Effect.andThen(orchestrator.getThreadRecords(input.threadId, fields, filter)),
+        Effect.mapError(
+          (cause) =>
+            new ThreadManagementProjectionLoadError({
+              projectId: input.projectId,
+              threadId: input.threadId,
+              cause,
+            }),
+        ),
+      );
+      if (projection.thread.projectId !== input.projectId || projection.thread.deletedAt !== null) {
+        return yield* new ThreadManagementThreadNotFoundError({
+          projectId: input.projectId,
+          threadId: input.threadId,
+        });
+      }
+      return projection;
+    });
+
+  // Managed folders and thread management are siblings in layerProduction. Resolve folders
+  // in the phone read's runtime, where the native scratch classifier is available.
+  const makeEligibilityDeps = (
+    managedFolders: ManagedProjectFolders.ManagedProjectFolders["Service"],
+  ): EligibilityLookupDeps<Orchestrator.OrchestratorV2Error> | null => {
+    const selectThreadVisibilityRows = readOptionalServiceField(
+      orchestrator,
+      "selectThreadVisibilityRows",
+    );
+    const selectCandidateVisibilityRows = readOptionalServiceField(
+      orchestrator,
+      "selectCandidateVisibilityRows",
+    );
+    const selectThreadOriginProjectId = readOptionalServiceField(
+      orchestrator,
+      "selectThreadOriginProjectId",
+    );
+    const visibilityClock = readOptionalServiceField(orchestrator, "visibilityClock");
+    if (
+      selectThreadVisibilityRows === undefined ||
+      selectCandidateVisibilityRows === undefined ||
+      selectThreadOriginProjectId === undefined ||
+      visibilityClock === undefined
+    ) {
+      return null;
+    }
+    const resolveProjectExists = readOptionalServiceField(orchestrator, "resolveProjectExists");
+    return {
+      loadVisibilityRows: selectThreadVisibilityRows,
+      loadCandidateThreadRows: selectCandidateVisibilityRows,
+      resolveProject: Effect.fn("phoneVisibility.resolveProject")(function* (projectId: ProjectId) {
+        const exists =
+          resolveProjectExists === undefined ? false : yield* resolveProjectExists(projectId);
+        if (!exists) return { exists: false, isScratch: false };
+        const isScratch = yield* managedFolders.isScratchProject(projectId);
+        return { exists: true, isScratch };
+      }),
+      resolveOriginProjectId: selectThreadOriginProjectId,
+      visibilityClock,
+    };
+  };
+
+  const threadEligibility: NonNullable<ThreadManagementServiceShape["threadEligibility"]> =
+    Effect.fn("ThreadManagementService.threadEligibility")(function* (threadId, scope) {
+      const deps = makeEligibilityDeps(yield* ManagedProjectFolders.ManagedProjectFolders);
+      if (deps === null) {
+        return { ok: false, reason: "unavailable" } as const;
+      }
+      const authority = yield* readVisibilityAuthority(serverSettings);
+      return yield* evaluateThreadEligibility({
+        threadId,
+        authority,
+        scope,
+        deps,
+      });
+    });
+
+  const listEligibleThreads: NonNullable<ThreadManagementServiceShape["listEligibleThreads"]> =
+    Effect.fn("ThreadManagementService.listEligibleThreads")(function* (scope) {
+      const deps = makeEligibilityDeps(yield* ManagedProjectFolders.ManagedProjectFolders);
+      if (deps === null) {
+        return { ok: false, reason: "unavailable" } as const;
+      }
+      const authority = yield* readVisibilityAuthority(serverSettings);
+      return yield* evaluateEligibleThreadList({
+        authority,
+        scope,
+        deps,
+      });
+    });
+
+  const listPhoneThreadSummaries: NonNullable<
+    ThreadManagementServiceShape["listPhoneThreadSummaries"]
+  > = Effect.fn("ThreadManagementService.listPhoneThreadSummaries")(function* (scope, hooks) {
+    const eligible = yield* listEligibleThreads(scope);
+    if (!eligible.ok) {
+      return eligible.reason === "unavailable"
+        ? ({ ok: false, code: "visibility_unavailable", status: 503 } as const)
+        : ({ ok: false, code: "not_available", status: 404 } as const);
+    }
+    const selectSummaries = readOptionalServiceField(orchestrator, "selectPhoneRowSummaries");
+    if (selectSummaries === undefined) {
+      return { ok: false, code: "visibility_unavailable", status: 503 } as const;
+    }
+    // Always compute afresh for eligible IDs only — never serve from a view comparison (§6.3).
+    const threads = yield* selectSummaries(eligible.threadIds);
+    const counts = computePhoneListCounts(threads);
+    if (hooks?.beforeDelivery !== undefined) {
+      yield* hooks.beforeDelivery;
+    }
+    return yield* verifyBeforeDelivery(
+      eligible.view,
+      { counts, threads },
+      listEligibleThreads(scope),
+    );
+  });
+
+  const getGatedThreadHistoryPage: NonNullable<
+    ThreadManagementServiceShape["getGatedThreadHistoryPage"]
+  > = Effect.fn("ThreadManagementService.getGatedThreadHistoryPage")(function* (input) {
+    // Gate BEFORE ensureProjectionTranscript (§6.3 path 5).
+    const initialView = yield* evaluateGateInitial(input.gate);
+    const page = yield* ensureProjectionTranscript(input.threadId).pipe(
+      Effect.andThen(
+        orchestrator.getThreadHistoryPage(
+          input.threadId,
+          input.cursor,
+          input.throughEntryId,
+          input.conversationOnly,
+          input.workMode,
+        ),
       ),
     );
+    if (input.beforeDelivery !== undefined) {
+      yield* input.beforeDelivery;
+    }
+    // Re-check gate BEFORE returning the prepared page (§6.3 path 5).
+    const finalView = yield* evaluateGateMatch(input.gate, initialView, "prepare");
+    return { view: finalView, page };
+  });
 
   const listProjectThreads: ThreadManagementServiceShape["listProjectThreads"] = (input) =>
     orchestrator.listActiveThreads(input.projectId).pipe(
@@ -2090,21 +2324,36 @@ const make = Effect.gen(function* () {
       );
     }),
     dispatch,
-    getThreadHistoryPage: Effect.fn("ThreadManagementService.getThreadHistoryPage")(
-      function (threadId, cursor, throughEntryId, conversationOnly, workMode) {
-        return ensureProjectionTranscript(threadId).pipe(
-          Effect.andThen(
-            orchestrator.getThreadHistoryPage(
-              threadId,
-              cursor,
-              throughEntryId,
-              conversationOnly,
-              workMode,
-            ),
+    getThreadHistoryPage: ((
+      threadId: ThreadId,
+      cursor: string,
+      throughEntryId?: string,
+      conversationOnly?: boolean,
+      workMode?: "deferred" | "deferred-turns" | "work" | "detached" | "detached-turns",
+      gate?: PhoneReadGate,
+    ) => {
+      if (gate !== undefined) {
+        return getGatedThreadHistoryPage({
+          threadId,
+          cursor,
+          ...(throughEntryId === undefined ? {} : { throughEntryId }),
+          ...(conversationOnly === undefined ? {} : { conversationOnly }),
+          ...(workMode === undefined ? {} : { workMode }),
+          gate,
+        }).pipe(Effect.map((result) => result.page));
+      }
+      return ensureProjectionTranscript(threadId).pipe(
+        Effect.andThen(
+          orchestrator.getThreadHistoryPage(
+            threadId,
+            cursor,
+            throughEntryId,
+            conversationOnly,
+            workMode,
           ),
-        );
-      },
-    ),
+        ),
+      );
+    }) as ThreadManagementServiceShape["getThreadHistoryPage"],
     getTimelinePage: Effect.fn("ThreadManagementService.getTimelinePage")(
       function (threadId, options) {
         return ensureProjectionTranscript(threadId).pipe(
@@ -2168,6 +2417,14 @@ const make = Effect.gen(function* () {
       },
     ),
     getThreadTitles: orchestrator.getThreadTitles,
+    ...(() => {
+      const selectVisRows = readOptionalServiceField(orchestrator, "selectThreadVisibilityRows");
+      return selectVisRows === undefined ? {} : { selectThreadVisibilityRows: selectVisRows };
+    })(),
+    threadEligibility,
+    listEligibleThreads,
+    listPhoneThreadSummaries,
+    getGatedThreadHistoryPage,
     getThreadLinkMetadata: orchestrator.getThreadLinkMetadata,
     listProjectThreads,
     sendToThread,
