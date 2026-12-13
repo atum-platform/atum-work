@@ -196,6 +196,7 @@ export default defineConfig({
       ".macroscope/ignore.md",
       // The Work copy-lock test verifies this vendored source byte for byte.
       "docs/atum/copy/work-cowork-w2b-copy-lock-20261214.md",
+      "docs/atum/copy/work-cowork-w3-copy-lock-20261214.md",
       ".alchemy",
       "dist",
       "dist-electron",

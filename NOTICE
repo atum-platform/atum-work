@@ -28,9 +28,9 @@ SOFTWARE.
 
 Additional Third-Party Notices (Atum Work)
 
-1. BetterOffice (`@betteroffice/agents`, `@betteroffice/docx`, `@betteroffice/pptx`,
-   `@betteroffice/xlsx`, `@betteroffice/docx-native`, `@betteroffice/pptx-native`,
-   `@betteroffice/xlsx-native`)
+1. BetterOffice (`@betteroffice/agents`, `@betteroffice/docx`, `@betteroffice/docx-react`,
+   `@betteroffice/docx-i18n`, `@betteroffice/pptx`, `@betteroffice/xlsx`,
+   `@betteroffice/docx-native`, `@betteroffice/pptx-native`, `@betteroffice/xlsx-native`)
    Source: https://github.com/openooxml/betteroffice
    License: Apache-2.0
 
@@ -43,3 +43,18 @@ Additional Third-Party Notices (Atum Work)
    Source: https://github.com/Stuk/jszip
    Dual-licensed under (MIT OR GPL-3.0-or-later). Atum Work explicitly elects
    the MIT License option for all distributions.
+
+4. Lucide icons (`check`, `x`, `undo-2`, `ellipsis-vertical`, `message-square-check`), inlined as
+   SVG path data in `@betteroffice/docx-react` 0.6.1 (see its THIRD-PARTY-NOTICES.md)
+   Source: https://github.com/lucide-icons/lucide
+   License: ISC. Copyright (c) 2026 Lucide Icons and Contributors.
+   Derived in part from Feather (https://github.com/feathericons/feather),
+   License: MIT. Copyright (c) 2013-present Cole Bemis.
+
+5. Sonner (`sonner` 2.0.8, dependency of `@betteroffice/docx-react`)
+   Source: https://github.com/emilkowalski/sonner
+   License: MIT
+
+Licence gate: `node scripts/atum-work/license-gate.mjs` refuses AGPL, GPL, SSPL, BUSL,
+NOASSERTION and unknown licences across the web and server production dependencies. JSZip's
+dual licence passes only through the MIT election recorded in item 3.

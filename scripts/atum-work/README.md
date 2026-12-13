@@ -12,6 +12,7 @@ git fetch --no-tags https://github.com/pingdotgg/t3code refs/tags/v0.1.15:refs/t
 node scripts/atum-work/fork-check.mjs --brand-map atum-work/brand.json
 node scripts/atum-work/fork-surface.mjs --check
 node scripts/atum-work/code-mode-gate.mjs
+node scripts/atum-work/license-gate.mjs
 ```
 
 `fork-check.mjs` replaces the old linear-rebase `replay.sh` for our merge-based upstream cadence:
@@ -24,6 +25,11 @@ count when `--next-tag <ref>` is passed.
 its identity default in Code mode and that unmodified upstream Code-mode suites match stock
 behavior under `VITE_ATUM_WORK_BUILD=1` (with any reviewed brand/theme visual-only differences
 documented in `scripts/atum-work/code-mode-gate.allowlist.json`).
+
+`license-gate.mjs` lists the production dependencies of `@t3tools/web` and the server (`t3`) and
+refuses AGPL, GPL (not LGPL), SSPL, BUSL, NOASSERTION and unknown licences. A dual licence with a
+refused option passes only through an election recorded in the script (JSZip: MIT, see `NOTICE`);
+reviewed upstream packages with proprietary terms are listed with their reason.
 
 ## Generate and build
 

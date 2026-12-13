@@ -1312,6 +1312,9 @@ importers:
       '@betteroffice/docx':
         specifier: 0.6.1
         version: 0.6.1(@betteroffice/fonts-cjk@0.5.0)(@betteroffice/fonts-intl@0.5.0)
+      '@betteroffice/docx-react':
+        specifier: 0.6.1
+        version: 0.6.1(@betteroffice/fonts-cjk@0.5.0)(@betteroffice/fonts-intl@0.5.0)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
       '@betteroffice/fonts':
         specifier: 0.5.0
         version: 0.5.0(@betteroffice/fonts-cjk@0.5.0)(@betteroffice/fonts-intl@0.5.0)
@@ -3746,6 +3749,9 @@ packages:
       '@napi-rs/canvas':
         optional: true
 
+  '@betteroffice/docx-i18n@0.6.1':
+    resolution: {integrity: sha512-j15zY7LmmS+FuMN/fZD+LJnGbIdPwQnE1IqdUuW4PuX/HZuN9rhkFHtdt3hgwaf8ZS847MQzKrPgj/QC5i2/ew==}
+
   '@betteroffice/docx-native-darwin-arm64@0.6.1':
     resolution: {integrity: sha512-TYTM+hs3CgRpBm4ShNIaajF//3Fl35sQ55dSwHtVqNL2qg2tdANql2B3/QLmJB69Z2ix5jDfU2tmLd3eVlIOcg==}
     engines: {node: ^20.16.0 || >=22.3.0}
@@ -3801,6 +3807,17 @@ packages:
   '@betteroffice/docx-native@0.6.1':
     resolution: {integrity: sha512-V7xELgXo7rlbOcwV4MtI2r/XKxOge0SV04UtnLl9eEv/WW900xJxg9XhUh7zbiY/BrK3df2c5Ops09qoxXv2FA==}
     engines: {node: ^20.19.0 || >=22.12.0}
+
+  '@betteroffice/docx-react@0.6.1':
+    resolution: {integrity: sha512-uHw3xRRbT4uDNtA4Z3lbYqktGxmlqbK8sCoSD0k99XUl6ENVQNDt5I0JnCdXVeDpzHqGKOEFKh3cyQjx6LH9XQ==}
+    peerDependencies:
+      react: ^18.0.0 || ^19.0.0
+      react-dom: ^18.0.0 || ^19.0.0
+    peerDependenciesMeta:
+      react:
+        optional: true
+      react-dom:
+        optional: true
 
   '@betteroffice/docx@0.6.1':
     resolution: {integrity: sha512-CXOiqGF20cloKkw+ej3qktFB8Hl+vsBOZIEGrkdMF3aLcURtBhslhcNBiC32vvwFWsX2DQm/F9PxL000ite6qA==}
@@ -14414,6 +14431,16 @@ packages:
   sonic-boom@5.0.2:
     resolution: {integrity: sha512-/JEruzo6yhNVhsLblTRchgTQHIt7SsdJP0YyrfWaNKjIOQDfrdZv9gwYraYCAsmKV39/LAdV31FLL5NCDpoL/A==}
 
+  sonner@2.0.8:
+    resolution: {integrity: sha512-UM/ByIoFra8yzV75n1o0Puu0bw5U/9UNnDacrJNspekBewIfsQ3D6ez1nvlWpt7aTsO6rujQtifBpycwIivqlg==}
+    peerDependencies:
+      '@types/react': ^18.0.0 || ^19.0.0
+      react: ^18.0.0 || ^19.0.0 || ^19.0.0-rc
+      react-dom: ^18.0.0 || ^19.0.0 || ^19.0.0-rc
+    peerDependenciesMeta:
+      '@types/react':
+        optional: true
+
   source-map-js@1.2.2:
     resolution: {integrity: sha512-KGj/8Y43x35aZVDtt+J4mK1hoLGHULMYfSkODJNQjNDC3oW1PqPoxMwo0pLUsWM/UEGzON/NxeHywEfNXNP3Vw==}
     engines: {node: '>=0.10.0'}
@@ -16476,6 +16503,8 @@ snapshots:
       - '@cfworker/json-schema'
       - supports-color
 
+  '@betteroffice/docx-i18n@0.6.1': {}
+
   '@betteroffice/docx-native-darwin-arm64@0.6.1':
     optional: true
 
@@ -16515,6 +16544,22 @@ snapshots:
       '@betteroffice/docx-native-linux-x64-musl': 0.6.1
       '@betteroffice/docx-native-win32-arm64-msvc': 0.6.1
       '@betteroffice/docx-native-win32-x64-msvc': 0.6.1
+
+  '@betteroffice/docx-react@0.6.1(@betteroffice/fonts-cjk@0.5.0)(@betteroffice/fonts-intl@0.5.0)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)':
+    dependencies:
+      '@betteroffice/docx': 0.6.1(@betteroffice/fonts-cjk@0.5.0)(@betteroffice/fonts-intl@0.5.0)
+      '@betteroffice/docx-i18n': 0.6.1
+      '@radix-ui/react-select': 2.4.4(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
+      clsx: 2.1.1
+      sonner: 2.0.8(@types/react@19.3.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
+    optionalDependencies:
+      react: 19.3.0
+      react-dom: 19.3.0(react@19.3.0)
+    transitivePeerDependencies:
+      - '@betteroffice/fonts-cjk'
+      - '@betteroffice/fonts-intl'
+      - '@types/react'
+      - '@types/react-dom'
 
   '@betteroffice/docx@0.6.1(@betteroffice/fonts-cjk@0.5.0)(@betteroffice/fonts-intl@0.5.0)':
     dependencies:
@@ -28129,6 +28174,13 @@ snapshots:
   sonic-boom@5.0.2:
     dependencies:
       atomic-sleep: 1.0.0
+
+  sonner@2.0.8(@types/react@19.3.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0):
+    dependencies:
+      react: 19.3.0
+      react-dom: 19.3.0(react@19.3.0)
+    optionalDependencies:
+      '@types/react': 19.3.0
 
   source-map-js@1.2.2: {}
 

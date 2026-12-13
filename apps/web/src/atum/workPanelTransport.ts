@@ -86,8 +86,17 @@ export function attachLiveWorkThreadViewStateSync(
   return createThreadViewStateSyncController(ref, liveWorkPanelTransport);
 }
 
-type Editor = Pick<DocxFileSync, "dirty" | "editorInstanceId" | "flush" | "lookupLiveRequest">;
 type BrokerRequest = Exclude<WorkPanelBrokerServerEvent, { kind: "connected" }>;
+type Editor = Pick<DocxFileSync, "dirty" | "editorInstanceId" | "flush" | "lookupLiveRequest"> & {
+  /** Reported so the server can refuse a live edit for an older version before dispatching it. */
+  readonly editorVersion?: number | undefined;
+  /** Present on studio editors that apply live edits in place (plan 5.5). */
+  readonly liveEdit?:
+    | ((
+        event: Extract<BrokerRequest, { kind: "live_edit" }>,
+      ) => Promise<WorkPanelBrokerRespondInput>)
+    | undefined;
+};
 
 export async function answerWorkEditorRequest(
   editor: Editor | undefined,
@@ -116,7 +125,15 @@ export async function answerWorkEditorRequest(
         }
       : { kind: "dedup_query", requestId, found: false };
   }
-  // W2's Word engine only accepts file-backed replacements.
+  if (editor?.liveEdit !== undefined) {
+    return editor.liveEdit(event).catch(() => ({
+      kind: "live_edit" as const,
+      requestId,
+      status: "failed" as const,
+      reason: "editor_error",
+    }));
+  }
+  // The backup Word editor only accepts file-backed replacements.
   return { kind: "live_edit", requestId, status: "stale_target", reason: "file_backed_editor" };
 }
 
@@ -164,6 +181,10 @@ export function attachWorkEditor(ref: ScopedThreadRef, relativePath: string, edi
         relativePath: path,
         editorInstanceId: sync.editorInstanceId,
         dirty: sync.dirty,
+        // Only live-edit editors report a version; the backup editor's report stays as it was.
+        ...(sync.liveEdit === undefined || sync.editorVersion === undefined
+          ? {}
+          : { editorVersion: sync.editorVersion }),
       }));
     const options = { reportFailure: false, reportDefect: false };
     const refresh = () => {

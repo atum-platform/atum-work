@@ -16,6 +16,7 @@ import {
   threadViewStateSync,
   timelineRowRenderer,
 } from "./seams";
+import { setWorkDocsStudioFlagForTests } from "./studios/workDocsStudioFlag";
 import {
   readActivePanelContext,
   usePresentationSlideStore,
@@ -45,6 +46,7 @@ const mocks = vi.hoisted(() => ({
         readonly waiting?: boolean;
       },
   docxMounts: 0,
+  docsStudioMounts: 0,
   slideScrollCalls: [] as number[],
   presentationSlideCount: 4,
 }));
@@ -145,6 +147,15 @@ vi.mock(import("../components/files/WorkDocxEditor"), () => ({
       mocks.docxMounts += 1;
     }, []);
     return <div data-testid="mock-work-docx-editor" />;
+  },
+}));
+
+vi.mock(import("./studios/WorkDocsStudio"), () => ({
+  default: () => {
+    useEffect(() => {
+      mocks.docsStudioMounts += 1;
+    }, []);
+    return <div data-testid="mock-work-docs-studio" />;
   },
 }));
 
@@ -329,7 +340,10 @@ describe.runIf(import.meta.env.VITE_ATUM_WORK_BUILD === "1")(
         await screen.unmount();
       }
 
-      // Verify writable .docx also stays on read-only fallback in Code mode (filePreviewRenderer returns null).
+      // Verify writable .docx also stays on read-only fallback in Code mode (filePreviewRenderer
+      // returns null), even with the Work Docs studio switched on.
+      setWorkDocsStudioFlagForTests(true);
+      mocks.docsStudioMounts = 0;
       const docxPath = "reports/code-parity.docx";
       mocks.fileReadError = { failure: "binary_file", relativePath: docxPath };
       mocks.assetUrlState = {
@@ -370,7 +384,12 @@ describe.runIf(import.meta.env.VITE_ATUM_WORK_BUILD === "1")(
           docxScreen.container.querySelector('[data-testid="mock-work-docx-editor"]'),
         ).toBeNull();
         expect(mocks.docxMounts).toBe(0);
+        expect(
+          docxScreen.container.querySelector('[data-testid="mock-work-docs-studio"]'),
+        ).toBeNull();
+        expect(mocks.docsStudioMounts).toBe(0);
       } finally {
+        setWorkDocsStudioFlagForTests(undefined);
         mocks.serverConfig = null;
         mocks.assetUrlState = { _tag: "Loading" };
         mocks.fileReadError = null;
