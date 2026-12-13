@@ -360,6 +360,7 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
   const [notesHidden, setNotesHidden] = useState(false);
   const [deleteDialog, setDeleteDialog] = useState<number | null>(null);
   const [canvasEditing] = useState(isWorkSlidesCanvasEditingEnabled);
+  const canvasPress = useRef<{ pointerId: number; x: number; y: number } | null>(null);
 
   const apiRef = useRef<PptxAsyncEditorApi | null>(null);
   const accessRef = useRef<PptxAsyncEditorAccess | null>(null);
@@ -463,7 +464,7 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
     selectionRef.current = tracked;
     if (!restoredRef.current) return;
     setSelection(tracked);
-    updateView({ selection: tracked?.shapeId === undefined ? "" : tracked.label });
+    updateView({ selection: tracked?.label ?? "" });
     if (tracked !== null) reportSlide(tracked.slide);
     try {
       const key = cursorKey(latest.current.props);
@@ -772,12 +773,17 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
           };
     return answerSlidesLiveEdit(
       {
-        api: () => (apiRef.current === editor ? liveApi : null),
+        api: () =>
+          apiRef.current === editor &&
+          !closingRef.current &&
+          !reloadingRef.current &&
+          !decidingRef.current
+            ? liveApi
+            : null,
         sync: () => syncRef.current,
         relativePath: () => latest.current.props.relativePath,
         readOnly: () => readOnlyRef.current,
-        selection: () =>
-          selectionRef.current?.shapeId === undefined ? undefined : selectionRef.current.label,
+        selection: () => selectionRef.current?.label,
         selectedTarget: () => selectionRef.current ?? undefined,
         navigate,
         assistantId: SLIDES_ASSISTANT_ID,
@@ -795,11 +801,11 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
           liveUndoTimerRef.current = setTimeout(() => setLiveUndoHint(false), LIVE_UNDO_HINT_MS);
         },
         onProposed: (proposal) => {
-          setProposals((previous) => {
-            const next = [...previous.filter((entry) => entry.id !== proposal.id), proposal];
-            proposalsRef.current = next;
-            return next;
-          });
+          proposalsRef.current = [
+            ...proposalsRef.current.filter((entry) => entry.id !== proposal.id),
+            proposal,
+          ];
+          setProposals(proposalsRef.current);
         },
       },
       event,
@@ -1037,30 +1043,8 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
       ownVersionsRef.current.delete(version);
       return;
     }
-    const access = accessRef.current;
-    if (proposalsRef.current.length > 0 && access !== null) {
-      // A proposal decided in the engine's own review controls is the assistant's change.
-      void access
-        .listProposals()
-        .then(async (pending) => {
-          const open = new Set(pending.map((proposal) => proposal.id));
-          const decided = proposalsRef.current.filter((proposal) => !open.has(proposal.id));
-          if (decided.length === 0) {
-            markManualEdit();
-            return;
-          }
-          proposalsRef.current = proposalsRef.current.filter((proposal) => open.has(proposal.id));
-          setProposals(proposalsRef.current);
-          const editor = apiRef.current;
-          const after = editor === null ? null : await readOutline(editor);
-          if (after !== null) baselineRef.current = after;
-          syncRef.current?.edited();
-          setDirty(true);
-          registrationRef.current?.refresh();
-        })
-        .catch(() => markManualEdit());
-      return;
-    }
+    // All proposal decisions go through decideProposal. Mark manual input synchronously so
+    // a tab close or a clean-editor acknowledgement cannot overtake it.
     markManualEdit();
   });
 
@@ -1156,11 +1140,13 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
     });
   };
 
-  const decideProposals = (decision: "accept" | "reject") => {
+  const decideProposals = (decision: "accept" | "reject", id?: string) => {
     if (decidingRef.current || liveDepthRef.current > 0) return;
     setDeciding(true);
     decidingRef.current = (async () => {
-      for (const proposal of proposalsRef.current) await decideProposal(proposal, decision);
+      for (const proposal of proposalsRef.current) {
+        if (id === undefined || id === proposal.id) await decideProposal(proposal, decision);
+      }
     })()
       .catch(() => {
         // A refused decision leaves the proposal in place for another attempt.
@@ -1180,6 +1166,22 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
     if (commands === null) return;
     if (fromStart) await goToNumber(1);
     await commands.execute("slideshow", null);
+  };
+
+  // The pinned editor has no separate read-only mode for object gestures. Cancel the
+  // captured drag before the native pointer-up commits it, leaving clicks and text input alone.
+  const guardCanvasDrag = (event: React.PointerEvent<HTMLDivElement>) => {
+    const press = canvasPress.current;
+    if (!press || press.pointerId !== event.pointerId) return;
+    if (event.type === "pointerup") canvasPress.current = null;
+    if (Math.hypot(event.clientX - press.x, event.clientY - press.y) < 4) return;
+    const stage = event.currentTarget.querySelector('[role="application"]');
+    if (stage?.hasPointerCapture(event.pointerId)) {
+      canvasPress.current = null;
+      stage.dispatchEvent(
+        new PointerEvent("pointercancel", { bubbles: true, pointerId: event.pointerId }),
+      );
+    }
   };
 
   const fileName = displayFileName(props.relativePath);
@@ -1404,6 +1406,14 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
           <div className="ms-auto flex items-center gap-1">
             <Button
               size="xs"
+              variant="ghost"
+              disabled={deciding || !commands}
+              onClick={() => void commands?.execute("proposalsPanel", null)}
+            >
+              {copy("work.cowork.w3.common.reviewChangesToggle")}
+            </Button>
+            <Button
+              size="xs"
               variant="outline"
               disabled={readOnly || deciding}
               onClick={() => decideProposals("accept")}
@@ -1415,7 +1425,7 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
             <Button
               size="xs"
               variant="outline"
-              disabled={deciding}
+              disabled={readOnly || deciding}
               onClick={() => decideProposals("reject")}
               data-work-slides-reject=""
             >
@@ -1436,7 +1446,81 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
         </div>
       ) : null}
       <WorkerHost rootRef={workerRoot} onError={() => refuse("render")}>
-        <div className="flex min-h-0 flex-1 flex-col" data-work-slides-canvas="">
+        <div
+          className="flex min-h-0 flex-1 flex-col"
+          data-work-slides-canvas=""
+          data-level-one={canvasEditing ? undefined : ""}
+          onPointerDownCapture={(event) => {
+            if (canvasEditing || !event.isPrimary || event.button !== 0) return;
+            canvasPress.current = null;
+            if (!(event.target instanceof Element) || !event.target.closest('[role="application"]'))
+              return;
+            const hit = contextRef.current?.geometry?.getPositionAtPoint(
+              event.clientX,
+              event.clientY,
+            );
+            if (hit?.kind !== "text" || event.target.hasAttribute("data-pptx-resize")) {
+              canvasPress.current = {
+                pointerId: event.pointerId,
+                x: event.clientX,
+                y: event.clientY,
+              };
+            }
+          }}
+          onPointerMoveCapture={guardCanvasDrag}
+          onPointerUpCapture={guardCanvasDrag}
+          onDragStartCapture={(event) => {
+            if (
+              !canvasEditing &&
+              event.target instanceof Element &&
+              event.target.closest("button[data-slide-id]")
+            )
+              event.preventDefault();
+          }}
+          onDropCapture={(event) => {
+            if (!canvasEditing) {
+              event.preventDefault();
+              event.stopPropagation();
+            }
+          }}
+          onContextMenuCapture={(event) => {
+            if (event.target instanceof Element && event.target.closest("button[data-slide-id]")) {
+              event.preventDefault();
+              event.stopPropagation();
+            }
+          }}
+          onKeyDownCapture={(event) => {
+            if (
+              event.target instanceof Element &&
+              event.target.closest("button[data-slide-id]") &&
+              ((!canvasEditing && event.altKey && /^Arrow(Up|Down)$/.test(event.key)) ||
+                event.key === "ContextMenu" ||
+                (event.shiftKey && event.key === "F10"))
+            ) {
+              event.preventDefault();
+              event.stopPropagation();
+            }
+          }}
+          onClickCapture={(event) => {
+            // 0.6.1 has no proposal-decision hook. Its native preview panel must use the
+            // same save barrier, live id and close promise as the banner.
+            if (!(event.target instanceof Element)) return;
+            const button = event.target.closest("button");
+            const action = button?.dataset.testid;
+            if (action !== "pptx-proposal-accept" && action !== "pptx-proposal-reject") return;
+            event.stopPropagation();
+            const id = button?.closest<HTMLElement>("[data-proposal-id]")?.dataset.proposalId;
+            if (id && !readOnly && !button?.disabled)
+              decideProposals(action === "pptx-proposal-accept" ? "accept" : "reject", id);
+          }}
+        >
+          {/* A stale preview cannot override the version the person reviewed. */}
+          <style>{`
+            [data-work-slides-canvas] [data-testid="pptx-proposal-force"],
+            [data-work-slides-canvas] aside:has(button[data-slide-id]) + div > button:last-child,
+            [data-work-slides-canvas][data-level-one] aside:has(button[data-slide-id]) + div,
+            [data-work-slides-canvas][data-level-one] [data-pptx-resize] {display:none!important}
+          `}</style>
           <PptxEditor
             file={deck}
             fonts={NO_FONTS}
@@ -1444,6 +1528,9 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
             className="min-h-0 flex-1"
             style={{ height: "100%" }}
             readOnly={readOnly}
+            shortcuts={
+              canvasEditing ? { deleteSlide: null } : { deleteSlide: null, duplicateSlide: null }
+            }
             i18n={translations}
             {...(savedView?.slide === undefined ? {} : { initialSlide: savedView.slide })}
             toolbar={null}

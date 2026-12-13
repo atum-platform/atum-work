@@ -265,9 +265,13 @@ const fileView = () =>
 
 /** Shows the shape's slide and returns where the shape is on screen (the flash overlay). */
 async function shapeRect(slide: number, name: string): Promise<DOMRect> {
-  expect((await liveEdit("highlight", { slide, shapeId: await shapeId(slide, name) })).status).toBe(
-    "applied",
-  );
+  // An immediately preceding keystroke may still be committing or painting. Re-read the
+  // target for this non-mutating navigation until the worker presents the current frame.
+  await expect
+    .poll(async () => liveEdit("highlight", { slide, shapeId: await shapeId(slide, name) }), {
+      timeout: 5_000,
+    })
+    .toMatchObject({ status: "applied" });
   await expect.poll(() => document.querySelector("[data-work-slides-highlight]")).not.toBeNull();
   return document.querySelector("[data-work-slides-highlight]")!.getBoundingClientRect();
 }
@@ -333,7 +337,7 @@ async function studioSession(options?: {
 }
 
 it("edits text, formatting and layout across Vietnamese and CJK slides offline and saves a verified deck", async () => {
-  await using _session = await studioSession();
+  await using _session = await studioSession({ canvasEditing: true });
   await using screen = await mountStudio();
   await waitForStudio(screen);
   // Mounted through the Work seam as the studio, not the read-only viewer.
@@ -547,6 +551,79 @@ it("rewrites the selected shape as one live transaction one Cmd+Z undoes, and re
   };
   expect(undone.slides[0]!.shapes.find((shape) => shape.name === "Tóm tắt")?.fill).toBeUndefined();
   expect((await broker.editor!.flush()).status).toBe("clean");
+});
+
+it("keeps native canvas and strip manipulation behind level 2", async () => {
+  await using _session = await studioSession();
+  await using screen = await mountStudio();
+  await waitForStudio(screen);
+  const closing = await shapeRect(3, "Kết luận");
+  await commands.pointerMove(closing.x + 40, closing.y + closing.height / 2);
+  await commands.pointerDown();
+  await commands.pointerMove(closing.x + 140, closing.y + closing.height / 2 + 30);
+  await commands.pointerUp();
+  expect((await readSlides({ slide: 3 })).slides[0]!.shapes[0]!.rect.x).toBe(600_000);
+  expect(broker.editor!.dirty).toBe(false);
+  expect(screen.getByRole("button", { name: "Add slide" }).query()).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Slide 2 of 3" }));
+  await expect.poll(() => fileView()?.selection).toBe("Slide 2");
+  const current = await readSlides();
+  expect(
+    await liveEdit(
+      "applyEdits",
+      {
+        expectVersion: current.version,
+        steps: [{ op: "setSlideNotes", text: "stale" }],
+      },
+      { selection: "Slide 3" },
+    ),
+  ).toMatchObject({ status: "stale_target", reason: "selection" });
+  await userEvent.keyboard("{Alt>}ArrowUp{/Alt}");
+  expect(await shapeText(1, "Tiêu đề")).toBe("Kế hoạch quý 4");
+});
+
+it("saves only the accepted proposal on immediate tab switch from native review", async () => {
+  await using _session = await studioSession();
+  {
+    await using screen = await mountStudio();
+    await waitForStudio(screen);
+    const read = await readSlides();
+    const slide = read.slides[2]!;
+    expect(
+      await liveEdit(
+        "proposeChanges",
+        {
+          expectVersion: read.version,
+          edits: [
+            {
+              type: "replaceText",
+              slideId: slide.slideId,
+              shapeId: slide.shapes[0]!.shapeId,
+              text: "Accepted",
+            },
+          ],
+        },
+        { requestId: "close-accepted" },
+      ),
+    ).toMatchObject({ status: "applied", result: { applied: false } });
+    await typeInto(1, "Tiêu đề", " manual");
+    await userEvent.keyboard("{Escape}");
+    await waitForSave(1);
+    expect(disk.writes[0]?.liveRequestIds).toBeUndefined();
+    expect(readQueuedWorkUserEditsForTests(threadRef).map((entry) => entry.summary)).toContainEqual(
+      expect.objectContaining({ kind: "text", diff: "- Kế hoạch quý 4\n+ Kế hoạch quý 4 manual" }),
+    );
+    resetQueuedWorkUserEditsForTests();
+    await userEvent.click(screen.getByRole("button", { name: "Review assistant changes" }));
+    await userEvent.click(screen.getByTestId("pptx-proposal-preview"));
+    await expect.element(screen.getByTestId("pptx-proposal-diff")).toBeVisible();
+    await userEvent.click(screen.getByTestId("pptx-proposal-accept"));
+  }
+  await using reopened = await mountStudio("r2");
+  await waitForStudio(reopened);
+  expect(await shapeText(3, "Kết luận")).toBe("Accepted");
+  expect(disk.writes.flatMap((write) => write.liveRequestIds ?? [])).toEqual(["close-accepted"]);
+  expect(readQueuedWorkUserEditsForTests(threadRef)).toEqual([]);
 });
 
 it("stages proposals for review with Accept changes and Reject changes", async () => {

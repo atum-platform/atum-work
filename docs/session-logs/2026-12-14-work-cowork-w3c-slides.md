@@ -101,7 +101,7 @@ round-trip proofs pass.
   rendered (no dead buttons). `slideshowExitHint` is likewise unused (the engine's own slideshow
   shows `exitSlideshowAction`).
 
-## Verification (local, final tree)
+## Builder verification (local, 3de45e416e)
 
 | Check                                                                                                                                                                                               | Result                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -134,3 +134,32 @@ delta (BO-7) is measured on the packaged build.
   pointer-edit and round-trip proofs before `work.slidesStudio.canvasEditing` is switched on.
 - Live slide images wait for an engine `renderPng`; the file-backed render tools cover it today.
 - Zoom is not restored on reopen (the engine reports a resolved zoom, not the person's choice).
+
+## Single-pass review of 3de45e416e
+
+The editor now reports a slide-only selection as well as a selected shape. Invalid explicit
+targets, ambiguous names and empty searches refuse before mutation. Friendly text proposals
+using slide and shape IDs resolve to the engine's story ranges. Structural batch aliases return
+the same unsupported result as the native operation names.
+
+The locked review action opens BetterOffice's own proposal panel and canvas preview. Its
+decisions and the banner share the same ArtifactFileSync transaction and close promise. This
+removes the asynchronous proposal-list check that could delay marking a manual edit dirty.
+The engine has no separate object gesture switch or proposal-decision hook in 0.6.1. The
+adapter cancels level-one object drags and slide reordering, hides the unconfirmed slide
+deletion path and routes native review clicks by proposal ID. Recheck these DOM bindings
+when updating the pinned engine.
+
+The refusal boundary now loads with the seam so even a failed editor import is counted.
+The editor and its engine remain lazy. The bundle figures above precede this change.
+The Chromium test project initializes Vitest's dynamic import helper before the upstream
+presentation worker's static dependencies. Production worker code is untouched.
+With three Chromium workers, Vitest reused contexts and nine fallback assertions inherited
+an earlier suite's blocked probe. The per-context route stays installed and starts a fresh
+request log for each guarded test, so each assertion measures that test's traffic.
+
+Focused verification before committing passed all 15 Slides Chromium tests, including a
+real read-only viewer open under the offline guard, both levels of pointer editing, and
+immediate tab closure after native preview acceptance. The manual save before acceptance
+had no live ID. Reopening showed the accepted text and exactly one saved request ID with
+no assistant entry in the journal. Both flags remain off pending the packaged proofs above.

@@ -120,6 +120,17 @@ const networkGuards = new WeakMap<object, { external: string[]; local: string[] 
 
 const browserTestProject = {
   extends: true,
+  plugins: [
+    {
+      name: "atum-presentation-worker-test-imports",
+      transform(code, id) {
+        if (!id.includes("/office/presentation.worker.ts?")) return;
+        // Vitest installs this helper in the worker body. Static dependencies already use
+        // dynamic imports during initialization, so it must run before those imports.
+        return `import "data:text/javascript,globalThis.__vitest_browser_runner__={wrapDynamicImport:(f,s)=>f(s)}";\n${code}`;
+      },
+    },
+  ],
   // Pre-bundle lazy browser and worker dependencies to avoid mid-run reloads.
   optimizeDeps: {
     include: [
@@ -193,7 +204,14 @@ const browserTestProject = {
         blockExternalNetwork: async ({ page }) => {
           const origin = new URL(page.url()).origin;
           const context = page.context();
-          if (networkGuards.has(context)) return;
+          // Vitest reuses contexts between files when there are fewer workers than suites.
+          // Keep the route installed, but start a fresh request log for each guarded test.
+          const existing = networkGuards.get(context);
+          if (existing) {
+            existing.external.length = 0;
+            existing.local.length = 0;
+            return;
+          }
           const guard = { external: [] as string[], local: [] as string[] };
           networkGuards.set(context, guard);
           await context.route("**/*", (route) => {

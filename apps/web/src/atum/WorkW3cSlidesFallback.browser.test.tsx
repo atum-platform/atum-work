@@ -7,6 +7,7 @@ import "~/index.css";
 import { makeDeck } from "../../test/fixtures/pptx/makeDeck";
 import { render } from "../../test/render";
 import { sha256Hex } from "~/components/files/artifactFileSync";
+import Presentation from "~/components/files/office/Presentation";
 import { filePreviewRenderer } from "./seams";
 import {
   resetWorkSlidesStudioFallbacksForTests,
@@ -80,7 +81,7 @@ vi.mock(import("~/state/use-atom-command"), async (original) => ({
 const environmentId = EnvironmentId.make("environment-local");
 const threadId = ThreadId.make("thread-w3c-slides-fallback");
 
-function mount(relativePath: string, mode: "work" | "code" = "work") {
+function mount(relativePath: string, mode: "work" | "code" = "work", realViewer = false) {
   const container = document.createElement("div");
   container.style.cssText = "display:flex;flex-direction:column;width:900px;height:700px";
   const studio = filePreviewRenderer(
@@ -91,7 +92,17 @@ function mount(relativePath: string, mode: "work" | "code" = "work") {
       cwd: "/workspace",
       relativePath,
       revision: "r1",
-      fallback: <p>Read-only presentation viewer</p>,
+      fallback: realViewer ? (
+        <Presentation
+          bytes={harness.bytes.slice().buffer}
+          onDetails={() => undefined}
+          onError={(cause) => {
+            throw cause;
+          }}
+        />
+      ) : (
+        <p>Read-only presentation viewer</p>
+      ),
     },
     mode,
   );
@@ -183,10 +194,18 @@ it("falls back once per file when the editor refuses, and reopens straight in th
   expect(workSlidesStudioFallbackCount()).toBe(2);
 });
 
-it("falls back when the slide canvas crashes while rendering", async () => {
+it("paints the real upstream presentation viewer offline after an editor crash", async () => {
   await using _session = await studioSession("crash");
-  await using screen = await mount("Crash.pptx");
-  await expectReadOnlyFallback(screen, "Crash.pptx");
+  await using screen = await mount("Crash.pptx", "work", true);
+  await expect.poll(() => screen.container.textContent).toContain("Opened in read-only view");
+  await expect
+    .poll(() => screen.container.textContent, { timeout: 10_000 })
+    .toContain("Slide 1 of 1");
+  await expect
+    .poll(() => screen.container.querySelector("canvas")?.width ?? 0, { timeout: 5_000 })
+    .toBeGreaterThan(0);
+  expect(screen.container.querySelector("[data-work-slides-studio]")).toBeNull();
+  expect(harness.writes).toBe(0);
   expect(workSlidesStudioFallbackCount()).toBe(1);
 });
 

@@ -110,12 +110,17 @@ const SLIDE_OPS = new Set(["setSlideNotes", "setSlideBackground"]);
 /** Creating, removing or reordering slides and shapes: proposals or the file-backed tools. */
 const STRUCTURAL_OPS = new Set([
   "insertSlide",
+  "createSlide",
+  "removeSlide",
   "addSlide",
   "deleteSlide",
   "duplicateSlide",
   "moveSlide",
   "addTextBox",
   "addShape",
+  "createShape",
+  "insertShape",
+  "deleteShape",
   "addPicture",
   "removeShape",
   "reorderShape",
@@ -151,6 +156,14 @@ function asPayload(value: unknown): Payload {
 function stringField(payload: Payload, key: string): string | undefined {
   const value = payload[key];
   return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+// A malformed explicit target must never turn into "use the selection" or "replace everything".
+function targetField(payload: Payload, key: string): string | undefined {
+  const value = stringField(payload, key);
+  if (payload[key] !== undefined && value === undefined)
+    throw new LiveRefusal({ code: "invalid-step" });
+  return value;
 }
 
 function stale(
@@ -207,7 +220,7 @@ function resolveSlide(
   payload: Payload,
   context: SlidesLiveEditContext,
 ): { readonly slide: ReadSlide; readonly number: number } {
-  const slideId = stringField(payload, "slideId");
+  const slideId = targetField(payload, "slideId");
   const number = payload.slide;
   let index = -1;
   if (slideId !== undefined) index = deck.slides.findIndex((slide) => slide.id === slideId);
@@ -219,7 +232,8 @@ function resolveSlide(
       selected === undefined ? 0 : deck.slides.findIndex((slide) => slide.id === selected.slideId);
   }
   const slide = deck.slides[index];
-  if (slide === undefined) throw new LiveRefusal({ code: "missing-target" });
+  if (slide === undefined || (number !== undefined && number !== index + 1))
+    throw new LiveRefusal({ code: "missing-target" });
   return { slide, number: index + 1 };
 }
 
@@ -230,11 +244,11 @@ function resolveShape(
   context: SlidesLiveEditContext,
 ): { readonly slide: ReadSlide; readonly number: number; readonly shape: ReadShape } {
   const selected = context.selectedTarget();
-  const named = stringField(payload, "shapeId") ?? stringField(payload, "shape");
-  const shapeId =
-    named ??
-    (payload.slide === undefined && payload.slideId === undefined ? selected?.shapeId : undefined);
-  if (shapeId === undefined) throw new LiveRefusal({ code: "missing-target" });
+  const explicitId = targetField(payload, "shapeId");
+  const name = targetField(payload, "shape");
+  const shapeId = explicitId ?? (name === undefined ? selected?.shapeId : undefined);
+  if (shapeId === undefined && name === undefined)
+    throw new LiveRefusal({ code: "missing-target" });
   const owner = deck.slides.findIndex((slide) =>
     flatShapes(slide.shapes).some((shape) => shape.id === shapeId),
   );
@@ -243,16 +257,22 @@ function resolveShape(
       ? { slide: deck.slides[owner]!, number: owner + 1 }
       : resolveSlide(deck, payload, context);
   const shapes = flatShapes(slide.shapes);
-  const shape =
-    shapes.find((candidate) => candidate.id === shapeId) ??
-    shapes.find((candidate) => candidate.name === shapeId);
+  const matches = shapes.filter(
+    (candidate) =>
+      (shapeId === undefined || candidate.id === shapeId) &&
+      (name === undefined || candidate.name === name),
+  );
+  if (matches.length > 1) throw new LiveRefusal({ code: "ambiguous-target" });
+  const shape = matches[0];
   if (shape === undefined) throw new LiveRefusal({ code: "missing-target" });
   return { slide, number, shape };
 }
 
 function storyOf(deck: ReadOk, shape: ReadShape, payload: Payload): ReadStory {
-  const storyId = stringField(payload, "storyId");
+  const storyId = targetField(payload, "storyId");
   const stories = deck.stories.filter((story) => story.shapeId === shape.id);
+  if (storyId === undefined && stories.length > 1)
+    throw new LiveRefusal({ code: "ambiguous-target" });
   const story =
     storyId === undefined ? stories[0] : stories.find((candidate) => candidate.storyId === storyId);
   if (story === undefined) throw new LiveRefusal({ code: "missing-target" });
@@ -273,7 +293,7 @@ interface TextSpan {
  */
 function textSpan(story: ReadStory, payload: Payload, wholeStoryOk: boolean): TextSpan {
   const base = { slideId: story.slideId, shapeId: story.shapeId, storyId: story.storyId };
-  const find = stringField(payload, "find");
+  const find = targetField(payload, "find");
   if (find !== undefined) {
     const start = story.text.indexOf(find);
     if (start < 0) throw new LiveRefusal({ code: "missing-target" });
@@ -315,7 +335,9 @@ function editSteps(deck: ReadOk, payload: Payload, context: SlidesLiveEditContex
       target: native,
       ...rest
     } = step;
-    if (typeof native === "object" && native !== null) {
+    if (native !== undefined) {
+      if (typeof native !== "object" || native === null || Array.isArray(native))
+        throw new LiveRefusal({ code: "invalid-step" });
       return { ...rest, op, target: native } as unknown as PptxEditStep;
     }
     if (SLIDE_OPS.has(op)) {
@@ -357,11 +379,27 @@ function proposalEdits(
   const edits = items.map((raw): ProposalEdit => {
     const item = asPayload(raw);
     const type = stringField(item, "type") ?? stringField(item, "op");
-    if (type === undefined) throw new LiveRefusal({ code: "invalid-step" });
-    const native =
-      typeof item.storyId === "string" ||
-      (typeof item.slideId === "string" && typeof item.shape !== "string") ||
-      typeof item.afterSlideId === "string";
+    if (type === undefined || item.target !== undefined)
+      throw new LiveRefusal({ code: "invalid-step" });
+    const textEdit =
+      type === "replaceText" || type === "formatText" || type === "setParagraphAlignment";
+    if ((type === "replaceText" || type === "setSlideNotes") && typeof item.text !== "string")
+      throw new LiveRefusal({ code: "invalid-step" });
+    if (
+      textEdit &&
+      (item.start !== undefined || item.end !== undefined) &&
+      (typeof item.storyId !== "string" ||
+        !Number.isInteger(item.start) ||
+        !Number.isInteger(item.end))
+    )
+      throw new LiveRefusal({ code: "invalid-step" });
+    const native = textEdit
+      ? item.start !== undefined
+      : type === "setStoryParagraphs" ||
+        item.afterSlideId !== undefined ||
+        (typeof item.slideId === "string" &&
+          typeof item.shape !== "string" &&
+          (!SHAPE_OPS.has(type) || typeof item.shapeId === "string"));
     const { op: _op, ...withoutOp } = item;
     if (native) {
       noteSlide(
@@ -380,25 +418,17 @@ function proposalEdits(
     noteSlide(slide.id);
     switch (type) {
       case "replaceText":
+      case "setParagraphAlignment":
       case "formatText": {
         const span = textSpan(storyOf(deck, shape, item), item, true);
+        const range = { type, storyId: span.storyId, start: span.start, end: span.end };
+        if (type === "setParagraphAlignment") return { ...range, alignment: item.alignment };
         return type === "replaceText"
-          ? {
-              type,
-              storyId: span.storyId,
-              start: span.start,
-              end: span.end,
-              text: String(item.text ?? ""),
-            }
-          : {
-              type,
-              storyId: span.storyId,
-              start: span.start,
-              end: span.end,
-              patch: asPayload(item.patch),
-            };
+          ? { ...range, text: item.text }
+          : { ...range, patch: asPayload(item.patch) };
       }
       case "setShapeRect":
+      case "setShapeAdjust":
       case "setShapeFill":
       case "setShapeStroke":
       case "removeShape": {

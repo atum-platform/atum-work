@@ -21,11 +21,11 @@ import { attachLiveWorkThreadViewStateSync } from "./workPanelTransport";
 import { isWorkDocsStudioEnabled } from "./studios/workDocsStudioFlag";
 import { isWorkSheetsStudioEnabled } from "./studios/workSheetsStudioFlag";
 import { isWorkSlidesStudioEnabled } from "./studios/workSlidesStudioFlag";
+import WorkSlidesStudio from "./studios/WorkSlidesStudio";
 
 const LazyWorkDocxEditor = lazy(() => import("../components/files/WorkDocxEditor"));
 const LazyWorkDocsStudio = lazy(() => import("./studios/WorkDocsStudio"));
 const LazyWorkSheetsStudio = lazy(() => import("./studios/WorkSheetsStudio"));
-const LazyWorkSlidesStudio = lazy(() => import("./studios/WorkSlidesStudio"));
 
 export interface FilePreviewSeamInput {
   readonly environmentId: EnvironmentId;
@@ -135,15 +135,12 @@ export function filePreviewRenderer(
   };
   if (slides) {
     const { initialPage: _page, targetPage: _target, ...slidesProps } = editorProps;
-    return createElement(
-      Suspense,
-      { fallback: file.loadingFallback ?? null },
-      createElement(LazyWorkSlidesStudio, {
-        ...slidesProps,
-        targetSlide: file.targetSlide,
-        loadingFallback: file.loadingFallback,
-      }),
-    );
+    // Keep the refusal boundary outside the lazy editor chunk so a failed import is counted too.
+    return createElement(WorkSlidesStudio, {
+      ...slidesProps,
+      targetSlide: file.targetSlide,
+      loadingFallback: file.loadingFallback,
+    });
   }
   if (sheets) {
     const { initialPage: _page, targetPage: _target, ...sheetsProps } = editorProps;

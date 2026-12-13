@@ -636,6 +636,20 @@ describe("Slides live edits (plan 5.5, 6.3)", () => {
         steps: [{ op: "replaceText", shapeId: "zz", text: "x" }],
       }),
     ).toMatchObject({ status: "stale_target", reason: "missing-target" });
+    for (const target of [
+      { shapeId: "" },
+      { shapeId: "Tiêu đề" },
+      { slide: 2, slideId: "s1", shapeId: "a" },
+      { find: "" },
+      { target: null },
+    ]) {
+      expect(
+        await test.answer("applyEdits", {
+          expectVersion: "v2",
+          steps: [{ op: "replaceText", ...target, text: "x" }],
+        }),
+      ).toMatchObject({ status: "stale_target" });
+    }
     // Nothing selected and no target named.
     test.select(undefined);
     expect(await test.answer("applyEdits", { expectVersion: "v2", steps })).toMatchObject({
@@ -657,9 +671,18 @@ describe("Slides live edits (plan 5.5, 6.3)", () => {
         steps: [{ op: "replaceText", shapeId: "b", find: "上海", text: "大阪" }],
       }),
     ).toMatchObject({ status: "applied", result: { ok: true } });
-    expect(
-      await test.answer("applyEdits", { expectVersion: "v1", steps: [{ op: "insertSlide" }] }),
-    ).toMatchObject({ status: "stale_target", reason: "unsupported" });
+    for (const op of [
+      "insertSlide",
+      "deleteSlide",
+      "createShape",
+      "insertShape",
+      "deleteShape",
+      "removeShape",
+    ]) {
+      expect(
+        await test.answer("applyEdits", { expectVersion: "v1", steps: [{ op }] }),
+      ).toMatchObject({ status: "stale_target", reason: "unsupported" });
+    }
     expect(
       await test.answer("applyEdits", { expectVersion: "v1", steps: [{ op: "explode" }] }),
     ).toMatchObject({ status: "stale_target", reason: "invalid-step" });
