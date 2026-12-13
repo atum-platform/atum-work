@@ -1,3 +1,5 @@
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import { withWorkspaceModels, unavailableSelection } from "../provider/advertisedSelection.ts";
 import { classifyCodexManagedError } from "../provider/CodexManagedErrors.ts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
@@ -282,6 +284,7 @@ export const layer: Layer.Layer<
   | GitWorkflowService.GitWorkflowService
   | ProjectService.ProjectService
   | ProviderAuthService.ProviderAuthService
+  | ProviderRegistry.ProviderRegistry
   | ProjectionStore.ProjectionStoreV2
   | ProviderSessionManager.ProviderSessionManagerV2
   | RunExecutionService.RunExecutionServiceV2
@@ -300,6 +303,7 @@ export const layer: Layer.Layer<
     const { baseDir } = yield* ServerConfig.ServerConfig;
     const projects = yield* ProjectService.ProjectService;
     const providerAuth = yield* ProviderAuthService.ProviderAuthService;
+    const providers = yield* ProviderRegistry.ProviderRegistry;
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
@@ -911,6 +915,29 @@ export const layer: Layer.Layer<
       }
       const resolvedRuntimePolicy = resolvedPolicy.success;
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
+      // Work uses hidden scratch threads and visible work-learning threads. Read
+      // the latest published catalog at dispatch without launching provider or skills probes.
+      if (
+        message.creationSource === "mcp" &&
+        run.delegatedTaskId === undefined &&
+        (projection.thread.hidden || projection.thread.id.startsWith("work-learning-"))
+      ) {
+        const provider = withWorkspaceModels(
+          yield* providers.getProviders,
+          resolvedRuntimePolicy.cwd ?? undefined,
+        ).find((row) => row.instanceId === run.providerInstanceId);
+        const problem = unavailableSelection(provider, run.modelSelection);
+        if (problem) {
+          yield* settleStartFailure({
+            signal: "model-unavailable",
+            title: "Model unavailable",
+            error: new Error(problem),
+            message: problem,
+          });
+          return;
+        }
+        if (!(yield* isCurrentAttemptInStatus("starting"))) return;
+      }
       const existingSessionProjection = projection.providerSessions.find(
         (candidate) => candidate.id === providerSessionId,
       );

@@ -633,7 +633,8 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
               input.workspaceStrategy.worktreePath,
             );
           if (!replaying && input.modelSelection !== undefined) {
-            const { instanceId, model } = input.modelSelection;
+            const selection = input.modelSelection;
+            const { instanceId } = selection;
             const registry = yield* ProviderRegistry.ProviderRegistry;
             const providers = yield* registry.getProviders;
             if (input.unattended) {
@@ -661,9 +662,11 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
               const provider = OrchestrationMcp.withWorkspaceModels(providers, cwd).find(
                 (candidate) => candidate.instanceId === instanceId,
               );
-              return provider === undefined
-                ? Effect.void
-                : OrchestrationMcp.requireAdvertisedModel(provider, model);
+              return OrchestrationMcp.requireExplicitSelection(
+                provider,
+                selection,
+                consent !== undefined || input.hidden === true,
+              );
             };
             const checked = requireModel(providers);
             yield* cwd === undefined
