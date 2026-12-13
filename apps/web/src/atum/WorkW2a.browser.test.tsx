@@ -14,6 +14,7 @@ import {
   type ArtifactWriteRequest,
   sha256Hex,
 } from "~/components/files/artifactFileSync";
+import { answerWorkEditorRequest } from "./workPanelTransport";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { render } from "../../test/render";
 import {
@@ -278,6 +279,46 @@ describe("W2a browser behavior: two-window ArtifactFileSync flush/conflict & sen
     expect(api.getDiskText()).toBe("H2-agent-final");
     await expect.element(editorA).toHaveValue("H2-agent-final");
     await expect.element(editorB).toHaveValue("H2-agent-final");
+  });
+
+  it("returns typed broker responses from the registered editor, failing closed after unmount", async () => {
+    const initial = textEncoder.encode("start");
+    const hash = await sha256Hex(initial);
+    const editor = new ArtifactFileSync(
+      {
+        serialize: async () => initial,
+        write: async () => ({ status: "saved" }),
+        readDisk: async () => initial,
+        load: () => {},
+        onStateChange: () => {},
+      },
+      hash,
+    );
+    try {
+      const request = {
+        kind: "flush" as const,
+        threadId: ThreadId.make("thread"),
+        relativePath: "Memo.docx",
+        requestId: "flush-id",
+      };
+      expect(await answerWorkEditorRequest(editor, request)).toMatchObject({
+        kind: "flush",
+        state: "clean",
+        requestId: "flush-id",
+        diskSha256: hash,
+      });
+      expect(await answerWorkEditorRequest(undefined, request)).toMatchObject({ state: "failed" });
+      await editor.executeLiveRequest("edit", () => true);
+      expect(
+        await answerWorkEditorRequest(editor, {
+          ...request,
+          kind: "dedup_query",
+          queryRequestId: "edit",
+        }),
+      ).toMatchObject({ found: true, outcome: "applied", editorVersion: 1 });
+    } finally {
+      editor.dispose();
+    }
   });
 
   it("attaches { connectionId, windowId, panelRevision, activeSurfaceId, selection } to readActivePanelContext via sync controller", async () => {

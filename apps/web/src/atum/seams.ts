@@ -86,7 +86,11 @@ export function filePreviewRenderer(
     { fallback: file.loadingFallback ?? null },
     createElement(LazyWorkDocxEditor, {
       environmentId: file.environmentId,
-      threadRef: file.threadRef,
+      threadRef:
+        file.threadRef ??
+        ("threadId" in file.resource
+          ? { environmentId: file.environmentId, threadId: file.resource.threadId }
+          : undefined),
       resource: file.resource,
       cwd: file.cwd,
       relativePath: file.relativePath,

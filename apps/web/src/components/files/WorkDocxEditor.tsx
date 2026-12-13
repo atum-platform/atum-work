@@ -20,6 +20,7 @@ import { projectEnvironment } from "~/state/projects";
 import { useAtomCommand } from "~/state/use-atom-command";
 
 import { extractDocumentTitleFromOoxmlBytes } from "~/atum/documentTitle";
+import { attachWorkEditor } from "~/atum/workPanelTransport";
 import { useWorkFileViewStore } from "~/atum/workPanel";
 import {
   bytesToBase64,
@@ -193,6 +194,7 @@ export default function WorkDocxEditor(props: WorkDocxEditorProps) {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Owns the autosave controller for the loaded document and saves pending edits when the panel closes.
   useEffect(() => {
     if (initial.status !== "ready") return;
+    let registration: ReturnType<typeof attachWorkEditor> | undefined;
     const sync = new DocxFileSync(
       {
         serialize: async () => {
@@ -202,12 +204,19 @@ export default function WorkDocxEditor(props: WorkDocxEditorProps) {
         load: (bytes) => editorRef.current?.load(bytes),
         write,
         readDisk,
-        onStateChange: setState,
+        onStateChange: (next) => {
+          setState(next);
+          registration?.refresh();
+        },
       },
       initial.sha256,
     );
     syncRef.current = sync;
+    const current = latest.current.props;
+    if (current.threadRef)
+      registration = attachWorkEditor(current.threadRef, current.relativePath, sync);
     return () => {
+      registration?.dispose();
       syncRef.current = null;
       void sync
         .flush()

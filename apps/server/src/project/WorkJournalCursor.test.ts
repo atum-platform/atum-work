@@ -47,6 +47,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as WorkFileWriter from "./WorkFileWriter.ts";
 import * as WorkPanelService from "./WorkPanelService.ts";
 import { collapseUserEditsToBounds } from "./WorkPanelService.ts";
+import { writeWorkFileViaRpc } from "./workRpcHelpers.ts";
 import { formatActivePanelAppContext } from "./workDeliverable.ts";
 
 describe("Work typed userEdits journal, overflow collapse, and RunExecutionService journal cursor (§5.2, §5.5)", () => {
@@ -154,6 +155,8 @@ describe("Work typed userEdits journal, overflow collapse, and RunExecutionServi
     assert.include(firstSummary.text ?? "", "earlier edits to Memo.docx");
     // Newest entry is preserved verbatim.
     assert.strictEqual(collapsedByCount.at(-1)?.seq, 215);
+    const unrelated = collapseUserEditsToBounds(sampleEdits.slice(0, 2), { maxEntries: 1 });
+    assert.strictEqual(unrelated[0]?.path, "multiple files");
 
     // Overflow collapse at >16 KiB bytes (even with <200 entries).
     const bigDiffs = Array.from({ length: 40 }, (_, idx) => ({
@@ -416,6 +419,45 @@ describe("Work typed userEdits journal, overflow collapse, and RunExecutionServi
             assert.strictEqual(afterTurn4.ackedSeq, 2);
             assert.strictEqual(afterTurn4.entries.length, 0);
 
+            const rpc = {
+              threadId,
+              cwd: workspaceRoot,
+              relativePath: "Manual.docx",
+              expectedSha256: null,
+              contents: "one",
+              requestId: "manual-save",
+            };
+            yield* writeWorkFileViaRpc(undefined, workWriter, rpc, workPanel);
+            yield* writeWorkFileViaRpc(undefined, workWriter, rpc, workPanel);
+            const manual = yield* workPanel.getPendingUserEdits(threadId);
+            assert.lengthOf(manual.entries, 1);
+            assert.deepStrictEqual(manual.entries[0]?.summary, {
+              kind: "opaque",
+              path: "Manual.docx",
+            });
+            yield* workPanel.appendUserEdits(
+              threadId,
+              Array.from({ length: 14 }, (_, i) => ({
+                path: "Manual.docx",
+                summary: {
+                  kind: "text" as const,
+                  path: "Manual.docx",
+                  diff: `edit-${i} ${"x".repeat(300)}`,
+                },
+              })),
+            );
+            let delivered = "";
+            yield* runExec.startRootRun(
+              makeRunInput(5, (turn) => {
+                delivered = turn.appContext?.find((c) => c.key === "work_active_panel")?.text ?? "";
+                return Effect.void;
+              }),
+            );
+            const remaining = yield* workPanel.getPendingUserEdits(threadId);
+            assert.isAbove(remaining.entries.length, 0);
+            assert.include(delivered, `[#${remaining.ackedSeq}]`);
+            assert.notInclude(delivered, `[#${remaining.ackedSeq + 1}]`);
+            assert.strictEqual(remaining.entries[0]?.seq, remaining.ackedSeq + 1);
             // Verify C7 turn-start snapshots were created for Memo.docx!
             const history = yield* workWriter.listHistory({
               workspaceRoot,

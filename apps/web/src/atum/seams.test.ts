@@ -37,7 +37,9 @@ describe("atum seams (S-1) Code-mode identity defaults", () => {
       filePreviewRenderer({ ...sampleDocxInput, relativePath: "Deck.pptx" }, "work"),
     ).toBeNull();
     expect(filePreviewRenderer({ ...sampleDocxInput, canEdit: false }, "work")).toBeNull();
-    expect(filePreviewRenderer(sampleDocxInput, "work")).not.toBeNull();
+    expect(filePreviewRenderer(sampleDocxInput, "work")).toMatchObject({
+      props: { children: { props: { threadRef: sampleRef } } },
+    });
     expect(isEditableWorkDocx("Memo.DOCX")).toBe(true);
     expect(isEditableWorkDocx("Memo.md")).toBe(false);
   });

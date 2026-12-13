@@ -4,6 +4,7 @@ import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
+import type { ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -235,6 +236,29 @@ export function historyDirectoryForFile(
   );
 }
 
+export async function verifiedHistoryDirectory(
+  root: string,
+  relativePath: string,
+  create: boolean,
+) {
+  let dir = root;
+  for (const segment of [...WORK_HISTORY_DIR_SEGMENTS, ...relativePath.split("/")]) {
+    dir = NodePath.join(dir, segment);
+    if (create) {
+      await NodeFSP.mkdir(dir).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "EEXIST") throw error;
+      });
+    }
+    const stat = await NodeFSP.lstat(dir).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+      return null;
+    });
+    if (stat === null && !create) return historyDirectoryForFile(root, relativePath);
+    if (!stat?.isDirectory()) throw new Error("History path must contain only directories");
+  }
+  return dir;
+}
+
 export function canonicalPathLockKey(realTargetPath: string): string {
   return `path:${realTargetPath}`;
 }
@@ -301,7 +325,7 @@ export class CanonicalFileLockRegistry {
   ): Effect.Effect<A, E, R> => {
     type LockAttemptOutcome = { readonly done: true; readonly value: A } | { readonly done: false };
 
-    const attempt = (remainingRetries: number): Effect.Effect<A, E, R> =>
+    const attempt = (): Effect.Effect<A, E, R> =>
       Effect.promise(() => computeCanonicalLockKeys(realTargetPath)).pipe(
         Effect.flatMap((initialKeys) =>
           this.withKeys(
@@ -311,7 +335,7 @@ export class CanonicalFileLockRegistry {
                 const same =
                   currentKeys.length === initialKeys.length &&
                   currentKeys.every((key, idx) => key === initialKeys[idx]);
-                if (same || remainingRetries <= 0) {
+                if (same) {
                   return Effect.map(effect, (value): LockAttemptOutcome => ({ done: true, value }));
                 }
                 return Effect.succeed<LockAttemptOutcome>({ done: false });
@@ -319,11 +343,9 @@ export class CanonicalFileLockRegistry {
             ),
           ),
         ),
-        Effect.flatMap((outcome) =>
-          outcome.done ? Effect.succeed(outcome.value) : attempt(remainingRetries - 1),
-        ),
+        Effect.flatMap((outcome) => (outcome.done ? Effect.succeed(outcome.value) : attempt())),
       );
-    return attempt(8);
+    return attempt();
   };
 }
 
@@ -340,8 +362,26 @@ export const withFullSyncTransaction = <A, E, R>(
 ): Effect.Effect<A, E | import("effect/sql/SqlError").SqlError, R> =>
   durableSqlGate.withPermits(1)(
     Effect.acquireUseRelease(
-      sql`PRAGMA synchronous = FULL`.pipe(Effect.ignore),
+      sql`PRAGMA synchronous = FULL`,
       () => sql.withTransaction(effect),
       () => sql`PRAGMA synchronous = NORMAL`.pipe(Effect.ignore),
     ),
   );
+
+// A live dispatch and a file-backed assistant mutation must agree on the hold
+// before either touches the editor or the file. Autosaves never take this gate.
+export const assistantMutations = new CanonicalFileLockRegistry();
+
+export const defaultResolveWorkspaceRoot = (sql: SqlClient.SqlClient) =>
+  Effect.fn("WorkFile.defaultResolveWorkspaceRoot")(function* (threadId: ThreadId) {
+    const rows = yield* sql<{ readonly root: string | null }>`
+      SELECT COALESCE(
+        CASE WHEN json_valid(t.payload_json) THEN NULLIF(json_extract(t.payload_json, '$.worktreePath'), '') END,
+        p.workspace_root
+      ) AS root
+      FROM orchestration_v2_projection_threads t
+      LEFT JOIN projection_projects p ON p.project_id = t.project_id
+      WHERE t.thread_id = ${threadId} AND t.deleted_at IS NULL
+    `;
+    return rows[0]?.root ?? null;
+  }, Effect.orDie);

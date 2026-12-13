@@ -24,7 +24,12 @@ import {
   type WorkFileWriterFaultHooks,
 } from "./WorkFileWriter.ts";
 import { makeWorkPanelBroker, type WorkPanelBroker } from "./WorkPanelBroker.ts";
-import { isWorkTempFileName, sha256Hex } from "./workFilePaths.ts";
+import {
+  computeCanonicalLockKeys,
+  isWorkTempFileName,
+  sha256Hex,
+  withFullSyncTransaction,
+} from "./workFilePaths.ts";
 import { filterHiddenWorkHistoryEntries, isHiddenWorkHistoryPath } from "./workRpcHelpers.ts";
 
 const enc = (text: string) => Buffer.from(text, "utf8");
@@ -63,6 +68,161 @@ const withDb = <A, E>(dbPath: string, effect: Effect.Effect<A, E, SqlClient.SqlC
   effect.pipe(Effect.provide(layerFromPath(dbPath).pipe(Layer.provide(NodeServices.layer))));
 
 describe("WorkFileWriter (§5.4 Write & Recovery Contract C1-C7)", () => {
+  it.effect(
+    "does not overwrite a racing file or symlink and cleans up failed attempts before retry",
+    () =>
+      Effect.gen(function* () {
+        const fx = makeWorkspaceFixture();
+        const threadId = ThreadId.make("racing-create");
+        const target = NodePath.join(fx.workspaceRoot, "new.docx");
+        try {
+          yield* withDb(
+            fx.dbPath,
+            Effect.gen(function* () {
+              const sql = yield* SqlClient.SqlClient;
+              yield* seedThreadRow(threadId, fx.workspaceRoot);
+              const levels = yield* withFullSyncTransaction(
+                sql,
+                sql<{ synchronous: number }>`PRAGMA synchronous`,
+              );
+              assert.strictEqual(levels[0]?.synchronous, 2);
+              let race: "file" | "symlink" | "none" = "file";
+              const writer = yield* makeWorkFileWriter({
+                sql,
+                hooks: {
+                  afterHistoryBeforeRename: () =>
+                    Effect.sync(() => {
+                      if (race === "file") NodeFS.writeFileSync(target, "other");
+                      if (race === "symlink") NodeFS.symlinkSync("missing.docx", target);
+                    }),
+                },
+              });
+              const input = {
+                threadId,
+                workspaceRoot: fx.workspaceRoot,
+                relativePath: "new.docx",
+                baseSha256: null,
+                contents: enc("my bytes"),
+                writer: "user" as const,
+                requestId: "create",
+              };
+              for (const kind of ["file", "symlink"] as const) {
+                race = kind;
+                const result = yield* Effect.result(writer.write(input));
+                assert.strictEqual(result._tag, "Failure");
+                if (kind === "file")
+                  assert.strictEqual(NodeFS.readFileSync(target, "utf8"), "other");
+                else assert.strictEqual(NodeFS.readlinkSync(target), "missing.docx");
+                assert.deepStrictEqual(
+                  NodeFS.readdirSync(fx.workspaceRoot).filter(isWorkTempFileName),
+                  [],
+                );
+                assert.lengthOf(yield* sql`SELECT * FROM work_file_write_log`, 0);
+                assert.lengthOf(yield* sql`SELECT * FROM work_file_write_temps`, 0);
+                NodeFS.unlinkSync(target);
+              }
+              race = "none";
+              yield* writer.write(input);
+              const alias = NodePath.join(fx.workspaceRoot, "hard.docx");
+              NodeFS.linkSync(target, alias);
+              const keys = yield* Effect.promise(() =>
+                Promise.all([computeCanonicalLockKeys(target), computeCanonicalLockKeys(alias)]),
+              );
+              assert.match(keys[0]![0]!, /^ino:/);
+              assert.strictEqual(keys[0]![0], keys[1]![0]);
+              NodeFS.unlinkSync(alias);
+              NodeFS.symlinkSync(fx.rootDir, NodePath.join(fx.workspaceRoot, ".atum"));
+              const update = {
+                ...input,
+                baseSha256: sha256Hex(input.contents),
+                requestId: "update",
+                contents: enc("updated"),
+              };
+              assert.strictEqual((yield* Effect.result(writer.write(update)))._tag, "Failure");
+              assert.strictEqual(NodeFS.existsSync(NodePath.join(fx.rootDir, "history")), false);
+              NodeFS.unlinkSync(NodePath.join(fx.workspaceRoot, ".atum"));
+              assert.strictEqual((yield* writer.write(update)).status, "committed");
+            }),
+          );
+        } finally {
+          fx.cleanup();
+        }
+      }),
+  );
+
+  it.effect(
+    "recovers an unprepared orphan and an exclusively published create without injected roots",
+    () =>
+      Effect.gen(function* () {
+        const fx = makeWorkspaceFixture();
+        const threadId = ThreadId.make("orphan-create");
+        const input = {
+          threadId,
+          workspaceRoot: fx.workspaceRoot,
+          relativePath: "dir/new.docx",
+          baseSha256: null,
+          contents: enc("new"),
+          writer: "user" as const,
+          requestId: "new",
+        };
+        try {
+          yield* withDb(
+            fx.dbPath,
+            Effect.gen(function* () {
+              const sql = yield* SqlClient.SqlClient;
+              const writer = yield* makeWorkFileWriter({
+                sql,
+                hooks: {
+                  afterTempWrittenBeforePrepared: () =>
+                    Effect.fail(new WorkFileFaultError({ message: "crash" })),
+                },
+              });
+              yield* Effect.exit(writer.write(input));
+              assert.lengthOf(NodeFS.readdirSync(NodePath.join(fx.workspaceRoot, "dir")), 1);
+            }),
+          );
+          yield* withDb(
+            fx.dbPath,
+            Effect.gen(function* () {
+              const sql = yield* SqlClient.SqlClient;
+              const writer = yield* makeWorkFileWriter({
+                sql,
+                hooks: {
+                  afterPreparedBeforeHistory: ({ tempFilePath }) =>
+                    Effect.gen(function* () {
+                      NodeFS.linkSync(
+                        tempFilePath,
+                        NodePath.join(fx.workspaceRoot, input.relativePath),
+                      );
+                      return yield* new WorkFileFaultError({
+                        message: "crash after exclusive publication",
+                      });
+                    }),
+                },
+              });
+              assert.lengthOf(NodeFS.readdirSync(NodePath.join(fx.workspaceRoot, "dir")), 0);
+              yield* Effect.exit(writer.write(input));
+            }),
+          );
+          yield* withDb(
+            fx.dbPath,
+            Effect.gen(function* () {
+              const sql = yield* SqlClient.SqlClient;
+              const writer = yield* makeWorkFileWriter({ sql });
+              assert.strictEqual((yield* writer.write(input)).status, "already_committed");
+              assert.strictEqual(
+                NodeFS.statSync(NodePath.join(fx.workspaceRoot, input.relativePath)).nlink,
+                1,
+              );
+              assert.lengthOf(yield* sql`SELECT * FROM work_file_write_temps`, 0);
+            }),
+          );
+        } finally {
+          fx.cleanup();
+        }
+      }),
+  );
+
   it.effect(
     "C1: rejects missing/invalid baseSha256 before reading and enforces exclusive create",
     () =>
@@ -271,6 +431,19 @@ describe("WorkFileWriter (§5.4 Write & Recovery Contract C1-C7)", () => {
               // Oldest kept entry holds rev-5 (25 - 20 = 5).
               assert.strictEqual(history.at(-1)?.sha256, sha256Hex(enc("rev-5")));
 
+              const restoreInput = {
+                threadId,
+                workspaceRoot: fx.workspaceRoot,
+                relativePath: "Report.docx",
+                entryId: history.at(-1)!.entryId,
+                baseSha256: sha256Hex(currentBytes),
+                requestId: "restore-oldest",
+              };
+              yield* writer.restoreHistory(restoreInput);
+              const replay = yield* writer.restoreHistory(restoreInput);
+              assert.strictEqual(replay.status, "already_committed");
+              assert.strictEqual(replay.resultSha256, sha256Hex(enc("rev-5")));
+
               // Files panel filtering hides both `.atum/history` and `.atum` (when only containing `history`).
               assert.isTrue(isHiddenWorkHistoryPath(".atum/history"));
               assert.isTrue(isHiddenWorkHistoryPath(".atum/history/Report.docx/foo.docx"));
@@ -465,7 +638,6 @@ describe("WorkFileWriter (§5.4 Write & Recovery Contract C1-C7)", () => {
               yield* seedThreadRow(threadRev4, fxRev4.workspaceRoot);
               const writer = yield* makeWorkFileWriter({
                 sql,
-                knownWorkspaceRoots: [fxRev4.workspaceRoot],
                 hooks: {
                   afterPreparedBeforeHistory: () =>
                     Effect.fail(new WorkFileFaultError({ message: "crash after prepared" })),
@@ -494,7 +666,6 @@ describe("WorkFileWriter (§5.4 Write & Recovery Contract C1-C7)", () => {
               const writer = yield* makeWorkFileWriter({
                 sql,
                 autoRecover: false,
-                knownWorkspaceRoots: [fxRev4.workspaceRoot],
                 hooks: {
                   onRecoveryStep: (step) =>
                     Effect.sync(() => {
@@ -531,7 +702,6 @@ describe("WorkFileWriter (§5.4 Write & Recovery Contract C1-C7)", () => {
               const sql = yield* SqlClient.SqlClient;
               const writer = yield* makeWorkFileWriter({
                 sql,
-                knownWorkspaceRoots: [fxRev4.workspaceRoot],
               });
               assert.deepStrictEqual(
                 NodeFS.readdirSync(fxRev4.workspaceRoot).filter(isWorkTempFileName),
@@ -710,6 +880,13 @@ describe("WorkFileWriter (§5.4 Write & Recovery Contract C1-C7)", () => {
                   });
                   assert.strictEqual(newReq.status, "committed");
                   assert.strictEqual(NodeFS.readFileSync(filePath, "utf8"), "H1-edit");
+                  assert.lengthOf(
+                    yield* writer.listHistory({
+                      workspaceRoot: fx.workspaceRoot,
+                      relativePath: "Plan.docx",
+                    }),
+                    3,
+                  );
                 }),
               );
             }
@@ -748,10 +925,11 @@ describe("WorkFileWriter (§5.4 Write & Recovery Contract C1-C7)", () => {
                 knownWorkspaceRoots: [fx.workspaceRoot],
               });
 
+              NodeFS.symlinkSync(filePath, NodePath.join(fx.workspaceRoot, "alias.docx"));
               const streamA = yield* broker.connect("conn-A", {
                 threadId,
                 windowId: "win-A",
-                openFiles: [{ relativePath: "Memo.docx", editorInstanceId: "ed-A" }],
+                openFiles: [{ relativePath: "alias.docx", editorInstanceId: "ed-A" }],
               });
               const streamB = yield* broker.connect("conn-B", {
                 threadId,
@@ -862,6 +1040,24 @@ describe("WorkFileWriter (§5.4 Write & Recovery Contract C1-C7)", () => {
                 }
               }
               assert.strictEqual(NodeFS.readFileSync(filePath, "utf8"), "H1-user-autosave");
+
+              modeB = "clean_h0";
+              const mismatch = yield* Effect.result(
+                writer.write({
+                  threadId,
+                  workspaceRoot: fx.workspaceRoot,
+                  relativePath: "Memo.docx",
+                  baseSha256: h1,
+                  contents: h2Bytes,
+                  writer: "assistant",
+                  requestId: "req-mismatch",
+                }),
+              );
+              assert.strictEqual(mismatch._tag, "Failure");
+              if (mismatch._tag === "Failure")
+                assert.strictEqual(mismatch.failure._tag, "WorkFileFlushConflictError");
+              assert.strictEqual(NodeFS.readFileSync(filePath, "utf8"), "H1-user-autosave");
+              modeB = "clean_h1";
 
               // 3. Agent re-reads at H1 and commits -> both answer clean with H1 -> succeeds (H2)!
               const commitOk = yield* writer.write({
@@ -1067,6 +1263,8 @@ describe("WorkFileWriter (§5.4 Write & Recovery Contract C1-C7)", () => {
               });
               // 520 committed rows -> keeps newest 512, deletes oldest 8; live hold EXEMPT!
               assert.strictEqual(pruneReport.deletedRows, 8);
+              yield* sql`INSERT INTO work_file_write_log (thread_id,request_id,kind,path,writer,state,at)
+                VALUES (${threadId},'expired-before-restart','write','Other.docx','user','committed','2020-01-01T00:00:00.000Z')`;
             }),
           );
 
@@ -1080,7 +1278,12 @@ describe("WorkFileWriter (§5.4 Write & Recovery Contract C1-C7)", () => {
                 sql,
                 broker,
                 knownWorkspaceRoots: [fx.workspaceRoot],
+                nowMs: () => startMs + 48 * 60 * 60 * 1000,
               });
+              assert.lengthOf(
+                yield* sql`SELECT * FROM work_file_write_log WHERE request_id = 'expired-before-restart'`,
+                0,
+              );
 
               const holds = yield* broker.listHeldPaths(threadId);
               assert.strictEqual(holds.length, 1);

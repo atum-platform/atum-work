@@ -287,14 +287,25 @@ export function collapseUserEditsToBounds(
       continue;
     }
 
-    if (list.length <= 1) break;
+    if (list.length <= 1) {
+      const only = list[0];
+      if (only && !withinBounds()) {
+        list[0] = makeCollapsedUserEdit(
+          only.path.slice(0, 128),
+          isCollapsedUserEdit(only) ? only.summary.count : 1,
+          only.seq,
+          only.at,
+        );
+      }
+      break;
+    }
     const first = list[0]!;
     const second = list[1]!;
     const totalCount =
       (isCollapsedUserEdit(first) ? first.summary.count : 1) +
       (isCollapsedUserEdit(second) ? second.summary.count : 1);
     list[0] = makeCollapsedUserEdit(
-      second.path,
+      first.path === second.path ? second.path : "multiple files",
       totalCount,
       Math.max(first.seq, second.seq),
       second.at,
@@ -313,7 +324,7 @@ const appendUserEditsToState = (
 ): ReadonlyArray<WorkUserEditEntry> => {
   if (additions.length === 0) return current.userEdits;
   let nextSeq = Math.max(current.journalAckedSeq, ...current.userEdits.map((entry) => entry.seq));
-  const appended: WorkUserEditEntry[] = [...current.userEdits];
+  const appended = current.userEdits.filter((entry) => entry.seq > current.journalAckedSeq);
   for (const edit of additions) {
     const normalizedPath = edit.path.trim();
     if (normalizedPath.length === 0 || normalizedPath.length > 1024) continue;
@@ -325,6 +336,15 @@ const appendUserEditsToState = (
       summary: edit.summary,
     });
   }
+  const retained = [
+    ...current.userEdits.filter((entry) => entry.seq <= current.journalAckedSeq),
+    ...appended,
+  ];
+  if (
+    retained.length <= WORK_THREAD_VIEW_STATE_MAX_USER_EDITS &&
+    utf8ByteLength(JSON.stringify(retained)) <= WORK_USER_EDITS_MAX_BYTES
+  )
+    return retained;
   return collapseUserEditsToBounds(appended);
 };
 

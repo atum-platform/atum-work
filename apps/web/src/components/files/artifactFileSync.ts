@@ -125,6 +125,7 @@ export class ArtifactFileSync {
   #disposed = false;
   #pendingWrite: PendingWriteAttempt | null = null;
   #unpersistedLiveRequestIds: string[] = [];
+  #applying = new Map<string, Promise<ArtifactLiveDedupRecord>>();
   #liveDedup = new Map<string, ArtifactLiveDedupRecord>();
 
   constructor(
@@ -193,24 +194,43 @@ export class ArtifactFileSync {
         result: existing.result as T,
       };
     }
-    const result = await apply();
-    this.#edits += 1;
-    this.#editorVersion += 1;
-    if (!this.#unpersistedLiveRequestIds.includes(requestId)) {
-      this.#unpersistedLiveRequestIds.push(requestId);
+    const pending = this.#applying.get(requestId);
+    if (pending) {
+      const recorded = await pending;
+      return {
+        deduplicated: true,
+        editorVersion: recorded.editorVersion,
+        result: recorded.result as T,
+      };
     }
-    this.#recordLiveDedup({
-      requestId,
-      outcome: "applied",
-      editorVersion: this.#editorVersion,
-      result,
+    const instance = this.#editorInstanceId;
+    const task = Promise.resolve().then(async () => {
+      const result = await apply();
+      if (this.#editorInstanceId !== instance) throw new Error("Editor reloaded during live edit");
+      this.#edits += 1;
+      this.#editorVersion += 1;
+      this.#unpersistedLiveRequestIds.push(requestId);
+      const record: ArtifactLiveDedupRecord = {
+        requestId,
+        outcome: "applied",
+        editorVersion: this.#editorVersion,
+        result,
+      };
+      this.#recordLiveDedup(record);
+      this.#schedule();
+      return record;
     });
-    this.#schedule();
-    return {
-      deduplicated: false,
-      editorVersion: this.#editorVersion,
-      result,
-    };
+    this.#applying.set(requestId, task);
+    try {
+      const record = await task;
+      return {
+        deduplicated: false,
+        editorVersion: record.editorVersion,
+        result: record.result as T,
+      };
+    } finally {
+      if (this.#applying.get(requestId) === task) this.#applying.delete(requestId);
+    }
   }
 
   /** Records an explicit `not_applied` decision (e.g. stale target) in the 64-entry dedup table. */
@@ -239,9 +259,12 @@ export class ArtifactFileSync {
   async diskChanged(): Promise<void> {
     if (this.#saving) await this.#saving;
     if (this.#disposed) return;
+    const base = this.#baseSha256;
+    const instance = this.#editorInstanceId;
     const bytes = await this.#ports.readDisk().catch(() => null);
     if (bytes === null || this.#disposed) return;
     const diskSha256 = await sha256Hex(bytes);
+    if (this.#saving || this.#baseSha256 !== base || this.#editorInstanceId !== instance) return;
     const action = diskChangeAction({
       diskSha256,
       baseSha256: this.#baseSha256,
@@ -279,7 +302,11 @@ export class ArtifactFileSync {
   async flush(): Promise<ArtifactFlushResult> {
     if (this.#timer) clearTimeout(this.#timer);
     this.#timer = null;
+    const editsAtFlush = this.#edits;
     if (this.#saving) await this.#saving;
+    if (this.#applying.size > 0 || this.#edits !== editsAtFlush) {
+      return { status: "dirty", diskSha256: this.#baseSha256, editorVersion: this.#editorVersion };
+    }
     if (this.#conflict !== null) {
       return {
         status: "conflict",
@@ -372,7 +399,6 @@ export class ArtifactFileSync {
     if (pending !== null && pending.baseSha256 === this.#baseSha256 && pending.edits === edits) {
       // C6: Never replay a requestId older than 10 minutes after first sending it.
       if (now - pending.firstSentAt > ARTIFACT_MAX_REQUEST_REPLAY_MS) {
-        this.#pendingWrite = null;
         return null;
       }
       return pending.requestId;
@@ -388,9 +414,15 @@ export class ArtifactFileSync {
   }
 
   async #runSave(): Promise<void> {
-    if (this.#conflict || !this.dirty) return;
+    if (this.#conflict || !this.dirty || this.#applying.size > 0) return;
     const editsAtStart = this.#edits;
     const includedLiveIds = [...this.#unpersistedLiveRequestIds];
+    const bytes = await this.#ports.serialize().catch(() => null);
+    if (bytes === null) {
+      this.#setSaveFailed(true);
+      return;
+    }
+    const sha256 = await sha256Hex(bytes);
     const requestId = this.#allocateRequestId(editsAtStart);
     if (requestId === null) {
       // Replay window (>10 min) expired: report failed and let disk check/conflict rule decide.
@@ -405,12 +437,6 @@ export class ArtifactFileSync {
       return;
     }
 
-    const bytes = await this.#ports.serialize().catch(() => null);
-    if (bytes === null) {
-      this.#setSaveFailed(true);
-      return;
-    }
-    const sha256 = await sha256Hex(bytes);
     const outcome = await this.#ports
       .write({
         bytes,
@@ -438,7 +464,7 @@ export class ArtifactFileSync {
       this.#savedEdits = editsAtStart;
       this.#setSaveFailed(false);
       // C6: If disk moved since this write (e.g., user restored H0), run external-change rule!
-      if (outcome.currentSha256 !== null && outcome.currentSha256 !== outcome.resultSha256) {
+      if (outcome.currentSha256 !== outcome.resultSha256) {
         const disk = await this.#ports.readDisk().catch(() => null);
         if (disk !== null) {
           const diskSha = await sha256Hex(disk);
@@ -449,6 +475,8 @@ export class ArtifactFileSync {
           });
           if (action === "reload") this.#adopt(disk, diskSha);
           else if (action === "ask") this.#ask(disk, diskSha);
+        } else {
+          this.#setSaveFailed(true);
         }
       } else if (this.dirty) {
         this.#schedule();
@@ -485,6 +513,8 @@ export class ArtifactFileSync {
     this.#saveFailed = false;
     this.#pendingWrite = null;
     this.#unpersistedLiveRequestIds = [];
+    this.#liveDedup.clear();
+    this.#applying.clear();
     // §5.5: Fresh editorInstanceId on every file load/reload so server distinguishes same buffer vs reload.
     this.#editorInstanceId = this.#newId();
     this.#emit();

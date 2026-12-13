@@ -1116,6 +1116,7 @@ export function createThreadViewStateSyncController(
   let lastServerConnectionId: string | undefined;
   let lastServerState: ThreadWorkspaceState | undefined;
   const syncBinding = () => {
+    if (disposed) return;
     setActivePanelSyncBinding(hostRef, {
       windowId,
       panelRevision: lastServerRevision,
@@ -1343,6 +1344,10 @@ export function createThreadViewStateSyncController(
 
   const unsubServer = transport.subscribeServerState(hostRef, (snapshot) => {
     if (disposed) return;
+    if (!snapshot.streamLive) {
+      lastServerConnectionId = undefined;
+      syncBinding();
+    }
     const server = snapshot.workPanelState;
     if (server && server.revision > lastServerRevision) {
       if (sending) {

@@ -1,8 +1,21 @@
-import { createEnvironmentRpcCommand, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentSupervisor } from "@t3tools/client-runtime/connection";
+import { subscribe, type WsRpcProtocolClient } from "@t3tools/client-runtime/rpc";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
+import type { DocxFileSync } from "../components/files/docxFileSync";
+import {
+  createEnvironmentRpcCommand,
+  createEnvironmentSubscriptionAtomFamily,
+  runAtomCommand,
+} from "@t3tools/client-runtime/state/runtime";
 import {
   WS_METHODS,
   type EnvironmentId,
   type ScopedThreadRef,
+  type WorkPanelBrokerConnectInput,
+  type WorkPanelBrokerRespondInput,
+  type WorkPanelBrokerServerEvent,
   type WorkPanelReportInput,
   type WorkPanelReportResult,
 } from "@t3tools/contracts";
@@ -13,6 +26,7 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentThreadStateAtom } from "../state/threads";
 import {
   createThreadViewStateSyncController,
+  getOrCreateWorkWindowId,
   type ThreadViewStateSyncController,
   type ThreadViewStateSyncTransport,
 } from "./workPanel";
@@ -70,4 +84,143 @@ export function attachLiveWorkThreadViewStateSync(
   ref: ScopedThreadRef,
 ): ThreadViewStateSyncController {
   return createThreadViewStateSyncController(ref, liveWorkPanelTransport);
+}
+
+type Editor = Pick<DocxFileSync, "editorInstanceId" | "flush" | "lookupLiveRequest">;
+type BrokerRequest = Exclude<WorkPanelBrokerServerEvent, { kind: "connected" }>;
+
+export async function answerWorkEditorRequest(
+  editor: Editor | undefined,
+  event: BrokerRequest,
+): Promise<WorkPanelBrokerRespondInput> {
+  const { requestId } = event;
+  if (event.kind === "flush") {
+    const result = await editor?.flush().catch(() => undefined);
+    return {
+      kind: "flush",
+      requestId,
+      state: result?.status ?? "failed",
+      diskSha256: result?.diskSha256 ?? null,
+      editorVersion: result?.editorVersion ?? 0,
+    };
+  }
+  if (event.kind === "dedup_query") {
+    const record = editor?.lookupLiveRequest(event.queryRequestId);
+    return record?.found
+      ? {
+          kind: "dedup_query",
+          requestId,
+          found: true,
+          outcome: record.outcome,
+          editorVersion: record.editorVersion,
+        }
+      : { kind: "dedup_query", requestId, found: false };
+  }
+  // W2's Word engine only accepts file-backed replacements.
+  return { kind: "live_edit", requestId, status: "stale_target", reason: "file_backed_editor" };
+}
+
+// The upstream subscription tag union is closed. Keep this fork stream's
+// signature tied to its generated RPC protocol, on the same session supervisor.
+type BrokerStream = ReturnType<WsRpcProtocolClient[typeof WS_METHODS.workPanelBrokerConnect]>;
+const subscribeEditor = subscribe as unknown as (
+  tag: typeof WS_METHODS.workPanelBrokerConnect,
+  input: WorkPanelBrokerConnectInput,
+) => Stream.Stream<
+  WorkPanelBrokerServerEvent,
+  Stream.Error<BrokerStream>,
+  EnvironmentSupervisor.EnvironmentSupervisor
+>;
+
+const makeBrokerCommands = () => ({
+  update: createEnvironmentRpcCommand(connectionAtomRuntime, {
+    label: "environment-data:work:broker-files",
+    tag: WS_METHODS.workPanelBrokerUpdateOpenFiles,
+  }),
+  respond: createEnvironmentRpcCommand(connectionAtomRuntime, {
+    label: "environment-data:work:broker-response",
+    tag: WS_METHODS.workPanelBrokerRespond,
+  }),
+});
+
+const editorGroups = new Map<
+  string,
+  {
+    editors: Map<string, Editor>;
+    refresh: () => void;
+    close: () => void;
+  }
+>();
+
+export function attachWorkEditor(ref: ScopedThreadRef, relativePath: string, editor: Editor) {
+  const key = scopedThreadKey(ref);
+  let group = editorGroups.get(key);
+  if (!group) {
+    const editors = new Map([[relativePath, editor]]);
+    const { environmentId, threadId } = ref;
+    const commands = makeBrokerCommands();
+    const openFiles = () =>
+      Array.from(editors, ([path, sync]) => ({
+        relativePath: path,
+        editorInstanceId: sync.editorInstanceId,
+      }));
+    const options = { reportFailure: false, reportDefect: false };
+    const refresh = () => {
+      void runAtomCommand(
+        appAtomRegistry,
+        commands.update,
+        {
+          environmentId,
+          input: { threadId, openFiles: openFiles() },
+        },
+        options,
+      ).catch(() => undefined);
+    };
+    const events = createEnvironmentSubscriptionAtomFamily(connectionAtomRuntime, {
+      label: "environment-data:work:editor",
+      idleTtlMs: 0,
+      subscribe: (input: WorkPanelBrokerConnectInput) =>
+        subscribeEditor(WS_METHODS.workPanelBrokerConnect, input).pipe(
+          Stream.tap((event) =>
+            Effect.promise(async () => {
+              if (event.kind === "connected") {
+                refresh();
+                return;
+              }
+              const input = await answerWorkEditorRequest(editors.get(event.relativePath), event);
+              await runAtomCommand(
+                appAtomRegistry,
+                commands.respond,
+                { environmentId, input },
+                options,
+              ).catch(() => undefined);
+            }),
+          ),
+        ),
+    });
+    const close = appAtomRegistry.mount(
+      events({
+        environmentId,
+        input: { threadId, windowId: getOrCreateWorkWindowId(), openFiles: openFiles() },
+      }),
+    );
+    group = { editors, refresh, close };
+    editorGroups.set(key, group);
+  } else {
+    group.editors.set(relativePath, editor);
+    group.refresh();
+  }
+  const active = group;
+  return {
+    refresh: active.refresh,
+    dispose() {
+      if (active.editors.get(relativePath) !== editor) return;
+      active.editors.delete(relativePath);
+      if (active.editors.size) active.refresh();
+      else {
+        active.close();
+        editorGroups.delete(key);
+      }
+    },
+  };
 }

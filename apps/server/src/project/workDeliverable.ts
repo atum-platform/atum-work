@@ -2090,9 +2090,27 @@ export function formatUserEditSummaryLine(entry: WorkUserEditEntry): string {
 export function formatActivePanelAppContext(
   panel: ActivePanelContext | undefined,
   cwd: string | null,
-  options?: { readonly pendingUserEdits?: ReadonlyArray<WorkUserEditEntry> | undefined },
+  options?: {
+    readonly pendingUserEdits?: ReadonlyArray<WorkUserEditEntry> | undefined;
+    readonly onIncluded?: (seq: number) => void;
+  },
 ): { readonly key: "work_active_panel"; readonly text: string } | undefined {
   const pendingUserEdits = options?.pendingUserEdits ?? [];
+  // The cursor describes a contiguous prefix. Reserve space before adding
+  // optional tabs so a full panel cannot starve the journal indefinitely.
+  const journal: string[] = [];
+  if (pendingUserEdits.length > 0) {
+    journal.push("Recent manual edits since last turn:");
+    for (const entry of pendingUserEdits.slice(0, WORK_ACTIVE_PANEL_MAX_JOURNAL_LINES)) {
+      const line = `- ${truncateUtf8Bytes(formatUserEditSummaryLine(entry), 240)}`;
+      if (utf8ByteLength([...journal, line].join("\n")) > WORK_ACTIVE_PANEL_MAX_JOURNAL_BYTES)
+        break;
+      journal.push(line);
+      options?.onIncluded?.(entry.seq);
+    }
+  }
+  const panelBudget =
+    WORK_APP_CONTEXT_MAX_BYTES - (journal.length ? utf8ByteLength(journal.join("\n")) + 1 : 0);
   const resolvedRoot = cwd ? NodePath.resolve(cwd) : null;
   const canonicalRoot = resolvedRoot === null ? undefined : canonicalRealPath(resolvedRoot);
   const resolvedActive =
@@ -2147,11 +2165,11 @@ export function formatActivePanelAppContext(
       0,
     );
     const reservedOtherBytes = utf8ByteLength(headerLine) + 1 + reservedDetailBytes;
-    const activeLineBudget = Math.max(0, WORK_APP_CONTEXT_MAX_BYTES - reservedOtherBytes);
+    const activeLineBudget = Math.max(0, panelBudget - reservedOtherBytes);
     lines.push(truncateUtf8Bytes(activeLine, activeLineBudget));
     for (const detailLine of detailLines) {
       const currentBytes = utf8ByteLength(lines.join("\n"));
-      if (currentBytes + 1 + utf8ByteLength(detailLine) <= WORK_APP_CONTEXT_MAX_BYTES) {
+      if (currentBytes + 1 + utf8ByteLength(detailLine) <= panelBudget) {
         lines.push(detailLine);
       }
     }
@@ -2159,7 +2177,7 @@ export function formatActivePanelAppContext(
     const normalizedSelection = rawSelection?.trim().replace(/\s+/gu, " ");
     if (normalizedSelection) {
       const currentBytes = utf8ByteLength(lines.join("\n"));
-      const remainingSelectionBytes = WORK_APP_CONTEXT_MAX_BYTES - currentBytes - 1;
+      const remainingSelectionBytes = panelBudget - currentBytes - 1;
       const selectionCap =
         otherFiles.length > 0 || pendingUserEdits.length > 0
           ? Math.min(remainingSelectionBytes, 1_024)
@@ -2177,7 +2195,7 @@ export function formatActivePanelAppContext(
   if (otherFiles.length > 0) {
     const baseBytes = utf8ByteLength(lines.join("\n"));
     const tabsPrefix = "\nOther open file tabs: ";
-    const remainingTabBudget = WORK_APP_CONTEXT_MAX_BYTES - baseBytes - utf8ByteLength(tabsPrefix);
+    const remainingTabBudget = panelBudget - baseBytes - utf8ByteLength(tabsPrefix);
     const shown: string[] = [];
     let usedTabBytes = 0;
     for (const tab of otherFiles.slice(0, MAX_OPEN_PANEL_TABS)) {
@@ -2199,37 +2217,14 @@ export function formatActivePanelAppContext(
       lines.push(`Other open file tabs: ${shown.join(", ")}${extra}`);
     } else if (hidden > 0) {
       const summary = `Other open file tabs: +${hidden} more`;
-      if (baseBytes + 1 + utf8ByteLength(summary) <= WORK_APP_CONTEXT_MAX_BYTES) {
+      if (baseBytes + 1 + utf8ByteLength(summary) <= panelBudget) {
         lines.push(summary);
-      }
-    }
-  }
-  if (pendingUserEdits.length > 0) {
-    const journalHeader = "Recent manual edits since last turn:";
-    const recentEdits = pendingUserEdits.slice(-WORK_ACTIVE_PANEL_MAX_JOURNAL_LINES);
-    const journalLines: string[] = [journalHeader];
-    let journalBytes = utf8ByteLength(journalHeader);
-    for (const entry of recentEdits) {
-      const formatted = `- ${truncateUtf8Bytes(formatUserEditSummaryLine(entry), 240)}`;
-      const lineBytes = 1 + utf8ByteLength(formatted);
-      if (journalBytes + lineBytes > WORK_ACTIVE_PANEL_MAX_JOURNAL_BYTES) break;
-      journalLines.push(formatted);
-      journalBytes += lineBytes;
-    }
-    if (journalLines.length > 1) {
-      const currentBytes = utf8ByteLength(lines.join("\n"));
-      const block = journalLines.join("\n");
-      const remaining = WORK_APP_CONTEXT_MAX_BYTES - currentBytes - 1;
-      if (remaining > utf8ByteLength(journalHeader) + 8) {
-        lines.push(
-          truncateUtf8Bytes(block, Math.min(remaining, WORK_ACTIVE_PANEL_MAX_JOURNAL_BYTES)),
-        );
       }
     }
   }
   return {
     key: "work_active_panel",
-    text: truncateUtf8Bytes(lines.join("\n"), WORK_APP_CONTEXT_MAX_BYTES),
+    text: [truncateUtf8Bytes(lines.join("\n"), panelBudget), ...journal].join("\n"),
   };
 }
 

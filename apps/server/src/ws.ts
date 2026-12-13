@@ -4498,10 +4498,15 @@ export const layerWsRpc = (
           ),
         [WS_METHODS.projectsWriteFile]: (input) =>
           input.threadId !== undefined && Option.isSome(workFileWriter)
-            ? writeWorkFileViaRpc(Option.getOrUndefined(knownWorkspaces), workFileWriter.value, {
-                ...input,
-                threadId: input.threadId,
-              })
+            ? writeWorkFileViaRpc(
+                Option.getOrUndefined(knownWorkspaces),
+                workFileWriter.value,
+                {
+                  ...input,
+                  threadId: input.threadId,
+                },
+                Option.getOrUndefined(workPanelService),
+              )
             : workspaceFileSystem.writeFile(input).pipe(
                 Effect.mapError(
                   (cause) =>

@@ -15,6 +15,7 @@ import * as Effect from "effect/Effect";
 
 import * as KnownWorkspaces from "../workspace/KnownWorkspaces.ts";
 import { isWorkHistoryRelativePath } from "./workFilePaths.ts";
+import type * as WorkPanelService from "./WorkPanelService.ts";
 import type * as WorkFileWriter from "./WorkFileWriter.ts";
 
 /**
@@ -188,7 +189,16 @@ export const writeWorkFileViaRpc = Effect.fn("workRpcHelpers.writeWorkFileViaRpc
   input: ProjectWriteFileInput & {
     readonly threadId: NonNullable<ProjectWriteFileInput["threadId"]>;
   },
+  panel?: WorkPanelService.WorkPanelService["Service"],
 ): Effect.fn.Return<ProjectWriteFileResult, ProjectWriteFileError> {
+  if (input.expectedSha256 === undefined) {
+    return yield* new ProjectWriteFileError({
+      cwd: input.cwd,
+      relativePath: input.relativePath,
+      failure: "missing_base",
+      message: "Work writes require a base hash.",
+    });
+  }
   if (knownWorkspaces !== undefined) {
     yield* knownWorkspaces
       .assertContains(input.cwd)
@@ -205,7 +215,7 @@ export const writeWorkFileViaRpc = Effect.fn("workRpcHelpers.writeWorkFileViaRpc
       threadId: input.threadId,
       workspaceRoot: input.cwd,
       relativePath: input.relativePath,
-      baseSha256: input.expectedSha256 as string | null,
+      baseSha256: input.expectedSha256,
       contents,
       writer: input.writer ?? "user",
       requestId: input.requestId ?? NodeCrypto.randomUUID(),
@@ -220,6 +230,12 @@ export const writeWorkFileViaRpc = Effect.fn("workRpcHelpers.writeWorkFileViaRpc
       alreadyCommitted: true,
       currentSha256: result.currentSha256,
     };
+  }
+  if (panel && input.writer !== "restore" && !input.liveRequestIds?.length) {
+    const path = result.relativePath;
+    yield* panel
+      .appendUserEdits(input.threadId, [{ path, summary: { kind: "opaque", path } }])
+      .pipe(Effect.ignore);
   }
   return {
     relativePath: result.relativePath,

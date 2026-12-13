@@ -24,6 +24,19 @@ export default Effect.gen(function* () {
     )
   `;
 
+  // Tracks the exact temporary path across both gaps with no prepared row. Never
+  // recursively scan unrelated Code workspaces to discover an interrupted save.
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS work_file_write_temps (
+      thread_id TEXT NOT NULL,
+      request_id TEXT NOT NULL,
+      workspace_root TEXT NOT NULL,
+      temp_path TEXT NOT NULL,
+      reconciles TEXT,
+      PRIMARY KEY (thread_id, request_id)
+    )
+  `;
+
   yield* sql`
     CREATE INDEX IF NOT EXISTS idx_work_file_write_log_thread_path_state
       ON work_file_write_log (thread_id, path, state)

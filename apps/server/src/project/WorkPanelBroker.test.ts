@@ -6,6 +6,7 @@ import * as NodePath from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { ThreadId } from "@t3tools/contracts";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -36,6 +37,64 @@ const withDb = <A, E>(dbPath: string, effect: Effect.Effect<A, E, SqlClient.SqlC
   effect.pipe(Effect.provide(layerFromPath(dbPath).pipe(Layer.provide(NodeServices.layer))));
 
 describe("WorkPanelBroker (§5.5 Window binding, queued/dispatched disconnects, and 4-tier reconciliation)", () => {
+  it.effect("serializes competing dispatches and rejects a swapped editor before handoff", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("race");
+      const queued = yield* Deferred.make<void>();
+      const resume = yield* Deferred.make<void>();
+      const broker: WorkPanelBroker["Service"] = yield* makeWorkPanelBroker({
+        hooks: {
+          beforeLiveEditDispatch: (id) =>
+            id === "swap"
+              ? broker.updateOpenFiles("conn", threadId, [
+                  { relativePath: "Memo.docx", editorInstanceId: "new" },
+                ])
+              : Deferred.succeed(queued, undefined).pipe(Effect.andThen(Deferred.await(resume))),
+          afterLiveEditDispatched: () => broker.disconnectConnection("conn"),
+        },
+      });
+      yield* Effect.asVoid(
+        broker.connect("conn", {
+          threadId,
+          windowId: "win",
+          openFiles: [{ relativePath: "Memo.docx", editorInstanceId: "old" }],
+        }),
+      );
+      const otherThread = ThreadId.make("another-thread");
+      yield* Effect.asVoid(
+        broker.connect("conn", {
+          threadId: otherThread,
+          windowId: "win",
+          openFiles: [{ relativePath: "Second.docx", editorInstanceId: "other" }],
+        }),
+      );
+      assert.strictEqual(yield* broker.getConnectedEditorCount(threadId, "Memo.docx"), 1);
+      const dispatch = (requestId: string) =>
+        broker.dispatchLiveEdit({
+          threadId,
+          connectionId: "conn",
+          relativePath: "Memo.docx",
+          baseSha256: sha256Hex(enc("a")),
+          expectedVersion: 1,
+          operation: "edit",
+          payload: {},
+          requestId,
+        });
+      assert.strictEqual((yield* dispatch("swap")).status, "stale_target");
+      const first = yield* dispatch("first").pipe(Effect.forkChild);
+      yield* Deferred.await(queued);
+      const second = yield* dispatch("second").pipe(Effect.result, Effect.forkChild);
+      yield* Deferred.succeed(resume, undefined);
+      assert.strictEqual((yield* Fiber.join(first)).status, "unknown_outcome");
+      assert.strictEqual((yield* Fiber.join(second))._tag, "Failure");
+      assert.strictEqual(yield* broker.getConnectedEditorCount(otherThread, "Second.docx"), 0);
+      assert.deepStrictEqual(
+        (yield* broker.listHeldPaths(threadId)).map((row) => row.requestId),
+        ["first"],
+      );
+    }),
+  );
+
   it.effect(
     "binds live edits strictly to initiating connectionId; disconnect while queued deletes row and allows file fallback",
     () =>
@@ -163,6 +222,24 @@ describe("WorkPanelBroker (§5.5 Window binding, queued/dispatched disconnects, 
               });
               assert.strictEqual(dispatched.status, "unknown_outcome");
 
+              yield* writer.write({
+                threadId,
+                workspaceRoot: fx.workspaceRoot,
+                relativePath: "Other.docx",
+                baseSha256: null,
+                contents: h1Bytes,
+                writer: "user",
+                requestId: "different-path",
+                liveRequestIds: ["live-p1"],
+              });
+              assert.strictEqual(
+                (yield* broker.reconcilePath({
+                  threadId,
+                  workspaceRoot: fx.workspaceRoot,
+                  relativePath: "Memo.docx",
+                })).status,
+                "not_on_disk",
+              );
               // Editor had applied live-p1 and autosaved with liveRequestIds: ["live-p1"] (user write is never blocked!).
               const autosave = yield* writer.write({
                 threadId,

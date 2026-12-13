@@ -28,6 +28,8 @@ import * as Stream from "effect/Stream";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 
 import {
+  assistantMutations,
+  defaultResolveWorkspaceRoot,
   readRegularFileNoFollow,
   resolveWorkFileTarget,
   withFullSyncTransaction,
@@ -244,18 +246,6 @@ const normalizeRelativePath = (rawPath: string): string =>
     .replaceAll("\\", "/")
     .replace(/^(?:\.\/)+/, "");
 
-const openFilesMap = (
-  files: ReadonlyArray<WorkPanelBrokerOpenFile>,
-): ReadonlyMap<string, WorkPanelBrokerOpenFile> => {
-  const map = new Map<string, WorkPanelBrokerOpenFile>();
-  for (const file of files) {
-    const normalized = normalizeRelativePath(file.relativePath);
-    if (normalized.length === 0) continue;
-    map.set(normalized, { ...file, relativePath: normalized });
-  }
-  return map;
-};
-
 export class WorkPanelBroker extends Context.Service<
   WorkPanelBroker,
   {
@@ -320,6 +310,29 @@ export const makeWorkPanelBroker = Effect.fn("WorkPanelBroker.make")(function* (
     pending: new Map(),
   });
 
+  const workspace = sql ? defaultResolveWorkspaceRoot(sql) : () => Effect.succeed(null);
+  const resolvePath = (root: string | null, path: string) =>
+    root === null
+      ? Effect.succeed(normalizeRelativePath(path))
+      : Effect.promise(() =>
+          resolveWorkFileTarget(root, path).then(
+            (target) => target.canonicalRelativePath,
+            () => normalizeRelativePath(path),
+          ),
+        );
+  const openFilesMap = Effect.fn("WorkPanelBroker.openFilesMap")(function* (
+    threadId: ThreadId,
+    files: ReadonlyArray<WorkPanelBrokerOpenFile>,
+  ) {
+    const root = yield* workspace(threadId);
+    const map = new Map<string, WorkPanelBrokerOpenFile>();
+    for (const file of files) {
+      const path = yield* resolvePath(root, file.relativePath);
+      map.set(path, file);
+    }
+    return map;
+  });
+
   const findActiveHold = Effect.fn("WorkPanelBroker.findActiveHold")(function* (
     threadId: ThreadId,
     relativePath: string,
@@ -350,7 +363,7 @@ export const makeWorkPanelBroker = Effect.fn("WorkPanelBroker.make")(function* (
         AND state IN ('dispatched', 'unknown_outcome')
       ORDER BY at ASC
       LIMIT 1
-    `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<LiveLogRow>));
+    `.pipe(Effect.orDie);
     return rows[0];
   });
 
@@ -387,7 +400,7 @@ export const makeWorkPanelBroker = Effect.fn("WorkPanelBroker.make")(function* (
         AND kind = 'live'
         AND state IN ('dispatched', 'unknown_outcome')
       ORDER BY at ASC
-    `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<LiveLogRow>));
+    `.pipe(Effect.orDie);
     return rows.map((row) => ({
       requestId: row.request_id,
       path: row.path,
@@ -492,7 +505,7 @@ export const makeWorkPanelBroker = Effect.fn("WorkPanelBroker.make")(function* (
 
   const findCommittedWriteListingLiveRequest = Effect.fn(
     "WorkPanelBroker.findCommittedWriteListingLiveRequest",
-  )(function* (threadId: ThreadId, liveRequestId: string) {
+  )(function* (threadId: ThreadId, path: string, liveRequestId: string) {
     if (sql === undefined) return undefined;
     const rows = yield* sql<{
       readonly request_id: string;
@@ -503,10 +516,11 @@ export const makeWorkPanelBroker = Effect.fn("WorkPanelBroker.make")(function* (
       FROM work_file_write_log
       WHERE thread_id = ${threadId}
         AND kind = 'write'
+        AND path = ${path}
         AND state = 'committed'
         AND live_request_ids IS NOT NULL
       ORDER BY at DESC
-    `.pipe(Effect.orElseSucceed(() => []));
+    `.pipe(Effect.orDie);
     for (const row of rows) {
       if (parseJsonStringArray(row.live_request_ids).includes(liveRequestId)) {
         return {
@@ -590,13 +604,14 @@ export const makeWorkPanelBroker = Effect.fn("WorkPanelBroker.make")(function* (
       connectionId,
       threadId: input.threadId,
       windowId: input.windowId,
-      openFiles: openFilesMap(input.openFiles),
+      openFiles: yield* openFilesMap(input.threadId, input.openFiles),
       queue,
     };
+    const key = memoryKey(input.threadId, connectionId);
     const replaced = yield* SynchronizedRef.modify(stateRef, (current) => {
-      const prev = current.clients.get(connectionId);
+      const prev = current.clients.get(key);
       const clients = new Map(current.clients);
-      clients.set(connectionId, connection);
+      clients.set(key, connection);
       const pending = new Map(current.pending);
       const disconnected: PendingRequest[] = [];
       if (prev !== undefined) {
@@ -618,7 +633,7 @@ export const makeWorkPanelBroker = Effect.fn("WorkPanelBroker.make")(function* (
       yield* failDisconnectedPending(replaced.disconnected);
     }
     yield* Queue.offer(queue, { kind: "connected", connectionId });
-    return Stream.fromQueue(queue).pipe(Stream.ensuring(disconnectQueue(connectionId, queue)));
+    return Stream.fromQueue(queue).pipe(Stream.ensuring(disconnectQueue(key, queue)));
   });
 
   const updateOpenFiles = Effect.fn("WorkPanelBroker.updateOpenFiles")(function* (
@@ -626,16 +641,14 @@ export const makeWorkPanelBroker = Effect.fn("WorkPanelBroker.make")(function* (
     threadId: ThreadId,
     openFiles: ReadonlyArray<WorkPanelBrokerOpenFile>,
   ) {
+    const key = memoryKey(threadId, connectionId);
+    const lease = (yield* SynchronizedRef.get(stateRef)).clients.get(key);
+    if (!lease) return;
+    const files = yield* openFilesMap(threadId, openFiles);
     yield* SynchronizedRef.update(stateRef, (current) => {
-      const existing = current.clients.get(connectionId);
-      if (existing === undefined || existing.threadId !== threadId) {
-        return current;
-      }
+      if (current.clients.get(key)?.queue !== lease.queue) return current;
       const clients = new Map(current.clients);
-      clients.set(connectionId, {
-        ...existing,
-        openFiles: openFilesMap(openFiles),
-      });
+      clients.set(key, { ...lease, openFiles: files });
       return { ...current, clients };
     });
   });
@@ -643,7 +656,9 @@ export const makeWorkPanelBroker = Effect.fn("WorkPanelBroker.make")(function* (
   const disconnectConnection = Effect.fn("WorkPanelBroker.disconnectConnection")(function* (
     connectionId: string,
   ) {
-    yield* disconnectQueue(connectionId);
+    for (const [key, client] of (yield* SynchronizedRef.get(stateRef)).clients) {
+      if (client.connectionId === connectionId) yield* disconnectQueue(key, client.queue);
+    }
   });
 
   const respond = Effect.fn("WorkPanelBroker.respond")(function* (
@@ -652,7 +667,12 @@ export const makeWorkPanelBroker = Effect.fn("WorkPanelBroker.make")(function* (
   ) {
     const entry = yield* SynchronizedRef.modify(stateRef, (current) => {
       const found = current.pending.get(response.requestId);
-      if (found === undefined || found.connectionId !== connectionId) {
+      if (
+        found === undefined ||
+        found.connectionId !== connectionId ||
+        found.state !== "dispatched" ||
+        found.kind !== response.kind
+      ) {
         return [undefined, current] as const;
       }
       const pending = new Map(current.pending);
@@ -691,7 +711,9 @@ export const makeWorkPanelBroker = Effect.fn("WorkPanelBroker.make")(function* (
       deferred,
     };
     const registered = yield* SynchronizedRef.modify(stateRef, (current) => {
-      const active = current.clients.get(input.connection.connectionId);
+      const active = current.clients.get(
+        memoryKey(input.connection.threadId, input.connection.connectionId),
+      );
       if (active === undefined || active.queue !== input.connection.queue) {
         return [false, current] as const;
       }
@@ -750,7 +772,7 @@ export const makeWorkPanelBroker = Effect.fn("WorkPanelBroker.make")(function* (
     readonly relativePath: string;
     readonly timeoutMs?: number | undefined;
   }): Effect.fn.Return<WorkPanelFlushOutcome> {
-    const normalized = normalizeRelativePath(input.relativePath);
+    const normalized = yield* resolvePath(yield* workspace(input.threadId), input.relativePath);
     const timeoutMs = input.timeoutMs ?? WORK_PANEL_FLUSH_TIMEOUT_MS;
     const state = yield* SynchronizedRef.get(stateRef);
     const holders: ClientConnection[] = [];
@@ -777,7 +799,7 @@ export const makeWorkPanelBroker = Effect.fn("WorkPanelBroker.make")(function* (
               kind: "flush",
               requestId,
               threadId: input.threadId,
-              relativePath: normalized,
+              relativePath: connection.openFiles.get(normalized)!.relativePath,
             },
             timeoutMs,
           }).pipe(Effect.result);
@@ -843,6 +865,36 @@ export const makeWorkPanelBroker = Effect.fn("WorkPanelBroker.make")(function* (
     if (failure !== undefined && !failure.ok) {
       return failure;
     }
+    const latest = yield* SynchronizedRef.get(stateRef);
+    for (const holder of holders) {
+      const active = latest.clients.get(memoryKey(holder.threadId, holder.connectionId));
+      if (
+        active?.queue !== holder.queue ||
+        active.openFiles.get(normalized)?.editorInstanceId !==
+          holder.openFiles.get(normalized)?.editorInstanceId
+      ) {
+        return {
+          ok: false,
+          reason: "disconnected",
+          connectionId: holder.connectionId,
+          message: "The editor changed while flushing.",
+        };
+      }
+    }
+    for (const active of latest.clients.values()) {
+      if (
+        active.threadId === input.threadId &&
+        active.openFiles.has(normalized) &&
+        !holders.some((h) => h.queue === active.queue)
+      ) {
+        return {
+          ok: false,
+          reason: "dirty",
+          connectionId: active.connectionId,
+          message: "Another editor opened while flushing.",
+        };
+      }
+    }
     const acks = results.flatMap((item) => (item.ok ? [item.ack] : []));
     return { ok: true, connections: acks };
   });
@@ -850,7 +902,7 @@ export const makeWorkPanelBroker = Effect.fn("WorkPanelBroker.make")(function* (
   const dispatchLiveEdit = Effect.fn("WorkPanelBroker.dispatchLiveEdit")(function* (
     input: WorkPanelLiveEditDispatchInput,
   ): Effect.fn.Return<WorkPanelLiveEditDispatchResult, WorkPanelBrokerReconcileRequiredError> {
-    const normalized = normalizeRelativePath(input.relativePath);
+    const normalized = yield* resolvePath(yield* workspace(input.threadId), input.relativePath);
     const requestId = input.requestId ?? `live:${NodeCrypto.randomUUID()}`;
 
     // Refuse if path is already held by an unresolved live edit.
@@ -866,7 +918,7 @@ export const makeWorkPanelBroker = Effect.fn("WorkPanelBroker.make")(function* (
 
     // Bind strictly to the initiating connectionId (never reroute to another window).
     const initialState = yield* SynchronizedRef.get(stateRef);
-    const targetConn = initialState.clients.get(input.connectionId);
+    const targetConn = initialState.clients.get(memoryKey(input.threadId, input.connectionId));
     if (targetConn === undefined || targetConn.threadId !== input.threadId) {
       return {
         status: "fallback_to_file",
@@ -876,6 +928,12 @@ export const makeWorkPanelBroker = Effect.fn("WorkPanelBroker.make")(function* (
     }
 
     const openFile = targetConn.openFiles.get(normalized);
+    if (
+      !openFile ||
+      (openFile.editorVersion !== undefined && openFile.editorVersion !== input.expectedVersion)
+    ) {
+      return { status: "stale_target", requestId, reason: "Editor or version changed." };
+    }
     const deferred = yield* Deferred.make<
       WorkPanelBrokerRespondInput,
       WorkPanelBrokerInternalError
@@ -893,92 +951,109 @@ export const makeWorkPanelBroker = Effect.fn("WorkPanelBroker.make")(function* (
     };
 
     const timestamp = yield* nowIso();
-    // Phase 1: enter `queued` state + write durable `kind: 'live'` row BEFORE dispatch.
-    const registeredQueued = yield* SynchronizedRef.modify(stateRef, (current) => {
-      const conn = current.clients.get(input.connectionId);
-      if (conn === undefined || conn.queue !== targetConn.queue) {
-        return [false, current] as const;
-      }
-      const pending = new Map(current.pending);
-      pending.set(requestId, pendingEntry);
-      return [true, { ...current, pending }] as const;
-    });
-    if (!registeredQueued) {
-      return {
-        status: "fallback_to_file",
-        requestId,
-        reason: "connection_not_connected",
-      };
-    }
-    yield* insertLiveRow({
-      threadId: input.threadId,
-      requestId,
-      path: normalized,
-      baseSha256: input.baseSha256,
-      expectedVersion: input.expectedVersion,
-      state: "queued",
-      windowId: targetConn.windowId,
-      editorInstanceId: openFile?.editorInstanceId ?? null,
-      at: timestamp,
-    });
+    const send = yield* assistantMutations.withSingleKey(
+      memoryKey(input.threadId, normalized),
+      Effect.gen(function* () {
+        const held = yield* findActiveHold(input.threadId, normalized);
+        if (held) {
+          return yield* new WorkPanelBrokerReconcileRequiredError({
+            threadId: input.threadId,
+            path: normalized,
+            requestId: held.request_id,
+            message: "Reconcile the previous live edit first.",
+          });
+        }
+        const queued = yield* SynchronizedRef.modifyEffect(stateRef, (current) =>
+          Effect.gen(function* () {
+            if (
+              current.clients.get(memoryKey(input.threadId, input.connectionId))?.queue !==
+              targetConn.queue
+            )
+              return ["closed", current] as const;
+            if (current.pending.has(requestId)) return ["duplicate", current] as const;
+            const duplicate =
+              sql === undefined
+                ? memoryLiveRows.has(memoryKey(input.threadId, requestId))
+                : (yield* sql`SELECT 1 FROM work_file_write_log WHERE thread_id = ${input.threadId} AND request_id = ${requestId}`.pipe(
+                    Effect.orDie,
+                  )).length > 0;
+            if (duplicate) return ["duplicate", current] as const;
+            yield* insertLiveRow({
+              threadId: input.threadId,
+              requestId,
+              path: normalized,
+              baseSha256: input.baseSha256,
+              expectedVersion: input.expectedVersion,
+              state: "queued",
+              windowId: targetConn.windowId,
+              editorInstanceId: openFile.editorInstanceId,
+              at: timestamp,
+            });
+            const pending = new Map(current.pending);
+            pending.set(requestId, pendingEntry);
+            return ["queued", { ...current, pending }] as const;
+          }),
+        );
+        if (queued !== "queued") return queued;
+        if (hooks?.beforeLiveEditDispatch) yield* hooks.beforeLiveEditDispatch(requestId);
 
-    if (hooks?.beforeLiveEditDispatch !== undefined) {
-      yield* hooks.beforeLiveEditDispatch(requestId);
-    }
-
-    // Check if connection disconnected while `queued`: delete row and allow fallback to file tier under C4!
-    const stillQueued = yield* SynchronizedRef.modify(stateRef, (current) => {
-      const conn = current.clients.get(input.connectionId);
-      const entry = current.pending.get(requestId);
-      if (conn === undefined || conn.queue !== targetConn.queue || entry !== pendingEntry) {
-        const pending = new Map(current.pending);
-        if (pending.get(requestId) === pendingEntry) pending.delete(requestId);
-        return [false, { ...current, pending }] as const;
-      }
-      // Transition pending state to `dispatched` atomically before durable update + socket send.
-      pendingEntry.state = "dispatched";
-      return [true, current] as const;
-    });
-    if (!stillQueued) {
-      yield* deleteQueuedLiveRow(input.threadId, requestId);
-      return {
-        status: "fallback_to_file",
-        requestId,
-        reason: "disconnected_while_queued",
-      };
-    }
-
-    // Phase 2: durably commit `dispatched` BEFORE handing the frame to the socket!
-    yield* updateLiveRowState(input.threadId, requestId, "dispatched");
-
-    const offered = yield* Queue.offer(targetConn.queue, {
-      kind: "live_edit",
-      requestId,
-      threadId: input.threadId,
-      relativePath: normalized,
-      baseSha256: input.baseSha256,
-      expectedVersion: input.expectedVersion,
-      ...(input.selection === undefined ? {} : { selection: input.selection }),
-      operation: input.operation,
-      payload: input.payload as never,
-    }).pipe(Effect.orElseSucceed(() => false));
-
-    if (!offered) {
-      // Queue already closed after we committed `dispatched` -> mark unknown_outcome and hold!
-      yield* SynchronizedRef.update(stateRef, (current) => {
-        if (current.pending.get(requestId) !== pendingEntry) return current;
-        const pending = new Map(current.pending);
-        pending.delete(requestId);
-        return { ...current, pending };
-      });
-      yield* updateLiveRowState(input.threadId, requestId, "unknown_outcome");
+        // Serialize the durable transition and queue handoff with disconnect and
+        // replacement. Until the handoff an editor switch cannot acquire this lease.
+        return yield* SynchronizedRef.modifyEffect(stateRef, (current) =>
+          Effect.gen(function* () {
+            const active = current.clients.get(memoryKey(input.threadId, input.connectionId));
+            if (
+              active?.queue !== targetConn.queue ||
+              current.pending.get(requestId) !== pendingEntry
+            ) {
+              yield* deleteQueuedLiveRow(input.threadId, requestId);
+              return ["closed", current] as const;
+            }
+            const file = active.openFiles.get(normalized);
+            if (
+              file?.editorInstanceId !== openFile.editorInstanceId ||
+              (file.editorVersion !== undefined && file.editorVersion !== input.expectedVersion)
+            ) {
+              yield* deleteQueuedLiveRow(input.threadId, requestId);
+              const pending = new Map(current.pending);
+              pending.delete(requestId);
+              return ["stale", { ...current, pending }] as const;
+            }
+            yield* updateLiveRowState(input.threadId, requestId, "dispatched");
+            pendingEntry.state = "dispatched";
+            const offered = yield* Queue.offer(targetConn.queue, {
+              kind: "live_edit",
+              requestId,
+              threadId: input.threadId,
+              relativePath: file.relativePath,
+              baseSha256: input.baseSha256,
+              expectedVersion: input.expectedVersion,
+              ...(input.selection === undefined ? {} : { selection: input.selection }),
+              operation: input.operation,
+              payload: input.payload as never,
+            });
+            if (!offered) {
+              yield* updateLiveRowState(input.threadId, requestId, "unknown_outcome");
+              const pending = new Map(current.pending);
+              pending.delete(requestId);
+              return ["unknown", { ...current, pending }] as const;
+            }
+            return ["sent", current] as const;
+          }),
+        );
+      }).pipe(Effect.uninterruptible),
+    );
+    if (send === "closed")
+      return { status: "fallback_to_file", requestId, reason: "disconnected_while_queued" };
+    if (send === "stale" || send === "duplicate")
+      return { status: "stale_target", requestId, reason: send };
+    if (send === "unknown")
       return {
         status: "unknown_outcome",
         requestId,
         path: normalized,
         baseSha256: input.baseSha256,
       };
-    }
 
     if (hooks?.afterLiveEditDispatched !== undefined) {
       yield* hooks.afterLiveEditDispatched(requestId);
@@ -994,8 +1069,7 @@ export const makeWorkPanelBroker = Effect.fn("WorkPanelBroker.make")(function* (
           );
 
     if (awaited._tag === "Failure") {
-      // Disconnected after dispatch -> row is already `unknown_outcome`, hold stays active.
-      yield* updateLiveRowState(input.threadId, requestId, "unknown_outcome");
+      // Disconnect already recorded the outcome. A reconciling save may have since lifted it.
       return {
         status: "unknown_outcome",
         requestId,
@@ -1068,7 +1142,7 @@ export const makeWorkPanelBroker = Effect.fn("WorkPanelBroker.make")(function* (
     readonly workspaceRoot: string;
     readonly relativePath: string;
   }): Effect.fn.Return<WorkPanelReconcileResult> {
-    const normalized = normalizeRelativePath(input.relativePath);
+    const normalized = yield* resolvePath(yield* workspace(input.threadId), input.relativePath);
     const held = yield* findActiveHold(input.threadId, normalized);
     if (held === undefined) {
       return { status: "clear" };
@@ -1077,6 +1151,7 @@ export const makeWorkPanelBroker = Effect.fn("WorkPanelBroker.make")(function* (
     // Tier 1: Durable write-log record listing `requestId` in `live_request_ids`.
     const committedWrite = yield* findCommittedWriteListingLiveRequest(
       input.threadId,
+      held.path,
       held.request_id,
     );
     if (committedWrite !== undefined) {
@@ -1112,7 +1187,7 @@ export const makeWorkPanelBroker = Effect.fn("WorkPanelBroker.make")(function* (
             kind: "dedup_query",
             requestId: queryReqId,
             threadId: input.threadId,
-            relativePath: normalized,
+            relativePath: matchingConn.openFiles.get(normalized)!.relativePath,
             queryRequestId: held.request_id,
           },
           timeoutMs: WORK_PANEL_DEDUP_QUERY_TIMEOUT_MS,
@@ -1120,7 +1195,13 @@ export const makeWorkPanelBroker = Effect.fn("WorkPanelBroker.make")(function* (
 
         if (queryResult._tag === "Success" && queryResult.success.kind === "dedup_query") {
           const dedupResp: WorkPanelBrokerDedupQueryResponse = queryResult.success;
-          if (dedupResp.found && dedupResp.outcome === "applied") {
+          const returned = (yield* SynchronizedRef.get(stateRef)).clients.get(
+            memoryKey(input.threadId, matchingConn.connectionId),
+          );
+          const sameBuffer =
+            returned?.queue === matchingConn.queue &&
+            returned.openFiles.get(normalized)?.editorInstanceId === held.editor_instance_id;
+          if (sameBuffer && dedupResp.found && dedupResp.outcome === "applied") {
             yield* updateLiveRowState(input.threadId, held.request_id, "reconciled");
             return {
               status: "applied",
@@ -1129,7 +1210,7 @@ export const makeWorkPanelBroker = Effect.fn("WorkPanelBroker.make")(function* (
               version: dedupResp.editorVersion ?? held.expected_version ?? 0,
             };
           }
-          if (dedupResp.found && dedupResp.outcome === "not_applied") {
+          if (sameBuffer && dedupResp.found && dedupResp.outcome === "not_applied") {
             yield* updateLiveRowState(input.threadId, held.request_id, "reconciled");
             return {
               status: "not_applied",

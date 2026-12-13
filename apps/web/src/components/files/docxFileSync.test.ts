@@ -195,6 +195,7 @@ describe("ArtifactFileSync (W2a C4/C6 & §5.5)", () => {
     });
     const flushPromise = sync.flush();
     await serializeBegan;
+    const alsoFlushing = sync.flush();
 
     // Renewed typing arrives WHILE serialize() is held open!
     editor.bytes = bytes(1, 2, 3);
@@ -203,6 +204,7 @@ describe("ArtifactFileSync (W2a C4/C6 & §5.5)", () => {
     resolveSerialize(bytes(1, 2));
     const flushResult = await flushPromise;
     expect(flushResult.status).toBe("dirty");
+    expect((await alsoFlushing).status).toBe("dirty");
     expect(sync.dirty).toBe(true);
     sync.dispose();
   });
@@ -277,6 +279,8 @@ describe("ArtifactFileSync (W2a C4/C6 & §5.5)", () => {
     const r3 = await sync.flush();
     expect(r3.status).toBe("failed");
     expect(sentRequests).toHaveLength(2); // did NOT send a replay!
+    expect((await sync.flush()).status).toBe("failed");
+    expect(sentRequests).toHaveLength(2);
     sync.dispose();
   });
 
@@ -316,6 +320,47 @@ describe("ArtifactFileSync (W2a C4/C6 & §5.5)", () => {
     expect(editor.bytes).toEqual(h0Bytes);
     expect(sync.baseSha256).toBe(h0);
     expect(sync.editorInstanceId).not.toBe(originalInstanceId);
+    sync.dispose();
+  });
+
+  it("ignores a delayed disk read from before the latest autosave", async () => {
+    const pending = Promise.withResolvers<Uint8Array>();
+    const load = vi.fn();
+    const sync = new ArtifactFileSync(
+      {
+        serialize: async () => bytes(2),
+        load,
+        write: async () => ({ status: "saved" }),
+        readDisk: () => pending.promise,
+        onStateChange: () => {},
+      },
+      await sha256Hex(bytes(1)),
+    );
+    const checking = sync.diskChanged();
+    sync.edited();
+    await sync.flush();
+    pending.resolve(bytes(1));
+    await checking;
+    expect(load).not.toHaveBeenCalled();
+    expect(sync.baseSha256).toBe(await sha256Hex(bytes(2)));
+    sync.dispose();
+  });
+
+  it("shares concurrent live requests and clears dedup proof when the buffer reloads", async () => {
+    const { sync, disk } = await harness(bytes(1));
+    const pending = Promise.withResolvers<number>();
+    const apply = vi.fn(() => pending.promise);
+    const first = sync.executeLiveRequest("concurrent", apply);
+    const second = sync.executeLiveRequest("concurrent", apply);
+    expect((await sync.flush()).status).toBe("dirty");
+    pending.resolve(42);
+    expect(await first).toMatchObject({ result: 42, deduplicated: false });
+    expect(await second).toMatchObject({ result: 42, deduplicated: true });
+    expect(apply).toHaveBeenCalledTimes(1);
+    await sync.flush();
+    disk.bytes = bytes(2);
+    await sync.diskChanged();
+    expect(sync.lookupLiveRequest("concurrent")).toEqual({ found: false });
     sync.dispose();
   });
 
