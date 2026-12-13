@@ -1,13 +1,13 @@
 // Native T3 control-plane + installed native Mac server. Cloudflare APIs are replaced only
 // at the managed-endpoint boundary by a disposable TLS loopback tunnel; no cloud calls.
-import assert from "node:assert/strict";
+import * as NodeAssert from "node:assert/strict";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
+import * as NodeFSP from "node:fs/promises";
+import * as NodeHttp from "node:http";
+import * as NodeHttps from "node:https";
+import * as NodeURL from "node:url";
 import { atumConnectIdentity } from "../../../apps/web/src/atum/connectIdentity.ts";
-import { spawn, execFileSync } from "node:child_process";
-import { mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
-import { createServer as httpServer, request as httpRequest } from "node:http";
-import { createServer as httpsServer, request as httpsRequest } from "node:https";
-import { generateKeyPairSync, sign, randomUUID, createHash } from "node:crypto";
-import { fileURLToPath } from "node:url";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
@@ -15,7 +15,7 @@ import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as PlatformNodeCrypto from "@effect/platform-node/NodeCrypto";
 import { RelayApi } from "@t3tools/contracts/relay";
 import * as Config from "../src/Config.ts";
 import * as Api from "../src/http/Api.ts";
@@ -30,6 +30,13 @@ import * as Limits from "../src/environments/ManagedTunnelLimits.ts";
 import * as Devices from "../src/agentActivity/Devices.ts";
 import * as T3Chat from "../src/t3chat/T3ChatAccounts.ts";
 import * as Db from "../src/db.ts";
+const assert = NodeAssert;
+const { spawn, execFileSync } = NodeChildProcess;
+const { mkdtemp, mkdir, readFile, writeFile } = NodeFSP;
+const { createServer: httpServer, request: httpRequest } = NodeHttp;
+const { createServer: httpsServer, request: httpsRequest } = NodeHttps;
+const { generateKeyPairSync, sign, randomUUID, createHash } = NodeCrypto;
+const { fileURLToPath } = NodeURL;
 const root = await mkdtemp("/private/tmp/atum-connect-proof-");
 const owner = "46400000-0000-4000-8000-000000000001";
 const exe =
@@ -290,7 +297,7 @@ try {
     Layer.provideMerge(RelayTokens.layer.pipe(Layer.provide(Signer.layer))),
     Layer.provideMerge(base),
     Layer.provideMerge(config),
-    Layer.provideMerge(NodeCrypto.layer),
+    Layer.provideMerge(PlatformNodeCrypto.layer),
   );
   web = HttpRouter.toWebHandler(
     HttpApiBuilder.layer(HttpApi.make("RelayApi").add(RelayApi.groups.client)).pipe(
@@ -322,12 +329,26 @@ try {
   const relayPort = await listen(relay);
   const relayUrl = `http://127.0.0.1:${relayPort}`;
   let bridgeReads = 0;
-  globalThis.window = { atumWork: { getConnectAssertion: async () => { bridgeReads++; return assertion(); } } };
+  globalThis.window = {
+    atumWork: {
+      getConnectAssertion: async () => {
+        bridgeReads++;
+        return assertion();
+      },
+    },
+  };
   const identity = atumConnectIdentity;
-  const auth = { authorization: "Bearer " + await identity.getAssertion() };
+  const auth = { authorization: "Bearer " + (await identity.getAssertion()) };
   assert.notEqual(await identity.getAssertion(), await identity.getAssertion());
   assert.equal(bridgeReads, 3);
-  assert.equal((await json(relayUrl + "/v1/environments", undefined, { authorization: "Bearer " + assertion(owner, true) })).status, 401);
+  assert.equal(
+    (
+      await json(relayUrl + "/v1/environments", undefined, {
+        authorization: "Bearer " + assertion(owner, true),
+      })
+    ).status,
+    401,
+  );
   const features = {
     notificationsEnabled: false,
     liveActivitiesEnabled: false,
@@ -352,7 +373,11 @@ try {
       { cookie },
     ),
   );
-  const wrongOwnerLink = await json(relayUrl + "/v1/client/environment-links", { ...features, proof }, { authorization: "Bearer " + assertion("46400000-0000-4000-8000-000000000002") });
+  const wrongOwnerLink = await json(
+    relayUrl + "/v1/client/environment-links",
+    { ...features, proof },
+    { authorization: "Bearer " + assertion("46400000-0000-4000-8000-000000000002") },
+  );
   assert.ok(wrongOwnerLink.status >= 400 && wrongOwnerLink.status < 500);
   const registered = await checked(
     await json(relayUrl + "/v1/client/environment-links", { ...features, proof }, auth),

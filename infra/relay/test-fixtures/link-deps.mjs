@@ -1,4 +1,5 @@
-import { readdir, readFile, symlink } from "node:fs/promises";
+import * as NodeFSP from "node:fs/promises";
+const { readdir, readFile, symlink } = NodeFSP;
 const [repo, deps] = process.argv.slice(2);
 for (const dir of await readdir(repo + "/packages")) {
   const path = repo + "/packages/" + dir;
