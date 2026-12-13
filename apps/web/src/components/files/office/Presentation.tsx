@@ -1,11 +1,12 @@
 /* oxlint-disable react/no-unstable-nested-components -- These callbacks return overlays, and are invoked as render functions. */
-import { msg, T, useGT } from "gt-react";
+import { msg, T, useGT, plural, part } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { ChevronLeftIcon, ChevronRightIcon, MessageSquarePlusIcon } from "lucide-react";
 import {
   FileSurfaceAction,
   FileSurfaceLoading,
   FILE_SURFACE_SUBHEADER_CLASS,
+  selectRenderedContentOnSelectAll,
 } from "../fileSurfaceChrome";
 import { OfficePages, type PaintPage } from "./OfficePages";
 import { createWorkerClient } from "./worker-rpc";
@@ -124,9 +125,13 @@ export default function Presentation(props: {
         reportSlideChange({ slideIndex: resolvedSlide, slideCount: slides.length });
         onDetails(
           m(
-            msg("{count, plural, one {{count} slide} other {{count} slides}}", {
-              count: slides.length,
-            }),
+            msg`${plural(
+              { count: slides.length },
+              {
+                one: part`${{ count: slides.length }} slide`,
+                other: part`${{ count: slides.length }} slides`,
+              },
+            )}`,
           ),
         );
       })
@@ -167,20 +172,17 @@ export default function Presentation(props: {
     <div className="flex min-h-0 flex-1 flex-col">
       <div className={FILE_SURFACE_SUBHEADER_CLASS}>
         <FileSurfaceAction
-          label={gt("Previous slide")}
+          label={gt`Previous slide`}
           disabled={page === 0}
           onPress={() => select(page - 1)}
         >
           <ChevronLeftIcon className="size-3.5" />
         </FileSurfaceAction>
         <span className="flex-1 text-center text-xs tabular-nums" aria-live="polite">
-          {gt("Slide {page} of {count}", {
-            page: String(page + 1),
-            count: String(opened.slides.length),
-          })}
+          {gt`Slide ${{ page: String(page + 1) }} of ${{ count: String(opened.slides.length) }}`}
         </span>
         <FileSurfaceAction
-          label={gt("Next slide")}
+          label={gt`Next slide`}
           disabled={page + 1 === opened.slides.length}
           onPress={() => select(page + 1)}
         >
@@ -188,7 +190,7 @@ export default function Presentation(props: {
         </FileSurfaceAction>
         {onSlideFeedback ? (
           <FileSurfaceAction
-            label={gt("Ask about slide {page}", { page: String(page + 1) })}
+            label={gt`Ask about slide ${{ page: String(page + 1) }}`}
             onPress={() => {
               const slide = { slideIndex: page + 1, slideCount: opened.slides.length };
               reportSlideChange(slide);
@@ -199,51 +201,57 @@ export default function Presentation(props: {
           </FileSurfaceAction>
         ) : null}
       </div>
-      <OfficePages
-        pages={opened.slides}
-        paint={opened.paint}
-        kind="slide"
-        initialPage={page}
-        scrollRef={scroll}
-        onPageChange={handlePageChange}
-        onError={onError}
-        overlay={(index) => (
-          <>
-            {opened.slides[index]?.hidden ? (
-              <div className="pointer-events-none absolute inset-0 bg-white/50" />
-            ) : null}
-            {failed[index] ? (
-              <p
-                role="status"
-                className="absolute inset-0 flex items-center justify-center bg-background/80 p-4 text-xs text-foreground"
-              >
-                <T>This slide could not be drawn.</T>
-              </p>
-            ) : null}
-          </>
-        )}
-        footer={(index) => {
-          const slide = opened.slides[index];
-          return slide?.notes || slide?.hidden ? (
-            <div className="space-y-1 text-xs text-muted-foreground">
-              {slide.hidden ? (
-                <p>
-                  <T>Hidden slide</T>
-                </p>
+      <div
+        tabIndex={-1}
+        className="flex min-h-0 flex-1 flex-col outline-none"
+        onKeyDown={selectRenderedContentOnSelectAll}
+      >
+        <OfficePages
+          pages={opened.slides}
+          paint={opened.paint}
+          kind="slide"
+          initialPage={page}
+          scrollRef={scroll}
+          onPageChange={handlePageChange}
+          onError={onError}
+          overlay={(index) => (
+            <>
+              {opened.slides[index]?.hidden ? (
+                <div className="pointer-events-none absolute inset-0 bg-white/50" />
               ) : null}
-              {slide.notes ? (
+              {failed[index] ? (
                 <p
-                  role="note"
-                  aria-label={gt("Speaker notes")}
-                  className="select-text whitespace-pre-wrap break-words"
+                  role="status"
+                  className="absolute inset-0 flex items-center justify-center bg-background/80 p-4 text-xs text-foreground"
                 >
-                  {slide.notes}
+                  <T>This slide could not be drawn.</T>
                 </p>
               ) : null}
-            </div>
-          ) : null;
-        }}
-      />
+            </>
+          )}
+          footer={(index) => {
+            const slide = opened.slides[index];
+            return slide?.notes || slide?.hidden ? (
+              <div className="space-y-1 text-xs text-muted-foreground">
+                {slide.hidden ? (
+                  <p>
+                    <T>Hidden slide</T>
+                  </p>
+                ) : null}
+                {slide.notes ? (
+                  <p
+                    role="note"
+                    aria-label={gt`Speaker notes`}
+                    className="select-text whitespace-pre-wrap break-words"
+                  >
+                    {slide.notes}
+                  </p>
+                ) : null}
+              </div>
+            ) : null;
+          }}
+        />
+      </div>
     </div>
   );
 }

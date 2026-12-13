@@ -45,6 +45,7 @@ vi.mock(import("@effect/atom-react"), async (original) => ({
 
 vi.mock(import("../state/entities"), async (importOriginal) => ({
   ...(await importOriginal()),
+  useReopenedRemoteTasks: () => new Set(),
   useQuietThreadShell: (() => null) as never,
   useQuietThreadProjection: ((ref: unknown) => {
     useSyncExternalStore(subscribeState, () => state.version);
@@ -226,7 +227,6 @@ function Panel({
         lane: { padding: 48, minChatWidth: 640 },
         layout: resolveChatCanvasLayout({ container, preview: null }),
         previewKey: null,
-        registerTimeline: () => {},
         measureDetailsCard: fixture.measureDetailsCard,
         detailsCardTopInset: 0,
         preferredDetailsCard: placement,

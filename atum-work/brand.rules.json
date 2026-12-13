@@ -24,7 +24,7 @@
   "files": [
     {
       "file": "gt.config.json",
-      "from": "\"locales\": [\"de\", \"es\", \"fr\", \"ja\", \"ko\", \"pt-BR\", \"ru\", \"sv\", \"zh\"]",
+      "from": "\"locales\": [\"de\", \"es\", \"fr\", \"ja\", \"ko\", \"pl\", \"pt-BR\", \"ru\", \"sv\", \"zh\"]",
       "to": "\"locales\": []",
       "why": "Atum ships English now and Vietnamese with Q5. Rebranded English source no longer matches the upstream catalogs' hashes."
     },
@@ -154,7 +154,7 @@
     },
     {
       "file": "src/components/chat/ChatHeader.tsx",
-      "from": "Started by an agent on <Var>{activeThreadLinkOrigin}</Var> through a linked\n                  environment.",
+      "from": "Started by an agent on <Var>{activeThreadLinkOrigin}</Var> through a linked\n                    environment.",
       "to": "<Var>{activeThreadLinkOrigin}</Var> started this. You can type here or stop it."
     },
     {
@@ -191,12 +191,12 @@
     },
     {
       "file": "src/components/settings/SavedEnvironmentRows.tsx",
-      "from": "This environment was removed from T3 Connect. Run `t3 connect link` on the host to link it again.",
+      "from": "This environment was removed from T3 Connect. Run \\`t3 connect link\\` on the host to link it again.",
       "to": "This environment was unlinked. Open Sharing & access on the host to connect it again."
     },
     {
       "file": "src/components/settings/SavedEnvironmentRows.tsx",
-      "from": "Run `t3 connect link` on the host, then restart T3 Code there.",
+      "from": "Run \\`t3 connect link\\` on the host, then restart T3 Code there.",
       "to": "Open Sharing & access on the host to configure the connection."
     },
     {
@@ -226,18 +226,23 @@
     },
     {
       "file": "src/components/ServerUpdateAction.tsx",
-      "from": "Reconnected on t3@{version}.",
-      "to": "Reconnected on version {version}."
+      "from": "Reconnected on t3@${{ version: result.value.targetVersion }}.",
+      "to": "Reconnected on version ${{ version: result.value.targetVersion }}."
     },
     {
       "file": "../../packages/client-runtime/src/connection/diagnosis.ts",
-      "from": "On {host}, check Settings > Sharing & access or run `t3 connect status`.",
-      "to": "On {host}, check Settings > Sharing & access."
+      "from": "On ${{ host }}, check Settings > Sharing & access or run \\`t3 connect status\\`.",
+      "to": "On ${{ host }}, check Settings > Sharing & access."
     },
     {
       "file": "../../packages/client-runtime/src/state/server.ts",
-      "from": "The t3@{version} update",
-      "to": "The update to {version}"
+      "from": "The t3@${{ version: this.targetVersion }} update",
+      "to": "The update to ${{ version: this.targetVersion }}"
+    },
+    {
+      "file": "../../packages/client-runtime/src/state/server.ts",
+      "from": "The t3@${{ version }} update",
+      "to": "The update to ${{ version }}"
     }
   ],
   "tokens": [

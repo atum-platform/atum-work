@@ -3,6 +3,7 @@ import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Drizzle from "@alchemy.run/drizzle";
 import * as Planetscale from "@alchemy.run/planetscale";
 import * as Alchemy from "alchemy";
+import * as Output from "alchemy/Output";
 import * as RemovalPolicy from "alchemy/RemovalPolicy";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import * as Config from "effect/Config";
@@ -53,7 +54,7 @@ export const PlanetscaleDatabase = Effect.gen(function* () {
       ? yield* Planetscale.PostgresDatabase("RelayPostgresDatabase", {
           name: trial ? "atumconnect-trial" : "t3coderelay",
           region: { slug: trial ? "ap-southeast" : "us-west" },
-          clusterSize: trial ? "PS_5" : "PS_160",
+          clusterSize: trial ? "PS_5" : "PS_320",
           migrations: { dir: schema.out, table: "relay_migrations" },
           replicas: trial ? 0 : 2,
         }).pipe(RemovalPolicy.retain())
@@ -77,20 +78,43 @@ export const PlanetscaleDatabase = Effect.gen(function* () {
   return { branch, database, runtimeRole };
 });
 
+// Created in the PlanetScale dashboard on prod's main branch; Alchemy has no resource for it.
+// A dedicated bouncer runs off the primary node, so pooling no longer competes with Postgres for CPU.
+const RELAY_DEDICATED_PGBOUNCER = "relay";
+
 export const RelayHyperdrive = Effect.gen(function* () {
-  const backend = yield* Config.String("RELAY_DATABASE_PROVIDER").pipe(Config.withDefault("external"));
-  const origin = backend === "planetscale"
-    ? (yield* PlanetscaleDatabase).runtimeRole.origin
-    : externalPostgresOrigin(
-        Redacted.value(yield* Config.Redacted("RELAY_ORIGIN_DATABASE_URL")),
-        yield* Config.String("RELAY_POSTGRES_VPC_SERVICE_ID").pipe(Config.withDefault("")),
-      );
+  const { stage } = yield* Alchemy.Stack;
+  const backend = yield* Config.String("RELAY_DATABASE_PROVIDER").pipe(
+    Config.withDefault("external"),
+  );
   const trial = yield* Config.Boolean("ATUM_CONNECT_TRIAL").pipe(Config.withDefault(false));
+  const origin =
+    backend === "planetscale"
+      ? (() => {
+          return PlanetscaleDatabase.pipe(
+            Effect.map(({ runtimeRole }) =>
+              // Through PgBouncer: direct connections cap Hyperdrive at Postgres's max_connections (100).
+              // PlanetScale routes `user|bouncer` on port 6432 to that dedicated bouncer.
+              relayDatabaseMode(stage) === "shared-database"
+                ? Output.map(runtimeRole.pooledOrigin, (pooled) => ({
+                    ...pooled,
+                    user: `${pooled.user}|${RELAY_DEDICATED_PGBOUNCER}`,
+                  }))
+                : runtimeRole.pooledOrigin,
+            ),
+          );
+        })()
+      : Effect.succeed(
+          externalPostgresOrigin(
+            Redacted.value(yield* Config.Redacted("RELAY_ORIGIN_DATABASE_URL")),
+            yield* Config.String("RELAY_POSTGRES_VPC_SERVICE_ID").pipe(Config.withDefault("")),
+          ),
+        );
   return yield* Cloudflare.Hyperdrive.Connection("RelayHyperdrive", {
-    origin,
+    origin: yield* origin,
     caching: {
       disabled: true,
     },
-    originConnectionLimit: trial ? 5 : 40,
+    originConnectionLimit: trial ? 5 : 200,
   });
 });

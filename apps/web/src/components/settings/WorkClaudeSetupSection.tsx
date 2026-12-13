@@ -7,10 +7,8 @@ import {
 import { useGT } from "gt-react";
 import { lazy, Suspense, useState } from "react";
 
-import {
-  resolveOnboardingProviderInstallCommand,
-  resolveOnboardingProviderLoginCommand,
-} from "../../onboarding/providerReadiness.logic";
+import { vendorCliInstallCommand } from "@t3tools/shared/vendorCliInstall";
+import { resolveOnboardingProviderLoginCommand } from "../../onboarding/providerReadiness.logic";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useEnvironmentScope } from "../../state/session";
@@ -41,23 +39,25 @@ export function WorkClaudeSetupSection({
   function startSetup() {
     if (!canOperate || !config) return;
     const platform = config.environment.platform.os;
+    const command = provider.installed
+      ? resolveOnboardingProviderLoginCommand(provider, config.settings, platform)
+      : vendorCliInstallCommand("claudeAgent", platform);
+    if (!command) return;
     setSession({
       environmentId,
-      driver: "claudeAgent",
+      agent: provider.displayName ?? "Claude Code",
       providerInstanceId: provider.instanceId,
       cwd: config.cwd,
       keybindings: config.keybindings,
-      command: provider.installed
-        ? resolveOnboardingProviderLoginCommand(provider, config.settings, platform)
-        : resolveOnboardingProviderInstallCommand("claudeAgent", platform),
+      command,
     });
   }
 
   return (
     <>
       <SettingsRow
-        title={gt("Claude Code")}
-        description={gt("Install Claude Code and sign in with your Claude account.")}
+        title={gt`Claude Code`}
+        description={gt`Install Claude Code and sign in with your Claude account.`}
         control={
           <Button
             size="sm"
@@ -67,9 +67,9 @@ export function WorkClaudeSetupSection({
           >
             {provider.installed
               ? provider.auth.status === "authenticated"
-                ? gt("Change account")
-                : gt("Sign in")
-              : gt("Install")}
+                ? gt`Change account`
+                : gt`Sign in`
+              : gt`Install`}
           </Button>
         }
       />

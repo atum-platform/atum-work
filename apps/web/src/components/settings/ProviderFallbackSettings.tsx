@@ -56,11 +56,11 @@ export function ProviderFallbackSettings(props: {
       summary={
         enabled
           ? connected.map((row) => row.name).join(" → ")
-          : gt("Off", { $context: "switching plans when one runs out is turned off" })
+          : gt({ context: "switching plans when one runs out is turned off" })`Off`
       }
       control={
         <Switch
-          aria-label={gt("Switch plans when one runs out")}
+          aria-label={gt`Switch plans when one runs out`}
           checked={enabled}
           disabled={props.disabled || (!enabled && !canEnable)}
           onCheckedChange={(checked) => onChange(checked ? defaultConnectedOrder(providers) : [])}
@@ -111,7 +111,7 @@ function FallbackOrderList(props: {
     >
       <SortableContext items={[...sortable]} strategy={verticalListSortingStrategy}>
         <ol
-          aria-label={gt("Plans, in the order they take over")}
+          aria-label={gt`Plans, in the order they take over`}
           className="divide-y divide-border/60 rounded-lg border border-border/60"
         >
           {rows.map((row) => (
@@ -186,7 +186,7 @@ function FallbackOrderItem(props: {
               size="icon-xs"
               variant="ghost-muted"
               disabled={disabled || position === 1}
-              aria-label={gt("Move {name} up", { name })}
+              aria-label={gt`Move ${{ name }} up`}
               onClick={() => props.onMove(-1)}
             >
               <ArrowUpIcon />
@@ -196,7 +196,7 @@ function FallbackOrderItem(props: {
               size="icon-xs"
               variant="ghost-muted"
               disabled={disabled || position === props.count}
-              aria-label={gt("Move {name} down", { name })}
+              aria-label={gt`Move ${{ name }} down`}
               onClick={() => props.onMove(1)}
             >
               <ArrowDownIcon />

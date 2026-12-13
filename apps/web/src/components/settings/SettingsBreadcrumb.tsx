@@ -9,7 +9,6 @@ import { hostsSettingsFrame } from "../../atum/hostSettings";
 import { SETTINGS_SECTION_LABELS } from "./settingsSearch";
 
 const SETTINGS_LABEL = msg("Settings");
-// In Atum only its own sheet is called Settings; Work's pages are Work preferences.
 const WORK_PREFERENCES_LABEL = msg("Work preferences");
 
 const SETTINGS_BREADCRUMB_LABELS: Readonly<Record<string, string>> = {
@@ -32,7 +31,7 @@ export function SettingsBreadcrumb({ pathname }: { pathname: string }) {
 
   return (
     <WorkspaceBreadcrumb
-      ariaLabel={hosted ? gt("Work preferences breadcrumb") : gt("Settings breadcrumb")}
+      ariaLabel={hosted ? gt`Work preferences breadcrumb` : gt`Settings breadcrumb`}
     >
       {sectionLabel ? (
         <>

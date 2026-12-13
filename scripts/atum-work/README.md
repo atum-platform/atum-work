@@ -5,22 +5,25 @@ overlay, Q3 is the defaults, and Q6 is the composer access check. Q4 (Work/Code)
 and Q5 (Vietnamese) are reserved for a later slice. The five-seam cap includes those
 reserved entries. The tooling and workflow carry no additional product seams.
 
-## Replay the queue before an upstream bump
+## Verify fork hygiene before or after an upstream merge
 
 ```sh
-git fetch --no-tags https://github.com/pingdotgg/t3code refs/tags/v0.1.10:refs/tags/v0.1.10 refs/tags/v0.1.11:refs/tags/v0.1.11
-scripts/atum-work/replay.sh v0.1.10 v0.1.11 v0.1.11 "$queue_head"
+git fetch --no-tags https://github.com/pingdotgg/t3code refs/tags/v0.1.15:refs/tags/v0.1.15
+node scripts/atum-work/fork-check.mjs --brand-map atum-work/brand.json
+node scripts/atum-work/fork-surface.mjs --check
+node scripts/atum-work/code-mode-gate.mjs
 ```
 
-Set `queue_head` to the ref of the linear patch queue being maintained. The arguments are
-previous pin, next pin, base of the carried queue, and queue head. Integration and feature
-branches can contain upstream commits and merges. Run replay on the patch queue during
-fork maintenance. Feature PR verification checks branding, typecheck, lint, scoped tests,
-and the standalone archive on eligible PRs.
-Supply an optional fifth argument with an absolute brand map path to validate it on both pins.
-The script uses a disposable worktree, checks the two Codex identity anchors on
-both pins, and compares the resulting tree with the source when replaying back
-onto its base. After a bump, run the build, smoke and scoped tests again.
+`fork-check.mjs` replaces the old linear-rebase `replay.sh` for our merge-based upstream cadence:
+it verifies the pinned upstream tag (`v0.1.15` in `scripts/atum-work/fork-surface.json`) is an
+ancestor of `HEAD`, enforces the `fork-surface.mjs` modified-upstream-file ratchet, checks provider
+identity anchors and `git diff --check`, and optionally prints an informational merge-tree conflict
+count when `--next-tag <ref>` is passed.
+
+`code-mode-gate.mjs` verifies that every extension point in `apps/web/src/atum/seams.ts` returns
+its identity default in Code mode and that unmodified upstream Code-mode suites match stock
+behavior under `VITE_ATUM_WORK_BUILD=1` (with any reviewed brand/theme visual-only differences
+documented in `scripts/atum-work/code-mode-gate.allowlist.json`).
 
 ## Generate and build
 

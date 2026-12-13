@@ -6,7 +6,9 @@ import {
 } from "../../hooks/useSettings";
 import { MenuCheckboxItem, MenuGroup, MenuGroupLabel, MenuItem, MenuSeparator } from "../ui/menu";
 import {
+  isDefaultThreadDetailsOrder,
   isDefaultThreadDetailsVisibility,
+  resolveThreadDetailsOrder,
   resolveThreadDetailsVisibility,
   RESET_THREAD_DETAILS_ITEMS,
   setThreadDetailsItem,
@@ -20,6 +22,7 @@ export function ThreadDetailsItemsMenuItems({
   items?: ReadonlyArray<(typeof THREAD_DETAILS_ITEMS)[number]>;
 } = {}) {
   const visibility = useClientSettings(resolveThreadDetailsVisibility);
+  const order = useClientSettings(resolveThreadDetailsOrder);
   const m = useMessages();
   const resetItems = () => {
     if (items === THREAD_DETAILS_ITEMS) {
@@ -66,7 +69,13 @@ export function ThreadDetailsItemsMenuItems({
         ))}
       </MenuGroup>
       <MenuSeparator />
-      <MenuItem disabled={isDefaultThreadDetailsVisibility(visibility, items)} onClick={resetItems}>
+      <MenuItem
+        disabled={
+          isDefaultThreadDetailsVisibility(visibility, items) &&
+          (items !== THREAD_DETAILS_ITEMS || isDefaultThreadDetailsOrder(order))
+        }
+        onClick={resetItems}
+      >
         <T>Reset to default</T>
       </MenuItem>
     </>

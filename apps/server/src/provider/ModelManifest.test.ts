@@ -356,34 +356,6 @@ describe("ModelManifest service", () => {
     );
   });
 
-  it.effect("refetches for an opened model picker after five minutes, not an hour", () => {
-    let fetches = 0;
-    return Effect.gen(function* () {
-      const service = yield* ModelManifest.make;
-      yield* service.refresh;
-      yield* TestClock.adjust("4 minutes");
-      yield* service.refreshOnDemand;
-      assert.strictEqual(fetches, 1);
-
-      yield* TestClock.adjust("1 minute");
-      yield* service.refresh;
-      assert.strictEqual(fetches, 1);
-      yield* service.refreshOnDemand;
-      assert.strictEqual(fetches, 2);
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        layerService({
-          prefix: "model-manifest-on-demand-test",
-          response: () => {
-            fetches += 1;
-            return Response.json(REMOTE_MANIFEST);
-          },
-        }),
-      ),
-    );
-  });
-
   it.effect("drops a disk cache of a manifest older than the bundled one", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

@@ -56,14 +56,14 @@ export function useWorkStarter(input: {
     }
     inFlight.current = true;
     setPending(true);
-    try {
+    const run = async () => {
       const result = await launch({
         environmentId,
         input: {
-          commandId: launchId.current.commandId,
+          commandId: launchId.current!.commandId,
           threadId,
-          projectId: input.projectId,
-          title: gt("Untitled"),
+          projectId: input.projectId!,
+          title: gt`Untitled`,
           modelSelection,
           runtimeMode: input.runtimeMode,
           interactionMode: DEFAULT_INTERACTION_MODE,
@@ -73,14 +73,14 @@ export function useWorkStarter(input: {
       });
       if (result._tag === "Failure" || !result.value.workStarter) {
         if (input.isCurrentThread()) {
-          toastManager.add({ type: "error", title: gt("Could not open a new file. Try again.") });
+          toastManager.add({ type: "error", title: gt`Could not open a new file. Try again.` });
         }
         return;
       }
       const thread = scopeThreadRef(environmentId, result.value.threadId);
       if (!(await waitForThreadShell(thread))) {
         if (input.isCurrentThread()) {
-          toastManager.add({ type: "error", title: gt("Could not open a new file. Try again.") });
+          toastManager.add({ type: "error", title: gt`Could not open a new file. Try again.` });
         }
         return;
       }
@@ -92,10 +92,11 @@ export function useWorkStarter(input: {
         params: buildThreadRouteParams(thread),
         replace: true,
       });
-    } finally {
+    };
+    await run().finally(() => {
       inFlight.current = false;
       setPending(false);
-    }
+    });
   });
 
   return { pending, disabled, choose, isStarting };

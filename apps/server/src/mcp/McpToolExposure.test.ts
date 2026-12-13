@@ -10,10 +10,10 @@ describe("McpToolExposure", () => {
       let announced = 0;
       const exposure = McpToolExposure.make(
         () => [
-          { name: "work_panel_state", description: "Read panel state." },
-          { name: "html_preview", description: "Preview HTML." },
-          { name: "ask_my_agent", description: "Ask an agent." },
-          { name: "schedule_task", description: "Schedule work." },
+          { name: "work_panel_state", description: "Read panel state.", inputSchema: {} },
+          { name: "html_preview", description: "Preview HTML.", inputSchema: {} },
+          { name: "ask_my_agent", description: "Ask an agent.", inputSchema: {} },
+          { name: "schedule_task", description: "Schedule work.", inputSchema: {} },
         ],
         () =>
           Effect.sync(() => {

@@ -14,10 +14,10 @@ export function WorkSessionChips({
 }) {
   const gt = useGT();
   const chips = [
-    { format: "docx", label: gt("Write"), Icon: FileTextIcon },
-    { format: "svg", label: gt("Design"), Icon: PaletteIcon },
-    { format: "xlsx", label: gt("Analyze numbers"), Icon: FileSpreadsheetIcon },
-    { format: "pptx", label: gt("Slides"), Icon: PresentationIcon },
+    { format: "docx", label: gt`Write`, Icon: FileTextIcon },
+    { format: "svg", label: gt`Design`, Icon: PaletteIcon },
+    { format: "xlsx", label: gt`Analyze numbers`, Icon: FileSpreadsheetIcon },
+    { format: "pptx", label: gt`Slides`, Icon: PresentationIcon },
   ] as const;
   return (
     <div className="flex flex-wrap justify-center gap-2 pt-3" data-atum-work-session-chips="">

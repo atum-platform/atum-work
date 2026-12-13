@@ -6,10 +6,15 @@ import { cn } from "~/lib/utils";
 
 const alertVariants = cva("relative rounded-xl border px-3.5 py-3 text-card-foreground text-sm", {
   defaultVariants: {
+    size: "default",
     surface: "default",
     variant: "default",
   },
   variants: {
+    size: {
+      default: "",
+      compact: "px-3 py-2 text-xs [&_[data-slot=alert-description]]:gap-2",
+    },
     surface: {
       default: "",
       glass: "alert-glass",
@@ -59,6 +64,7 @@ function alertChildSlot(child: React.ReactElement): string | undefined {
 function Alert({
   className,
   variant,
+  size,
   surface,
   controlAlignment = "center",
   children,
@@ -88,7 +94,7 @@ function Alert({
 
   return (
     <div
-      className={cn(alertVariants({ surface, variant }), ATUM_ALERT_CLASS, className)}
+      className={cn(alertVariants({ size, surface, variant }), ATUM_ALERT_CLASS, className)}
       data-slot="alert"
       data-variant={variant ?? "default"}
       role="alert"
@@ -96,7 +102,7 @@ function Alert({
     >
       <div
         className={cn(
-          "flex gap-2",
+          "flex flex-wrap gap-2",
           controlAlignment === "first-line" ? "items-start" : "items-center",
           controlAlignment === "first-line" &&
             action.length > 0 &&
@@ -116,12 +122,14 @@ function Alert({
           </div>
         )}
         {content.length > 0 && (
-          <div className="flex min-w-0 flex-1 flex-col gap-0.5">{content}</div>
+          <div className="flex min-w-0 grow basis-[min(10rem,calc(100%-1.5rem))] flex-col gap-0.5">
+            {content}
+          </div>
         )}
         {action.length > 0 && (
           <div
             className={cn(
-              "flex shrink-0 items-center",
+              "ml-auto flex shrink-0 items-center",
               controlAlignment === "first-line" ? "h-lh self-start" : "self-center",
             )}
           >

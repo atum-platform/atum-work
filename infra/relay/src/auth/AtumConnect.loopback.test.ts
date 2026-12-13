@@ -1,8 +1,9 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Generated keys and an ephemeral HTTP listener.
-import { createServer } from "node:http";
-import { generateKeyPairSync, sign, randomUUID } from "node:crypto";
+import * as NodeCrypto from "node:crypto";
+import * as NodeHttp from "node:http";
 import { expect, it } from "@effect/vitest";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as PlatformNodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Jwks from "effect/jose/Jwks";
@@ -20,24 +21,29 @@ import * as RelayTokens from "./RelayTokens.ts";
 import * as Dpop from "./DpopProofs.ts";
 import * as Db from "../db.ts";
 
-it.effect("native HTTP token exchange enforces Atum identity and DPoP replay", () =>
+const decodeJwksKeySet = Schema.decodeUnknownSync(Jwks.KeySet);
+const decodeTokenResponse = Schema.decodeUnknownSync(
+  Schema.Struct({ access_token: Schema.String, token_type: Schema.String }),
+);
+
+it.live("native HTTP token exchange enforces Atum identity and DPoP replay", () =>
   Effect.gen(function* () {
-    const platform = generateKeyPairSync("ed25519");
-    const broker = generateKeyPairSync("ed25519");
-    const device = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const platform = NodeCrypto.generateKeyPairSync("ed25519");
+    const broker = NodeCrypto.generateKeyPairSync("ed25519");
+    const device = NodeCrypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
     const owner = "46400000-0000-4000-8000-000000000001";
     const issuer = "https://platform.test";
     const audience = "http://127.0.0.1";
     const encode = (v: unknown) => Buffer.from(JSON.stringify(v)).toString("base64url");
+    const now = Math.floor((yield* Clock.currentTimeMillis) / 1000);
     const assertion = (patch: Record<string, unknown> = {}) => {
-      const now = Math.floor(Date.now() / 1000);
-      const input = `${encode({ alg: "EdDSA", typ: "atum-relay-assertion+jwt", kid: "test" })}.${encode({ iss: issuer, aud: audience, sub: owner, iat: now, exp: now + 60, jti: randomUUID(), ...patch })}`;
-      return `${input}.${sign(null, Buffer.from(input), platform.privateKey).toString("base64url")}`;
+      const input = `${encode({ alg: "EdDSA", typ: "atum-relay-assertion+jwt", kid: "test" })}.${encode({ iss: issuer, aud: audience, sub: owner, iat: now, exp: now + 60, jti: NodeCrypto.randomUUID(), ...patch })}`;
+      return `${input}.${NodeCrypto.sign(null, Buffer.from(input), platform.privateKey).toString("base64url")}`;
     };
     let proofTarget = "";
     const proof = () => {
-      const input = `${encode({ typ: "dpop+jwt", alg: "ES256", jwk: device.publicKey.export({ format: "jwk" }) })}.${encode({ htm: "POST", htu: proofTarget, jti: randomUUID(), iat: Math.floor(Date.now() / 1000) })}`;
-      return `${input}.${sign("sha256", Buffer.from(input), { key: device.privateKey, dsaEncoding: "ieee-p1363" }).toString("base64url")}`;
+      const input = `${encode({ typ: "dpop+jwt", alg: "ES256", jwk: device.publicKey.export({ format: "jwk" }) })}.${encode({ htm: "POST", htu: proofTarget, jti: NodeCrypto.randomUUID(), iat: now })}`;
+      return `${input}.${NodeCrypto.sign("sha256", Buffer.from(input), { key: device.privateKey, dsaEncoding: "ieee-p1363" }).toString("base64url")}`;
     };
     const consumed = new Set<string>();
     const db = {
@@ -60,7 +66,7 @@ it.effect("native HTTP token exchange enforces Atum identity and DPoP replay", (
       atumAssertion: {
         issuer,
         audience,
-        jwks: Schema.decodeUnknownSync(Jwks.KeySet)({
+        jwks: decodeJwksKeySet({
           keys: [
             {
               ...platform.publicKey.export({ format: "jwk" }),
@@ -86,7 +92,7 @@ it.effect("native HTTP token exchange enforces Atum identity and DPoP replay", (
     const services = Layer.mergeAll(
       RelayTokens.layer.pipe(Layer.provide(CloudMintSigner.layer)),
       Dpop.layer.pipe(Layer.provide(Layer.succeed(Db.RelayDb, db))),
-    ).pipe(Layer.provideMerge(config), Layer.provideMerge(NodeCrypto.layer));
+    ).pipe(Layer.provideMerge(config), Layer.provideMerge(PlatformNodeCrypto.layer));
     const app = HttpRouter.toWebHandler(
       HttpApiBuilder.layer(HttpApi.make("RelayApi").add(RelayApi.groups.token)).pipe(
         Layer.provide(Api.layerTokenApi),
@@ -96,7 +102,7 @@ it.effect("native HTTP token exchange enforces Atum identity and DPoP replay", (
       { disableLogger: true },
     );
     yield* Effect.addFinalizer(() => Effect.promise(() => app.dispose()));
-    const server = createServer(async (req, res) => {
+    const server = NodeHttp.createServer(async (req, res) => {
       try {
         const chunks = [];
         for await (const chunk of req) chunks.push(chunk);
@@ -145,20 +151,10 @@ it.effect("native HTTP token exchange enforces Atum identity and DPoP replay", (
     const dpop = proof();
     const accepted = yield* Effect.promise(() => send(assertion(), dpop));
     expect(accepted.status).toBe(200);
-    const result = yield* Effect.promise(() =>
-      accepted
-        .json()
-        .then(
-          Schema.decodeUnknownSync(
-            Schema.Struct({ access_token: Schema.String, token_type: Schema.String }),
-          ),
-        ),
-    );
+    const result = yield* Effect.promise(() => accepted.json().then(decodeTokenResponse));
     expect(result.token_type).toBe("DPoP");
     const tokens = yield* RelayTokens.RelayTokens.pipe(Effect.provide(services));
-    const claims = yield* Effect.promise(() =>
-      Effect.runPromise(tokens.verifyDpopAccessToken({ token: result.access_token })),
-    );
+    const claims = yield* tokens.verifyDpopAccessToken({ token: result.access_token });
     expect(claims?.sub).toBe(owner);
     expect(claims?.cnf.jkt).toBeTruthy();
     const replay = yield* Effect.promise(() => send(assertion(), dpop));

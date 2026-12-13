@@ -284,7 +284,7 @@ function WorkPetMenu({ actions, onOpenChange, children }: PetStageMenuProps) {
       {anchor && position && typeof document !== "undefined" && document.body
         ? createPortal(
             <div
-              aria-label={gt("Pet actions")}
+              aria-label={gt`Pet actions`}
               className="dropdown-glass fixed z-50 min-w-40 overflow-y-auto rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-md [-webkit-app-region:no-drag]"
               data-pet-own=""
               data-work-pet-menu=""
@@ -537,35 +537,38 @@ function WorkPetHosted({
     setWritePending(true);
     const seq = ++readSeqRef.current;
     void (async () => {
-      try {
-        const updated = await writePet({
-          enabled: false,
-          ...(expectedRevision !== undefined ? { expectedRevision } : {}),
-        });
-        if (!mountedRef.current) return;
-        if (updated?.conflict) {
-          await refreshAfterWrite();
-          return;
-        }
-        if (updated) {
-          const nextView = await resolveHostPetView(updated);
-          if (mountedRef.current && seq === readSeqRef.current) {
-            setHostView(nextView);
-          }
-        }
-        await refreshAfterWrite();
-      } catch (error) {
-        if (!mountedRef.current) return;
-        if (isWorkPetConflictError(error)) {
-          await refreshAfterWrite();
-        } else {
-          await refreshAfterWrite();
-        }
-      } finally {
+      const finishWrite = () => {
         if (mountedRef.current) {
           setWritePending(false);
         }
-      }
+      };
+      await (async () => {
+        try {
+          const updated = await writePet({
+            enabled: false,
+            ...(expectedRevision !== undefined ? { expectedRevision } : {}),
+          });
+          if (!mountedRef.current) return;
+          if (updated?.conflict) {
+            await refreshAfterWrite();
+            return;
+          }
+          if (updated) {
+            const nextView = await resolveHostPetView(updated);
+            if (mountedRef.current && seq === readSeqRef.current) {
+              setHostView(nextView);
+            }
+          }
+          await refreshAfterWrite();
+        } catch (error) {
+          if (!mountedRef.current) return;
+          if (isWorkPetConflictError(error)) {
+            await refreshAfterWrite();
+          } else {
+            await refreshAfterWrite();
+          }
+        }
+      })().finally(finishWrite);
     })();
   };
 
@@ -593,25 +596,25 @@ function WorkPetHosted({
   const actions: PetAction[] = [
     {
       id: "wave",
-      label: gt("Wave", { $context: "verb, pet gesture menu item" }),
+      label: gt({ context: "verb, pet gesture menu item" })`Wave`,
       disabled: gesturesDisabled,
       run: () => sendLocalCommand({ action: "wave" }),
     },
     {
       id: "sit",
-      label: gt("Sit", { $context: "verb, pet gesture menu item" }),
+      label: gt({ context: "verb, pet gesture menu item" })`Sit`,
       disabled: gesturesDisabled,
       run: () => sendLocalCommand({ action: "sit" }),
     },
     {
       id: "lounge",
-      label: gt("Lounge", { $context: "verb, pet gesture menu item" }),
+      label: gt({ context: "verb, pet gesture menu item" })`Lounge`,
       disabled: gesturesDisabled,
       run: () => sendLocalCommand({ action: "lounge" }),
     },
     {
       id: "hide",
-      label: gt("Hide", { $context: "verb, hide companion menu item" }),
+      label: gt({ context: "verb, hide companion menu item" })`Hide`,
       disabled: writePending || !hostView.canEdit || typeof bridge.writePet !== "function",
       run: handleHide,
     },
@@ -619,7 +622,7 @@ function WorkPetHosted({
       ? [
           {
             id: "change",
-            label: gt("Change pet…"),
+            label: gt`Change pet…`,
             run: () => {
               void Promise.resolve(bridge.openPetStore?.()).catch(() => undefined);
             },
@@ -630,7 +633,7 @@ function WorkPetHosted({
       ? [
           {
             id: "popOut",
-            label: gt("Pop out", { $context: "verb, open floating pet window" }),
+            label: gt({ context: "verb, open floating pet window" })`Pop out`,
             run: () => {
               void Promise.resolve(bridge.openPetOverlay?.()).catch(() => undefined);
             },
@@ -660,7 +663,7 @@ function WorkPetHosted({
         }
         type="button"
       >
-        {gt("Your turn")}
+        {gt`Your turn`}
       </button>
     </div>
   ) : null;

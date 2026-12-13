@@ -47,6 +47,14 @@ jobs:
           run-install: false
       - name: Install scoped workspace dependencies
         run: vp install --frozen-lockfile --filter=@t3tools/web... --filter=t3... --filter=@t3tools/scripts... --filter=@t3tools/oxlint-plugin-t3code...
+      - name: Install Playwright Chromium
+        run: node apps/web/node_modules/playwright/cli.js install --with-deps --only-shell chromium
+      - name: Check fork ancestry, surface ratchet, and Code-mode parity
+        run: |
+          git fetch --no-tags https://github.com/pingdotgg/t3code refs/tags/v0.1.15:refs/tags/v0.1.15
+          node --test scripts/atum-work/fork-surface.test.mjs scripts/atum-work/fork-check.test.mjs scripts/atum-work/code-mode-gate.test.mjs
+          node scripts/atum-work/fork-check.mjs --brand-map atum-work/brand.json
+          node scripts/atum-work/code-mode-gate.mjs
       - name: Check the brand map and provider identity
         run: |
           node --test scripts/atum-work/brand.test.mjs
@@ -63,10 +71,9 @@ jobs:
           vp lint --report-unused-disable-directives apps/server/src/telemetry/AnalyticsService.ts apps/web/src/components/chat/useComposerSend.ts apps/web/src/components/chat/workSubmitAccess* apps/web/src/routes/__root.tsx apps/web/vite.config.ts scripts/build-cli-archive.ts scripts/atum-work
       - name: Test composer and server defaults
         run: |
-          node apps/web/node_modules/playwright/cli.js install --with-deps --only-shell chromium
           (cd apps/web && vp test run --project unit src/components/chat/workSubmitAccess.test.ts src/components/chat/composerSubmission.test.ts src/atum/modelPickerCopies.test.ts src/atum/pickerRail.logic.test.ts src/components/settings/workProviderSignIn.test.ts)
           (cd packages/client-runtime && vp test run src/state/providerInstanceDisplay.test.ts)
           (cd apps/web && vp test run --project browser src/components/chat/workSubmitAccess.browser.test.tsx)
-          (cd apps/web && VITE_ATUM_WORK_BUILD=1 vp test run --project browser src/components/ChatView.browser.test.tsx -t 'to the live session in Work|opens the native mode menu')
+          (cd apps/web && VITE_ATUM_WORK_BUILD=1 vp test run --project browser src/atum/WorkChatApproval.browser.test.tsx src/atum/ProviderModelPicker.atum.browser.test.tsx src/atum/WorkThreadDetailsPanel.browser.test.tsx src/components/files/WorkViewerNavigation.browser.test.tsx src/components/settings/hostedSettingsLabels.browser.test.tsx)
           (cd apps/server && vp test run src/cloud/publicConfig.test.ts src/telemetry/AnalyticsService.test.ts src/serverSettings.test.ts src/mcp/McpHttpServer.test.ts src/provider/AgentInstructions.test.ts src/provider/AntigravityProvider.test.ts)
           (cd apps/server && vp test run src/provider/AgentContextBudget.test.ts -t "advertises an Atum tool catalog")

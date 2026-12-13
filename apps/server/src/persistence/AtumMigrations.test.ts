@@ -4,8 +4,10 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import * as EffectNodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
+import { EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -20,6 +22,8 @@ import type * as SqlError from "effect/sql/SqlError";
 
 import { runServicePreflight } from "../cloud/servicePreflight.ts";
 import { SERVICE_LAUNCHER_PROTOCOL } from "../cloud/serviceProtocol.ts";
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import AtumMigration0001 from "./AtumMigrations/001_NativeForwardConsent.ts";
 import AtumMigration0002 from "./AtumMigrations/002_WorkPresentation.ts";
 import AtumMigration0003 from "./AtumMigrations/003_McpLaunchReceipts.ts";
@@ -81,37 +85,65 @@ const captureSchemaSnapshot = Effect.gen(function* () {
   } satisfies SchemaSnapshot;
 });
 
-const captureDataChecksums = Effect.gen(function* () {
-  const sql = yield* SqlClient.SqlClient;
-  const tableRows = yield* sql<{ readonly name: string }>`
-    SELECT name
-    FROM sqlite_master
-    WHERE type = 'table'
-      AND name NOT LIKE 'sqlite_%'
-      AND name NOT IN ('effect_sql_migrations', 'atum_sql_migrations')
-    ORDER BY name
-  `;
-  const checksums: Record<string, { readonly count: number; readonly sha256: string }> = {};
-  for (const { name } of tableRows) {
-    const rows = yield* sql`SELECT * FROM ${sql(name)}`;
-    const canonicalRows = rows
-      .map((row) => {
-        const record = row as Record<string, unknown>;
-        const sortedEntries = Object.keys(record)
-          .toSorted()
-          .map((key) => [key, record[key]]);
-        return JSON.stringify(sortedEntries);
-      })
-      .toSorted();
-    const hash = NodeCrypto.createHash("sha256");
-    for (const serialized of canonicalRows) {
-      hash.update(serialized);
-      hash.update("\n");
+const UPSTREAM_ROW_MUTATION_EXEMPTIONS: ReadonlySet<string> = new Set([
+  // Upstream v0.1.15 migrations 113, 120, 130, 133 intentionally mutate rows in these tables:
+  // 113: clears input_json on skipped workflow_runs
+  "workflow_runs",
+  // 120: clears transient reachability errors on peer_environment_links
+  "peer_environment_links",
+  // 130: rebuilds FTS5 message search index tables
+  "orchestration_v2_message_search",
+  "orchestration_v2_message_search_config",
+  "orchestration_v2_message_search_data",
+  "orchestration_v2_message_search_docsize",
+  "orchestration_v2_message_search_idx",
+  // 133: strips unserved dynamic_tool image bytes
+  "orchestration_v2_projection_turn_items",
+]);
+
+const captureDataChecksums = (
+  preUpgradeColumnsByTable?: Readonly<Record<string, ReadonlyArray<string>>>,
+) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const tableNames =
+      preUpgradeColumnsByTable !== undefined
+        ? Object.keys(preUpgradeColumnsByTable).toSorted()
+        : (yield* sql<{ readonly name: string }>`
+            SELECT name
+            FROM sqlite_master
+            WHERE type = 'table'
+              AND name NOT LIKE 'sqlite_%'
+              AND name NOT IN ('effect_sql_migrations', 'atum_sql_migrations')
+            ORDER BY name
+          `).map((row) => row.name);
+    const checksums: Record<
+      string,
+      { readonly count: number; readonly sha256: string; readonly columns: ReadonlyArray<string> }
+    > = {};
+    for (const name of tableNames) {
+      const columns =
+        preUpgradeColumnsByTable?.[name] ??
+        (yield* sql<{ readonly name: string }>`PRAGMA table_info(${sql(name)})`)
+          .map((col) => col.name)
+          .toSorted();
+      const rows = yield* sql`SELECT * FROM ${sql(name)}`;
+      const canonicalRows = rows
+        .map((row) => {
+          const record = row as Record<string, unknown>;
+          const sortedEntries = columns.map((key) => [key, record[key]]);
+          return JSON.stringify(sortedEntries);
+        })
+        .toSorted();
+      const hash = NodeCrypto.createHash("sha256");
+      for (const serialized of canonicalRows) {
+        hash.update(serialized);
+        hash.update("\n");
+      }
+      checksums[name] = { count: rows.length, sha256: hash.digest("hex"), columns };
     }
-    checksums[name] = { count: rows.length, sha256: hash.digest("hex") };
-  }
-  return checksums;
-});
+    return checksums;
+  });
 
 const readUpstreamLedger = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -303,11 +335,15 @@ describe("AtumMigrations", () => {
           yield* seedPopulatedLegacyData;
 
           assert.isTrue(yield* hasPendingMigrations());
-          const checksumsBefore = yield* captureDataChecksums;
+          const checksumsBefore = yield* captureDataChecksums();
+          const preUpgradeColumns = Object.fromEntries(
+            Object.entries(checksumsBefore).map(([table, info]) => [table, info.columns]),
+          );
 
           yield* runMigrations();
 
           assert.isFalse(yield* hasPendingMigrations());
+          assert.strictEqual(migrationManifest.at(-1)?.[0], 133);
           assert.deepStrictEqual(
             (yield* readUpstreamLedger).map((row) => [row.migration_id, row.name] as const),
             migrationManifest,
@@ -334,14 +370,82 @@ describe("AtumMigrations", () => {
           const migratedSchema = yield* captureSchemaSnapshot;
           assert.deepStrictEqual(migratedSchema, freshSchema);
 
-          // Every seeded table's row count and content checksum is unchanged
-          const checksumsAfter = yield* captureDataChecksums;
-          assert.deepStrictEqual(checksumsAfter, checksumsBefore);
+          // Every pre-upgrade table's row count and pre-upgrade column checksum is unchanged
+          // (only tables documented in UPSTREAM_ROW_MUTATION_EXEMPTIONS may be mutated by 111..133).
+          const checksumsAfter = yield* captureDataChecksums(preUpgradeColumns);
+          for (const [table, before] of Object.entries(checksumsBefore)) {
+            if (UPSTREAM_ROW_MUTATION_EXEMPTIONS.has(table)) continue;
+            assert.deepStrictEqual(
+              checksumsAfter[table],
+              before,
+              `pre-upgrade table ${table} row count/checksum must be preserved`,
+            );
+          }
           assert.strictEqual(checksumsAfter["orchestration_v2_projection_threads"]?.count, 3);
           assert.strictEqual(checksumsAfter["orchestration_events"]?.count, 3);
           assert.strictEqual(checksumsAfter["work_thread_presentation"]?.count, 1);
           assert.strictEqual(checksumsAfter["mcp_launch_receipts"]?.count, 2);
           assert.strictEqual(checksumsAfter["auth_sessions"]?.count, 1);
+          assert.deepStrictEqual(
+            yield* sql`SELECT thread_id, epoch, agent_instructions FROM work_thread_presentation`,
+            [
+              {
+                thread_id: "thread-legacy-1",
+                epoch: 2,
+                agent_instructions: "Keep the deck concise and preserve slide order.",
+              },
+            ],
+          );
+
+          // §3.5 P-4: upgraded pre-upgrade Work thread preserves non-zero epoch & Work tool visibility,
+          // while a Code/pre-Work thread (epoch 0) keeps Work-only tools hidden.
+          yield* sql`
+            INSERT INTO work_thread_presentation (thread_id, epoch, agent_instructions)
+            VALUES ('thread-legacy-2', 0, NULL)
+          `;
+          const projections = yield* ProjectionStore.ProjectionStoreV2.pipe(
+            Effect.provide(ProjectionStore.layer.pipe(Layer.provide(EffectNodeCrypto.layer))),
+          );
+          const upgradedWork = yield* projections.snapshotWorkPresentation(
+            ThreadId.make("thread-legacy-1"),
+            "Fresh Work instructions",
+            "Legacy Code instructions",
+            1,
+            null,
+          );
+          assert.strictEqual(upgradedWork.epoch, 2);
+          assert.strictEqual(
+            upgradedWork.agentInstructions,
+            "Keep the deck concise and preserve slide order.",
+          );
+          const upgradedCode = yield* projections.snapshotWorkPresentation(
+            ThreadId.make("thread-legacy-2"),
+            "Fresh Work instructions",
+            "Legacy Code instructions",
+            1,
+            null,
+          );
+          assert.strictEqual(upgradedCode.epoch, 0);
+          assert.strictEqual(upgradedCode.agentInstructions, "Legacy Code instructions");
+
+          const checkVisibility = (workPresentation: boolean) =>
+            Effect.sync(() => McpInvocationContext.hiddenOutsideWorkThreads()).pipe(
+              Effect.provideService(McpInvocationContext.McpInvocationContext, {
+                environmentId: EnvironmentId.make("env-upgrade-p4"),
+                requestNamespace: "ns-upgrade-p4",
+                thread: {
+                  threadId: ThreadId.make(workPresentation ? "thread-legacy-1" : "thread-legacy-2"),
+                  providerSessionId: "ps-upgrade-p4",
+                  providerInstanceId: ProviderInstanceId.make("codex"),
+                  workPresentation,
+                },
+                client: undefined,
+                capabilities: new Set(["orchestration"] as const),
+                issuedAt: 1,
+              }),
+            );
+          assert.isTrue(yield* checkVisibility(upgradedWork.epoch > 0));
+          assert.isFalse(yield* checkVisibility(upgradedCode.epoch > 0));
 
           // PRAGMA integrity_check & foreign_key_check are clean
           assert.deepStrictEqual(yield* sql`PRAGMA integrity_check`, [{ integrity_check: "ok" }]);
@@ -551,23 +655,26 @@ describe("AtumMigrations", () => {
     () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        yield* runMigrations({ toMigrationInclusive: 110 });
+        yield* runMigrations({ toMigrationInclusive: 113 });
         yield* sql`
-          INSERT INTO effect_sql_migrations (migration_id, name, created_at) VALUES
-            (111, 'SupersededRunAttemptIndex', '2026-12-08 10:00:00'),
-            (112, 'LayoutCommandApprovals', '2026-12-08 10:00:01'),
-            (113, 'WorkflowSkippedRuns', '2026-12-08 10:00:02')
+          UPDATE effect_sql_migrations SET created_at = '2026-12-08 10:00:00' WHERE migration_id = 111
+        `;
+        yield* sql`
+          UPDATE effect_sql_migrations SET created_at = '2026-12-08 10:00:01' WHERE migration_id = 112
+        `;
+        yield* sql`
+          UPDATE effect_sql_migrations SET created_at = '2026-12-08 10:00:02' WHERE migration_id = 113
         `;
 
         assert.isTrue(yield* hasPendingMigrations());
         yield* runMigrations();
 
         assert.isFalse(yield* hasPendingMigrations());
-        // Upstream rows 111-113 remain untouched
+        // Upstream rows 111-113 remain untouched and 114-133 ran cleanly
         assert.deepStrictEqual(
           yield* sql`
             SELECT migration_id, name, created_at FROM effect_sql_migrations
-            WHERE migration_id >= 111 ORDER BY migration_id
+            WHERE migration_id BETWEEN 111 AND 113 ORDER BY migration_id
           `,
           [
             {
@@ -586,6 +693,10 @@ describe("AtumMigrations", () => {
               created_at: "2026-12-08 10:00:02",
             },
           ],
+        );
+        assert.deepStrictEqual(
+          (yield* readUpstreamLedger).map((row) => [row.migration_id, row.name] as const),
+          migrationManifest,
         );
         // Atum 1-3 ran cleanly
         assert.deepStrictEqual(
@@ -801,6 +912,46 @@ describe("AtumMigrations", () => {
           assert.isTrue(
             conflictBytesBefore.equals(NodeFS.readFileSync(conflictAtumPath)),
             "DB with conflicting atum_sql_migrations name must remain byte-identical",
+          );
+
+          // Case 4: upstream 1..133 (no legacy fork rows) + conflicting atum_sql_migrations row 1
+          // must fail with BadState before WAL setup and keep the file byte-identical.
+          const upstreamOnlyConflictPath = NodePath.join(
+            tempDir,
+            "upstream-only-atum-conflict.sqlite",
+          );
+          yield* Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            yield* runMigrations({ toMigrationInclusive: 133 });
+            yield* sql`
+              CREATE TABLE atum_sql_migrations (
+                migration_id integer PRIMARY KEY NOT NULL,
+                created_at datetime NOT NULL DEFAULT current_timestamp,
+                name VARCHAR(255) NOT NULL
+              )
+            `;
+            yield* sql`
+              INSERT INTO atum_sql_migrations (migration_id, created_at, name)
+              VALUES (1, '2026-12-08 00:00:00', 'ConflictingAtumRow')
+            `;
+          }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: upstreamOnlyConflictPath })));
+
+          const upstreamConflictBytesBefore = NodeFS.readFileSync(upstreamOnlyConflictPath);
+          const upstreamConflictExit = yield* Effect.exit(
+            Effect.void.pipe(
+              Effect.provide(
+                layerFromPath(upstreamOnlyConflictPath).pipe(Layer.provide(NodeServices.layer)),
+              ),
+            ),
+          );
+          const upstreamConflictMsg = extractBadStateMessage(upstreamConflictExit);
+          assert.include(upstreamConflictMsg, "1_ConflictingAtumRow");
+          assert.include(upstreamConflictMsg, "1_NativeForwardConsent");
+          assert.isFalse(NodeFS.existsSync(`${upstreamOnlyConflictPath}-wal`));
+          assert.isFalse(NodeFS.existsSync(`${upstreamOnlyConflictPath}-shm`));
+          assert.isTrue(
+            upstreamConflictBytesBefore.equals(NodeFS.readFileSync(upstreamOnlyConflictPath)),
+            "DB with upstream 1..133 and conflicting atum_sql_migrations row must stay byte-identical",
           );
         }).pipe(
           Effect.ensuring(

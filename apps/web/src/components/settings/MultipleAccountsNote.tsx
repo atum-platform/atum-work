@@ -35,9 +35,13 @@ export function MultipleAccountsNote({
       <InfoIcon aria-hidden />
       <AlertDescription>
         <p>
-          <T>
-            We do not recommend managing multiple <Var>{providerName}</Var> accounts in T3 Code.{" "}
-            {import.meta.env.VITE_ATUM_WORK_BUILD === "1" ? null : (
+          {import.meta.env.VITE_ATUM_WORK_BUILD === "1" ? (
+            <T>
+              We do not recommend managing multiple <Var>{providerName}</Var> accounts in T3 Code.
+            </T>
+          ) : (
+            <T>
+              We do not recommend managing multiple <Var>{providerName}</Var> accounts in T3 Code.{" "}
               <a
                 href={MULTIPLE_ACCOUNTS_FAQ_URL}
                 target="_blank"
@@ -46,8 +50,8 @@ export function MultipleAccountsNote({
               >
                 More info
               </a>
-            )}
-          </T>
+            </T>
+          )}
         </p>
       </AlertDescription>
     </Alert>

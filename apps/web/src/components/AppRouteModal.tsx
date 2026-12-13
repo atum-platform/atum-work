@@ -1,7 +1,15 @@
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { T, useGT } from "gt-react";
 import { XIcon } from "lucide-react";
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useRouter } from "@tanstack/react-router";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+  type RefObject,
+} from "react";
 
 import { registerSettingsCloseRequest } from "../atum/hostSettings";
 import { getCommandPaletteOpener } from "../commandPaletteStore";
@@ -9,19 +17,14 @@ import { isConfirmDialogActive } from "../confirmDialog";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { cn } from "../lib/utils";
 import { useNativeTitlebarHeight } from "../lib/windowControlsOverlay";
-import { requestWorkspaceFocus } from "../lib/workspaceFocus";
+import { requestWorkspaceContentFocus, requestWorkspaceFocus } from "../lib/workspaceFocus";
 import { clearPendingSettingsCloseReport, useCloseAppModal } from "./sidebar/mainAppLocation";
 import { GlobalVoiceInputIndicator } from "./chat/GlobalVoiceInputIndicator";
 import { Button } from "./ui/button";
 import { DialogBackdrop } from "./ui/dialog";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
+import { closeOpenPopups } from "./ui/open-popups";
+import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 
-/**
- * A layer open above the dialog: a nested Base UI dialog (Base UI marks the parent popup with
- * `data-nested-dialog-open`), a modal or Base UI popup/select outside this tree that made the popup
- * inert (`[inert]` or `[data-base-ui-inert]`), the shared confirm dialog, or a foreign modal/popup
- * holding focus. Returns that layer when it can be found.
- */
 function findLayerAbove(popup: HTMLElement): { readonly layer: HTMLElement | null } | null {
   const focused = document.activeElement;
   const foreignFocus =
@@ -37,7 +40,6 @@ function findLayerAbove(popup: HTMLElement): { readonly layer: HTMLElement | nul
     isConfirmDialogActive() ||
     foreignFocus;
   if (!above) return null;
-  // Portaled popups come after this one in the document, so the last open one is on top.
   const layers = [
     ...document.querySelectorAll<HTMLElement>(
       '[role="dialog"], [role="alertdialog"], [role="listbox"], [role="menu"]',
@@ -69,11 +71,13 @@ function focusLayer(layer: HTMLElement): void {
  */
 export function AppRouteModal({
   label,
+  actionsRef,
   children,
   settings = false,
   hosted = false,
 }: {
   label: string;
+  actionsRef?: RefObject<DialogPrimitive.Root.Actions | null>;
   children: ReactNode;
   /** Work's Settings: Atum's Back asks this dialog to close, and hears once the close has landed. */
   settings?: boolean;
@@ -84,9 +88,10 @@ export function AppRouteModal({
   const [open, setOpen] = useState(true);
   // Text selection that ends on the backdrop is not a dismissal.
   const backdropPressRef = useRef(false);
+  const closeReasonRef = useRef<DialogPrimitive.Root.ChangeEventReason | null>(null);
   // Focus the surface, not its first control: no stray focus ring, no phone keyboard.
-  // On close, return focus to the opener only after a keyboard close; after a pointer close it
-  // would paint a focus ring.
+  // On close, return focus to the opener only after a keyboard close (Esc, or a shortcut that
+  // closes through `actionsRef`); after a pointer close it would paint a focus ring.
   const popupRef = useRef<HTMLDivElement>(null);
   const [opener] = useState(
     () =>
@@ -97,21 +102,33 @@ export function AppRouteModal({
   // buttons). Below sm the modal fills the window and leaves that strip empty; up to lg its
   // 1.5rem inset is shorter than the strip.
   const nativeTitlebarHeight = useNativeTitlebarHeight();
+  const router = useRouter();
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- popups opened before a keyboard shortcut opened the modal would stay drawn above it
+  useEffect(closeOpenPopups, []);
+  // Leaving the page without closing (Navigation: Back) unmounts a focused field during a
+  // commit, when React no longer delivers its blur, so commit-on-blur rows would drop what was
+  // typed. Blur text fields before the navigation renders; other controls keep their focus.
+  // Not onBeforeNavigate: the router skips it while a past redirect is still recorded.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- router listener that blurs a field before navigation unmounts it
+  useEffect(
+    () =>
+      router.subscribe("onBeforeLoad", ({ pathChanged }) => {
+        const focused = document.activeElement;
+        if (pathChanged && focused?.matches("input, textarea, [contenteditable]")) {
+          blurFocusedWithin(popupRef.current);
+        }
+      }),
+    [router],
+  );
 
-  // The one dismissal every exit runs: Esc, the close button, a backdrop press, and the host's Back.
-  // Closing unmounts a focused field without a blur, so commit-on-blur rows would drop what was
-  // typed. Blur first so they commit.
   const dismiss = () => {
-    const focused = document.activeElement;
-    if (focused instanceof HTMLElement && popupRef.current?.contains(focused)) focused.blur();
+    blurFocusedWithin(popupRef.current);
     setOpen(false);
   };
   const requestClose = useStableCallback((): "closing" | "declined" => {
     if (!open) return "closing";
     const popup = popupRef.current;
     if (!popup) return "declined";
-    // Behind an editor, confirm dialog or foreign modal the close button is unreachable, so Back is
-    // too: hand focus to that layer and change nothing else. A saving editor refuses on its own.
     const above = findLayerAbove(popup);
     if (above) {
       if (above.layer) focusLayer(above.layer);
@@ -130,12 +147,16 @@ export function AppRouteModal({
   return (
     <DialogPrimitive.Root
       open={open}
+      actionsRef={actionsRef}
       // Portaled layers outside this tree (toasts, Clerk, confirm dialogs) are not backdrop presses.
       disablePointerDismissal
       onOpenChange={(nextOpen, eventDetails) => {
         if (nextOpen) return;
-        // Esc while another modal/popup layer is open above this dialog (Base UI Select/Menu or Clerk)
-        // belongs to that layer, even if focus was blurred to document.body.
+        // Base UI's dismiss handler fires on held Esc repeats after a nested popup closes.
+        if (eventDetails.reason === "escape-key" && eventDetails.event.repeat) {
+          return eventDetails.cancel();
+        }
+        // Esc from a layer outside Base UI (Clerk's modals) is that layer's to handle.
         const target = eventDetails.event.target;
         if (
           eventDetails.reason === "escape-key" &&
@@ -146,10 +167,10 @@ export function AppRouteModal({
         ) {
           return eventDetails.cancel();
         }
+        closeReasonRef.current = eventDetails.reason;
         dismiss();
       }}
       onOpenChangeComplete={(nextOpen) => {
-        // Every close of this dialog is intentional; the host hears of it once it has landed.
         if (!nextOpen) void closeAppModal({ reportClose: settings });
       }}
     >
@@ -172,6 +193,10 @@ export function AppRouteModal({
           onPointerDown={(event) => {
             backdropPressRef.current = event.target === event.currentTarget;
           }}
+          // A press released inside the popup still clicks the viewport, their common ancestor.
+          onPointerUp={(event) => {
+            if (event.target !== event.currentTarget) backdropPressRef.current = false;
+          }}
           onClick={(event) => {
             if (backdropPressRef.current && event.target === event.currentTarget) dismiss();
             backdropPressRef.current = false;
@@ -181,7 +206,14 @@ export function AppRouteModal({
             ref={popupRef}
             initialFocus={popupRef}
             finalFocus={(closeType) => {
-              if (closeType !== "keyboard" || !opener?.isConnected) return false;
+              const keyboardClose =
+                closeType === "keyboard" || closeReasonRef.current === "imperative-action";
+              if (!keyboardClose) return false;
+              if (!opener?.isConnected || opener === document.body) {
+                // Dismissing a popup on open can remove its focused control.
+                requestWorkspaceContentFocus();
+                return false;
+              }
               if (!opener.closest("[inert]")) return opener;
               // The thread behind the modal stays inert until the route closes, so its area
               // takes focus once it is usable again.
@@ -196,7 +228,6 @@ export function AppRouteModal({
             data-host-framed={hosted ? "" : undefined}
             className={cn(
               "relative flex size-full min-h-0 min-w-0 flex-col overflow-hidden bg-background text-foreground outline-none transition-[opacity,scale] duration-150 ease-out [-webkit-app-region:no-drag] data-ending-style:opacity-0 data-starting-style:opacity-0",
-              // Atum draws the bar above the view, so the pages fill it edge to edge.
               !hosted &&
                 "max-sm:pt-(--app-modal-top-inset) max-sm:pb-safe data-ending-style:scale-[0.985] data-starting-style:scale-[0.985] sm:max-h-[60rem] sm:max-w-[80rem] sm:rounded-2xl sm:border sm:shadow-2xl/40",
             )}
@@ -215,23 +246,29 @@ export function AppRouteModal({
   );
 }
 
+function blurFocusedWithin(container: HTMLElement | null) {
+  const focused = document.activeElement;
+  if (focused instanceof HTMLElement && container?.contains(focused)) focused.blur();
+}
+
 export function AppRouteModalClose() {
   const gt = useGT();
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <DialogPrimitive.Close
-            aria-label={gt("Close")}
-            render={<Button size="icon-sm" variant="ghost" />}
-          />
-        }
-      >
-        <XIcon />
-      </TooltipTrigger>
-      <TooltipPopup side="bottom">
-        <T>Close (Esc)</T>
-      </TooltipPopup>
-    </Tooltip>
+    <SharedTooltipTrigger
+      render={
+        <DialogPrimitive.Close
+          aria-label={gt`Close`}
+          render={<Button size="icon-sm" variant="ghost" />}
+        />
+      }
+      label={
+        <>
+          <T>Close (Esc)</T>
+        </>
+      }
+      side="bottom"
+    >
+      <XIcon />
+    </SharedTooltipTrigger>
   );
 }

@@ -26,8 +26,13 @@ export function WorkDeliverableReceipt({ identity }: { identity: WorkDeliverable
         .catch(() => null);
       if (!active) return;
       setReceipt(status ?? null);
-      if (status?.state === "syncing" || (!status && ++pendingReads < 10)) {
+      if (status?.state === "syncing") {
         timer = setTimeout(() => void refresh(), 2_000);
+      } else if (!status) {
+        pendingReads += 1;
+        if (pendingReads < 10) {
+          timer = setTimeout(() => void refresh(), 2_000);
+        }
       }
     };
     void refresh();
@@ -39,7 +44,7 @@ export function WorkDeliverableReceipt({ identity }: { identity: WorkDeliverable
   if (receipt?.state === "invalid") {
     return (
       <div className="chat-content-lane py-2 text-sm" role="status">
-        {gt("This file couldn’t be saved to Atum Drive.")}
+        {gt`This file couldn’t be saved to Atum Drive.`}
       </div>
     );
   }
@@ -73,15 +78,15 @@ export function WorkDeliverableReceipt({ identity }: { identity: WorkDeliverable
       )}
       <div className="flex flex-wrap items-center gap-2">
         <span role="status">
-          {saved ? gt("Saved to Atum Drive") : gt("Syncing to Atum Drive")}
+          {saved ? gt`Saved to Atum Drive` : gt`Syncing to Atum Drive`}
           {receipt.name ? ` · ${receipt.name}` : ""}
         </span>
         {saved && bridge?.openDeliverable ? (
           <Button variant="outline" size="sm" onClick={() => void open()}>
-            {gt("Open in Drive")}
+            {gt`Open in Drive`}
           </Button>
         ) : null}
-        {openFailed ? <span role="status">{gt("Couldn’t open the file in Drive.")}</span> : null}
+        {openFailed ? <span role="status">{gt`Couldn’t open the file in Drive.`}</span> : null}
       </div>
     </div>
   );

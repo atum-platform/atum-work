@@ -6,16 +6,25 @@ name: Atum Work archive
 on:
   push:
     branches: ["feat/work-runtime-*"]
-    paths: [".github/workflows/atum-work-archive.yml", "apps/**", "packages/**", "scripts/**", "atum-work/**", "native/**", "pnpm-lock.yaml"]
+    paths:
+      [
+        ".github/workflows/atum-work-archive.yml",
+        "apps/**",
+        "packages/**",
+        "scripts/**",
+        "atum-work/**",
+        "native/**",
+        "pnpm-lock.yaml",
+      ]
   workflow_dispatch:
     inputs:
       pin:
         description: Upstream stable tag the fork is based on
-        default: v0.1.11
+        default: v0.1.15
         required: true
       version:
         description: Work runtime version to stamp
-        default: v0.1.16
+        default: v0.1.17
         required: true
 
 permissions:
@@ -46,14 +55,14 @@ jobs:
       - name: Install locked web, server and scripts dependencies
         run: vp install --frozen-lockfile --filter=@t3tools/web... --filter=t3... --filter=@t3tools/scripts... --filter=@t3tools/oxlint-plugin-t3code...
       - name: Fetch the upstream stable tag the fork is based on
-        run: git fetch --no-tags https://github.com/pingdotgg/t3code "refs/tags/${{ inputs.pin || 'v0.1.11' }}:refs/tags/${{ inputs.pin || 'v0.1.11' }}"
+        run: git fetch --no-tags https://github.com/pingdotgg/t3code "refs/tags/${{ inputs.pin || 'v0.1.15' }}:refs/tags/${{ inputs.pin || 'v0.1.15' }}"
       - name: Fetch the Node LICENSE for the embedded Node version
         run: |
           node_version="$(node -p 'require("./package.json").engines.node')"
           test "$(node -p process.versions.node)" = "$node_version"
           curl -fsSL "https://raw.githubusercontent.com/nodejs/node/v${node_version}/LICENSE" -o "$RUNNER_TEMP/NODE_LICENSE"
       - name: Build the archive
-        run: node scripts/atum-work/build.mjs "${{ inputs.pin || 'v0.1.11' }}" atum-work/brand.json "$RUNNER_TEMP/NODE_LICENSE" "$RUNNER_TEMP/out" "${{ inputs.version || 'v0.1.16' }}"
+        run: node scripts/atum-work/build.mjs "${{ inputs.pin || 'v0.1.15' }}" atum-work/brand.json "$RUNNER_TEMP/NODE_LICENSE" "$RUNNER_TEMP/out" "${{ inputs.version || 'v0.1.17' }}"
       - name: Smoke-test the archive
         run: |
           node apps/web/node_modules/playwright/cli.js install --only-shell chromium
@@ -62,7 +71,7 @@ jobs:
           shasum -a 256 "$archive" | tee "$RUNNER_TEMP/out/SHA256SUMS"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: atum-work-${{ inputs.version || 'v0.1.16' }}-darwin-arm64
+          name: atum-work-${{ inputs.version || 'v0.1.17' }}-darwin-arm64
           path: |
             ${{ runner.temp }}/out/atum-work-*-darwin-arm64.tar.gz
             ${{ runner.temp }}/out/SHA256SUMS

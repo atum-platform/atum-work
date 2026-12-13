@@ -5,8 +5,9 @@ import {
 } from "@t3tools/client-runtime/state/models";
 import { isListedThreadLineage } from "@t3tools/contracts";
 
+import { hasUnseenCompletion } from "@t3tools/client-runtime/state/thread-status";
 import { resolveBackgroundThreadRequest } from "../components/backgroundThreadAnnouncement";
-import { hasUnseenCompletion, resolveThreadLastVisitedAt } from "../components/Sidebar.logic";
+import { resolveThreadLastVisitedAt } from "../components/Sidebar.logic";
 
 export interface WorkAttentionCounts {
   readonly waiting: number;

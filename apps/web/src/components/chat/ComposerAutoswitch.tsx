@@ -63,22 +63,14 @@ function useAutoswitchLineText(): (line: ComposerAutoswitchLine) => string {
     switch (line.kind) {
       case "switched":
         return line.until
-          ? gt("{out} is out until {time} · using {using}", {
-              out: line.out,
-              time: at(line.until),
-              using: line.using,
-            })
-          : gt("{out} is out · using {using}", { out: line.out, using: line.using });
+          ? gt`${{ out: line.out }} is out until ${{ time: at(line.until) }} · using ${{ using: line.using }}`
+          : gt`${{ out: line.out }} is out · using ${{ using: line.using }}`;
       case "next":
         return line.until
-          ? gt("{out} is out until {time} · {using} answers next", {
-              out: line.out,
-              time: at(line.until),
-              using: line.using,
-            })
-          : gt("{out} is out · {using} answers next", { out: line.out, using: line.using });
+          ? gt`${{ out: line.out }} is out until ${{ time: at(line.until) }} · ${{ using: line.using }} answers next`
+          : gt`${{ out: line.out }} is out · ${{ using: line.using }} answers next`;
       case "continue":
-        return gt("{out} ran out mid-reply", { out: line.out });
+        return gt`${{ out: line.out }} ran out mid-reply`;
     }
   };
 }
@@ -133,10 +125,10 @@ export function ComposerAutoswitchLineView(props: {
           size="xs"
           variant="secondary"
           className="shrink-0"
-          aria-label={gt("Continue with {model}", { model: line.using })}
+          aria-label={gt`Continue with ${{ model: line.using }}`}
           onClick={props.onResume}
         >
-          {gt("Continue", { $context: "continue a reply that was cut off" })}
+          {gt({ context: "continue a reply that was cut off" })`Continue`}
         </Button>
       ) : null}
     </span>
@@ -191,7 +183,7 @@ export function ComposerSessionAutoswitchRow(
     if (result._tag === "Failure") {
       toastManager.add({
         type: "error",
-        title: gt("Session setting not saved"),
+        title: gt`Session setting not saved`,
         description: thrownErrorMessage(squashAtomCommandFailure(result), m),
       });
     }
@@ -201,10 +193,10 @@ export function ComposerSessionAutoswitchRow(
       data-composer-session-autoswitch
       className="flex flex-wrap items-center gap-2 border-t border-border/70 bg-muted/40 px-3 py-2"
     >
-      <span className="text-xs text-muted-foreground">{gt("For this session")}</span>
+      <span className="text-xs text-muted-foreground">{gt`For this session`}</span>
       <div
         role="radiogroup"
-        aria-label={gt("When this plan runs out")}
+        aria-label={gt`When this plan runs out`}
         className="ms-auto flex rounded-lg bg-input/40 p-0.5"
       >
         {[true, false].map((value) => (
@@ -218,10 +210,10 @@ export function ComposerSessionAutoswitchRow(
             onClick={() => void choose(value)}
           >
             {value
-              ? gt("Switch when out")
+              ? gt`Switch when out`
               : active
-                ? gt("Stay on {provider}", { provider: active.name })
-                : gt("Stay on this plan")}
+                ? gt`Stay on ${{ provider: active.name }}`
+                : gt`Stay on this plan`}
           </button>
         ))}
       </div>

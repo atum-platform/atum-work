@@ -155,7 +155,9 @@ const makeMarkupRenderer = (
           format === "svg"
             ? `<!doctype html><html><head><meta charset="utf-8" /><style>html,body{margin:0;padding:0;background:transparent;}svg{display:block;max-width:100%;height:auto;}</style></head><body>${raw}</body></html>`
             : raw;
-        const result = await Effect.runPromise(htmlRender.preview({ html }).pipe(Effect.option));
+        const result = await Effect.runPromise(
+          htmlRender.preview({ html, localImages: false }).pipe(Effect.option),
+        );
         if (Option.isNone(result)) {
           return {
             rendered: false,

@@ -97,7 +97,7 @@ export function WorkThreadDetailsPanel(props: WorkThreadDetailsPanelProps) {
               {showOpenIn ? (
                 <ThreadDetailsSection
                   headingId="work-thread-details-workspace-heading"
-                  title={gt("Workspace")}
+                  title={gt`Workspace`}
                   separated={false}
                   showHeading={false}
                 >
@@ -131,7 +131,9 @@ export function WorkThreadDetailsPanel(props: WorkThreadDetailsPanelProps) {
                 />
               ) : null}
 
-              {visible.usage ? <ThreadDetailsUsage {...props.usage} /> : null}
+              {visible.usage ? (
+                <ThreadDetailsUsage environmentId={props.environmentId} {...props.usage} />
+              ) : null}
 
               {visible.context && props.usage.contextWindow ? (
                 <ThreadDetailsContext usage={props.usage.contextWindow} />

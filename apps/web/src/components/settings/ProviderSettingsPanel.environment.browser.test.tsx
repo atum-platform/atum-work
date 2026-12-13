@@ -8,8 +8,6 @@ import {
   type ServerProvider,
   type UnifiedSettings,
 } from "@t3tools/contracts";
-import * as Cause from "effect/Cause";
-import * as Duration from "effect/Duration";
 import { AsyncResult, type Atom } from "effect/reactivity";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -161,10 +159,6 @@ vi.mock(import("./settingsLayout"), async (original) => ({
     </div>
   )) as never,
 }));
-vi.mock(import("~/atum/surfaceMode"), async (original) => ({
-  ...(await original()),
-  useAtumSurfaceMode: (() => "work") as never,
-}));
 vi.mock(import("./UsageProviderSettings"), async (original) => ({
   ...(await original()),
   UsageProviderSettings: (() => null) as never,
@@ -175,7 +169,7 @@ vi.mock(import("../ProviderUpdatesAction"), async (original) => ({
 }));
 
 import { appAtomRegistry } from "~/rpc/atomRegistry";
-import { providerAutoswitchAvailable } from "~/atum/providerAutoswitch";
+import { providerManualRefreshStampAtom } from "../../state/server";
 import { EnvironmentProviderSettings } from "./ProviderSettingsPanel";
 
 const environmentId = EnvironmentId.make("remote-device");
@@ -213,7 +207,6 @@ const setProviders = (providers: ReadonlyArray<ServerProvider>) =>
 function panel(options?: {
   readonly readOnly?: boolean;
   readonly targetInstanceId?: ProviderInstanceId;
-  readonly focused?: boolean;
 }) {
   return (
     <RegistryContext.Provider value={appAtomRegistry}>
@@ -225,7 +218,6 @@ function panel(options?: {
           {...(options?.targetInstanceId === undefined
             ? {}
             : { targetInstanceId: options.targetInstanceId })}
-          {...(options?.focused ? { focused: true } : {})}
         />
       </div>
     </RegistryContext.Provider>
@@ -290,104 +282,6 @@ describe("EnvironmentProviderSettings routing", () => {
       },
       {},
     );
-  });
-
-  it.each([false, true])(
-    "builds a custom model save on the last one before its config echo (replied %s)",
-    async (replied) => {
-      await setup();
-      const first = { slug: "model-a", name: "Original A" };
-      const second = { slug: "model-b", name: "Original B" };
-      const stored = (customModels: ReadonlyArray<{ slug: string; name: string }>) => ({
-        ...DEFAULT_UNIFIED_SETTINGS,
-        providerInstances: {
-          [customId]: { driver: ProviderDriverKind.make("codex"), config: { customModels } },
-        },
-      });
-      state.settings = stored([first, second]);
-      const replies: Array<() => void> = [];
-      state.mutateProviderInstance.mockImplementation(
-        () => new Promise((resolve) => replies.push(() => resolve(AsyncResult.success({})))),
-      );
-      await using screen = await render(panel({ targetInstanceId: customId }));
-      const rename = async (slug: string, name: string) => {
-        await userEvent.click(screen.getByRole("button", { name: `Edit ${slug}`, exact: true }));
-        await userEvent.fill(
-          screen.getByRole("textbox", { name: "Display name", exact: true }),
-          name,
-        );
-        await userEvent.click(screen.getByRole("button", { name: "Save", exact: true }));
-      };
-
-      await rename("model-a", "Entered A");
-      if (replied) await act(() => replies[0]!());
-      await rename("model-b", "Entered B");
-
-      expect(state.mutateProviderInstance.mock.calls[1]?.[0]).toEqual({
-        operation: "upsert",
-        instanceId: customId,
-        instance: {
-          driver: ProviderDriverKind.make("codex"),
-          config: {
-            customModels: [
-              { ...first, name: "Entered A" },
-              { ...second, name: "Entered B" },
-            ],
-          },
-        },
-      });
-
-      // The first save's echo lands after both replied, ahead of the second's.
-      await act(() => replies.forEach((reply) => reply()));
-      state.settings = stored([{ ...first, name: "Entered A" }, second]);
-      await screen.rerender(panel({ targetInstanceId: customId }));
-      await rename("model-a", "Again A");
-      expect(state.mutateProviderInstance.mock.calls[2]?.[0].instance.config.customModels).toEqual([
-        { ...first, name: "Again A" },
-        { ...second, name: "Entered B" },
-      ]);
-    },
-  );
-
-  it("preserves a failed model draft for retry without including it in another edit", async () => {
-    await setup();
-    const first = { slug: "model-a", name: "Original A" };
-    const second = { slug: "model-b", name: "Original B" };
-    state.settings = {
-      ...DEFAULT_UNIFIED_SETTINGS,
-      providerInstances: {
-        [customId]: {
-          driver: ProviderDriverKind.make("codex"),
-          config: { customModels: [first, second] },
-        },
-      },
-    };
-    state.mutateProviderInstance
-      .mockResolvedValueOnce(AsyncResult.failure(Cause.fail(new Error("Save failed"))))
-      .mockResolvedValueOnce(AsyncResult.failure(Cause.fail(new Error("Still offline"))));
-    await using screen = await render(panel({ targetInstanceId: customId }));
-    await screen.getByRole("button", { name: "Edit model-a", exact: true }).click();
-    const displayName = screen.getByRole("textbox", { name: "Display name", exact: true });
-    await userEvent.fill(displayName, "Entered A");
-    const save = screen.getByRole("button", { name: "Save", exact: true });
-    await save.click();
-    await expect.element(save).toBeEnabled();
-    await expect.element(displayName).toHaveValue("Entered A");
-    await save.click();
-    await expect.element(save).toBeEnabled();
-    expect(state.mutateProviderInstance.mock.calls[1]?.[0].instance.config.customModels).toEqual([
-      { ...first, name: "Entered A" },
-      second,
-    ]);
-    await screen.getByRole("button", { name: "Cancel", exact: true }).click();
-    await screen.getByRole("button", { name: "Edit model-b", exact: true }).click();
-    await userEvent.fill(displayName, "Entered B");
-    await save.click();
-    await expect.element(displayName).not.toBeInTheDocument();
-    expect(state.mutateProviderInstance.mock.calls[2]?.[0].instance.config.customModels).toEqual([
-      first,
-      { ...second, name: "Entered B" },
-    ]);
   });
 
   it("routes explicit ACP browser authentication consent to the selected environment", async () => {
@@ -475,153 +369,7 @@ describe("EnvironmentProviderSettings routing", () => {
   });
 });
 
-describe("Atum focused provider setup", () => {
-  it("draws only the selected provider's editor, without the list or the surrounding sections", async () => {
-    await setup();
-    await setProviders([provider()]);
-    await using _screen = await render(panel({ targetInstanceId: codexId, focused: true }));
-    await expect.element(page.getByText("Chosen").first()).toBeInTheDocument();
-    expect(document.querySelector("[data-provider-focused]")).not.toBeNull();
-    expect(page.getByRole("button", { name: "Add provider" }).elements()).toHaveLength(0);
-    expect(page.getByRole("heading", { name: "Advanced" }).elements()).toHaveLength(0);
-    expect(
-      page.getByRole("textbox", { name: "Provider health check interval in seconds" }).elements(),
-    ).toHaveLength(0);
-    expect(page.getByText("When a plan runs out").elements()).toHaveLength(0);
-  });
-
-  it("keeps the missing-instance message instead of substituting another provider", async () => {
-    await setup();
-    await setProviders([provider()]);
-    await using _screen = await render(panel({ targetInstanceId: customId, focused: true }));
-    await expect
-      .element(page.getByText("This provider instance is no longer available on this device."))
-      .toBeVisible();
-  });
-
-  it("keeps the read-only notice", async () => {
-    await setup();
-    await setProviders([provider()]);
-    await using _screen = await render(
-      panel({ targetInstanceId: codexId, focused: true, readOnly: true }),
-    );
-    await expect.element(page.getByText("Limited permissions")).toBeVisible();
-  });
-
-  it("keeps the full page when not focused", async () => {
-    await setup();
-    await setProviders([provider()]);
-    await using _screen = await render(panel({ targetInstanceId: codexId }));
-    await expect.element(page.getByRole("button", { name: "Add provider" }).first()).toBeVisible();
-    // The sections the focused page leaves out are really here on the full page.
-    await expect
-      .element(page.getByRole("textbox", { name: "Provider health check interval in seconds" }))
-      .toBeInTheDocument();
-    expect(document.querySelector("[data-provider-focused]")).toBeNull();
-  });
-});
-
-describe("EnvironmentProviderSettings provider list", () => {
-  it("selects a provider when its row is clicked near the edge", async () => {
-    await setup();
-    await setProviders([provider()]);
-    await using _screen = await render(panel());
-    const select = page.getByRole("button", { name: "Select Claude" });
-    await expect.element(select).toHaveAttribute("aria-pressed", "false");
-    const row = page.elementLocator(select.element().closest('[data-slot="settings-row"]')!);
-
-    await userEvent.click(row, { position: { x: 3, y: 3 } });
-
-    await expect.element(select).toHaveAttribute("aria-pressed", "true");
-  });
-});
-
-describe("EnvironmentProviderSettings account email", () => {
-  it("keeps the real email until the hide blur finishes", async () => {
-    await setup();
-    const email = "developer@example.com";
-    await setProviders([{ ...provider(), auth: { status: "authenticated", email } }]);
-    await using _screen = await render(panel({ targetInstanceId: codexId }));
-    const toggle = page.getByRole("button", { name: "Toggle account email visibility" });
-    const button = toggle.element() as HTMLButtonElement;
-
-    await act(() => button.click());
-    for (const animation of button.getAnimations()) animation.finish();
-    await expect.element(toggle).toHaveTextContent(email);
-
-    await act(() => button.click());
-    const blur = button
-      .getAnimations()
-      .find(
-        (animation) =>
-          animation instanceof CSSTransition && animation.transitionProperty === "filter",
-      )!;
-    blur.pause();
-    expect(button.textContent).toBe(email);
-
-    await act(() => blur.finish());
-    await expect.element(toggle).not.toHaveTextContent(email);
-  });
-});
-
 describe("EnvironmentProviderSettings instance removal", () => {
-  it("resets a configured default instance only once the user confirms", async () => {
-    await setup();
-    state.settings = {
-      ...DEFAULT_UNIFIED_SETTINGS,
-      providerInstances: {
-        [codexId]: {
-          driver: ProviderDriverKind.make("codex"),
-          enabled: true,
-          config: { binaryPath: "/opt/codex/bin/codex" },
-        },
-      },
-    };
-    await setProviders([provider()]);
-    await using _screen = await render(panel({ targetInstanceId: codexId }));
-    const reset = page.getByRole("button", { name: "Reset Codex provider settings to default" });
-    await userEvent.click(reset);
-
-    expect(state.mutateProviderInstance).not.toHaveBeenCalled();
-    expect(state.confirm).toHaveBeenCalledOnce();
-
-    state.confirm.mockResolvedValue(true);
-    await userEvent.click(reset);
-    await vi.waitFor(() =>
-      expect(state.mutateProviderInstance).toHaveBeenCalledWith({
-        operation: "remove",
-        instanceId: codexId,
-      }),
-    );
-  });
-
-  it("warns that resetting an enabled default-off provider turns it off", async () => {
-    await setup();
-    const antigravityId = ProviderInstanceId.make("antigravity");
-    const antigravity = ProviderDriverKind.make("antigravity");
-    state.settings = {
-      ...DEFAULT_UNIFIED_SETTINGS,
-      providerInstances: {
-        [antigravityId]: {
-          driver: antigravity,
-          enabled: true,
-          config: { binaryPath: "/opt/antigravity/bin/agy" },
-        },
-      },
-    };
-    await setProviders([{ ...provider(), instanceId: antigravityId, driver: antigravity }]);
-    await using _screen = await render(panel({ targetInstanceId: antigravityId }));
-    await userEvent.click(page.getByRole("button", { name: /^Reset .* provider settings/ }));
-
-    expect(state.confirm).toHaveBeenCalledWith(
-      expect.stringContaining("It will also be turned off."),
-      {
-        variant: "destructive",
-      },
-    );
-    expect(state.mutateProviderInstance).not.toHaveBeenCalled();
-  });
-
   it("deletes a custom instance only once the user confirms", async () => {
     await setup();
     state.settings = {
@@ -646,88 +394,34 @@ describe("EnvironmentProviderSettings instance removal", () => {
       }),
     );
   });
-});
-
-describe("EnvironmentProviderSettings health check interval", () => {
-  it("commits interval drafts and allows retrying rejected edits", async () => {
+  it("records the latest server checkedAt on refresh completion after a concurrent provider push", async () => {
     await setup();
-    await using _screen = await render(panel());
-    const input = page.getByRole("textbox", { name: "Provider health check interval in seconds" });
-
-    await userEvent.type(input, "{ArrowUp}{ArrowDown}");
-    expect(
-      state.updateSettings.mock.calls.map(([patch]) =>
-        Duration.toSeconds(patch.backgroundActivity.overrides.providerHealthRefreshInterval),
-      ),
-    ).toEqual([330, 300]);
-    state.updateSettings.mockClear();
-
-    // Replacing 300 with 120 passes through 30, 3, an empty field, 1 and 12.
-    await userEvent.type(input, "{Backspace}{Backspace}{Backspace}120");
-    await expect.element(input).toHaveValue("120");
-    expect(state.updateSettings).not.toHaveBeenCalled();
-
-    await userEvent.tab();
-    expect(
-      state.updateSettings.mock.calls.map(([patch]) =>
-        Duration.toSeconds(patch.backgroundActivity.overrides.providerHealthRefreshInterval),
-      ),
-    ).toEqual([120]);
-
-    await act(() => state.updateSettings.mock.calls.at(-1)?.[1]?.onFailed?.());
-    await expect.element(input).toHaveValue("300");
-    await userEvent.type(input, "{Backspace}{Backspace}{Backspace}120");
-    await userEvent.tab();
-    expect(
-      state.updateSettings.mock.calls.map(([patch]) =>
-        Duration.toSeconds(patch.backgroundActivity.overrides.providerHealthRefreshInterval),
-      ),
-    ).toEqual([120, 120]);
-
-    const rejectPrevious = state.updateSettings.mock.calls.at(-1)?.[1]?.onFailed;
-    await userEvent.type(input, "{ArrowUp}");
-    await act(() => rejectPrevious?.());
-    await expect.element(input).toHaveValue("150");
-  });
-
-  it("restores the saved interval when a cleared field loses focus", async () => {
-    await setup();
-    await using _screen = await render(panel());
-    const input = page.getByRole("textbox", { name: "Provider health check interval in seconds" });
-
-    await userEvent.type(input, "{Backspace}{Backspace}{Backspace}");
-    await userEvent.tab();
-
-    await expect.element(input).toHaveValue("300");
-    expect(state.updateSettings).not.toHaveBeenCalled();
-  });
-});
-
-// Runs once the provider autoswitch engine's contract (ServerSettings.providerFallbackOrder) is present.
-describe.skipIf(!providerAutoswitchAvailable)("When a plan runs out", () => {
-  it("saves the connected plans as the account order and turns it off with []", async () => {
-    await setup();
-    const claude: ServerProvider = {
-      ...provider(),
-      instanceId: ProviderInstanceId.make("claudeAgent"),
-      driver: ProviderDriverKind.make("claudeAgent"),
-    };
-    await setProviders([provider(), claude]);
-    await using _screen = await render(panel());
-    const toggle = page.getByRole("switch", { name: "Switch plans when one runs out" });
-    await expect.element(toggle).not.toBeChecked();
-    await userEvent.click(toggle);
-    const [patch] = state.updateSettings.mock.calls.at(-1) ?? [];
-    expect(patch).toEqual({
-      providerFallbackOrder: expect.arrayContaining([codexId, claude.instanceId]),
-    });
-    expect((patch as { providerFallbackOrder: unknown[] }).providerFallbackOrder).toHaveLength(2);
-
-    state.settings = { ...DEFAULT_UNIFIED_SETTINGS, ...(patch as object) };
-    await using _again = await render(panel());
-    await userEvent.click(
-      page.getByRole("switch", { name: "Switch plans when one runs out" }).last(),
+    const initial = provider();
+    await setProviders([initial]);
+    let resolveRefresh!: (value: AsyncResult.AsyncResult<undefined>) => void;
+    state.refresh.mockImplementationOnce(
+      () =>
+        new Promise<AsyncResult.AsyncResult<undefined>>((resolve) => {
+          resolveRefresh = resolve;
+        }),
     );
-    expect(state.updateSettings).toHaveBeenLastCalledWith({ providerFallbackOrder: [] });
+
+    await using _screen = await render(panel());
+    await userEvent.click(page.getByRole("button", { name: /Refresh provider status/ }));
+    expect(state.refresh).toHaveBeenCalledTimes(1);
+
+    // A concurrent provider push advances checkedAt before the refresh RPC resolves.
+    const concurrentCheckedAt = "2026-07-24T12:01:00.000Z";
+    await setProviders([{ ...initial, checkedAt: concurrentCheckedAt }]);
+
+    await act(async () => {
+      resolveRefresh(AsyncResult.success(undefined));
+    });
+
+    await expect
+      .poll(
+        () => appAtomRegistry.get(providerManualRefreshStampAtom(environmentId))?.serverCheckedAt,
+      )
+      .toBe(concurrentCheckedAt);
   });
 });

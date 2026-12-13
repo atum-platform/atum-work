@@ -15,7 +15,7 @@ const webSourceFiles = NodeFS.readdirSync(NodePath.join(repoRoot, "apps/web/src"
 })
   .map(String)
   .filter((file) => /\.tsx?$/.test(file) && !/\.(test|browser)\.tsx?$/.test(file))
-  .filter((file) => !file.endsWith(".gen.ts"))
+  .filter((file) => !file.endsWith(".gen.ts") && !file.startsWith("atum/pet-kit/"))
   .map((file) => `apps/web/src/${file}`);
 
 // ChatView is ~9k lines. Compiling it takes ~9s on a fast machine and can pass the

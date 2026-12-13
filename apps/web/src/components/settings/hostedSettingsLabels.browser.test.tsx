@@ -12,6 +12,7 @@ import { settingsNavGroups } from "./settingsSearch";
 vi.mock("./useAvailableSettingsSearchItems", () => ({
   useAvailableSettingsSearchItems: () => [],
   useHasSecretProvidersEnvironment: () => false,
+  useHasMcpGatewayEnvironment: () => false,
 }));
 
 /** The Atum build flag and host bridge for one test, undone when it ends. */
@@ -84,18 +85,22 @@ describe("Work preferences, under Atum's frame", () => {
         await expect.element(page.getByRole("button", { name })).toBeInTheDocument();
       }
     }
-    expect(settingsNavGroups(true, false).map((group) => group.heading)).toContain("Connections");
-    expect(settingsNavGroups(true, true).map((group) => group.heading)).toContain(
+    expect(settingsNavGroups(true, false, false).map((group) => group.heading)).toContain(
+      "Connections",
+    );
+    expect(settingsNavGroups(true, false, true).map((group) => group.heading)).toContain(
       "Machines & access",
     );
-    expect(settingsNavGroups(true, true).flatMap((group) => group.paths)).toEqual(
-      settingsNavGroups(true, false).flatMap((group) => group.paths),
+    expect(settingsNavGroups(true, false, true).flatMap((group) => group.paths)).toEqual(
+      settingsNavGroups(true, false, false).flatMap((group) => group.paths),
     );
   });
 });
 
 describe("Follow Atum", () => {
-  const gt = (message: string) => message;
+  const gt = ((strings: TemplateStringsArray) => strings[0] ?? "") as Parameters<
+    typeof appearanceModeCopy
+  >[1];
   it("labels Work's inherited light/dark Follow Atum in the Atum build, and leaves Light and Dark", () => {
     expect(appearanceModeCopy("system", gt, true)).toEqual({
       label: "Follow Atum",
