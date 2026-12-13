@@ -702,6 +702,17 @@ describe("RD-7 W-U3b — Allowlist Projection, Owner Intake, Signatures & Connec
       extractRawTopLevelJsonField(rawBody, "answers"),
       `{ "q1": { "selected": [1, 0] } }`,
     );
+    // A duplicated top-level key is ambiguous (JSON.parse keeps the last one): no raw bytes.
+    assert.isUndefined(
+      extractRawTopLevelJsonField(
+        `{"answers":{"q1":{"selected":[0]}},"sig":"abc","answers":{"q1":{"selected":[1]}}}`,
+        "answers",
+      ),
+    );
+    assert.strictEqual(
+      extractRawTopLevelJsonField(`{"sig":"abc","answers":{"q1":{"selected":[1]}}}`, "answers"),
+      `{"q1":{"selected":[1]}}`,
+    );
 
     assert.isFalse(isPhoneDoorEnvEnabled({}));
     assert.isFalse(isPhoneDoorEnvEnabled({ ATUM_WORK_PHONE_DOOR: "0" }));
@@ -840,6 +851,34 @@ describe("RD-7 W-U3b — Allowlist Projection, Owner Intake, Signatures & Connec
         assert.isTrue(a2.ok);
         assert.strictEqual(admitCalls, 1);
 
+        // A different assertion reusing the same (unverified) jti never hits the cached answer.
+        const forged = makeFakeJwt({
+          jti: "jti-1",
+          exp: 1_060,
+          sub: "owner-2",
+          env: "env-1",
+          mac: { id: "mac-1", epoch: 1, route: 1 },
+          phone: { id: "phone-2", epoch: 1 },
+        });
+        nextStatus = 401;
+        nextError = "bad_signature";
+        const aForged = yield* client.admit({
+          assertion: forged,
+          method: "GET",
+          path: "/atum/phone/v1/status",
+        });
+        assert.isFalse(aForged.ok);
+        assert.strictEqual(admitCalls, 2);
+        nextStatus = 200;
+        nextError = "";
+        const a2b = yield* client.admit({
+          assertion: jwt,
+          method: "GET",
+          path: "/atum/phone/v1/status",
+        });
+        assert.isTrue(a2b.ok);
+        assert.strictEqual(admitCalls, 2);
+
         // Scope event drops cache immediately!
         const bumped = yield* client.scopeLongPoll.poll(5);
         assert.strictEqual(bumped, 6);
@@ -849,7 +888,7 @@ describe("RD-7 W-U3b — Allowlist Projection, Owner Intake, Signatures & Connec
           path: "/atum/phone/v1/status",
         });
         assert.isTrue(a3.ok);
-        assert.strictEqual(admitCalls, 2);
+        assert.strictEqual(admitCalls, 3);
 
         // After 1 s TTL expires -> re-fetches and maps managed_mac -> 403 grant_revoked.
         nowMs += 1_500;

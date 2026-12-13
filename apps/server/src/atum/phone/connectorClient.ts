@@ -10,6 +10,7 @@ import {
   extractUnverifiedAssertionMetadata,
   isWorkPhonePurpose,
   requiredPurposeForDoorRoute,
+  sha256Hex,
   WORK_PHONE_LIMITS,
   type PhoneDoorRefusalCode,
   type UnverifiedAssertionMetadata,
@@ -202,8 +203,14 @@ export function makeDesktopConnectorClient(
     cache.clear();
   };
 
-  const cacheKey = (jti: string, scope: number, purpose: WorkPhonePurpose): string =>
-    `${jti}\u0000${scope}\u0000${purpose}`;
+  // Keyed by the whole assertion's digest as well as its `jti`: the `jti` is read unverified, so a
+  // different (forged) assertion naming the same `jti` must never reuse a verified answer (§6.5).
+  const cacheKey = (
+    jti: string,
+    assertionSha256: string,
+    scope: number,
+    purpose: WorkPhonePurpose,
+  ): string => `${jti}\u0000${assertionSha256}\u0000${scope}\u0000${purpose}`;
 
   const admit: DesktopConnectorClient["admit"] = ({ assertion, method, path }) =>
     Effect.promise(async (): Promise<PhoneAdmissionOutcome> => {
@@ -219,9 +226,10 @@ export function makeDesktopConnectorClient(
         return { ok: false, code: "grant_revoked", status: 403 };
       }
 
+      const assertionSha256 = sha256Hex(assertion);
       const nowMs = now();
       if (latestScope > 0) {
-        const key = cacheKey(assertionMeta.jti, latestScope, requiredPurpose);
+        const key = cacheKey(assertionMeta.jti, assertionSha256, latestScope, requiredPurpose);
         const cached = cache.get(key);
         if (cached !== undefined) {
           if (
@@ -286,7 +294,7 @@ export function makeDesktopConnectorClient(
       if (admissionCacheTtlMs > 0) {
         const expMs = Math.min(now() + admissionCacheTtlMs, assertionMeta.exp * 1000);
         if (expMs > now()) {
-          cache.set(cacheKey(assertionMeta.jti, answer.scope, requiredPurpose), {
+          cache.set(cacheKey(assertionMeta.jti, assertionSha256, answer.scope, requiredPurpose), {
             admitted,
             expiresAtMs: expMs,
           });

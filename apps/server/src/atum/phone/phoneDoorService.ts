@@ -185,6 +185,16 @@ function decodeStoredOutcomeJson(raw: string): unknown {
   return JSON.parse(raw) as unknown;
 }
 
+function tryParseJson(
+  raw: string,
+): { readonly ok: true; readonly value: unknown } | { readonly ok: false } {
+  try {
+    return { ok: true, value: JSON.parse(raw) as unknown };
+  } catch {
+    return { ok: false };
+  }
+}
+
 function encodeJsonByteLength(value: unknown): number {
   return Buffer.byteLength(JSON.stringify(value), "utf8");
 }
@@ -1543,6 +1553,10 @@ export const makePhoneDoorService = Effect.fn("phoneDoor.makePhoneDoorService")(
     ) {
       return refusal("bad_signature");
     }
+    // Convert exactly the digest-covered bytes, never a separately parsed copy (§9.5).
+    const signedAnswersParsed = tryParseJson(rawBytes);
+    if (!signedAnswersParsed.ok) return refusal("bad_signature");
+    const signedAnswers = signedAnswersParsed.value;
 
     const envelopeBuilt = tryBuildEnvelopeBytes("Answer", envelope);
     if (
@@ -1650,7 +1664,7 @@ export const makePhoneDoorService = Effect.fn("phoneDoor.makePhoneDoorService")(
           return refusal("answer_unsupported");
         }
 
-        const converted = convertPhoneAnswersToNative(ctx.item.questions, answers);
+        const converted = convertPhoneAnswersToNative(ctx.item.questions, signedAnswers);
         if (!converted.ok) {
           return refusal("invalid_answer");
         }

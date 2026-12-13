@@ -221,12 +221,15 @@ export function extractRawTopLevelJsonField(
     return true;
   };
 
+  // Scan the whole top-level object: a duplicated target key is ambiguous (JSON.parse keeps the
+  // last value while the signed digest could cover the first), so it yields no raw bytes at all.
+  let found: string | undefined;
   skipWs();
   if (rawJson[i] !== "{") return undefined;
   i += 1;
   while (i < len) {
     skipWs();
-    if (rawJson[i] === "}") return undefined;
+    if (rawJson[i] === "}") return found;
     const rawKey = scanString();
     if (rawKey === null) return undefined;
     const decoded = safeJsonParse(rawKey);
@@ -239,14 +242,15 @@ export function extractRawTopLevelJsonField(
     if (!scanValueEnd()) return undefined;
     const valueEnd = i;
     if (decoded.value === targetKey) {
-      return rawJson.slice(valueStart, valueEnd);
+      if (found !== undefined) return undefined;
+      found = rawJson.slice(valueStart, valueEnd);
     }
     skipWs();
     if (rawJson[i] === ",") {
       i += 1;
       continue;
     }
-    if (rawJson[i] === "}") return undefined;
+    if (rawJson[i] === "}") return found;
     return undefined;
   }
   return undefined;
