@@ -18,8 +18,10 @@ import { openWorkVersionHistory } from "./workVersionHistory";
 import { WorkFileCards } from "./WorkPresentation";
 import { selectWorkFileDocumentTitle, useWorkFileViewStore } from "./workPanel";
 import { attachLiveWorkThreadViewStateSync } from "./workPanelTransport";
+import { isWorkDocsStudioEnabled } from "./studios/workDocsStudioFlag";
 
 const LazyWorkDocxEditor = lazy(() => import("../components/files/WorkDocxEditor"));
+const LazyWorkDocsStudio = lazy(() => import("./studios/WorkDocsStudio"));
 
 export interface FilePreviewSeamInput {
   readonly environmentId: EnvironmentId;
@@ -79,6 +81,9 @@ export function isEditableWorkDocx(relativePath: string): boolean {
 /**
  * S-1 file preview seam: returns an Atum studio editor in Work mode, or `null` to fall through to
  * upstream's read-only viewer. Always returns `null` in Code mode.
+ *
+ * `.docx` opens in the Docs studio when `work.docsStudio.betterOffice` is on (W3a, plan 6.1), and
+ * in the EigenPal Word editor exactly as before while it is off (the default until BO-PROOF).
  */
 export function filePreviewRenderer(
   file: FilePreviewSeamInput,
@@ -86,27 +91,33 @@ export function filePreviewRenderer(
 ): ReactNode | null {
   if (mode !== "work") return null;
   if (file.canEdit === false || !isEditableWorkDocx(file.relativePath)) return null;
+  const editorProps = {
+    environmentId: file.environmentId,
+    threadRef:
+      file.threadRef ??
+      ("threadId" in file.resource
+        ? { environmentId: file.environmentId, threadId: file.resource.threadId }
+        : undefined),
+    resource: file.resource,
+    cwd: file.cwd,
+    relativePath: file.relativePath,
+    revision: file.revision,
+    refreshRevision: file.refreshRevision,
+    initialPage: file.initialPage,
+    targetPage: file.targetPage,
+    highlight: file.highlight,
+    navigationRequestId: file.navigationRequestId,
+    fallback: file.fallback,
+  };
   return createElement(
     Suspense,
     { fallback: file.loadingFallback ?? null },
-    createElement(LazyWorkDocxEditor, {
-      environmentId: file.environmentId,
-      threadRef:
-        file.threadRef ??
-        ("threadId" in file.resource
-          ? { environmentId: file.environmentId, threadId: file.resource.threadId }
-          : undefined),
-      resource: file.resource,
-      cwd: file.cwd,
-      relativePath: file.relativePath,
-      revision: file.revision,
-      refreshRevision: file.refreshRevision,
-      initialPage: file.initialPage,
-      targetPage: file.targetPage,
-      highlight: file.highlight,
-      navigationRequestId: file.navigationRequestId,
-      fallback: file.fallback,
-    }),
+    isWorkDocsStudioEnabled()
+      ? createElement(LazyWorkDocsStudio, {
+          ...editorProps,
+          loadingFallback: file.loadingFallback,
+        })
+      : createElement(LazyWorkDocxEditor, editorProps),
   );
 }
 

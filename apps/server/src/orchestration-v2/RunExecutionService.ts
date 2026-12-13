@@ -1264,6 +1264,8 @@ export const layer: Layer.Layer<
         const workFileWriter = yield* Effect.serviceOption(WorkFileWriter.WorkFileWriter);
         if (Option.isSome(workPanelService) && input.activePanelContext !== undefined) {
           yield* workPanelService.value.recordContext(input.run.threadId, input.activePanelContext);
+        } else if (Option.isSome(workPanelService) && isNormalUserTurn) {
+          yield* workPanelService.value.recordTurnConnection(input.run.threadId, undefined);
         }
         const turnWorkspaceCwd = input.checkpointScope.cwd ?? input.runtimePolicy.cwd ?? null;
         const workPresentation =

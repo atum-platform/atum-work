@@ -362,6 +362,43 @@ describe("ArtifactFileSync (W2a C4/C6 & §5.5)", () => {
     sync.dispose();
   });
 
+  it("keeps a live mutation out of an earlier save and drains it on close", async () => {
+    const gate = Promise.withResolvers<void>();
+    const writes: ArtifactWriteRequest[] = [];
+    let buffer = bytes(1);
+    const sync = new ArtifactFileSync(
+      {
+        serialize: async () => {
+          await gate.promise;
+          return buffer;
+        },
+        load: () => undefined,
+        write: async (request) => {
+          writes.push(request);
+          return { status: "saved" };
+        },
+        readDisk: async () => bytes(0),
+        onStateChange: () => undefined,
+      },
+      await sha256Hex(bytes(0)),
+    );
+    sync.edited();
+    const saving = sync.flush();
+    const applying = sync.executeLiveRequest("next", () => {
+      buffer = bytes(2);
+    });
+    const closing = sync.flushForClose();
+    gate.resolve();
+    expect((await saving).status).toBe("dirty");
+    await applying;
+    expect((await closing).status).toBe("clean");
+    expect(writes.map(({ bytes, liveRequestIds }) => [bytes, liveRequestIds])).toEqual([
+      [bytes(1), []],
+      [bytes(2), ["next"]],
+    ]);
+    sync.dispose();
+  });
+
   it("shares concurrent live requests and clears dedup proof when the buffer reloads", async () => {
     const { sync, disk } = await harness(bytes(1));
     const pending = Promise.withResolvers<number>();

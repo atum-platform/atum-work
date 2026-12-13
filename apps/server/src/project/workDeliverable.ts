@@ -2393,7 +2393,7 @@ export const prepareWorkAuthoringContext = Effect.fn("Work.prepareAuthoringConte
     }
     if (detected.has("docx")) {
       guidanceLines.push(
-        "- Word documents (.docx): use native Word headings, paragraphs, lists, and tables, keep all text editable, and verify structure and pagination (`office_verify` / `office_render`) before committing.",
+        "- Word documents (.docx): use native Word headings, paragraphs, lists, and tables, keep all text editable, and verify structure and pagination (`office_verify` / `office_render`) before committing. When the `.docx` file is already open in the live Docs studio, prefer `work_live_edit` (`readParagraphs`/`findText` -> `validateEdits` -> `applyEdits` or `proposeChanges`) over full-file rewrites.",
       );
     }
     if (detected.has("design")) {

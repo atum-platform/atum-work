@@ -114,6 +114,11 @@ const namesUnitTest = namedTestFiles?.some((file) => !/\.browser\.test\.tsx?$/.t
 // Stay below ephemeral ranges: Windows reserves Hyper-V/WSL blocks there and EACCES is not skipped.
 const browserTestApiPort = 20_000 + ((Hash.string(import.meta.dirname) >>> 0) % 4_000);
 
+// Requests the Docs studio browser test refused (see `blockExternalNetwork`).
+const externalRequests: string[] = [];
+const localRequests: string[] = [];
+let networkBlocked = false;
+
 const browserTestProject = {
   extends: true,
   // Pre-bundle lazy browser and worker dependencies to avoid mid-run reloads.
@@ -132,6 +137,7 @@ const browserTestProject = {
       "@noble/hashes/sha2.js",
       "@noble/hashes/utils.js",
       "@betteroffice/docx/editor",
+      "@betteroffice/docx-react",
       "@betteroffice/docx/layout",
       "@betteroffice/docx/layout/render",
       "@betteroffice/docx/yrs",
@@ -174,6 +180,42 @@ const browserTestProject = {
         },
         pointerUp: async ({ page }) => {
           await page.mouse.up();
+        },
+        // Work Docs studio offline proof (plan 6.1 BO-3): refuses every request that would
+        // leave the test server, workers included, and lists what was refused.
+        blockExternalNetwork: async ({ page }) => {
+          const origin = new URL(page.url()).origin;
+          externalRequests.length = 0;
+          localRequests.length = 0;
+          if (networkBlocked) return;
+          networkBlocked = true;
+          await page.context().route("**/*", (route) => {
+            const url = route.request().url();
+            if (url.startsWith(origin) || /^(data|blob):/u.test(url)) {
+              localRequests.push(url.slice(origin.length));
+              return route.fallback();
+            }
+            externalRequests.push(url);
+            return route.abort("blockedbyclient");
+          });
+        },
+        externalNetworkRequests: async () => [...externalRequests],
+        localNetworkRequests: async () => [...localRequests],
+        // The engine behind BetterOffice's `office_verify`, run on bytes the browser saved.
+        officeVerifyDocx: async (_context, base64: string) => {
+          const { createRequire } = await import("node:module");
+          const { pathToFileURL } = await import("node:url");
+          const serverRequire = createRequire(new URL("../server/package.json", import.meta.url));
+          const agents = (await import(
+            pathToFileURL(serverRequire.resolve("@betteroffice/agents")).href
+          )) as {
+            openDocx: (bytes: Uint8Array) => Promise<{
+              verify: () => Promise<unknown>;
+              read: (options?: unknown) => Promise<unknown>;
+            }>;
+          };
+          const document = await agents.openDocx(new Uint8Array(Buffer.from(base64, "base64")));
+          return JSON.parse(JSON.stringify(await document.verify())) as unknown;
         },
       },
     },

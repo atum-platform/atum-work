@@ -24,6 +24,7 @@ describe("McpToolExposure", () => {
       expect(exposure.isListed("s1", "delegate_task")).toBe(true);
       expect(exposure.isListed("s1", "tool_search")).toBe(true);
       expect(exposure.isListed("s1", "work_panel_state")).toBe(false);
+      expect(exposure.isListed("s1", "work_live_edit")).toBe(false);
       expect(exposure.isListed("s1", "html_preview")).toBe(false);
       expect(exposure.isListed("s1", "html_render")).toBe(false);
       expect(exposure.isListed("s1", "ask_my_agent")).toBe(false);
@@ -49,6 +50,8 @@ describe("McpToolExposure", () => {
       "tool_search",
       "work_panel_state",
       "work_open_file",
+      "work_commit_file",
+      "work_live_edit",
       "work_office_inspect",
       "work_office_render_preview",
       "work_deliverable_save",

@@ -5,6 +5,7 @@ import * as NodePath from "node:path";
 import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import type * as Schema from "effect/Schema";
 
 import * as HtmlRender from "../../../htmlRender/HtmlRender.ts";
 import * as ProcessRunner from "../../../processRunner.ts";
@@ -36,6 +37,107 @@ import {
   type LocalPreviewRenderer,
 } from "./officeRenderPreview.ts";
 import { WorkToolkit } from "./tools.ts";
+
+const WORK_LIVE_EDIT_MIN_TIMEOUT_MS = 50;
+const WORK_LIVE_EDIT_MAX_TIMEOUT_MS = 30_000;
+const WORK_LIVE_EDIT_DEFAULT_TIMEOUT_MS = 10_000;
+
+const clampLiveEditTimeoutMs = (timeoutMs: number | undefined): number =>
+  Math.min(
+    WORK_LIVE_EDIT_MAX_TIMEOUT_MS,
+    Math.max(WORK_LIVE_EDIT_MIN_TIMEOUT_MS, timeoutMs ?? WORK_LIVE_EDIT_DEFAULT_TIMEOUT_MS),
+  );
+
+const NON_RETRYABLE_STALE_REASONS = new Set([
+  "unsupported_operation",
+  "file_backed_editor",
+  "invalid-step",
+  "duplicate_request_id_mismatch",
+  "not_applied",
+]);
+
+const liveEditStaleHint = (reason: string | undefined): string => {
+  switch (reason) {
+    case "file_backed_editor":
+      return "The open editor is file-backed and does not accept live edits. Use BetterOffice MCP tools + work_commit_file instead.";
+    case "unsupported_operation":
+      return "This studio editor does not support the requested operation.";
+    case "invalid-step":
+      return "The live-edit payload was rejected as invalid. Check operation parameters (including payload.expectVersion and steps/proposals) and retry with a new requestId.";
+    case "duplicate_request_id_mismatch":
+      return "This requestId was already used for a different path or operation. Generate a fresh requestId.";
+    default:
+      return "Re-read current editor state (work_live_edit readParagraphs / work_panel_state) and retry with the latest expectEditorVersion, expectSha256, and a fresh requestId.";
+  }
+};
+
+const extractLiveEditAppliedFlag = (result: unknown): boolean => {
+  if (typeof result === "object" && result !== null && !Array.isArray(result)) {
+    const applied = (result as { readonly applied?: unknown }).applied;
+    if (typeof applied === "boolean") return applied;
+  }
+  return true;
+};
+
+const resolveExistingLiveEditTarget = Effect.fn("WorkToolkit.resolveExistingLiveEditTarget")(
+  function* (workspaceRoot: string, relativePath: string) {
+    const safe = resolveWorkspaceFileSafe(workspaceRoot, relativePath);
+    if (safe === undefined) {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: `Path must stay within the thread workspace: ${relativePath}`,
+      });
+    }
+    const resolved = yield* Effect.tryPromise({
+      try: () => resolveWorkFileTarget(workspaceRoot, relativePath),
+      catch: (error) =>
+        new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message:
+            error instanceof Error
+              ? error.message
+              : `Invalid workspace-relative path: ${relativePath}`,
+        }),
+    });
+    const rawStat = yield* Effect.tryPromise({
+      try: () => NodeFSP.lstat(safe.absolutePath),
+      catch: () => undefined,
+    }).pipe(Effect.orElseSucceed(() => undefined));
+    if (rawStat === undefined) {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: `File does not exist in workspace: ${resolved.canonicalRelativePath}`,
+      });
+    }
+    if (!rawStat.isFile()) {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: `Path must refer to a regular workspace file: ${resolved.canonicalRelativePath}`,
+      });
+    }
+    const read = yield* Effect.tryPromise({
+      try: () => readRegularFileNoFollow(resolved.realTargetPath),
+      catch: (error) =>
+        new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message:
+            error instanceof Error
+              ? error.message
+              : `Could not read workspace file: ${resolved.canonicalRelativePath}`,
+        }),
+    });
+    if (!read.exists) {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: `File does not exist in workspace: ${resolved.canonicalRelativePath}`,
+      });
+    }
+    return {
+      canonicalRelativePath: resolved.canonicalRelativePath,
+      diskSha256: read.sha256,
+    };
+  },
+);
 
 const requireWorkThreadCaller = Effect.fn("WorkToolkit.requireWorkThreadCaller")(function* (
   operation: string,
@@ -542,6 +644,211 @@ export const makeHandlers = Effect.fn("WorkToolkit.makeHandlers")(function* (opt
           resultSha256: written.resultSha256,
           previousSha256: written.previousSha256,
           historyEntryId: written.historyEntryId,
+        };
+      }),
+    ),
+    work_live_edit: McpToolAccess.actsAsCaller((input) =>
+      Effect.gen(function* () {
+        const { scope, workspaceRoot } = yield* resolveCallerThreadAndWorkspace("work_live_edit");
+        const target = yield* resolveExistingLiveEditTarget(workspaceRoot, input.path);
+        const requestId = input.requestId ?? NodeCrypto.randomUUID();
+        const timeoutMs = clampLiveEditTimeoutMs(input.timeoutMs);
+
+        if (workPanelBroker === undefined) {
+          return {
+            ok: false as const,
+            code: "NO_CONNECTED_EDITOR" as const,
+            brokerStatus: "broker_unavailable",
+            requestId,
+            path: target.canonicalRelativePath,
+            retryable: false,
+            message: "Live editor broker is unavailable.",
+            hint: "Use BetterOffice MCP tools + work_commit_file for file-backed edits.",
+          };
+        }
+
+        const existingHold = yield* workPanelBroker.getHeldPath(
+          scope.thread.threadId,
+          target.canonicalRelativePath,
+        );
+        if (existingHold !== undefined) {
+          return {
+            ok: false as const,
+            code: "RECONCILE_REQUIRED" as const,
+            brokerStatus: "reconcile_required",
+            requestId,
+            path: target.canonicalRelativePath,
+            heldPath: existingHold.path,
+            heldRequestId: existingHold.requestId,
+            retryable: false,
+            message: `Path '${existingHold.path}' is held by unresolved live edit '${existingHold.requestId}'. Reconcile before issuing another edit.`,
+            hint: "Call work_panel_state to inspect heldPaths and document state, then reconcile (or commit with work_commit_file using reconciles=<heldRequestId>) before issuing another live edit.",
+          };
+        }
+
+        const workPanel = yield* WorkPanelService.WorkPanelService;
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        let boundConnectionId = yield* workPanel.getTurnConnection(scope.thread.threadId);
+        if (boundConnectionId === undefined) {
+          const records = yield* threads
+            .getThreadRecords(scope.thread.threadId, ["messages"])
+            .pipe(Effect.orElseSucceed(() => null));
+          const latestUser = records?.messages.findLast((message) => message.role === "user");
+          boundConnectionId = latestUser?.activePanelContext?.connectionId;
+        }
+
+        const editor = yield* workPanelBroker.getConnectedEditor(
+          scope.thread.threadId,
+          target.canonicalRelativePath,
+          boundConnectionId,
+        );
+        if (editor.status !== "connected") {
+          const message =
+            editor.status === "file_not_open"
+              ? `File '${target.canonicalRelativePath}' is not open in a live studio editor on the sending window.`
+              : `No connected live studio editor is open for '${target.canonicalRelativePath}'.`;
+          return {
+            ok: false as const,
+            code: "NO_CONNECTED_EDITOR" as const,
+            brokerStatus: editor.status,
+            requestId,
+            path: target.canonicalRelativePath,
+            retryable: false,
+            message,
+            hint: "Open the file in the Work side panel with work_open_file, or use BetterOffice MCP tools + work_commit_file for file-backed edits.",
+          };
+        }
+
+        const baseSha256 = input.expectSha256 ?? target.diskSha256;
+        const expectedVersion = input.expectEditorVersion ?? editor.openFile.editorVersion ?? 0;
+
+        const dispatched = yield* workPanelBroker
+          .dispatchLiveEdit({
+            threadId: scope.thread.threadId,
+            connectionId: editor.connectionId,
+            relativePath: target.canonicalRelativePath,
+            baseSha256,
+            expectedVersion,
+            ...(input.expectSelection === undefined ? {} : { selection: input.expectSelection }),
+            operation: input.operation,
+            payload: input.payload ?? {},
+            requestId,
+            timeoutMs,
+          })
+          .pipe(Effect.result);
+
+        if (dispatched._tag === "Failure") {
+          const holdError = dispatched.failure;
+          return {
+            ok: false as const,
+            code: "RECONCILE_REQUIRED" as const,
+            brokerStatus: "reconcile_required",
+            requestId,
+            path: target.canonicalRelativePath,
+            heldPath: holdError.path,
+            heldRequestId: holdError.requestId,
+            retryable: false,
+            message: holdError.message,
+            hint: "Call work_panel_state to inspect heldPaths and document state, then reconcile (or commit with work_commit_file using reconciles=<heldRequestId>) before issuing another live edit.",
+          };
+        }
+
+        const outcome = dispatched.success;
+        if (outcome.status === "acknowledged") {
+          return {
+            ok: true as const,
+            brokerStatus: "acknowledged" as const,
+            requestId: outcome.requestId,
+            path: target.canonicalRelativePath,
+            operation: input.operation,
+            applied: extractLiveEditAppliedFlag(outcome.result),
+            ...(outcome.editorVersion === undefined
+              ? {}
+              : { editorVersion: outcome.editorVersion }),
+            ...(outcome.replayed === true ? { replayed: true } : {}),
+            ...(outcome.result === undefined ? {} : { result: outcome.result as Schema.Json }),
+          };
+        }
+
+        if (outcome.status === "stale_target") {
+          if (outcome.reason === "viewing") {
+            return {
+              ok: false as const,
+              code: "VIEWING_MODE" as const,
+              brokerStatus: "stale_target",
+              reason: "viewing",
+              requestId: outcome.requestId,
+              path: target.canonicalRelativePath,
+              retryable: false,
+              ...(outcome.editorVersion === undefined
+                ? {}
+                : { currentEditorVersion: outcome.editorVersion }),
+              ...(outcome.currentSha256 === undefined
+                ? {}
+                : { currentSha256: outcome.currentSha256 }),
+              message: `Editor refused '${input.operation}' because '${target.canonicalRelativePath}' is open in Viewing mode.`,
+              hint: "Use read operations, proposeChanges, or ask the user to switch the document to Editing or Suggesting mode.",
+            };
+          }
+          const retryable =
+            outcome.reason === undefined || !NON_RETRYABLE_STALE_REASONS.has(outcome.reason);
+          return {
+            ok: false as const,
+            code: "STALE_TARGET" as const,
+            brokerStatus: "stale_target",
+            ...(outcome.reason === undefined ? {} : { reason: outcome.reason }),
+            requestId: outcome.requestId,
+            path: target.canonicalRelativePath,
+            retryable,
+            ...(outcome.editorVersion === undefined
+              ? {}
+              : { currentEditorVersion: outcome.editorVersion }),
+            ...(outcome.currentSha256 === undefined
+              ? {}
+              : { currentSha256: outcome.currentSha256 }),
+            message: `Live edit '${input.operation}' was refused by the editor (${outcome.reason ?? "stale_target"}); nothing was applied.`,
+            hint: liveEditStaleHint(outcome.reason),
+          };
+        }
+
+        if (outcome.status === "fallback_to_file") {
+          return {
+            ok: false as const,
+            code: "NO_CONNECTED_EDITOR" as const,
+            brokerStatus: "fallback_to_file",
+            reason: outcome.reason,
+            requestId: outcome.requestId,
+            path: target.canonicalRelativePath,
+            retryable: false,
+            message: `Sending window editor is not connected (${outcome.reason}); nothing was dispatched.`,
+            hint: "Use BetterOffice MCP tools + work_commit_file for file-backed edits, or re-open the file in the Work side panel.",
+          };
+        }
+
+        if (outcome.reason === "timeout") {
+          return {
+            ok: false as const,
+            code: "TIMEOUT" as const,
+            brokerStatus: "unknown_outcome",
+            reason: "timeout",
+            requestId: outcome.requestId,
+            path: outcome.path,
+            retryable: false,
+            message: `Live edit '${outcome.requestId}' timed out after ${timeoutMs}ms waiting for editor acknowledgement; outcome is unknown and the path is held.`,
+            hint: "Do NOT blindly retry with a new requestId. Call work_panel_state to check heldPaths and document state, and only retry with the same requestId or reconcile via work_commit_file(reconciles=...) after verifying state.",
+          };
+        }
+
+        return {
+          ok: false as const,
+          code: "UNKNOWN_OUTCOME" as const,
+          brokerStatus: "unknown_outcome",
+          ...(outcome.reason === undefined ? {} : { reason: outcome.reason }),
+          requestId: outcome.requestId,
+          path: outcome.path,
+          retryable: false,
+          message: `Live edit '${outcome.requestId}' did not receive a definitive acknowledgement (${outcome.reason ?? "unknown"}); outcome is unknown and the path is held.`,
+          hint: "Do NOT blindly retry with a new requestId. Call work_panel_state to check heldPaths and document state, and only retry with the same requestId or reconcile via work_commit_file(reconciles=...) after verifying state.",
         };
       }),
     ),

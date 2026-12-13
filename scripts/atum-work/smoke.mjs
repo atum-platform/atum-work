@@ -193,7 +193,8 @@ try {
           socket.send(
             JSON.stringify({
               _tag: "Request",
-              id: "atum-instructions-smoke",
+              // Effect 4.2 RPC request ids are numeric strings; a non-numeric id is never answered.
+              id: "1",
               tag: "server.getSettings",
               payload: {},
               headers: [],
@@ -202,8 +203,7 @@ try {
         socket.onmessage = ({ data }) => {
           const messages = JSON.parse(data);
           for (const message of Array.isArray(messages) ? messages : [messages]) {
-            if (message._tag !== "Exit" || message.requestId !== "atum-instructions-smoke")
-              continue;
+            if (message._tag !== "Exit" || message.requestId !== "1") continue;
             clearTimeout(timeout);
             socket.close();
             if (message.exit?._tag !== "Success") reject(new Error("Settings RPC failed"));

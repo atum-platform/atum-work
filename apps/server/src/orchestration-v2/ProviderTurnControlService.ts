@@ -466,6 +466,8 @@ export const layer: Layer.Layer<
           const workPanelService = yield* Effect.serviceOption(WorkPanelService.WorkPanelService);
           if (Option.isSome(workPanelService) && message.activePanelContext !== undefined) {
             yield* workPanelService.value.recordContext(input.threadId, message.activePanelContext);
+          } else if (Option.isSome(workPanelService) && isNormalUserSteer) {
+            yield* workPanelService.value.recordTurnConnection(input.threadId, undefined);
           }
           const steerWorkspaceCwd = loaded.session.value.providerSession?.cwd ?? null;
           const activePanelAppContext =

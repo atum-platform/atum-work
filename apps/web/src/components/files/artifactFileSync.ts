@@ -184,6 +184,19 @@ export class ArtifactFileSync {
     return [...this.#unpersistedLiveRequestIds];
   }
 
+  /** Resume an unsaved buffer after a tab switch, preserving the ids its bytes contain. */
+  resumeDraft(liveRequestIds: ReadonlyArray<string>): void {
+    this.#unpersistedLiveRequestIds = [...liveRequestIds];
+    this.edited();
+  }
+
+  /** Wait for accepted live work before tearing down a worker-backed editor. */
+  async flushForClose(): Promise<ArtifactFlushResult> {
+    await Promise.allSettled(this.#applying.values());
+    if (this.#saving) await this.#saving;
+    return this.flush();
+  }
+
   /** The person changed the document; saves after a pause in typing. */
   edited(): void {
     this.#edits += 1;
@@ -222,6 +235,8 @@ export class ArtifactFileSync {
     }
     const instance = this.#editorInstanceId;
     const task = Promise.resolve().then(async () => {
+      // A save already captured its live ids. Never let a later edit into those bytes.
+      if (this.#saving) await this.#saving;
       const result = await apply();
       if (this.#editorInstanceId !== instance) throw new Error("Editor reloaded during live edit");
       this.#edits += 1;
@@ -247,6 +262,8 @@ export class ArtifactFileSync {
       };
     } finally {
       if (this.#applying.get(requestId) === task) this.#applying.delete(requestId);
+      // A refused mutation can outlast and consume a pending manual autosave timer.
+      if (this.dirty && !this.#timer && !this.#saveFailed) this.#schedule();
     }
   }
 
@@ -285,7 +302,7 @@ export class ArtifactFileSync {
     const action = diskChangeAction({
       diskSha256,
       baseSha256: this.#baseSha256,
-      dirty: this.dirty,
+      dirty: this.dirty || this.#applying.size > 0,
     });
     if (action === "reload") this.#adopt(bytes, diskSha256, "disk");
     else if (action === "ask") this.#ask(bytes, diskSha256);
@@ -306,7 +323,7 @@ export class ArtifactFileSync {
     const bytes = await this.#ports.readDisk();
     const hash = await sha256Hex(bytes);
     if (this.#disposed || instance !== this.#editorInstanceId) return;
-    if (this.#saving || version !== this.#editorVersion) {
+    if (this.#saving || this.#applying.size > 0 || version !== this.#editorVersion) {
       // The choice predates these keystrokes. Apply the normal dirty-editor rule instead.
       await this.diskChanged();
       return;
@@ -366,7 +383,7 @@ export class ArtifactFileSync {
       };
     }
     // C4: Post-serialize / post-write dirty check!
-    if (this.dirty) {
+    if (this.dirty || this.#applying.size > 0) {
       return {
         status: "dirty",
         diskSha256: this.#baseSha256,

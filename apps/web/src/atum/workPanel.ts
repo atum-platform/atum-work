@@ -14,6 +14,7 @@ import {
   type WorkPanelReportResult,
   type WorkPanelSurface,
   type WorkPanelViewState,
+  type WorkUserEditInput,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { getLocalStorageItem, setLocalStorageItem } from "../hooks/useLocalStorage";
@@ -1238,6 +1239,34 @@ function applyFileChanges(base: ThreadWorkspaceState["files"], changes: FileChan
   return files;
 }
 
+// Typed journal entries for saved manual edits (plan 5.2), per Work thread, waiting for the
+// thread's sync controller to report them. Bounded like the server journal.
+const pendingUserEdits = new Map<string, WorkUserEditInput[]>();
+const userEditListeners = new Map<string, () => void>();
+const MAX_PENDING_USER_EDITS = 200;
+
+/** Queues typed `userEdits` journal entries for the thread's next panel report. */
+export function queueWorkUserEdits(
+  ref: ScopedThreadRef,
+  entries: ReadonlyArray<WorkUserEditInput>,
+): void {
+  if (entries.length === 0) return;
+  const key = scopedThreadKey(rightPanelHostRef(ref));
+  const queued = [...(pendingUserEdits.get(key) ?? []), ...entries];
+  pendingUserEdits.set(key, queued.slice(-MAX_PENDING_USER_EDITS));
+  userEditListeners.get(key)?.();
+}
+
+export function readQueuedWorkUserEditsForTests(
+  ref: ScopedThreadRef,
+): ReadonlyArray<WorkUserEditInput> {
+  return pendingUserEdits.get(scopedThreadKey(rightPanelHostRef(ref))) ?? [];
+}
+
+export function resetQueuedWorkUserEditsForTests(): void {
+  pendingUserEdits.clear();
+}
+
 /** Coordinates server-backed Work thread view-state hydration, 500 ms debounced reporting, pagehide flush, and CAS rebase-and-retry. */
 export function createThreadViewStateSyncController(
   ref: ScopedThreadRef,
@@ -1349,7 +1378,11 @@ export function createThreadViewStateSyncController(
     }
   };
 
-  const hasChanges = () => dirtyPanel || dirtyPresence || Object.keys(dirtyFiles).length > 0;
+  const hasChanges = () =>
+    dirtyPanel ||
+    dirtyPresence ||
+    Object.keys(dirtyFiles).length > 0 ||
+    (pendingUserEdits.get(hostKey)?.length ?? 0) > 0;
 
   const acceptServer = (state: ThreadWorkspaceState) => {
     if (state.revision <= lastServerRevision) return;
@@ -1417,9 +1450,11 @@ export function createThreadViewStateSyncController(
       const sendPanel = dirtyPanel;
       const sendPresence = dirtyPresence;
       const files = dirtyFiles;
+      const userEdits = pendingUserEdits.get(hostKey) ?? [];
       dirtyPanel = false;
       dirtyPresence = false;
       dirtyFiles = {};
+      pendingUserEdits.delete(hostKey);
 
       const panel = detachedPanel ?? extractWorkPanelViewState(hostRef);
       const active = panel.surfaces.find((surface) => surface.id === panel.activeSurfaceId);
@@ -1430,6 +1465,7 @@ export function createThreadViewStateSyncController(
       const patch: WorkPanelReportPatch = {
         ...(sendPanel ? { panel } : {}),
         ...(Object.keys(files).length ? { files } : {}),
+        ...(userEdits.length > 0 ? { userEdits } : {}),
         ...(sendPresence || sendPanel
           ? { presence: { activeSurfaceId: panel.activeSurfaceId, selection: selection ?? null } }
           : {}),
@@ -1457,6 +1493,11 @@ export function createThreadViewStateSyncController(
       if (result === null || "stale" in result) {
         dirtyPanel ||= sendPanel;
         dirtyPresence ||= sendPresence;
+        if (userEdits.length > 0) {
+          // Not recorded: put them back ahead of anything queued meanwhile.
+          const newer = pendingUserEdits.get(hostKey) ?? [];
+          pendingUserEdits.set(hostKey, [...userEdits, ...newer].slice(-MAX_PENDING_USER_EDITS));
+        }
         for (const [path, value] of Object.entries(files)) {
           const newer = dirtyFiles[path];
           dirtyFiles[path] =
@@ -1528,6 +1569,11 @@ export function createThreadViewStateSyncController(
     }
   });
 
+  const onUserEdits = () => {
+    if (hydrated) scheduleFlush();
+  };
+  userEditListeners.set(hostKey, onUserEdits);
+
   const unsubRightPanel = useRightPanelStore.subscribe(() => {
     captureLocalDiffs();
   });
@@ -1561,6 +1607,7 @@ export function createThreadViewStateSyncController(
       setActivePanelSyncBinding(hostRef, null);
       cancelDebounce();
       unsubServer();
+      if (userEditListeners.get(hostKey) === onUserEdits) userEditListeners.delete(hostKey);
       unsubRightPanel();
       unsubFileView();
       unsubSlides();

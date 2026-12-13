@@ -1019,11 +1019,8 @@ const make = Effect.fn("WorkPanelService.make")(function* (sql: SqlClient.SqlCli
             presenceByThreadId.delete(threadId);
           }
         }
-        for (const [threadId, activeConnId] of activeTurnConnectionByThreadId) {
-          if (activeConnId === connectionId) {
-            activeTurnConnectionByThreadId.delete(threadId);
-          }
-        }
+        // A turn's lease outlives socket presence. Keep the disconnected id until the
+        // next turn replaces it so a sole remaining editor cannot inherit the request.
         const prefix = `${connectionId}\0`;
         for (const key of lastSeqByConnectionThread.keys()) {
           if (key.startsWith(prefix)) {
@@ -1090,9 +1087,8 @@ const make = Effect.fn("WorkPanelService.make")(function* (sql: SqlClient.SqlCli
     recordContext: Effect.fn("WorkPanelService.recordContext")((threadId, panel) =>
       Effect.sync(() => {
         setLegacyTracked(threadId, panel);
-        if (panel.connectionId !== undefined) {
-          activeTurnConnectionByThreadId.set(threadId, panel.connectionId);
-        }
+        if (panel.connectionId === undefined) activeTurnConnectionByThreadId.delete(threadId);
+        else activeTurnConnectionByThreadId.set(threadId, panel.connectionId);
       }),
     ),
     recordTurnConnection: Effect.fn("WorkPanelService.recordTurnConnection")(
