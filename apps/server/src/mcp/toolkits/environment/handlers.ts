@@ -325,6 +325,13 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
   t3_mcp_server_update: McpToolAccess.writesEnvironment(({ projectId, name, server }, check) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
+      if (scope.thread?.workPresentation === true || scope.managedWork === true) {
+        return yield* new OrchestratorMcpFailure({
+          code: "thread_mcp_attachment_denied",
+          message:
+            "Work threads must attach MCP servers through the Work thread MCP admission guard.",
+        });
+      }
       const executor = yield* ThreadCommandExecutor.ThreadCommandExecutor;
       const update = Effect.gen(function* () {
         const { caller } = yield* check;

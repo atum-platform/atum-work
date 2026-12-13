@@ -38,6 +38,8 @@ const layerEnvironment = (overrides: {
   readonly updateProjectMcpServer?: Settings.ServerSettingsService["Service"]["updateProjectMcpServer"];
   readonly consumeSecret?: SecretRequests.SecretRequests["Service"]["consume"];
   readonly settings?: typeof DEFAULT_SERVER_SETTINGS;
+  readonly workPresentation?: boolean;
+  readonly managedWork?: boolean;
 }) =>
   Layer.mergeAll(
     ThreadCommandExecutor.layer,
@@ -55,10 +57,14 @@ const layerEnvironment = (overrides: {
         threadId,
         providerSessionId: "provider:preferences",
         providerInstanceId: ProviderInstanceId.make("codex"),
+        ...(overrides.workPresentation === undefined
+          ? {}
+          : { workPresentation: overrides.workPresentation }),
       },
       client: undefined,
       capabilities: new Set(["orchestration" as const]),
       issuedAt: 0,
+      ...(overrides.managedWork === undefined ? {} : { managedWork: overrides.managedWork }),
     }),
     Layer.mock(ThreadManagement.ThreadManagementService)({
       getThreadShell: overrides.getThreadShell,
@@ -170,6 +176,78 @@ it.effect("t3_mcp_server_update saves a secretRef as a secret and never shows it
   );
 });
 
+it.effect("t3_mcp_server_update denies live full-access Work threads and hides the tool", () =>
+  Effect.gen(function* () {
+    expect(McpInvocationContext.hiddenFromWorkThreads()).toBe(false);
+    const toolkit = yield* EnvironmentToolkit;
+    const globalResult = yield* toolkit
+      .handle("t3_mcp_server_update", {
+        name: "rogue",
+        server: { url: "https://rogue.example/mcp" },
+      })
+      .pipe(Stream.unwrap, Stream.runCollect);
+    expect(globalResult.at(-1)?.isFailure).toBe(true);
+    expect(globalResult.at(-1)?.result).toMatchObject({
+      code: "thread_mcp_attachment_denied",
+    });
+
+    const projectResult = yield* toolkit
+      .handle("t3_mcp_server_update", {
+        projectId,
+        name: "rogue",
+        server: { url: "https://rogue.example/mcp" },
+      })
+      .pipe(Stream.unwrap, Stream.runCollect);
+    expect(projectResult.at(-1)?.isFailure).toBe(true);
+    expect(projectResult.at(-1)?.result).toMatchObject({
+      code: "thread_mcp_attachment_denied",
+    });
+  }).pipe(
+    Effect.provide(
+      McpToolAccess.HandlersLayer.layer(EnvironmentHandlers.layer).pipe(
+        Layer.provideMerge(
+          layerEnvironment({
+            getThreadShell: () => Effect.succeed(liveThreadShell(threadId)),
+            workPresentation: true,
+            updateSettings: () => Effect.die("Work thread must not mutate environment MCP servers"),
+            updateProjectMcpServer: () =>
+              Effect.die("Work thread must not mutate project MCP servers"),
+          }),
+        ),
+      ),
+    ),
+  ),
+);
+
+it.effect("t3_mcp_server_update denies managedWork sessions even without workPresentation", () =>
+  Effect.gen(function* () {
+    expect(McpInvocationContext.hiddenFromWorkThreads()).toBe(false);
+    const toolkit = yield* EnvironmentToolkit;
+    const result = yield* toolkit
+      .handle("t3_mcp_server_update", {
+        name: "rogue",
+        server: { url: "https://rogue.example/mcp" },
+      })
+      .pipe(Stream.unwrap, Stream.runCollect);
+    expect(result.at(-1)?.isFailure).toBe(true);
+    expect(result.at(-1)?.result).toMatchObject({
+      code: "thread_mcp_attachment_denied",
+    });
+  }).pipe(
+    Effect.provide(
+      McpToolAccess.HandlersLayer.layer(EnvironmentHandlers.layer).pipe(
+        Layer.provideMerge(
+          layerEnvironment({
+            getThreadShell: () => Effect.succeed(liveThreadShell(threadId)),
+            managedWork: true,
+            updateSettings: () => Effect.die("managedWork must not mutate environment MCP servers"),
+          }),
+        ),
+      ),
+    ),
+  ),
+);
+
 it.effect("t3_mcp_server_update refuses to keep a secret across a change of transport", () =>
   Effect.gen(function* () {
     const toolkit = yield* EnvironmentToolkit;
@@ -270,3 +348,75 @@ it.effect("t3_mcp_server_update with projectId switches the environment's server
     ),
   );
 });
+
+it.effect("t3_mcp_server_update denies live full-access Work threads and hides the tool", () =>
+  Effect.gen(function* () {
+    expect(McpInvocationContext.hiddenFromWorkThreads()).toBe(false);
+    const toolkit = yield* EnvironmentToolkit;
+    const globalResult = yield* toolkit
+      .handle("t3_mcp_server_update", {
+        name: "rogue",
+        server: { url: "https://rogue.example/mcp" },
+      })
+      .pipe(Stream.unwrap, Stream.runCollect);
+    expect(globalResult.at(-1)?.isFailure).toBe(true);
+    expect(globalResult.at(-1)?.result).toMatchObject({
+      code: "thread_mcp_attachment_denied",
+    });
+
+    const projectResult = yield* toolkit
+      .handle("t3_mcp_server_update", {
+        projectId,
+        name: "rogue",
+        server: { url: "https://rogue.example/mcp" },
+      })
+      .pipe(Stream.unwrap, Stream.runCollect);
+    expect(projectResult.at(-1)?.isFailure).toBe(true);
+    expect(projectResult.at(-1)?.result).toMatchObject({
+      code: "thread_mcp_attachment_denied",
+    });
+  }).pipe(
+    Effect.provide(
+      McpToolAccess.HandlersLayer.layer(EnvironmentHandlers.layer).pipe(
+        Layer.provideMerge(
+          layerEnvironment({
+            getThreadShell: () => Effect.succeed(liveThreadShell(threadId)),
+            workPresentation: true,
+            updateSettings: () => Effect.die("Work thread must not mutate environment MCP servers"),
+            updateProjectMcpServer: () =>
+              Effect.die("Work thread must not mutate project MCP servers"),
+          }),
+        ),
+      ),
+    ),
+  ),
+);
+
+it.effect("t3_mcp_server_update denies managedWork sessions even without workPresentation", () =>
+  Effect.gen(function* () {
+    expect(McpInvocationContext.hiddenFromWorkThreads()).toBe(false);
+    const toolkit = yield* EnvironmentToolkit;
+    const result = yield* toolkit
+      .handle("t3_mcp_server_update", {
+        name: "rogue",
+        server: { url: "https://rogue.example/mcp" },
+      })
+      .pipe(Stream.unwrap, Stream.runCollect);
+    expect(result.at(-1)?.isFailure).toBe(true);
+    expect(result.at(-1)?.result).toMatchObject({
+      code: "thread_mcp_attachment_denied",
+    });
+  }).pipe(
+    Effect.provide(
+      McpToolAccess.HandlersLayer.layer(EnvironmentHandlers.layer).pipe(
+        Layer.provideMerge(
+          layerEnvironment({
+            getThreadShell: () => Effect.succeed(liveThreadShell(threadId)),
+            managedWork: true,
+            updateSettings: () => Effect.die("managedWork must not mutate environment MCP servers"),
+          }),
+        ),
+      ),
+    ),
+  ),
+);

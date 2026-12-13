@@ -15,6 +15,7 @@ import {
 } from "./reconcileV2PreviewMigration.ts";
 import {
   ATUM_FORK_COLLISION_START_ID,
+  assertAtumLedgerCompatible,
   hasPendingAtumMigrations,
   projectValidatedAtumForkHistory,
   reconcileAtumForkHistory,
@@ -388,7 +389,12 @@ export const assertMigrationHistoryCompatible = Effect.fn("assertMigrationHistor
     const tables = yield* sql`
       SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
     `;
-    if (tables.length === 0) return;
+    if (tables.length === 0) {
+      if (throughId === undefined || throughId >= ATUM_FORK_COLLISION_START_ID) {
+        yield* assertAtumLedgerCompatible();
+      }
+      return;
+    }
     const recorded = yield* sql<{
       readonly migration_id: number;
       readonly name: string;

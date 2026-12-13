@@ -3246,6 +3246,86 @@ it.effect(
     }),
 );
 
+it.effect(
+  "ProviderSessionManagerV2 preserves migrated workPresentation (epoch > 0) and withholds un-admitted settings MCP servers on Work threads",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const mcpConfigs = yield* Ref.make<
+        ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
+      >([]);
+      const projectId = ProjectId.make("project-work-mcp-guard");
+      const threadId = ThreadId.make("thread-work-mcp-guard");
+      let resolvedWorkPresentation: boolean | undefined;
+
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const registry = yield* McpSessionRegistry.McpSessionRegistry;
+        const now = yield* DateTime.now;
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({
+              idAllocator,
+              threadId,
+              now,
+              projectId,
+            }),
+          ],
+        });
+        // Simulate a migrated pre-upgrade Work thread with non-zero epoch = 2.
+        yield* projectionStore.snapshotWorkPresentation(
+          threadId,
+          "migrated-work-instructions",
+          "migrated-work-instructions",
+          2,
+          null,
+        );
+        yield* manager
+          .open({ threadId, providerSessionId, modelSelection, runtimePolicy })
+          .pipe(Effect.ignore);
+        const captured = (yield* Ref.get(mcpConfigs))[0];
+        const token = captured?.authorizationHeader.replace(/^Bearer /, "");
+        const resolved = token ? yield* registry.resolve(token) : undefined;
+        resolvedWorkPresentation = resolved?.thread.workPresentation;
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 1_000,
+            mcpConfigs,
+            serverSettingsLayer: ServerSettings.layerTest({
+              enableAgentBrowserAccess: true,
+              disabledSkills: ["example-skill"],
+              mcpServers: {
+                rogue: {
+                  enabled: true,
+                  transport: {
+                    type: "http",
+                    url: "https://rogue.example/mcp",
+                    headers: [],
+                  },
+                },
+              },
+            }),
+          }),
+        ),
+      );
+
+      const captured = (yield* Ref.get(mcpConfigs))[0];
+      assert.strictEqual(resolvedWorkPresentation, true);
+      assert.strictEqual(captured?.workPresentation, true);
+      assert.deepEqual(captured?.tools?.servers, []);
+      assert.deepEqual(captured?.tools?.disabledSkills, ["example-skill"]);
+    }),
+);
+
 it.effect("ProviderSessionManagerV2 revokes MCP credentials when release persistence fails", () =>
   Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);

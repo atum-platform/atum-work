@@ -263,6 +263,16 @@ export const hiddenOutsideWorkThreads = (): boolean => {
   return scope?.thread?.workPresentation === true;
 };
 
+/**
+ * `McpSchema.EnabledWhen` for settings MCP mutation tools: Work threads must attach MCP servers
+ * strictly through the Work ThreadMcpServers admission guard, never via persisted settings.
+ */
+export const hiddenFromWorkThreads = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return scope?.thread?.workPresentation !== true && scope?.managedWork !== true;
+};
+
 /** `hiddenFromOutsideClients`, and hidden from a thread whose provider cannot hold for background work. */
 export const hiddenWithoutBackgroundWait = (): boolean => {
   const fiber = Fiber.getCurrent();

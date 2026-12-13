@@ -76,6 +76,7 @@ import { readLoginShellVariables } from "../os-jank.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
+import * as ThreadMcpServers from "../mcp/ThreadMcpServers.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import {
@@ -510,6 +511,7 @@ export const layerWithOptions = (
       const fileSystem = yield* FileSystem.FileSystem;
       const mcpSessionRegistry = yield* McpSessionRegistry.McpSessionRegistry;
       const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+      const threadMcpServers = yield* Effect.serviceOption(ThreadMcpServers.ThreadMcpServers);
       /** Unreadable settings must preserve explicit browser-access opt-outs. */
       const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
       const projectService = yield* Effect.serviceOption(ProjectService.ProjectService);
@@ -816,6 +818,26 @@ export const layerWithOptions = (
             Effect.map((settings) => settings.mcpGatewayEnabled),
             Effect.orElseSucceed(() => false),
           );
+      const withholdUnadmittedWorkServers = Effect.fn(
+        "ProviderSessionManagerV2.withholdUnadmittedWorkServers",
+      )(function* (threadId: ThreadId, workPresentation: boolean, tools: McpProviderSessionTools) {
+        if (tools.servers.length === 0) return tools;
+        if (workPresentation) {
+          return agentTools([], tools.disabledSkills);
+        }
+        if (Option.isNone(threadMcpServers) || Option.isNone(serverSettings)) {
+          return tools;
+        }
+        const surfaceMode = yield* Effect.gen(function* () {
+          const settings = yield* serverSettings.value.getSettings;
+          const thread = yield* projectionStore.getThread(threadId);
+          return (
+            settings.projectSettingsOverrides[thread.projectId]?.atumSurfaceMode ??
+            settings.atumSurfaceMode
+          );
+        }).pipe(Effect.orElseSucceed(() => "work" as const));
+        return surfaceMode === "work" ? agentTools([], tools.disabledSkills) : tools;
+      });
       /** Labs: points servers T3 signed in to at /mcp/up/<name>; anything else is unchanged. */
       const routeThroughGateway = Effect.fn("ProviderSessionManagerV2.routeThroughGateway")(
         function* (
@@ -919,6 +941,11 @@ export const layerWithOptions = (
                     // secret store, so an interruption before the caller gets the credential
                     // releases the reservation, as during resolution.
                     yield* Effect.gen(function* () {
+                      const admittedTools = yield* withholdUnadmittedWorkServers(
+                        threadId,
+                        resolved.thread.workPresentation === true,
+                        tools,
+                      );
                       yield* mcpSessions.set({
                         ...existing,
                         ...gatewaySignInRequiredFor(threadId),
@@ -926,7 +953,7 @@ export const layerWithOptions = (
                           threadId,
                           providerInstanceId,
                           existing,
-                          tools,
+                          admittedTools,
                         ),
                       });
                     }).pipe(
@@ -976,15 +1003,21 @@ export const layerWithOptions = (
                     lineage?.relationshipToParent === "fork" ? lineage.parentThreadId : null,
                   )
                   .pipe(Effect.orDie);
+                const workPresentation = presentation.epoch > 0;
                 const credential = yield* mcpSessionRegistry.issue({
                   threadId,
                   providerInstanceId,
                   browserToolsAvailable,
                   capabilities,
                   subagent,
-                  workPresentation: presentation.epoch === 1,
+                  workPresentation,
                   ...(toolAllowList === undefined ? {} : { toolAllowList }),
                 });
+                const admittedTools = yield* withholdUnadmittedWorkServers(
+                  threadId,
+                  workPresentation,
+                  tools,
+                );
                 yield* mcpSessions.set({
                   ...credential.config,
                   agentInstructions: presentation.agentInstructions,
@@ -993,7 +1026,7 @@ export const layerWithOptions = (
                     threadId,
                     providerInstanceId,
                     credential.config,
-                    tools,
+                    admittedTools,
                   ),
                   hasPendingWake: projectionStore
                     .getThreadRecords(threadId, ["runs", "subagents"])

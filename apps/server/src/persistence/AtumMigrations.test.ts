@@ -913,6 +913,46 @@ describe("AtumMigrations", () => {
             conflictBytesBefore.equals(NodeFS.readFileSync(conflictAtumPath)),
             "DB with conflicting atum_sql_migrations name must remain byte-identical",
           );
+
+          // Case 4: upstream 1..133 (no legacy fork rows) + conflicting atum_sql_migrations row 1
+          // must fail with BadState before WAL setup and keep the file byte-identical.
+          const upstreamOnlyConflictPath = NodePath.join(
+            tempDir,
+            "upstream-only-atum-conflict.sqlite",
+          );
+          yield* Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            yield* runMigrations({ toMigrationInclusive: 133 });
+            yield* sql`
+              CREATE TABLE atum_sql_migrations (
+                migration_id integer PRIMARY KEY NOT NULL,
+                created_at datetime NOT NULL DEFAULT current_timestamp,
+                name VARCHAR(255) NOT NULL
+              )
+            `;
+            yield* sql`
+              INSERT INTO atum_sql_migrations (migration_id, created_at, name)
+              VALUES (1, '2026-12-08 00:00:00', 'ConflictingAtumRow')
+            `;
+          }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: upstreamOnlyConflictPath })));
+
+          const upstreamConflictBytesBefore = NodeFS.readFileSync(upstreamOnlyConflictPath);
+          const upstreamConflictExit = yield* Effect.exit(
+            Effect.void.pipe(
+              Effect.provide(
+                layerFromPath(upstreamOnlyConflictPath).pipe(Layer.provide(NodeServices.layer)),
+              ),
+            ),
+          );
+          const upstreamConflictMsg = extractBadStateMessage(upstreamConflictExit);
+          assert.include(upstreamConflictMsg, "1_ConflictingAtumRow");
+          assert.include(upstreamConflictMsg, "1_NativeForwardConsent");
+          assert.isFalse(NodeFS.existsSync(`${upstreamOnlyConflictPath}-wal`));
+          assert.isFalse(NodeFS.existsSync(`${upstreamOnlyConflictPath}-shm`));
+          assert.isTrue(
+            upstreamConflictBytesBefore.equals(NodeFS.readFileSync(upstreamOnlyConflictPath)),
+            "DB with upstream 1..133 and conflicting atum_sql_migrations row must stay byte-identical",
+          );
         }).pipe(
           Effect.ensuring(
             Effect.sync(() => NodeFS.rmSync(tempDir, { recursive: true, force: true })),
