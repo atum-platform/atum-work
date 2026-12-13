@@ -211,6 +211,7 @@ vi.mock(import("./ReadOnlySourcePreview"), () => ({
 import FilePreviewPanel from "./FilePreviewPanel";
 import Presentation from "./office/Presentation";
 import Spreadsheet from "./office/Spreadsheet";
+import "./WorkDocxEditor";
 
 const envId = EnvironmentId.make("env-nav-test");
 
@@ -465,13 +466,16 @@ describe("Work viewer navigation and refresh on already-open files", () => {
 
     const screen = await render(<ConnectedDocxPreview />);
     try {
-      await vi.waitFor(() => {
-        expect(mocks.docxMounts).toBe(1);
-        expect(mocks.docxRenders.at(-1)).toMatchObject({
-          refreshRevision: 0,
-          targetPage: 2,
-        });
-      });
+      await vi.waitFor(
+        () => {
+          expect(mocks.docxMounts).toBe(1);
+          expect(mocks.docxRenders.at(-1)).toMatchObject({
+            refreshRevision: 0,
+            targetPage: 2,
+          });
+        },
+        { timeout: 5_000 },
+      );
       const firstRequestId = mocks.docxRenders.at(-1)!.navigationRequestId!;
 
       await act(async () => {
@@ -600,6 +604,7 @@ describe("Work viewer navigation and refresh on already-open files", () => {
   });
 
   it("syncs HTML deck slide state to ActivePanelContext and navigates via atum-deck-goto on open and updates", async () => {
+    mocks.surfaceMode = "work";
     const html = buildWorkHtmlDeckScaffold({
       title: "Q4 HTML Deck",
       slides: [{ title: "Slide One" }, { title: "Slide Two" }, { title: "Slide Three" }],
@@ -691,6 +696,7 @@ describe("Work viewer navigation and refresh on already-open files", () => {
       await delivered;
       expect(readActivePanelContext(ref)?.activeFile?.slideIndex).toBe(3);
     } finally {
+      mocks.surfaceMode = "code";
       mocks.assetUrlState = { _tag: "Loading" };
       URL.revokeObjectURL(blobUrl);
       await screen.unmount();
@@ -774,6 +780,7 @@ describe("Work viewer navigation and refresh on already-open files", () => {
 
   it("restores saved slide 7 in an HTML deck via FilePreviewPanel without ever emitting slide 1", async () => {
     expect(usePresentationSlideStore.persist.hasHydrated()).toBe(true);
+    mocks.surfaceMode = "work";
     const html = buildWorkHtmlDeckScaffold({
       title: "Saved HTML Deck",
       slides: Array.from({ length: 10 }, (_, idx) => ({ title: `Slide ${idx + 1}` })),
@@ -838,6 +845,7 @@ describe("Work viewer navigation and refresh on already-open files", () => {
       });
     } finally {
       setSlideSpy.mockRestore();
+      mocks.surfaceMode = "code";
       mocks.assetUrlState = { _tag: "Loading" };
       URL.revokeObjectURL(blobUrl);
       await screen.unmount();

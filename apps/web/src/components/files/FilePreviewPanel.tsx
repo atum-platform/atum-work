@@ -317,6 +317,7 @@ export function WorkspaceBrowserPreview(props: {
   readonly refreshRevision?: number;
   readonly revealTarget?: WorkFileRevealTarget | undefined;
   readonly revealRequestId?: number | undefined;
+  readonly surfaceMode?: "work" | "code" | undefined;
 }) {
   const messages = useMessages();
   const isLocalFile = useAtomValue(clientHostEnvironmentAtom(props.environmentId));
@@ -368,9 +369,10 @@ export function WorkspaceBrowserPreview(props: {
     const timer = setTimeout(() => renewGrant(frame.url), frame.renewAt - Date.now());
     return () => clearTimeout(timer);
   }, [frame]);
+  const workMode = props.surfaceMode === "work";
   const slideRelativePath = props.relativePath ?? props.title;
   const savedSlide = usePresentationSlideStore((state) =>
-    pdf
+    pdf || !workMode
       ? undefined
       : selectPresentationSlide(state.byFileKey, props.threadRef, slideRelativePath)?.slideIndex,
   );
@@ -414,10 +416,13 @@ export function WorkspaceBrowserPreview(props: {
       initialSlide={savedSlide}
       targetSlide={pdf ? undefined : props.revealTarget?.slide}
       navigationRequestId={props.revealRequestId}
-      onSlideChange={
-        pdf
-          ? undefined
-          : (slide) => {
+      {...(pdf || !workMode
+        ? {}
+        : {
+            onSlideChange: (slide: {
+              readonly slideIndex: number;
+              readonly slideCount: number;
+            }) => {
               usePresentationSlideStore
                 .getState()
                 .setPresentationSlide(
@@ -426,8 +431,8 @@ export function WorkspaceBrowserPreview(props: {
                   slide.slideIndex,
                   slide.slideCount,
                 );
-            }
-      }
+            },
+          })}
       pdfActions={
         <WorkspacePdfSaveAction
           environmentId={props.environmentId}
@@ -646,9 +651,11 @@ function WorkspaceDocumentPreview(props: {
     : assetUrl._tag === "Failure"
       ? `failure:${props.workspaceMutationId}`
       : (resolved ?? shown);
-  const savedSlide = usePresentationSlideStore(
-    (state) =>
-      selectPresentationSlide(state.byFileKey, props.threadRef, props.relativePath)?.slideIndex,
+  const workMode = props.surfaceMode === "work";
+  const savedSlide = usePresentationSlideStore((state) =>
+    workMode
+      ? selectPresentationSlide(state.byFileKey, props.threadRef, props.relativePath)?.slideIndex
+      : undefined,
   );
   // Waiting on the first revision keeps the preview from mounting twice when it opens.
   if (revisioned && revision === undefined && assetUrl._tag === "Loading") {
@@ -667,36 +674,46 @@ function WorkspaceDocumentPreview(props: {
       revealTarget={props.revealTarget}
       revealRequestId={props.revealRequestId}
       initialSlide={savedSlide}
-      onSlideChange={(slide) => {
-        usePresentationSlideStore
-          .getState()
-          .setPresentationSlide(
-            props.threadRef,
-            props.relativePath,
-            slide.slideIndex,
-            slide.slideCount,
-          );
-      }}
-      onSlideFeedback={(slide) => {
-        usePresentationSlideStore
-          .getState()
-          .setPresentationSlide(
-            props.threadRef,
-            props.relativePath,
-            slide.slideIndex,
-            slide.slideCount,
-          );
-        useComposerDraftStore.getState().addReviewComment(
-          props.composerDraftTarget,
-          buildSlideReviewComment({
-            id: `slide-feedback:${props.relativePath}:${slide.slideIndex}`,
-            filePath: props.relativePath,
-            slideIndex: slide.slideIndex,
-            slideCount: slide.slideCount,
-          }),
-        );
-        requestWorkspaceFocus({ area: "composer" });
-      }}
+      {...(workMode
+        ? {
+            onSlideChange: (slide: {
+              readonly slideIndex: number;
+              readonly slideCount: number;
+            }) => {
+              usePresentationSlideStore
+                .getState()
+                .setPresentationSlide(
+                  props.threadRef,
+                  props.relativePath,
+                  slide.slideIndex,
+                  slide.slideCount,
+                );
+            },
+            onSlideFeedback: (slide: {
+              readonly slideIndex: number;
+              readonly slideCount: number;
+            }) => {
+              usePresentationSlideStore
+                .getState()
+                .setPresentationSlide(
+                  props.threadRef,
+                  props.relativePath,
+                  slide.slideIndex,
+                  slide.slideCount,
+                );
+              useComposerDraftStore.getState().addReviewComment(
+                props.composerDraftTarget,
+                buildSlideReviewComment({
+                  id: `slide-feedback:${props.relativePath}:${slide.slideIndex}`,
+                  filePath: props.relativePath,
+                  slideIndex: slide.slideIndex,
+                  slideCount: slide.slideCount,
+                }),
+              );
+              requestWorkspaceFocus({ area: "composer" });
+            },
+          }
+        : {})}
     />
   );
   const atumStudio =
@@ -2099,6 +2116,7 @@ function FilePreviewPanelContent({
               refreshRevision={effectiveRefreshRevision}
               revealTarget={revealTarget}
               revealRequestId={revealRequestId}
+              surfaceMode={surfaceMode}
             />
           ) : relativePath && absolutePath && showsLargeText ? (
             <WorkspaceLargeTextPreview

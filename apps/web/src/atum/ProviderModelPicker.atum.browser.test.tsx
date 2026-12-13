@@ -3,6 +3,7 @@ import {
   DEFAULT_UNIFIED_SETTINGS,
   ProviderDriverKind,
   ProviderInstanceId,
+  type UnifiedSettings,
 } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
@@ -14,10 +15,23 @@ import { getAppModelOptionsForInstance } from "../modelSelection";
 import { brandProviderInstanceEntries, providerInstanceEntriesFor } from "../providerInstances";
 import { ProviderModelPicker } from "../components/chat/ProviderModelPicker";
 
+const acpDriver = ProviderDriverKind.make("acpRegistry");
+
+function enabledAcpSettings(instanceIds: ReadonlyArray<ProviderInstanceId>): UnifiedSettings {
+  return {
+    ...DEFAULT_UNIFIED_SETTINGS,
+    providerInstances: {
+      ...DEFAULT_UNIFIED_SETTINGS.providerInstances,
+      ...Object.fromEntries(instanceIds.map((id) => [id, { driver: acpDriver, enabled: true }])),
+    },
+  };
+}
+
 it("hides an enabled delegated provider from tabs and model search", async () => {
   const owner = ProviderInstanceId.make("atum-managed");
   const delegated = ProviderInstanceId.make("atum-managed-delegated");
-  const driver = ProviderDriverKind.make("acpRegistry");
+  const driver = acpDriver;
+  const settings = enabledAcpSettings([owner, delegated]);
   const entries = brandProviderInstanceEntries(
     providerInstanceEntriesFor(
       [owner, delegated].map((instanceId) => ({
@@ -41,7 +55,7 @@ it("hides an enabled delegated provider from tabs and model search", async () =>
         slashCommands: [],
         skills: [],
       })),
-      DEFAULT_UNIFIED_SETTINGS,
+      settings,
       null,
     ),
     { providerInstances: { [delegated]: { driver, showInPicker: false } } },
@@ -72,11 +86,12 @@ it("keeps the active legacy model visible when collapsing older models", async (
   const instanceId = ProviderInstanceId.make("atum-managed");
   const luna = "atum-managed:nguyet-thuc";
   const opus = "atum-managed:opus";
+  const settings = enabledAcpSettings([instanceId]);
   const entries = providerInstanceEntriesFor(
     [
       {
         instanceId,
-        driver: ProviderDriverKind.make("acpRegistry"),
+        driver: acpDriver,
         displayName: "Old ACP provider",
         enabled: true,
         installed: true,
@@ -100,7 +115,7 @@ it("keeps the active legacy model visible when collapsing older models", async (
         skills: [],
       },
     ],
-    DEFAULT_UNIFIED_SETTINGS,
+    settings,
     null,
   );
   const onInstanceModelChange = vi.fn();
@@ -115,7 +130,7 @@ it("keeps the active legacy model visible when collapsing older models", async (
         new Map(
           entries.map((entry) => [
             entry.instanceId,
-            getAppModelOptionsForInstance(DEFAULT_UNIFIED_SETTINGS, entry, opus),
+            getAppModelOptionsForInstance(settings, entry, opus),
           ]),
         )
       }
@@ -138,11 +153,12 @@ it("uses native expansion and search for Atum and selects the original ACP slug"
   const instanceId = ProviderInstanceId.make("atum-managed");
   const luna = "atum-managed:nguyet-thuc";
   const opus = "atum-managed:opus";
+  const settings = enabledAcpSettings([instanceId]);
   const entries = providerInstanceEntriesFor(
     [
       {
         instanceId,
-        driver: ProviderDriverKind.make("acpRegistry"),
+        driver: acpDriver,
         displayName: "Old ACP provider",
         enabled: true,
         installed: true,
@@ -160,7 +176,7 @@ it("uses native expansion and search for Atum and selects the original ACP slug"
         skills: [],
       },
     ],
-    DEFAULT_UNIFIED_SETTINGS,
+    settings,
     null,
   );
   const onInstanceModelChange = vi.fn();
@@ -175,7 +191,7 @@ it("uses native expansion and search for Atum and selects the original ACP slug"
         new Map(
           entries.map((entry) => [
             entry.instanceId,
-            getAppModelOptionsForInstance(DEFAULT_UNIFIED_SETTINGS, entry, luna),
+            getAppModelOptionsForInstance(settings, entry, luna),
           ]),
         )
       }
@@ -216,11 +232,12 @@ it("resolves legacy atum-managed:binh-minh to GPT-6 Luna without an Unavailable 
   const instanceId = ProviderInstanceId.make("atum-managed");
   const luna = "atum-managed:nguyet-thuc";
   const legacy = "atum-managed:binh-minh";
+  const settings = enabledAcpSettings([instanceId]);
   const entries = providerInstanceEntriesFor(
     [
       {
         instanceId,
-        driver: ProviderDriverKind.make("acpRegistry"),
+        driver: acpDriver,
         displayName: "Atum",
         enabled: true,
         installed: true,
@@ -238,7 +255,7 @@ it("resolves legacy atum-managed:binh-minh to GPT-6 Luna without an Unavailable 
         skills: [],
       },
     ],
-    DEFAULT_UNIFIED_SETTINGS,
+    settings,
     null,
   );
 
@@ -260,7 +277,7 @@ it("resolves legacy atum-managed:binh-minh to GPT-6 Luna without an Unavailable 
         new Map(
           entries.map((entry) => [
             entry.instanceId,
-            getAppModelOptionsForInstance(DEFAULT_UNIFIED_SETTINGS, entry, legacy),
+            getAppModelOptionsForInstance(settings, entry, legacy),
           ]),
         )
       }

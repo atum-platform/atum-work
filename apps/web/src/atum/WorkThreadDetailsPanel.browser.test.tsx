@@ -45,6 +45,7 @@ vi.mock(import("@effect/atom-react"), async (original) => ({
 
 vi.mock(import("../state/entities"), async (importOriginal) => ({
   ...(await importOriginal()),
+  useReopenedRemoteTasks: () => new Set(),
   useQuietThreadShell: (() => null) as never,
   useQuietThreadProjection: ((ref: unknown) => {
     useSyncExternalStore(subscribeState, () => state.version);

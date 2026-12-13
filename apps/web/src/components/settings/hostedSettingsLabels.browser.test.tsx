@@ -12,6 +12,7 @@ import { settingsNavGroups } from "./settingsSearch";
 vi.mock("./useAvailableSettingsSearchItems", () => ({
   useAvailableSettingsSearchItems: () => [],
   useHasSecretProvidersEnvironment: () => false,
+  useHasMcpGatewayEnvironment: () => false,
 }));
 
 /** The Atum build flag and host bridge for one test, undone when it ends. */
