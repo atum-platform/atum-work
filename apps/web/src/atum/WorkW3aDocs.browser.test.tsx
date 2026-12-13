@@ -45,6 +45,7 @@ const broker = vi.hoisted(() => ({
     | Parameters<typeof import("./workPanelTransport").attachWorkEditor>[2]
     | undefined,
   refreshes: 0,
+  reportedVersion: -1,
 }));
 
 // The "server": the file on disk, served by URL and written by projects.writeFile with its
@@ -100,6 +101,7 @@ vi.mock(import("./workPanelTransport"), async (original) => ({
     return {
       refresh: () => {
         broker.refreshes += 1;
+        broker.reportedVersion = editor.editorVersion ?? -1;
       },
       rebind: () => undefined,
       dispose: () => {
@@ -338,6 +340,21 @@ it("reports the settled selection and applies live edits bound to version, path 
   ).toMatchObject({ status: "stale_target", reason: "version" });
   expect((await paragraphs()).paragraphs[0]!.text).toBe("Quarterly Report");
 
+  expect(await liveEdit("findText", { text: "Quarterly" })).toMatchObject({
+    status: "applied",
+    result: { ok: true, matches: [{ text: "Quarterly" }] },
+  });
+  expect(
+    await liveEdit("validateEdits", { expectVersion: before.version, steps: [step] }),
+  ).toMatchObject({
+    status: "applied",
+    result: { ok: true },
+  });
+  expect(await liveEdit("validateEdits", { expectVersion: "old", steps: [step] })).toMatchObject({
+    status: "stale_target",
+    reason: "version",
+  });
+
   // A verified live transaction in Editing mode, bound to the sending window's selection.
   const requestId = "live-apply-1";
   const applied = await liveEdit(
@@ -346,6 +363,7 @@ it("reports the settled selection and applies live edits bound to version, path 
     { requestId, selection },
   );
   expect(applied).toMatchObject({ status: "applied", editorVersion: versionBefore + 1 });
+  expect(broker.reportedVersion).toBe(applied.editorVersion);
   await expect.element(screen.getByText("Quarterly Report (Live)").first()).toBeVisible();
   await expect
     .element(page.getByText(/Applied in place\. Press (⌘|Ctrl\+)Z to undo\./u))
@@ -371,6 +389,7 @@ it("reports the settled selection and applies live edits bound to version, path 
   await userEvent.keyboard("{ControlOrMeta>}z{/ControlOrMeta}");
   await expect.poll(async () => (await paragraphs()).paragraphs[0]!.text).toBe("Quarterly Report");
   expect((await paragraphs()).paragraphs[1]!.text).toContain(VI_TEXT);
+  expect((await broker.editor!.flush()).status).toBe("clean");
 });
 
 it("shows proposals as tracked changes with Accept and Reject in Suggesting mode", async () => {
@@ -457,6 +476,66 @@ it("shows proposals as tracked changes with Accept and Reject in Suggesting mode
       ],
     }),
   ).toMatchObject({ status: "stale_target", reason: "viewing" });
+  expect((await broker.editor!.flush()).status).toBe("clean");
+});
+
+it("saves an acknowledged live edit when the document closes before autosave", async () => {
+  await using _session = await studioSession();
+  await using screen = await mountStudio();
+  await expect.element(screen.getByText("Quarterly Report").first()).toBeVisible();
+  const before = await paragraphs();
+  const heading = before.paragraphs[0]!;
+  const result = await liveEdit(
+    "applyEdits",
+    {
+      expectVersion: before.version,
+      steps: [
+        {
+          op: "insertText",
+          target: { kind: "paragraph", story: heading.story, paraId: heading.paraId },
+          at: "end",
+          text: " before close",
+        },
+      ],
+    },
+    { requestId: "close-live" },
+  );
+  expect(result.status).toBe("applied");
+  await screen.unmount();
+  await expect.poll(() => disk.writes.length).toBe(1);
+  expect(disk.writes[0]?.liveRequestIds).toEqual(["close-live"]);
+  expect(await documentXml(disk.bytes)).toContain("before close");
+  expect(readQueuedWorkUserEditsForTests(threadRef)).toEqual([]);
+});
+
+it("reopens a conflicted manual draft and keeps the newer disk bytes until a choice", async () => {
+  await using _session = await studioSession();
+  await using screen = await mountStudio();
+  const heading = screen.getByText("Quarterly Report").first();
+  await expect.element(heading).toBeVisible();
+  await userEvent.click(heading, { force: true });
+  await userEvent.keyboard("{End} manual draft");
+  await expect.poll(() => broker.editor?.dirty).toBe(true);
+  disk.bytes = new Uint8Array(await (await fetch(fixtureUrl)).arrayBuffer());
+  const newer = await sha256Hex(disk.bytes);
+  await screen.unmount();
+  await using reopened = await mountStudio();
+  await expect.element(reopened.getByText("Quarterly Report manual draft").first()).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Keep mine" }).last()).toBeVisible();
+  expect(disk.writes).toHaveLength(0);
+  expect(await sha256Hex(disk.bytes)).toBe(newer);
+  await userEvent.click(page.getByRole("button", { name: "Keep mine" }).last());
+  await waitForSave(1);
+  expect(disk.writes[0]?.expectedSha256).toBe(newer);
+  expect(await documentXml(disk.bytes)).toContain("manual draft");
+  expect(readQueuedWorkUserEditsForTests(threadRef)).toContainEqual(
+    expect.objectContaining({
+      summary: expect.objectContaining({
+        kind: "text",
+        diff: expect.stringContaining("manual draft"),
+      }),
+    }),
+  );
 });
 
 it("keeps the EigenPal editor when the flag is off (the default)", async () => {

@@ -681,6 +681,12 @@ describe("work_live_edit MCP bridge (W3a Docs studio)", () => {
             });
 
             try {
+              // A single open editor is not sufficient evidence of which window sent the turn.
+              expect(yield* broker.getConnectedEditor(threadId, "Brief.docx")).toEqual({
+                status: "not_connected",
+              });
+              const panel = yield* WorkPanelService.WorkPanelService;
+              yield* panel.recordTurnConnection(threadId, "conn-1");
               // 1. Wrong baseSha256 -> STALE_TARGET with currentSha256 & currentEditorVersion, nothing applied.
               const staleBaseRes = yield* server
                 .callTool({
@@ -857,6 +863,29 @@ describe("work_live_edit MCP bridge (W3a Docs studio)", () => {
                 requestId: "idempotent-edit-1",
                 retryable: false,
               });
+              const replay = (relativePath: string) =>
+                broker.dispatchLiveEdit({
+                  threadId,
+                  connectionId: "conn-1",
+                  relativePath,
+                  baseSha256: briefSha,
+                  expectedVersion: 0,
+                  requestId: "idempotent-edit-1",
+                  operation: "applyEdits",
+                  payload: {},
+                });
+              expect(yield* replay("Other.docx")).toMatchObject({
+                status: "stale_target",
+                reason: "duplicate_request_id_mismatch",
+              });
+              // An unresolved durable record for the same path takes precedence over the LRU.
+              const sql = yield* SqlClient.SqlClient;
+              yield* sql`UPDATE work_file_write_log SET state = 'unknown_outcome'
+                WHERE thread_id = ${threadId} AND request_id = 'idempotent-edit-1'`;
+              expect(yield* replay("Brief.docx").pipe(Effect.flip)).toMatchObject({
+                requestId: "idempotent-edit-1",
+                path: "Brief.docx",
+              });
             } finally {
               yield* editor.stop;
             }
@@ -909,6 +938,8 @@ describe("work_live_edit MCP bridge (W3a Docs studio)", () => {
             });
 
             // 2. Disconnect-before-ACK -> UNKNOWN_OUTCOME with explicit non-blind-retry hint, leaving path held!
+            const panel = yield* WorkPanelService.WorkPanelService;
+            yield* panel.recordTurnConnection(threadId, "conn-drop");
             const disconnectStream = yield* broker.connect("conn-drop", {
               threadId,
               windowId: "win-drop",
@@ -988,6 +1019,7 @@ describe("work_live_edit MCP bridge (W3a Docs studio)", () => {
             });
 
             // 4. Timeout waiting for ACK on Memo.docx -> TIMEOUT with brokerStatus: "unknown_outcome" & hint.
+            yield* panel.recordTurnConnection(threadId, "conn-silent");
             const silentStream = yield* broker.connect("conn-silent", {
               threadId,
               windowId: "win-silent",
@@ -1070,6 +1102,7 @@ describe("work_live_edit MCP bridge (W3a Docs studio)", () => {
           });
           yield* workPanel.recordTurnConnection(threadId, "conn-A");
           yield* workPanel.disconnectConnection("conn-A");
+          expect(yield* workPanel.getTurnConnection(threadId)).toBe("conn-A");
 
           try {
             const res = yield* server

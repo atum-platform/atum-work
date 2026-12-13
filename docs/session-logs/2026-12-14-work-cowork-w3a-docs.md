@@ -98,10 +98,29 @@ the packaged build, not here.
 
 - **BO-PROOF** (BO-1..BO-7 on the packaged, signed, notarised Mac mini build, network off) is not
   run here; the Chromium test proves BO-1..BO-3 in a browser only. The flag stays off until then.
-- **Agent entry point for live edits.** `WorkPanelBroker.dispatchLiveEdit` exists (W2a) but no MCP
-  tool calls it yet, so agents still edit open `.docx` files through the file tier
-  (`work_commit_file`, BetterOffice MCP tools). The editor side is complete and tested through the
-  broker protocol; a `work_live_edit` tool bound to the sending window's `connectionId` is the next
-  step.
+- **Agent entry point for live edits.** Added in the subsequent bridge commit `5b28983fc1`.
+  The Work-only tool carries a numeric sync version separately from the engine version in its
+  payload. Unresolved outcomes hold the path until reconciliation, including on duplicate calls.
 - The person's own comments are saved without an author name (none is known to the client).
 - EigenPal removal stays behind its own gate (superset proof + one release with fallback count 0).
+
+## Single-pass review and fixes
+
+Chromium reproduced an acknowledged edit disappearing when the tab closed before autosave.
+The native editor now has its own React root so the sync controller can drain pending input,
+mutations and writes before releasing the worker. Reopening waits for that flush. If a conflict
+or write failure prevents it, a serialized draft retains the original base, journal entries and
+pending live ids in memory for the next mount. This protects tab changes within the running app.
+The draft is not crash recovery.
+
+The broker now requires the sending connection even with only one editor open. Disconnect removes
+presence but preserves the turn binding. New user turns and steering messages without panel context
+clear old bindings. The editor reports its incremented version, checks the target again after
+asynchronous work, and treats an ambiguous worker failure as unknown. Saves cannot capture a later
+mutation without its live id. Render failures use the same backup path as load failures.
+
+Focused verification covered the 13 server suites (120 tests), the studio and file-sync unit tests,
+and both Chromium suites. Regressions exercise immediate close, conflict recovery, version reporting,
+mode changes, worker failure, overlap with autosave, stale validation and hold precedence over replay.
+Use a fresh TMPDIR and a Node build with the required SQLite API (verified with 24.21.0).
+Packaged BO-PROOF remains the activation gate.

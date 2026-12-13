@@ -36,6 +36,8 @@ import {
 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
+import { createRoot, type Root } from "react-dom/client";
+
 import { useAssetUrlRefresh } from "~/assets/assetUrls";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
@@ -69,7 +71,12 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import { extractDocumentTitleFromOoxmlBytes } from "../documentTitle";
 import { WorkConflictResolver } from "../WorkConflictResolver";
 import { useWorkCoworkW3Copy, shortcutChord, type WorkCoworkW3Copy } from "../workCoworkW3Copy";
-import { queueWorkUserEdits, selectWorkFileViewState, useWorkFileViewStore } from "../workPanel";
+import {
+  getWorkEditorMountKey,
+  queueWorkUserEdits,
+  selectWorkFileViewState,
+  useWorkFileViewStore,
+} from "../workPanel";
 import { attachWorkEditor } from "../workPanelTransport";
 import {
   registerWorkEditorReload,
@@ -103,6 +110,35 @@ const VIEW_TO_MODE = { edit: "editing", suggest: "suggesting", view: "viewing" }
 export interface WorkBetterOfficeDocsEditorProps extends WorkDocxEditorProps {
   /** The editor could not open or keep this file; the studio hands it to the backup editor. */
   readonly onRefused: (reason: string) => void;
+}
+
+// Switching tabs detaches the DOM before an async worker can finish saving. Keep just the
+// native editor alive for that flush. A fast reopen waits for it, including conflict recovery.
+interface DocsDraft {
+  readonly bytes: Uint8Array;
+  readonly sha256: string;
+  readonly liveRequestIds: ReadonlyArray<string>;
+  readonly journal: ReturnType<typeof docsJournalEntries>;
+}
+const closingFiles = new Map<string, Promise<DocsDraft | null>>();
+
+function WorkerHost({
+  rootRef,
+  children,
+  onError,
+}: {
+  readonly rootRef: { current: Root | null };
+  readonly children: ReactNode;
+  readonly onError: () => void;
+}) {
+  const host = useRef<HTMLDivElement>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- The file sync owner releases this worker root after its final async flush.
+  useLayoutEffect(() => {
+    if (!host.current) return;
+    rootRef.current ??= createRoot(host.current, { onUncaughtError: onError });
+    rootRef.current.render(children);
+  });
+  return <div ref={host} className="flex min-h-0 flex-1 flex-col" />;
 }
 
 interface ReviewState {
@@ -349,9 +385,20 @@ export default function WorkBetterOfficeDocsEditor(props: WorkBetterOfficeDocsEd
     latest.current = { refreshUrl, writeFile, props, historyTransport };
   });
 
+  const workerRoot = useRef<Root | null>(null);
+  const [draftKey] = useState(() =>
+    props.threadRef
+      ? getWorkEditorMountKey(props.threadRef, props.relativePath)
+      : JSON.stringify([props.environmentId, props.cwd, props.relativePath]),
+  );
   const [initial, setInitial] = useState<
     | { readonly status: "loading" }
-    | { readonly status: "ready"; readonly bytes: Uint8Array; readonly sha256: string }
+    | {
+        readonly status: "ready";
+        readonly bytes: Uint8Array;
+        readonly sha256: string;
+        readonly draft?: DocsDraft;
+      }
     | { readonly status: "failed" }
   >({ status: "loading" });
   const [api, setApi] = useState<DocxEditorRef | null>(null);
@@ -401,6 +448,7 @@ export default function WorkBetterOfficeDocsEditor(props: WorkBetterOfficeDocsEd
   // Document versions the studio itself produced (loads and live edits); not the person's edits.
   const ownVersionsRef = useRef(new Set<string>());
   const liveDepthRef = useRef(0);
+  const reloadingRef = useRef(false);
   const versionsDuringLiveRef = useRef<string[]>([]);
   const refusedRef = useRef(false);
   const liveUndoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -521,11 +569,14 @@ export default function WorkBetterOfficeDocsEditor(props: WorkBetterOfficeDocsEd
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loads the file's bytes once per mount; later disk changes go through the sync controller.
   useEffect(() => {
     let cancelled = false;
-    void readDisk()
-      .then(async (bytes) => {
-        const sha256 = await sha256Hex(bytes);
+    const closing = closingFiles.get(draftKey);
+    void Promise.resolve(closing)
+      .then(async (draft) => {
         if (cancelled) return;
-        setInitial({ status: "ready", bytes, sha256 });
+        const bytes = draft?.bytes ?? (await readDisk());
+        const sha256 = draft?.sha256 ?? (await sha256Hex(bytes));
+        if (cancelled) return;
+        setInitial({ status: "ready", bytes, sha256, ...(draft ? { draft } : {}) });
         const current = latest.current.props;
         if (current.threadRef !== undefined) {
           useWorkFileViewStore.getState().updateFileView(current.threadRef, current.relativePath, {
@@ -556,10 +607,29 @@ export default function WorkBetterOfficeDocsEditor(props: WorkBetterOfficeDocsEd
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- refuse reads the latest props.
   }, [initial.status]);
 
+  const reportSelection = async () => {
+    const editor = apiRef.current;
+    const current = latest.current.props;
+    if (editor === null) return;
+    const info = await editor.readSelectionInfo();
+    if (info === null || info.paraId === null) {
+      selectionRef.current = null;
+      return;
+    }
+    const text = info.selectedText.length > 0 ? info.selectedText : info.paragraphText;
+    const label = docsSelectionLabel(info.paraId, text);
+    selectionRef.current = { label, paraId: info.paraId };
+    if (current.threadRef !== undefined) {
+      useWorkFileViewStore
+        .getState()
+        .updateFileView(current.threadRef, current.relativePath, { selection: label });
+    }
+  };
+
   const liveEdit = useStableCallback((event: WorkPanelBrokerLiveEditRequest) =>
     answerDocsLiveEdit(
       {
-        api: () => apiRef.current,
+        api: () => (reloadingRef.current ? null : apiRef.current),
         sync: () => syncRef.current,
         relativePath: () => latest.current.props.relativePath,
         mode: () => modeRef.current,
@@ -567,17 +637,19 @@ export default function WorkBetterOfficeDocsEditor(props: WorkBetterOfficeDocsEd
         author: DOCS_ASSISTANT_AUTHOR,
         asLiveMutation: async (mutation) => {
           const editor = apiRef.current;
+          if (event.selection !== undefined) await reportSelection();
           if (editor !== null && manualDirtyRef.current && baselineRef.current !== null) {
             // The person's unsaved edits so far stay theirs in the journal.
             const before = await readSnapshot(editor).catch(() => null);
-            if (before === null) return mutation();
             carriedEntriesRef.current.push(
-              ...docsJournalEntries({
-                path: latest.current.props.relativePath,
-                before: baselineRef.current,
-                after: before,
-                formatChanges: formatChangesRef.current.splice(0),
-              }),
+              ...(before === null
+                ? [docsOpaqueEntry(latest.current.props.relativePath)]
+                : docsJournalEntries({
+                    path: latest.current.props.relativePath,
+                    before: baselineRef.current,
+                    after: before,
+                    formatChanges: formatChangesRef.current.splice(0),
+                  })),
             );
             baselineRef.current = before;
             manualDirtyRef.current = false;
@@ -594,7 +666,14 @@ export default function WorkBetterOfficeDocsEditor(props: WorkBetterOfficeDocsEd
                 : typeof value.snapshot?.version === "string"
                   ? value.snapshot.version
                   : undefined;
-            if (resultVersion !== undefined) ownVersionsRef.current.add(resultVersion);
+            if (
+              resultVersion !== undefined &&
+              !versionsDuringLiveRef.current.includes(resultVersion)
+            ) {
+              const recent = ownVersionsRef.current;
+              recent.add(resultVersion);
+              if (recent.size > 64) recent.delete(recent.values().next().value!);
+            }
             return result;
           } finally {
             liveDepthRef.current -= 1;
@@ -604,11 +683,19 @@ export default function WorkBetterOfficeDocsEditor(props: WorkBetterOfficeDocsEd
             if (editor !== null) {
               baselineRef.current = await readSnapshot(editor).catch(() => baselineRef.current);
             }
-            setDirty(syncRef.current?.dirty ?? false);
-            registrationRef.current?.refresh();
           }
         },
         onApplied: ({ undoable }) => {
+          // executeLiveRequest has now advanced the version and recorded the live id.
+          const sync = syncRef.current;
+          if (!sync) return;
+          setDirty(sync.dirty);
+          registrationRef.current?.refresh();
+          const current = latest.current.props;
+          if (current.threadRef)
+            useWorkFileViewStore
+              .getState()
+              .updateFileView(current.threadRef, current.relativePath, { dirty: sync.dirty });
           if (!undoable) return;
           setLiveUndoHint(true);
           if (liveUndoTimerRef.current !== null) clearTimeout(liveUndoTimerRef.current);
@@ -643,6 +730,8 @@ export default function WorkBetterOfficeDocsEditor(props: WorkBetterOfficeDocsEd
         load: (bytes) => {
           const editor = apiRef.current;
           if (editor === null) return;
+          reloadingRef.current = true;
+          selectionRef.current = null;
           liveDepthRef.current += 1;
           void editor
             .loadDocumentBuffer(bytes)
@@ -654,6 +743,7 @@ export default function WorkBetterOfficeDocsEditor(props: WorkBetterOfficeDocsEd
             })
             .catch(() => refuse("reload"))
             .finally(() => {
+              reloadingRef.current = false;
               liveDepthRef.current -= 1;
               versionsDuringLiveRef.current = [];
               setDirty(syncRef.current?.dirty ?? false);
@@ -715,11 +805,47 @@ export default function WorkBetterOfficeDocsEditor(props: WorkBetterOfficeDocsEd
       reloadRegistrationRef.current = null;
       registration?.dispose();
       if (registrationRef.current === registration) registrationRef.current = null;
-      syncRef.current = null;
-      void sync
-        .flush()
-        .catch(() => undefined)
-        .finally(() => sync.dispose());
+      const root = workerRoot.current;
+      workerRoot.current = null;
+      const editor = apiRef.current;
+      const close = async (): Promise<DocsDraft | null> => {
+        if (!editor) return initial.draft ?? null;
+        await editor.flushPendingInput().catch(() => undefined);
+        const result = await sync.flushForClose();
+        if (result.status === "clean") return null;
+        // A stale write must still present the same three-way choice on reopen.
+        const buffer = await editor.save();
+        if (!buffer) return null;
+        const journal = [...carriedEntriesRef.current];
+        if (manualDirtyRef.current) {
+          const entries = docsJournalEntries({
+            path: latest.current.props.relativePath,
+            before: baselineRef.current ?? [],
+            after: await readSnapshot(editor),
+            formatChanges: formatChangesRef.current,
+          });
+          journal.push(
+            ...(entries.length ? entries : [docsOpaqueEntry(latest.current.props.relativePath)]),
+          );
+        }
+        return {
+          bytes: new Uint8Array(buffer),
+          sha256: sync.baseSha256,
+          liveRequestIds: sync.pendingLiveRequestIds,
+          journal,
+        };
+      };
+      const closing = close()
+        .catch(() => initial.draft ?? null)
+        .finally(() => {
+          syncRef.current = null;
+          sync.dispose();
+          root?.unmount();
+        });
+      closingFiles.set(draftKey, closing);
+      void closing.then((draft) => {
+        if (!draft && closingFiles.get(draftKey) === closing) closingFiles.delete(draftKey);
+      });
     };
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The ports read the latest props through refs.
   }, [initial]);
@@ -853,22 +979,6 @@ export default function WorkBetterOfficeDocsEditor(props: WorkBetterOfficeDocsEd
     setReviewIndex((index) => Math.min(index, Math.max(0, pending.length - 1)));
     setCommentCount(editor.getComments().length);
   });
-
-  const reportSelection = async () => {
-    const editor = apiRef.current;
-    const current = latest.current.props;
-    if (editor === null) return;
-    const info = await editor.readSelectionInfo();
-    if (info === null || info.paraId === null) return;
-    const text = info.selectedText.length > 0 ? info.selectedText : info.paragraphText;
-    const label = docsSelectionLabel(info.paraId, text);
-    selectionRef.current = { label, paraId: info.paraId };
-    if (current.threadRef !== undefined) {
-      useWorkFileViewStore
-        .getState()
-        .updateFileView(current.threadRef, current.relativePath, { selection: label });
-    }
-  };
 
   const onPluginEvent = useStableCallback((event: DocxPluginEvent) => {
     switch (event.type) {
@@ -1170,50 +1280,62 @@ export default function WorkBetterOfficeDocsEditor(props: WorkBetterOfficeDocsEd
           {copy("work.cowork.w3.common.liveUndoHint", undoChord)}
         </div>
       ) : null}
-      <DocxEditor
-        className="min-h-0 flex-1"
-        documentBuffer={initial.bytes}
-        fileName={fileName}
-        mode={mode}
-        onModeChange={setMode}
-        colorMode={resolvedTheme === "dark" ? "dark" : "light"}
-        toolbar={null}
-        showFileOpen={false}
-        showHelpMenu={false}
-        downloadOnSave={false}
-        onSaveRequest={() => {
-          void syncRef.current?.flush();
-          return false;
-        }}
-        measurementFontProvider={MEASUREMENT_FONTS}
-        allowHostProposals
-        showHostProposalsInSidebar
-        commentsSidebarOpen={commentsOpen}
-        onCommentsSidebarOpenChange={setCommentsOpen}
-        plugins={plugins}
-        onReady={(ready) => {
-          apiRef.current = ready;
-          setApi(ready);
-          setTrackedCommands(trackCommands(ready.commands, recordFormat));
-          void readSnapshot(ready).then((snapshot) => {
-            baselineRef.current ??= snapshot;
-          });
-          void refreshReview().catch(() => undefined);
-        }}
-        onError={(_error, info) => {
-          // Recoverable reports are the engine replacing its own worker; anything else refuses.
-          if (info?.recoverable === true) return;
-          const sync = syncRef.current;
-          if (sync === null || !sync.dirty) {
-            refuse("engine");
-            return;
-          }
-          void sync
-            .flush()
-            .catch(() => undefined)
-            .finally(() => refuse("engine"));
-        }}
-      />
+      <WorkerHost rootRef={workerRoot} onError={() => refuse("render")}>
+        <DocxEditor
+          className="min-h-0 flex-1"
+          documentBuffer={initial.bytes}
+          fileName={fileName}
+          mode={mode}
+          onModeChange={setMode}
+          colorMode={resolvedTheme === "dark" ? "dark" : "light"}
+          toolbar={null}
+          showFileOpen={false}
+          showHelpMenu={false}
+          downloadOnSave={false}
+          onSaveRequest={() => {
+            void syncRef.current?.flush();
+            return false;
+          }}
+          measurementFontProvider={MEASUREMENT_FONTS}
+          allowHostProposals
+          showHostProposalsInSidebar
+          commentsSidebarOpen={commentsOpen}
+          onCommentsSidebarOpenChange={setCommentsOpen}
+          plugins={plugins}
+          onReady={(ready) => {
+            if (apiRef.current === null && initial.draft && syncRef.current) {
+              closingFiles.delete(draftKey);
+              carriedEntriesRef.current = initial.draft.journal;
+              syncRef.current.resumeDraft(initial.draft.liveRequestIds);
+              setDirty(true);
+              registrationRef.current?.refresh();
+              void syncRef.current.diskChanged();
+            }
+            apiRef.current = ready;
+            setApi(ready);
+            setTrackedCommands(trackCommands(ready.commands, recordFormat));
+            void readSnapshot(ready).then((snapshot) => {
+              baselineRef.current ??= snapshot;
+            });
+            void refreshReview().catch(() => undefined);
+          }}
+          onError={(_error, info) => {
+            // Recoverable reports are the engine replacing its own worker; anything else refuses.
+            if (info?.recoverable === true) return;
+            const sync = syncRef.current;
+            if (sync === null || !sync.dirty) {
+              refuse("engine");
+              return;
+            }
+            void sync
+              .flush()
+              .catch(() => undefined)
+              .then((result) => {
+                if (result?.status === "clean") refuse("engine");
+              });
+          }}
+        />
+      </WorkerHost>
       <ConfirmDialog
         open={confirm !== null}
         title={

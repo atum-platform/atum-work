@@ -129,7 +129,7 @@ export type WorkPanelConnectedEditorLookup =
       readonly openFile: WorkPanelBrokerOpenFile;
     }
   | {
-      readonly status: "not_connected" | "file_not_open" | "ambiguous";
+      readonly status: "not_connected" | "file_not_open";
     };
 
 export type WorkPanelLiveEditDispatchResult =
@@ -1404,39 +1404,21 @@ export const makeWorkPanelBroker = Effect.fn("WorkPanelBroker.make")(function* (
   ): Effect.fn.Return<WorkPanelConnectedEditorLookup> {
     const normalized = yield* resolvePath(yield* workspace(threadId), relativePath);
     const state = yield* SynchronizedRef.get(stateRef);
-    if (connectionId !== undefined) {
-      const conn = state.clients.get(memoryKey(threadId, connectionId));
-      if (conn === undefined || conn.threadId !== threadId) {
-        return { status: "not_connected" };
-      }
-      const openFile = conn.openFiles.get(normalized);
-      if (openFile === undefined) {
-        return { status: "file_not_open" };
-      }
-      return {
-        status: "connected",
-        connectionId: conn.connectionId,
-        windowId: conn.windowId,
-        openFile,
-      };
-    }
-    let matched: ClientConnection | undefined;
-    for (const conn of state.clients.values()) {
-      if (conn.threadId === threadId && conn.openFiles.has(normalized)) {
-        if (matched !== undefined) {
-          return { status: "ambiguous" };
-        }
-        matched = conn;
-      }
-    }
-    if (matched === undefined) {
+    // A unique open editor is still not proof that its window sent this turn.
+    if (connectionId === undefined) return { status: "not_connected" };
+    const conn = state.clients.get(memoryKey(threadId, connectionId));
+    if (conn === undefined || conn.threadId !== threadId) {
       return { status: "not_connected" };
+    }
+    const openFile = conn.openFiles.get(normalized);
+    if (openFile === undefined) {
+      return { status: "file_not_open" };
     }
     return {
       status: "connected",
-      connectionId: matched.connectionId,
-      windowId: matched.windowId,
-      openFile: matched.openFiles.get(normalized)!,
+      connectionId: conn.connectionId,
+      windowId: conn.windowId,
+      openFile,
     };
   });
 

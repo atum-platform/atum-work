@@ -21,6 +21,11 @@ import type { ArtifactFileSync } from "../../components/files/artifactFileSync";
 
 export type DocsStudioMode = "editing" | "suggesting" | "viewing";
 
+interface EngineAnswer {
+  readonly ok: boolean;
+  readonly failure?: { readonly code: string };
+}
+
 /** The part of the BetterOffice editor ref the live handler uses. */
 export interface DocsLiveEditorApi {
   readonly readParagraphs: (request: DocxReadParagraphsRequest) => Promise<
@@ -41,8 +46,8 @@ export interface DocsLiveEditorApi {
     within: { kind: "story"; story: string } | { kind: "paragraph"; story: string; paraId: string };
     view: DocxTextView;
     limit?: number;
-  }) => Promise<unknown>;
-  readonly validateEdits: (request: DocxEditRequest) => Promise<unknown>;
+  }) => Promise<EngineAnswer>;
+  readonly validateEdits: (request: DocxEditRequest) => Promise<EngineAnswer>;
   readonly applyEdits: (
     request: DocxEditRequest,
   ) => Promise<
@@ -79,6 +84,9 @@ export interface DocsLiveEditorApi {
 
 export type DocsLiveSync = Pick<
   ArtifactFileSync,
+  | "hasConflict"
+  | "pendingLiveRequestIds"
+  | "flush"
   | "baseSha256"
   | "editorVersion"
   | "executeLiveRequest"
@@ -263,7 +271,11 @@ async function resolveParagraph(api: DocsLiveEditorApi, payload: Payload): Promi
   return match.paraId;
 }
 
-async function runRead(api: DocsLiveEditorApi, event: WorkPanelBrokerLiveEditRequest) {
+async function runRead(
+  api: DocsLiveEditorApi,
+  event: WorkPanelBrokerLiveEditRequest,
+  context: DocsLiveEditContext,
+) {
   const payload = asPayload(event.payload);
   switch (event.operation) {
     case "readParagraphs":
@@ -289,7 +301,7 @@ async function runRead(api: DocsLiveEditorApi, event: WorkPanelBrokerLiveEditReq
       return api.validateEdits({
         expectVersion,
         source: "agent",
-        steps: payload.steps as DocxEditStep[],
+        steps: editSteps(payload, context),
       });
     }
   }
@@ -327,7 +339,10 @@ export async function answerDocsLiveEdit(
   const payload = asPayload(event.payload);
   try {
     if (READ_OPERATIONS.has(operation)) {
-      return applied(event, sync.editorVersion, await runRead(api, event));
+      const result = await runRead(api, event, context);
+      if ("ok" in result && !result.ok)
+        throw new LiveRefusal({ code: result.failure?.code ?? "invalid-step" });
+      return applied(event, sync.editorVersion, result);
     }
     if (NAVIGATION_OPERATIONS.has(operation)) {
       const paraId = await resolveParagraph(api, payload);
@@ -339,13 +354,28 @@ export async function answerDocsLiveEdit(
       return applied(event, sync.editorVersion, { paraId });
     }
 
-    // Mutations: bound to the editor version and the selection the instruction referred to.
-    if (event.expectedVersion !== sync.editorVersion) return stale(event, "version", sync);
-    if (event.selection !== undefined && event.selection !== context.selection()) {
-      return stale(event, "selection", sync);
-    }
-    if (context.mode() === "viewing" && operation === "applyEdits") {
-      return stale(event, "viewing", sync);
+    // Recheck after awaiting autosave, manual journal snapshots or proposal anchors.
+    const checkTarget = () => {
+      if (
+        context.sync() !== sync ||
+        context.api() !== api ||
+        context.relativePath() !== event.relativePath
+      )
+        throw new LiveRefusal({ code: "path" });
+      if (sync.hasConflict || event.baseSha256 !== sync.baseSha256)
+        throw new LiveRefusal({ code: "base" });
+      if (event.expectedVersion !== sync.editorVersion) throw new LiveRefusal({ code: "version" });
+      if (event.selection !== undefined && event.selection !== context.selection())
+        throw new LiveRefusal({ code: "selection" });
+      if (context.mode() === "viewing" && operation === "applyEdits")
+        throw new LiveRefusal({ code: "viewing" });
+    };
+    checkTarget();
+    // ProjectWriteFileInput accepts at most 64 live ids. Drain this batch before
+    // accepting any more, even if a steady stream of edits keeps resetting autosave.
+    if (sync.pendingLiveRequestIds.length >= 64) {
+      if ((await sync.flush()).status !== "clean") throw new LiveRefusal({ code: "save_pending" });
+      checkTarget();
     }
     const expectVersion = stringField(payload, "expectVersion");
     if (expectVersion === undefined) throw new LiveRefusal({ code: "invalid-step" });
@@ -353,6 +383,7 @@ export async function answerDocsLiveEdit(
     const outcome = await sync.executeLiveRequest(event.requestId, () =>
       context.asLiveMutation(async () => {
         if (operation === "applyEdits") {
+          checkTarget();
           const result = await api.applyEdits({
             expectVersion,
             source: "agent",
@@ -362,17 +393,20 @@ export async function answerDocsLiveEdit(
           if (!result.ok) throw new LiveRefusal({ code: result.failure.code });
           return { version: result.version, applied: result.applied };
         }
-        const result = await api.proposeChanges({
-          expectVersion,
-          proposals: await proposals(api, payload, context, event.requestId),
-        });
+        const changes = await proposals(api, payload, context, event.requestId);
+        checkTarget();
+        const result = await api.proposeChanges({ expectVersion, proposals: changes });
         if (!result.ok) throw new LiveRefusal({ code: result.failure.code });
         return { snapshot: result.snapshot };
       }),
     );
     context.onApplied?.({
       operation,
-      undoable: operation === "applyEdits" && context.mode() === "editing",
+      undoable:
+        operation === "applyEdits" &&
+        "applied" in outcome.result &&
+        outcome.result.applied &&
+        context.mode() === "editing",
     });
     return applied(event, outcome.editorVersion, outcome.result);
   } catch (error) {
@@ -382,9 +416,7 @@ export async function answerDocsLiveEdit(
     }
     const reason = error instanceof Error ? error.message.slice(0, 200) : "failed";
     if (!MUTATING_OPERATIONS.has(operation)) return stale(event, reason, null);
-    // The engine applies a batch whole or not at all; the outcome is still reported as failed so
-    // the server reconciles it instead of assuming.
-    sync.recordLiveRequestNotApplied(event.requestId);
+    // A worker failure is ambiguous. Never offer "not_applied" as reconciliation proof.
     return failed(event, reason);
   }
 }

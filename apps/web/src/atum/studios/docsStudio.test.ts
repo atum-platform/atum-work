@@ -214,6 +214,21 @@ describe("Docs studio live edits (plan 5.5)", () => {
     expect(viewing.engine.applied).toEqual([]);
   });
 
+  it("rechecks mode at mutation time and never offers false proof after worker failure", async () => {
+    const options: { mode: DocsStudioMode } = { mode: "editing" };
+    const h = harness(options);
+    const request = h.request("applyEdits", { expectVersion: "v1", steps: [insertStep] });
+    const pending = h.run(request);
+    options.mode = "viewing";
+    expect(await pending).toMatchObject({ status: "stale_target", reason: "viewing" });
+    expect(h.engine.applied).toEqual([]);
+    options.mode = "editing";
+    vi.spyOn(h.engine.api, "applyEdits").mockRejectedValueOnce(new Error("worker disconnected"));
+    const uncertain = { ...request, requestId: "uncertain" };
+    expect(await h.run(uncertain)).toMatchObject({ status: "failed" });
+    expect(h.sync.lookupLiveRequest(uncertain.requestId)).toEqual({ found: false });
+  });
+
   it("proposes changes on session paragraph anchors with the assistant as author", async () => {
     const h = harness({ mode: "suggesting" });
     const event = h.request("proposeChanges", {

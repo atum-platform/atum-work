@@ -693,10 +693,8 @@ export const makeHandlers = Effect.fn("WorkToolkit.makeHandlers")(function* (opt
           const records = yield* threads
             .getThreadRecords(scope.thread.threadId, ["messages"])
             .pipe(Effect.orElseSucceed(() => null));
-          const latestWithPanel = records?.messages.findLast(
-            (message) => message.role === "user" && message.activePanelContext !== undefined,
-          );
-          boundConnectionId = latestWithPanel?.activePanelContext?.connectionId;
+          const latestUser = records?.messages.findLast((message) => message.role === "user");
+          boundConnectionId = latestUser?.activePanelContext?.connectionId;
         }
 
         const editor = yield* workPanelBroker.getConnectedEditor(
@@ -708,9 +706,7 @@ export const makeHandlers = Effect.fn("WorkToolkit.makeHandlers")(function* (opt
           const message =
             editor.status === "file_not_open"
               ? `File '${target.canonicalRelativePath}' is not open in a live studio editor on the sending window.`
-              : editor.status === "ambiguous"
-                ? `Multiple windows have '${target.canonicalRelativePath}' open and no initiating turn connection is bound.`
-                : `No connected live studio editor is open for '${target.canonicalRelativePath}'.`;
+              : `No connected live studio editor is open for '${target.canonicalRelativePath}'.`;
           return {
             ok: false as const,
             code: "NO_CONNECTED_EDITOR" as const,
