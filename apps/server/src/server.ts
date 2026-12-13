@@ -150,6 +150,8 @@ import * as ServerSettings from "./serverSettings.ts";
 import * as ManagedLimits from "./policy/managedLimits.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 import * as ProjectEnrichmentService from "./project/ProjectEnrichmentService.ts";
+import * as WorkFileWriter from "./project/WorkFileWriter.ts";
+import * as WorkPanelBroker from "./project/WorkPanelBroker.ts";
 import * as WorkPanelService from "./project/WorkPanelService.ts";
 import * as NativeAppIconResolver from "./assets/NativeAppIconResolver.ts";
 import * as AntigravityInstallation from "./provider/AntigravityInstallation.ts";
@@ -911,6 +913,12 @@ const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
   // The same layer the event sink uses; memoized, subscriptions and batch ranking share it.
   Layer.provideMerge(ThreadViewers.layer),
   Layer.provideMerge(WorkPanelService.layerSql.pipe(Layer.provide(layerPersistence))),
+  Layer.provideMerge(
+    WorkFileWriter.layerSql.pipe(
+      Layer.provideMerge(WorkPanelBroker.layerSql),
+      Layer.provide(layerPersistence),
+    ),
+  ),
   Layer.provideMerge(layerResourceDiagnostics),
   Layer.provideMerge(TraceDiagnostics.layer),
   Layer.provideMerge(TriageService.layer.pipe(Layer.provide(GitVcsDriver.layer))),

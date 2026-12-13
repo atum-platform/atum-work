@@ -10,6 +10,8 @@ import type {
   RunId,
   ThreadId,
   WorkDeliverableFormat,
+  WorkUserEditEntry,
+  WorkUserEditSummary,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -2038,31 +2040,103 @@ const resolvePanelFileWithinWorkspace = (
   };
 };
 
+const WORK_ACTIVE_PANEL_MAX_JOURNAL_LINES = 10;
+const WORK_ACTIVE_PANEL_MAX_JOURNAL_BYTES = 1_536;
+
+export function formatUserEditSummaryLine(entry: WorkUserEditEntry): string {
+  const raw = entry.summary;
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return `[#${entry.seq}] ${entry.path}: changed`;
+  }
+  const summary = raw as Partial<WorkUserEditSummary>;
+  switch (summary.kind) {
+    case "text": {
+      const anchor = summary.anchor ? ` @ ${summary.anchor}` : "";
+      const diff = (summary.diff ?? "").trim().replace(/\s+/gu, " ");
+      return `[#${entry.seq}] ${entry.path} (text${anchor}): ${diff || "updated"}`;
+    }
+    case "cells": {
+      const sampleText =
+        summary.samples && summary.samples.length > 0
+          ? ` (${summary.samples
+              .slice(0, 3)
+              .map((s) => `${s.cell}: ${s.before ?? ""} -> ${s.after ?? ""}`)
+              .join("; ")})`
+          : "";
+      return `[#${entry.seq}] ${entry.path} (cells ${summary.sheet}!${summary.range}, ${summary.count} ${summary.valueKind ?? "value"} edits)${sampleText}`;
+    }
+    case "format": {
+      const props = (summary.properties ?? []).join(", ");
+      return `[#${entry.seq}] ${entry.path} (format ${summary.target}): ${props || "updated"}`;
+    }
+    case "layout": {
+      const move =
+        summary.from || summary.to ? ` (${summary.from ?? "?"} -> ${summary.to ?? "?"})` : "";
+      return `[#${entry.seq}] ${entry.path} (layout ${summary.action} ${summary.target})${move}`;
+    }
+    case "structure": {
+      const detail = summary.detail ? `: ${summary.detail}` : "";
+      return `[#${entry.seq}] ${entry.path} (structure ${summary.change})${detail}`;
+    }
+    case "collapsed":
+      return `[#${entry.seq}] ${summary.text ?? `${summary.count} earlier edits to ${entry.path}`}`;
+    case "opaque":
+      return `[#${entry.seq}] ${entry.path}: ${summary.note ?? "changed, details unavailable"}`;
+    default:
+      return `[#${entry.seq}] ${entry.path}: changed`;
+  }
+}
+
 export function formatActivePanelAppContext(
-  panel: ActivePanelContext,
+  panel: ActivePanelContext | undefined,
   cwd: string | null,
+  options?: {
+    readonly pendingUserEdits?: ReadonlyArray<WorkUserEditEntry> | undefined;
+    readonly onIncluded?: (seq: number) => void;
+  },
 ): { readonly key: "work_active_panel"; readonly text: string } | undefined {
+  const pendingUserEdits = options?.pendingUserEdits ?? [];
+  // The cursor describes a contiguous prefix. Reserve space before adding
+  // optional tabs so a full panel cannot starve the journal indefinitely.
+  const journal: string[] = [];
+  if (pendingUserEdits.length > 0) {
+    journal.push("Recent manual edits since last turn:");
+    for (const entry of pendingUserEdits.slice(0, WORK_ACTIVE_PANEL_MAX_JOURNAL_LINES)) {
+      const line = `- ${truncateUtf8Bytes(formatUserEditSummaryLine(entry), 240)}`;
+      if (utf8ByteLength([...journal, line].join("\n")) > WORK_ACTIVE_PANEL_MAX_JOURNAL_BYTES)
+        break;
+      journal.push(line);
+      options?.onIncluded?.(entry.seq);
+    }
+  }
+  const panelBudget =
+    WORK_APP_CONTEXT_MAX_BYTES - (journal.length ? utf8ByteLength(journal.join("\n")) + 1 : 0);
   const resolvedRoot = cwd ? NodePath.resolve(cwd) : null;
   const canonicalRoot = resolvedRoot === null ? undefined : canonicalRealPath(resolvedRoot);
   const resolvedActive =
-    panel.activeFile === undefined
+    panel?.activeFile === undefined
       ? undefined
       : resolvePanelFileWithinWorkspace(resolvedRoot, canonicalRoot, panel.activeFile.relativePath);
   const seenTabs = new Set<string>(
     resolvedActive === undefined ? [] : [resolvedActive.relativePath],
   );
   const otherFiles: ResolvedPanelFilePath[] = [];
-  for (const filePath of panel.openFilePaths) {
+  for (const filePath of panel?.openFilePaths ?? []) {
     const resolvedTab = resolvePanelFileWithinWorkspace(resolvedRoot, canonicalRoot, filePath);
     if (resolvedTab === undefined || seenTabs.has(resolvedTab.relativePath)) continue;
     seenTabs.add(resolvedTab.relativePath);
     otherFiles.push(resolvedTab);
   }
-  if (resolvedActive === undefined && otherFiles.length === 0) return undefined;
+  if (resolvedActive === undefined && otherFiles.length === 0 && pendingUserEdits.length === 0) {
+    return undefined;
+  }
 
-  const headerLine = `Right-hand side panel: ${panel.isOpen ? "open" : "closed"}`;
+  const headerParts = [`Right-hand side panel: ${panel?.isOpen ? "open" : "closed"}`];
+  if (panel?.windowId) headerParts.push(`window: ${panel.windowId}`);
+  if (panel?.panelRevision !== undefined) headerParts.push(`revision: ${panel.panelRevision}`);
+  const headerLine = headerParts.join(" | ");
   const lines: string[] = [headerLine];
-  if (resolvedActive !== undefined && panel.activeFile !== undefined) {
+  if (resolvedActive !== undefined && panel?.activeFile !== undefined) {
     const detailLines: string[] = [];
     if (panel.activeFile.slideIndex !== undefined) {
       detailLines.push(
@@ -2091,29 +2165,37 @@ export function formatActivePanelAppContext(
       0,
     );
     const reservedOtherBytes = utf8ByteLength(headerLine) + 1 + reservedDetailBytes;
-    const activeLineBudget = Math.max(0, WORK_APP_CONTEXT_MAX_BYTES - reservedOtherBytes);
+    const activeLineBudget = Math.max(0, panelBudget - reservedOtherBytes);
     lines.push(truncateUtf8Bytes(activeLine, activeLineBudget));
     for (const detailLine of detailLines) {
       const currentBytes = utf8ByteLength(lines.join("\n"));
-      if (currentBytes + 1 + utf8ByteLength(detailLine) <= WORK_APP_CONTEXT_MAX_BYTES) {
+      if (currentBytes + 1 + utf8ByteLength(detailLine) <= panelBudget) {
         lines.push(detailLine);
       }
     }
-    const normalizedSelection = panel.activeFile.selection?.trim().replace(/\s+/gu, " ");
+    const rawSelection = panel.selection ?? panel.activeFile.selection;
+    const normalizedSelection = rawSelection?.trim().replace(/\s+/gu, " ");
     if (normalizedSelection) {
       const currentBytes = utf8ByteLength(lines.join("\n"));
-      const remainingSelectionBytes = WORK_APP_CONTEXT_MAX_BYTES - currentBytes - 1;
+      const remainingSelectionBytes = panelBudget - currentBytes - 1;
       const selectionCap =
-        otherFiles.length > 0 ? Math.min(remainingSelectionBytes, 1_024) : remainingSelectionBytes;
+        otherFiles.length > 0 || pendingUserEdits.length > 0
+          ? Math.min(remainingSelectionBytes, 1_024)
+          : remainingSelectionBytes;
       if (selectionCap > utf8ByteLength("Selection: …")) {
         lines.push(truncateUtf8Bytes(`Selection: ${normalizedSelection}`, selectionCap));
       }
+    }
+  } else if (panel?.selection) {
+    const normalizedSelection = panel.selection.trim().replace(/\s+/gu, " ");
+    if (normalizedSelection) {
+      lines.push(truncateUtf8Bytes(`Selection: ${normalizedSelection}`, 1_024));
     }
   }
   if (otherFiles.length > 0) {
     const baseBytes = utf8ByteLength(lines.join("\n"));
     const tabsPrefix = "\nOther open file tabs: ";
-    const remainingTabBudget = WORK_APP_CONTEXT_MAX_BYTES - baseBytes - utf8ByteLength(tabsPrefix);
+    const remainingTabBudget = panelBudget - baseBytes - utf8ByteLength(tabsPrefix);
     const shown: string[] = [];
     let usedTabBytes = 0;
     for (const tab of otherFiles.slice(0, MAX_OPEN_PANEL_TABS)) {
@@ -2135,14 +2217,14 @@ export function formatActivePanelAppContext(
       lines.push(`Other open file tabs: ${shown.join(", ")}${extra}`);
     } else if (hidden > 0) {
       const summary = `Other open file tabs: +${hidden} more`;
-      if (baseBytes + 1 + utf8ByteLength(summary) <= WORK_APP_CONTEXT_MAX_BYTES) {
+      if (baseBytes + 1 + utf8ByteLength(summary) <= panelBudget) {
         lines.push(summary);
       }
     }
   }
   return {
     key: "work_active_panel",
-    text: truncateUtf8Bytes(lines.join("\n"), WORK_APP_CONTEXT_MAX_BYTES),
+    text: [truncateUtf8Bytes(lines.join("\n"), panelBudget), ...journal].join("\n"),
   };
 }
 

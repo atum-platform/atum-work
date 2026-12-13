@@ -2,7 +2,9 @@ import {
   WORK_THREAD_VIEW_STATE_MAX_BYTES,
   WORK_THREAD_VIEW_STATE_MAX_FILES,
   WORK_THREAD_VIEW_STATE_MAX_SURFACES,
+  WORK_THREAD_VIEW_STATE_MAX_USER_EDITS,
   WORK_THREAD_VIEW_STATE_VERSION,
+  WORK_USER_EDITS_MAX_BYTES,
   ThreadWorkspaceState,
   WorkPanelReportError,
   type ActivePanelContext,
@@ -15,6 +17,9 @@ import {
   type WorkPanelReportResult,
   type WorkPanelSurface,
   type WorkPanelViewState,
+  type WorkUserEditCollapsedSummary,
+  type WorkUserEditEntry,
+  type WorkUserEditInput,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -198,30 +203,178 @@ const applyFilesPatchWithLru = (
   return Object.fromEntries(ordered);
 };
 
+const isCollapsedUserEdit = (
+  entry: WorkUserEditEntry,
+): entry is WorkUserEditEntry & { readonly summary: WorkUserEditCollapsedSummary } =>
+  typeof entry.summary === "object" &&
+  entry.summary !== null &&
+  !Array.isArray(entry.summary) &&
+  (entry.summary as { readonly kind?: unknown }).kind === "collapsed";
+
+const makeCollapsedUserEdit = (
+  path: string,
+  count: number,
+  seq: number,
+  at: IsoDateTime,
+): WorkUserEditEntry => ({
+  seq,
+  path,
+  at,
+  summary: {
+    kind: "collapsed",
+    path,
+    count,
+    text: `${count} earlier ${count === 1 ? "edit" : "edits"} to ${path}`,
+  },
+});
+
+/**
+ * Bounds the `userEdits` journal to at most 200 entries and 16 KiB UTF-8 bytes.
+ * On overflow, collapses the oldest entries for a file into a single
+ * `"N earlier edits to <file>"` summary rather than dropping edits silently.
+ */
+export function collapseUserEditsToBounds(
+  entries: ReadonlyArray<WorkUserEditEntry>,
+  options?: { readonly maxEntries?: number | undefined; readonly maxBytes?: number | undefined },
+): ReadonlyArray<WorkUserEditEntry> {
+  const maxEntries = options?.maxEntries ?? WORK_THREAD_VIEW_STATE_MAX_USER_EDITS;
+  const maxBytes = options?.maxBytes ?? WORK_USER_EDITS_MAX_BYTES;
+  const list = [...entries].toSorted((a, b) => a.seq - b.seq);
+
+  const withinBounds = () =>
+    list.length <= maxEntries && utf8ByteLength(JSON.stringify(list)) <= maxBytes;
+
+  while (!withinBounds()) {
+    const firstUncollapsedIdx = list.findIndex((entry) => !isCollapsedUserEdit(entry));
+    if (firstUncollapsedIdx !== -1) {
+      const target = list[firstUncollapsedIdx]!;
+      const priorCollapsedIdx = list.findIndex(
+        (entry, idx) =>
+          idx < firstUncollapsedIdx && isCollapsedUserEdit(entry) && entry.path === target.path,
+      );
+      if (priorCollapsedIdx !== -1) {
+        const prev = list[priorCollapsedIdx]!;
+        const prevCount = isCollapsedUserEdit(prev) ? prev.summary.count : 1;
+        list[priorCollapsedIdx] = makeCollapsedUserEdit(
+          target.path,
+          prevCount + 1,
+          Math.max(prev.seq, target.seq),
+          target.at,
+        );
+        list.splice(firstUncollapsedIdx, 1);
+        list.sort((a, b) => a.seq - b.seq);
+        continue;
+      }
+
+      const nextSameFileIdx = list.findIndex(
+        (entry, idx) => idx > firstUncollapsedIdx && entry.path === target.path,
+      );
+      if (nextSameFileIdx !== -1) {
+        const second = list[nextSameFileIdx]!;
+        const secondCount = isCollapsedUserEdit(second) ? second.summary.count : 1;
+        list[firstUncollapsedIdx] = makeCollapsedUserEdit(
+          target.path,
+          1 + secondCount,
+          Math.max(target.seq, second.seq),
+          second.at,
+        );
+        list.splice(nextSameFileIdx, 1);
+        list.sort((a, b) => a.seq - b.seq);
+        continue;
+      }
+
+      list[firstUncollapsedIdx] = makeCollapsedUserEdit(target.path, 1, target.seq, target.at);
+      continue;
+    }
+
+    if (list.length <= 1) {
+      const only = list[0];
+      if (only && !withinBounds()) {
+        list[0] = makeCollapsedUserEdit(
+          only.path.slice(0, 128),
+          isCollapsedUserEdit(only) ? only.summary.count : 1,
+          only.seq,
+          only.at,
+        );
+      }
+      break;
+    }
+    const first = list[0]!;
+    const second = list[1]!;
+    const totalCount =
+      (isCollapsedUserEdit(first) ? first.summary.count : 1) +
+      (isCollapsedUserEdit(second) ? second.summary.count : 1);
+    list[0] = makeCollapsedUserEdit(
+      first.path === second.path ? second.path : "multiple files",
+      totalCount,
+      Math.max(first.seq, second.seq),
+      second.at,
+    );
+    list.splice(1, 1);
+    list.sort((a, b) => a.seq - b.seq);
+  }
+
+  return list;
+}
+
+const appendUserEditsToState = (
+  current: ThreadWorkspaceState,
+  additions: ReadonlyArray<WorkUserEditInput>,
+  timestamp: IsoDateTime,
+): ReadonlyArray<WorkUserEditEntry> => {
+  if (additions.length === 0) return current.userEdits;
+  let nextSeq = Math.max(current.journalAckedSeq, ...current.userEdits.map((entry) => entry.seq));
+  const appended = current.userEdits.filter((entry) => entry.seq > current.journalAckedSeq);
+  for (const edit of additions) {
+    const normalizedPath = edit.path.trim();
+    if (normalizedPath.length === 0 || normalizedPath.length > 1024) continue;
+    nextSeq += 1;
+    appended.push({
+      seq: nextSeq,
+      path: normalizedPath,
+      at: edit.at ?? timestamp,
+      summary: edit.summary,
+    });
+  }
+  const retained = [
+    ...current.userEdits.filter((entry) => entry.seq <= current.journalAckedSeq),
+    ...appended,
+  ];
+  if (
+    retained.length <= WORK_THREAD_VIEW_STATE_MAX_USER_EDITS &&
+    utf8ByteLength(JSON.stringify(retained)) <= WORK_USER_EDITS_MAX_BYTES
+  )
+    return retained;
+  return collapseUserEditsToBounds(appended);
+};
+
 const serializeBoundedWorkspaceState = (
   state: ThreadWorkspaceState,
   openFilePaths: ReadonlySet<string>,
 ):
   | { readonly ok: true; readonly state: ThreadWorkspaceState; readonly json: string }
   | { readonly ok: false; readonly bytes: number } => {
-  let candidate: ThreadWorkspaceState = state;
+  let candidate: ThreadWorkspaceState = {
+    ...state,
+    userEdits: collapseUserEditsToBounds(state.userEdits),
+  };
   let json = JSON.stringify(candidate);
   let bytes = utf8ByteLength(json);
   if (bytes <= WORK_THREAD_VIEW_STATE_MAX_BYTES) {
     return { ok: true, state: candidate, json };
   }
 
-  // First trim oldest userEdits if present.
+  // First collapse userEdits tighter if the total workspace state still exceeds 64 KiB.
   let trimmedEdits = candidate.userEdits;
   if (trimmedEdits.length > 0) {
-    let edits = [...trimmedEdits];
-    while (edits.length > 0 && bytes > WORK_THREAD_VIEW_STATE_MAX_BYTES) {
-      edits = edits.slice(Math.max(1, Math.ceil(edits.length / 2)));
-      json = JSON.stringify({ ...state, userEdits: edits });
-      bytes = utf8ByteLength(json);
-    }
-    trimmedEdits = edits;
-    candidate = { ...state, userEdits: trimmedEdits };
+    const budget = Math.max(256, WORK_USER_EDITS_MAX_BYTES / 2);
+    trimmedEdits = collapseUserEditsToBounds(trimmedEdits, {
+      maxEntries: 32,
+      maxBytes: budget,
+    });
+    candidate = { ...candidate, userEdits: trimmedEdits };
+    json = JSON.stringify(candidate);
+    bytes = utf8ByteLength(json);
     if (bytes <= WORK_THREAD_VIEW_STATE_MAX_BYTES) {
       return { ok: true, state: candidate, json };
     }
@@ -442,6 +595,19 @@ export class WorkPanelService extends Context.Service<
       threadId: ThreadId,
       connectionId?: string,
     ) => Effect.Effect<ActivePanelContext | undefined>;
+    readonly appendUserEdits: (
+      threadId: ThreadId,
+      edits: ReadonlyArray<WorkUserEditInput>,
+    ) => Effect.Effect<ThreadWorkspaceState, WorkPanelReportError>;
+    readonly getPendingUserEdits: (threadId: ThreadId) => Effect.Effect<{
+      readonly entries: ReadonlyArray<WorkUserEditEntry>;
+      readonly ackedSeq: number;
+      readonly highestSeq: number | undefined;
+    }>;
+    readonly acknowledgeUserEdits: (
+      threadId: ThreadId,
+      deliveredThrough: number,
+    ) => Effect.Effect<number>;
     readonly publishOpenFile: (request: WorkPanelOpenRequest) => Effect.Effect<void>;
     readonly subscribeOpenFile: (threadId: ThreadId) => Stream.Stream<WorkPanelOpenRequest>;
   }
@@ -601,7 +767,9 @@ const make = Effect.fn("WorkPanelService.make")(function* (sql: SqlClient.SqlCli
         const seqKey = `${connectionId}\0${input.threadId}`;
         const lastSeq = lastSeqByConnectionThread.get(seqKey);
         if (lastSeq !== undefined && input.seq <= lastSeq.seq) {
-          return { revision: lastSeq.appliedRevision } satisfies WorkPanelReportResult;
+          return {
+            revision: lastSeq.appliedRevision,
+          } satisfies WorkPanelReportResult;
         }
 
         const current = (yield* readPersistedState(input.threadId)) ?? makeEmptyWorkspaceState(0);
@@ -644,7 +812,9 @@ const make = Effect.fn("WorkPanelService.make")(function* (sql: SqlClient.SqlCli
           });
         }
         const hasPersistedPatch =
-          input.patch.panel !== undefined || input.patch.files !== undefined;
+          input.patch.panel !== undefined ||
+          input.patch.files !== undefined ||
+          (input.patch.userEdits !== undefined && input.patch.userEdits.length > 0);
         if (!hasPersistedPatch) {
           commitPresence();
           lastSeqByConnectionThread.set(seqKey, {
@@ -665,13 +835,17 @@ const make = Effect.fn("WorkPanelService.make")(function* (sql: SqlClient.SqlCli
             .map((surface) => surface.relativePath),
         );
         const nextFiles = applyFilesPatchWithLru(current.files, input.patch.files, openFilePaths);
+        const nextUserEdits =
+          input.patch.userEdits !== undefined && input.patch.userEdits.length > 0
+            ? appendUserEditsToState(current, input.patch.userEdits, timestamp)
+            : current.userEdits;
         const nextRevision = current.revision + 1;
         const candidate: ThreadWorkspaceState = {
           version: WORK_THREAD_VIEW_STATE_VERSION,
           revision: nextRevision,
           panel: nextPanel,
           files: nextFiles,
-          userEdits: current.userEdits,
+          userEdits: nextUserEdits,
           journalAckedSeq: current.journalAckedSeq,
         };
 
@@ -694,7 +868,11 @@ const make = Effect.fn("WorkPanelService.make")(function* (sql: SqlClient.SqlCli
           const latest = yield* readPersistedState(input.threadId);
           if (latest === undefined || latest.revision === current.revision)
             return yield* storageError();
-          return { stale: true as const, revision: latest.revision, state: latest };
+          return {
+            stale: true as const,
+            revision: latest.revision,
+            state: latest,
+          };
         }
         commitPresence();
         lastSeqByConnectionThread.set(seqKey, {
@@ -705,7 +883,9 @@ const make = Effect.fn("WorkPanelService.make")(function* (sql: SqlClient.SqlCli
           threadId: input.threadId,
           state: serialized.state,
         });
-        return { revision: serialized.state.revision } satisfies WorkPanelReportResult;
+        return {
+          revision: serialized.state.revision,
+        } satisfies WorkPanelReportResult;
       }),
     );
   });
@@ -798,6 +978,116 @@ const make = Effect.fn("WorkPanelService.make")(function* (sql: SqlClient.SqlCli
         return derived;
       }
       return connectionId === undefined ? legacyPanelByThreadId.get(threadId) : undefined;
+    }),
+    appendUserEdits: Effect.fn("WorkPanelService.appendUserEdits")(function* (
+      threadId: ThreadId,
+      edits: ReadonlyArray<WorkUserEditInput>,
+    ) {
+      return yield* withThreadLock(
+        threadId,
+        Effect.gen(function* () {
+          const current = (yield* readPersistedState(threadId)) ?? makeEmptyWorkspaceState(0);
+          if (edits.length === 0) return current;
+          const timestamp = yield* nowIso;
+          const nextUserEdits = appendUserEditsToState(current, edits, timestamp);
+          const openFilePaths = new Set(
+            current.panel.surfaces
+              .filter(
+                (surface): surface is Extract<WorkPanelSurface, { kind: "file" }> =>
+                  surface.kind === "file",
+              )
+              .map((surface) => surface.relativePath),
+          );
+          const candidate: ThreadWorkspaceState = {
+            ...current,
+            revision: current.revision + 1,
+            userEdits: nextUserEdits,
+          };
+          const serialized = serializeBoundedWorkspaceState(candidate, openFilePaths);
+          if (!serialized.ok) {
+            return yield* new WorkPanelReportError({
+              code: "payload_too_large",
+              message: `Work thread view state exceeds the ${WORK_THREAD_VIEW_STATE_MAX_BYTES} byte limit (${serialized.bytes} bytes).`,
+            });
+          }
+          const saved = yield* writePersistedState(
+            threadId,
+            serialized.state,
+            serialized.json,
+            timestamp,
+          );
+          if (!saved) return yield* storageError();
+          yield* PubSub.publish(statePubSub, {
+            threadId,
+            state: serialized.state,
+          });
+          return serialized.state;
+        }),
+      );
+    }),
+    getPendingUserEdits: Effect.fn("WorkPanelService.getPendingUserEdits")(function* (
+      threadId: ThreadId,
+    ) {
+      const persisted = yield* readPersistedState(threadId);
+      if (persisted === undefined) {
+        return {
+          entries: [] as ReadonlyArray<WorkUserEditEntry>,
+          ackedSeq: 0,
+          highestSeq: undefined,
+        };
+      }
+      const pending = persisted.userEdits
+        .filter((entry) => entry.seq > persisted.journalAckedSeq)
+        .toSorted((a, b) => a.seq - b.seq);
+      return {
+        entries: pending,
+        ackedSeq: persisted.journalAckedSeq,
+        highestSeq: pending.length > 0 ? pending[pending.length - 1]!.seq : undefined,
+      };
+    }),
+    acknowledgeUserEdits: Effect.fn("WorkPanelService.acknowledgeUserEdits")(function* (
+      threadId: ThreadId,
+      deliveredThrough: number,
+    ) {
+      return yield* withThreadLock(
+        threadId,
+        Effect.gen(function* () {
+          const current = yield* readPersistedState(threadId);
+          if (current === undefined) return 0;
+          if (deliveredThrough <= current.journalAckedSeq) {
+            return current.journalAckedSeq;
+          }
+          const nextAcked = Math.trunc(deliveredThrough);
+          const nextState: ThreadWorkspaceState = {
+            ...current,
+            revision: current.revision + 1,
+            journalAckedSeq: nextAcked,
+          };
+          const openFilePaths = new Set(
+            nextState.panel.surfaces
+              .filter(
+                (surface): surface is Extract<WorkPanelSurface, { kind: "file" }> =>
+                  surface.kind === "file",
+              )
+              .map((surface) => surface.relativePath),
+          );
+          const serialized = serializeBoundedWorkspaceState(nextState, openFilePaths);
+          if (!serialized.ok) return current.journalAckedSeq;
+          const timestamp = yield* nowIso;
+          const saved = yield* writePersistedState(
+            threadId,
+            serialized.state,
+            serialized.json,
+            timestamp,
+          ).pipe(Effect.orElseSucceed(() => false));
+          if (!saved) return current.journalAckedSeq;
+          yield* PubSub.publish(statePubSub, {
+            threadId,
+            state: serialized.state,
+          });
+          return nextAcked;
+        }),
+      );
     }),
     publishOpenFile: Effect.fn("WorkPanelService.publishOpenFile")(function* (
       request: WorkPanelOpenRequest,

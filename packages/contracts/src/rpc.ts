@@ -1,4 +1,18 @@
-import { WorkPanelReportError, WorkPanelReportInput, WorkPanelReportResult } from "./workPanel.ts";
+import {
+  WorkFilesHistoryError,
+  WorkFilesListHistoryInput,
+  WorkFilesListHistoryResult,
+  WorkFilesRestoreHistoryInput,
+  WorkFilesRestoreHistoryResult,
+  WorkPanelBrokerConnectInput,
+  WorkPanelBrokerRespondInput,
+  WorkPanelBrokerRpcError,
+  WorkPanelBrokerServerEvent,
+  WorkPanelBrokerUpdateOpenFilesInput,
+  WorkPanelReportError,
+  WorkPanelReportInput,
+  WorkPanelReportResult,
+} from "./workPanel.ts";
 import {
   OrchestrationV2SearchThreadError,
   OrchestrationV2SearchThreadInput,
@@ -789,6 +803,11 @@ export const WS_METHODS = {
   subscribeAuthAccess: "subscribeAuthAccess",
   subscribeResourceTelemetry: "subscribeResourceTelemetry",
   workPanelReport: "work.panel.report",
+  workPanelBrokerConnect: "work.panel.broker.connect",
+  workPanelBrokerUpdateOpenFiles: "work.panel.broker.updateOpenFiles",
+  workPanelBrokerRespond: "work.panel.broker.respond",
+  workFilesListHistory: "work.files.listHistory",
+  workFilesRestoreHistory: "work.files.restoreHistory",
 } as const;
 
 const WsServerUpsertKeybindingRpc = Rpc.make(WS_METHODS.serverUpsertKeybinding, {
@@ -2690,6 +2709,37 @@ const WsWorkPanelReportRpc = Rpc.make(WS_METHODS.workPanelReport, {
   error: Schema.Union([WorkPanelReportError, EnvironmentAuthorizationError]),
 });
 
+const WsWorkPanelBrokerConnectRpc = Rpc.make(WS_METHODS.workPanelBrokerConnect, {
+  payload: WorkPanelBrokerConnectInput,
+  success: WorkPanelBrokerServerEvent,
+  error: Schema.Union([WorkPanelBrokerRpcError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsWorkPanelBrokerUpdateOpenFilesRpc = Rpc.make(WS_METHODS.workPanelBrokerUpdateOpenFiles, {
+  payload: WorkPanelBrokerUpdateOpenFilesInput,
+  success: Schema.Void,
+  error: Schema.Union([WorkPanelBrokerRpcError, EnvironmentAuthorizationError]),
+});
+
+const WsWorkPanelBrokerRespondRpc = Rpc.make(WS_METHODS.workPanelBrokerRespond, {
+  payload: WorkPanelBrokerRespondInput,
+  success: Schema.Void,
+  error: Schema.Union([WorkPanelBrokerRpcError, EnvironmentAuthorizationError]),
+});
+
+const WsWorkFilesListHistoryRpc = Rpc.make(WS_METHODS.workFilesListHistory, {
+  payload: WorkFilesListHistoryInput,
+  success: WorkFilesListHistoryResult,
+  error: Schema.Union([WorkFilesHistoryError, EnvironmentAuthorizationError]),
+});
+
+const WsWorkFilesRestoreHistoryRpc = Rpc.make(WS_METHODS.workFilesRestoreHistory, {
+  payload: WorkFilesRestoreHistoryInput,
+  success: WorkFilesRestoreHistoryResult,
+  error: Schema.Union([WorkFilesHistoryError, EnvironmentAuthorizationError]),
+});
+
 export class RpcScopeAuthorization extends RpcMiddleware.Service<RpcScopeAuthorization>()(
   "t3/contracts/RpcScopeAuthorization",
   { error: EnvironmentAuthorizationError },
@@ -2971,4 +3021,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2SubscribeCommandOutputRpc,
   WsOrchestrationV2SubscribePromptSuggestionRpc,
   WsWorkPanelReportRpc,
+  WsWorkPanelBrokerConnectRpc,
+  WsWorkPanelBrokerUpdateOpenFilesRpc,
+  WsWorkPanelBrokerRespondRpc,
+  WsWorkFilesListHistoryRpc,
+  WsWorkFilesRestoreHistoryRpc,
 ).middleware(RpcScopeAuthorization);

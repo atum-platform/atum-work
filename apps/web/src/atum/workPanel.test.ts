@@ -882,6 +882,7 @@ describe("workPanel (S-2)", () => {
     ]);
     expect(reports[1]?.patch.files?.["deck.pptx"]?.slide).toBe(7);
     expect(readActivePanelContext(refA)?.activeSurfaceId).toBe("file:reopened.md");
+    expect(readActivePanelContext(refA)?.windowId).toBeUndefined();
   });
 
   it("strips Code-only surfaces (diff, terminal, pull-request, issue) from Work panel snapshots", () => {

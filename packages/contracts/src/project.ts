@@ -505,6 +505,10 @@ export const ProjectFileFailure = Schema.Literals([
   "operation_failed",
   /** The file changed on disk since the writer loaded it; nothing was written. */
   "stale_file",
+  "missing_base",
+  "file_exists",
+  "flush_conflict",
+  "reconcile_required",
 ]);
 export type ProjectFileFailure = typeof ProjectFileFailure.Type;
 
@@ -528,6 +532,9 @@ type ProjectFileFailureContext = {
   readonly resolvedWorkspaceRoot?: string;
   readonly operation?: ProjectFileOperation;
   readonly operationPath?: string;
+  readonly currentSha256?: string | null;
+  readonly heldRequestId?: string;
+  readonly message?: string;
   readonly cause?: unknown;
 };
 
@@ -565,13 +572,33 @@ export const ProjectWriteFileInput = Schema.Struct({
   /**
    * SHA-256 (hex) of the file as the writer loaded it. The write fails with `stale_file` when
    * the file on disk no longer matches, so a user's save never overwrites a newer agent edit.
+   * For Work threads (`threadId` present), `null` is allowed only for exclusive file creation.
    */
-  expectedSha256: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))),
+  expectedSha256: Schema.optionalKey(
+    Schema.NullOr(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))),
+  ),
+  /** When set, routes the write through WorkFileWriter (C1-C6) instead of Code-mode WorkspaceFileSystem. */
+  threadId: Schema.optionalKey(ThreadId),
+  /** Durable idempotency key for WorkFileWriter writes (C6). */
+  requestId: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(128))),
+  /** Live-edit requestIds whose mutations are included for the first time in this saved buffer (§5.5). */
+  liveRequestIds: Schema.optionalKey(
+    Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(128))).check(
+      Schema.isMaxLength(64),
+    ),
+  ),
+  /** Optional explicit writer identity for WorkFileWriter; defaults to `user` for client writes. */
+  writer: Schema.optionalKey(Schema.Literals(["user", "restore"])),
 });
 export type ProjectWriteFileInput = typeof ProjectWriteFileInput.Type;
 
 export const ProjectWriteFileResult = Schema.Struct({
   relativePath: Schema.NonEmptyString,
+  resultSha256: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))),
+  alreadyCommitted: Schema.optionalKey(Schema.Boolean),
+  currentSha256: Schema.optionalKey(
+    Schema.NullOr(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))),
+  ),
 });
 export type ProjectWriteFileResult = typeof ProjectWriteFileResult.Type;
 
@@ -613,6 +640,8 @@ export class ProjectWriteFileError extends Schema.TaggedError<ProjectWriteFileEr
     resolvedWorkspaceRoot: Schema.optional(TrimmedNonEmptyString),
     operation: Schema.optional(ProjectFileOperation),
     operationPath: Schema.optional(Schema.NonEmptyString),
+    currentSha256: Schema.optional(Schema.NullOr(Schema.String)),
+    heldRequestId: Schema.optional(TrimmedNonEmptyString),
     message: TrimmedNonEmptyString,
     cause: Schema.optional(Schema.Defect()),
   },

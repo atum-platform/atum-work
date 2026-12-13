@@ -947,6 +947,14 @@ export const ActivePanelContext = Schema.Struct({
   openFilePaths: Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(1024))).check(
     Schema.isMaxLength(32),
   ),
+  /** Server-assigned socket connection id of the sending window; verified on dispatch. */
+  connectionId: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
+  /** Stable per-window identifier of the sending client window. */
+  windowId: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
+  /** Panel workspace state revision observed by the sending window when the message was sent. */
+  panelRevision: Schema.optional(NonNegativeInt),
+  /** Compact selection label in the sending window at send time. */
+  selection: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(2048))),
 });
 export type ActivePanelContext = typeof ActivePanelContext.Type;
 

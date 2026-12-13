@@ -20,6 +20,7 @@ import { projectEnvironment } from "~/state/projects";
 import { useAtomCommand } from "~/state/use-atom-command";
 
 import { extractDocumentTitleFromOoxmlBytes } from "~/atum/documentTitle";
+import { attachWorkEditor } from "~/atum/workPanelTransport";
 import { useWorkFileViewStore } from "~/atum/workPanel";
 import {
   bytesToBase64,
@@ -110,7 +111,14 @@ export default function WorkDocxEditor(props: WorkDocxEditorProps) {
     return bytes;
   };
 
-  const write = async (bytes: Uint8Array, expectedSha256: string): Promise<DocxWriteOutcome> => {
+  const write = async (
+    bytes: Uint8Array,
+    expectedSha256: string,
+    meta?: {
+      readonly requestId: string;
+      readonly liveRequestIds: ReadonlyArray<string>;
+    },
+  ): Promise<DocxWriteOutcome> => {
     const { writeFile: run, props: current } = latest.current;
     const result = await run({
       environmentId: current.environmentId,
@@ -120,9 +128,28 @@ export default function WorkDocxEditor(props: WorkDocxEditorProps) {
         contents: bytesToBase64(bytes),
         encoding: "base64",
         expectedSha256,
+        ...(current.threadRef === undefined ? {} : { threadId: current.threadRef.threadId }),
+        ...(meta?.requestId === undefined ? {} : { requestId: meta.requestId }),
+        ...(meta !== undefined && meta.liveRequestIds.length > 0
+          ? { liveRequestIds: [...meta.liveRequestIds] }
+          : {}),
       },
     });
-    if (result._tag === "Success") return "saved";
+    if (result._tag === "Success") {
+      if (result.value.alreadyCommitted && result.value.resultSha256 !== undefined) {
+        return {
+          status: "already_committed",
+          resultSha256: result.value.resultSha256,
+          currentSha256: result.value.currentSha256 ?? null,
+        };
+      }
+      return {
+        status: "saved",
+        ...(result.value.resultSha256 === undefined
+          ? {}
+          : { resultSha256: result.value.resultSha256 }),
+      };
+    }
     if (isAtomCommandInterrupted(result)) return "failed";
     return isStaleWrite(squashAtomCommandFailure(result)) ? "stale" : "failed";
   };
@@ -167,6 +194,7 @@ export default function WorkDocxEditor(props: WorkDocxEditorProps) {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Owns the autosave controller for the loaded document and saves pending edits when the panel closes.
   useEffect(() => {
     if (initial.status !== "ready") return;
+    let registration: ReturnType<typeof attachWorkEditor> | undefined;
     const sync = new DocxFileSync(
       {
         serialize: async () => {
@@ -176,12 +204,19 @@ export default function WorkDocxEditor(props: WorkDocxEditorProps) {
         load: (bytes) => editorRef.current?.load(bytes),
         write,
         readDisk,
-        onStateChange: setState,
+        onStateChange: (next) => {
+          setState(next);
+          registration?.refresh();
+        },
       },
       initial.sha256,
     );
     syncRef.current = sync;
+    const current = latest.current.props;
+    if (current.threadRef)
+      registration = attachWorkEditor(current.threadRef, current.relativePath, sync);
     return () => {
+      registration?.dispose();
       syncRef.current = null;
       void sync
         .flush()

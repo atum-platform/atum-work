@@ -22,7 +22,16 @@ import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
 import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
 import * as PeerThreadRelay from "./peer/PeerThreadRelay.ts";
+import * as WorkFileWriter from "./project/WorkFileWriter.ts";
+import * as WorkPanelBroker from "./project/WorkPanelBroker.ts";
 import * as WorkPanelService from "./project/WorkPanelService.ts";
+import {
+  filterHiddenWorkHistoryEntries,
+  isHiddenWorkHistoryPath,
+  mapWorkFileWriteErrorToHistoryError,
+  verifyAndStampActivePanelConnectionId,
+  writeWorkFileViaRpc,
+} from "./project/workRpcHelpers.ts";
 import * as ThreadHandoff from "./peer/handoff/ThreadHandoff.ts";
 
 import * as DateTime from "effect/DateTime";
@@ -142,6 +151,8 @@ import {
   RpcClientId,
   EnvironmentAuthorizationError,
   ThreadId,
+  WorkFilesHistoryError,
+  WorkPanelBrokerRpcError,
   WorkPanelReportError,
   type TerminalMetadataStreamEvent,
   type PullRequestRef,
@@ -2321,10 +2332,20 @@ export const layerWsRpc = (
       const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
       const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
       const workPanelService = yield* Effect.serviceOption(WorkPanelService.WorkPanelService);
+      const workPanelBroker = yield* Effect.serviceOption(WorkPanelBroker.WorkPanelBroker);
+      const workFileWriter = yield* Effect.serviceOption(WorkFileWriter.WorkFileWriter);
+      const knownWorkspaces = yield* Effect.serviceOption(KnownWorkspaces.KnownWorkspaces);
       const workPanelConnectionPrefix = yield* random.uuidV4();
       const workPanelConnectionId = (metadata: { readonly client: { readonly id: number } }) =>
         `${workPanelConnectionPrefix}:${metadata.client.id}`;
       const workPanelConnectionIds = yield* Ref.make(new Set<string>());
+      const trackWorkPanelConnection = (connectionId: string) =>
+        Ref.update(workPanelConnectionIds, (ids) => {
+          if (ids.has(connectionId)) return ids;
+          const next = new Set(ids);
+          next.add(connectionId);
+          return next;
+        });
       const rpcClientIds = yield* Ref.make(new Set<RpcClientId>());
       yield* Effect.addFinalizer(() =>
         Effect.all(
@@ -2341,18 +2362,27 @@ export const layerWsRpc = (
               ),
               Effect.ignore,
             ),
-            Option.isNone(workPanelService)
-              ? Effect.void
-              : Ref.get(workPanelConnectionIds).pipe(
-                  Effect.flatMap((connectionIds) =>
-                    Effect.forEach(
-                      connectionIds,
-                      (connectionId) => workPanelService.value.disconnectConnection(connectionId),
+            Ref.get(workPanelConnectionIds).pipe(
+              Effect.flatMap((connectionIds) =>
+                Effect.forEach(
+                  connectionIds,
+                  (connectionId) =>
+                    Effect.all(
+                      [
+                        Option.isSome(workPanelService)
+                          ? workPanelService.value.disconnectConnection(connectionId)
+                          : Effect.void,
+                        Option.isSome(workPanelBroker)
+                          ? workPanelBroker.value.disconnectConnection(connectionId)
+                          : Effect.void,
+                      ],
                       { discard: true },
                     ),
-                  ),
-                  Effect.ignore,
+                  { discard: true },
                 ),
+              ),
+              Effect.ignore,
+            ),
           ],
           { discard: true },
         ),
@@ -2861,8 +2891,29 @@ export const layerWsRpc = (
         [WS_METHODS.issueTrackersList]: () => issueTrackers.list,
         [WS_METHODS.issueTrackersConnect]: (input) => issueTrackers.connect(input),
         [WS_METHODS.issueTrackersBindProject]: (input) => issueTrackers.bindProject(input),
-        [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command) =>
-          Effect.annotateCurrentSpan({
+        [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (rawCommand, metadata) => {
+          const socketConnectionId = workPanelConnectionId(metadata);
+          let command = rawCommand;
+          if ("activePanelContext" in rawCommand && rawCommand.activePanelContext !== undefined) {
+            const verified = verifyAndStampActivePanelConnectionId(
+              rawCommand.activePanelContext,
+              socketConnectionId,
+            );
+            if (!verified.ok) {
+              return Effect.fail(
+                new OrchestrationV2DispatchCommandError({
+                  commandId: rawCommand.commandId,
+                  commandType: rawCommand.type,
+                  message: verified.message,
+                }),
+              );
+            }
+            command = {
+              ...rawCommand,
+              activePanelContext: verified.panel,
+            } as typeof rawCommand;
+          }
+          return Effect.annotateCurrentSpan({
             "orchestration_v2.command_id": command.commandId,
             "orchestration_v2.command_type": command.type,
             "orchestration_v2.thread_id":
@@ -2898,9 +2949,21 @@ export const layerWsRpc = (
                             },
                           )
                     ).pipe(Effect.provide(intakeContext));
-                    if (command.type === "thread.delete" && Option.isSome(workPanelService)) {
+                    if (command.type === "thread.delete") {
                       return dispatch.pipe(
-                        Effect.tap(() => workPanelService.value.deleteThread(command.threadId)),
+                        Effect.tap(() =>
+                          Effect.all(
+                            [
+                              Option.isSome(workPanelService)
+                                ? workPanelService.value.deleteThread(command.threadId)
+                                : Effect.void,
+                              Option.isSome(workFileWriter)
+                                ? workFileWriter.value.deleteThreadLog(command.threadId)
+                                : Effect.void,
+                            ],
+                            { discard: true },
+                          ),
+                        ),
                       );
                     }
                     if (command.type !== "message.dispatch" || Option.isNone(threadMcp))
@@ -2963,7 +3026,8 @@ export const layerWsRpc = (
                   }),
                 ),
             ),
-          ),
+          );
+        },
         [ORCHESTRATION_V2_WS_METHODS.stopWorkflow]: (input) => threadManagement.stopWorkflow(input),
         [ORCHESTRATION_V2_WS_METHODS.forceStopThread]: (input) =>
           threadManagement.forceStopThread(input),
@@ -3201,8 +3265,22 @@ export const layerWsRpc = (
             ),
           );
         },
-        [ORCHESTRATION_V2_WS_METHODS.launchThread]: (input) =>
-          Effect.annotateCurrentSpan({
+        [ORCHESTRATION_V2_WS_METHODS.launchThread]: (input, metadata) => {
+          const socketConnectionId = workPanelConnectionId(metadata);
+          const verifiedInitialPanel = verifyAndStampActivePanelConnectionId(
+            input.initialMessage?.activePanelContext,
+            socketConnectionId,
+          );
+          if (!verifiedInitialPanel.ok) {
+            return Effect.fail(
+              new OrchestrationV2ThreadLaunchError({
+                commandId: input.commandId,
+                projectId: input.projectId,
+                message: verifiedInitialPanel.message,
+              }),
+            );
+          }
+          return Effect.annotateCurrentSpan({
             "orchestration_v2.command_id": input.commandId,
             "orchestration_v2.project_id": input.projectId,
           }).pipe(
@@ -3246,6 +3324,9 @@ export const layerWsRpc = (
                                 ...(input.initialMessage.context === undefined
                                   ? {}
                                   : { context: input.initialMessage.context }),
+                                ...(verifiedInitialPanel.panel === undefined
+                                  ? {}
+                                  : { activePanelContext: verifiedInitialPanel.panel }),
                               },
                             }),
                         createdBy: "user",
@@ -3373,7 +3454,8 @@ export const layerWsRpc = (
                   }),
                 ),
             ),
-          ),
+          );
+        },
         [ORCHESTRATION_V2_WS_METHODS.subscribeShell]: (input) =>
           Stream.unwrap(subscribeOrchestrationV2Shell(input)),
         [ORCHESTRATION_V2_WS_METHODS.subscribeThread]: (input) =>
@@ -3401,12 +3483,132 @@ export const layerWsRpc = (
             );
           }
           const connectionId = workPanelConnectionId(metadata);
-          return Ref.update(workPanelConnectionIds, (ids) => {
-            if (ids.has(connectionId)) return ids;
-            const next = new Set(ids);
-            next.add(connectionId);
-            return next;
-          }).pipe(Effect.andThen(workPanelService.value.reportState(connectionId, input)));
+          return trackWorkPanelConnection(connectionId).pipe(
+            Effect.andThen(workPanelService.value.reportState(connectionId, input)),
+            Effect.map((result) => ({ ...result, connectionId })),
+          );
+        },
+        [WS_METHODS.workPanelBrokerConnect]: (input, metadata) => {
+          if (Option.isNone(workPanelBroker)) {
+            return Stream.fail(
+              new WorkPanelBrokerRpcError({
+                code: "unavailable",
+                message: "Work panel broker is unavailable.",
+              }),
+            );
+          }
+          const connectionId = workPanelConnectionId(metadata);
+          return Stream.unwrap(
+            trackWorkPanelConnection(connectionId).pipe(
+              Effect.andThen(workPanelBroker.value.connect(connectionId, input)),
+            ),
+          );
+        },
+        [WS_METHODS.workPanelBrokerUpdateOpenFiles]: (input, metadata) => {
+          if (Option.isNone(workPanelBroker)) {
+            return Effect.fail(
+              new WorkPanelBrokerRpcError({
+                code: "unavailable",
+                message: "Work panel broker is unavailable.",
+              }),
+            );
+          }
+          const connectionId = workPanelConnectionId(metadata);
+          return trackWorkPanelConnection(connectionId).pipe(
+            Effect.andThen(
+              workPanelBroker.value.updateOpenFiles(connectionId, input.threadId, input.openFiles),
+            ),
+          );
+        },
+        [WS_METHODS.workPanelBrokerRespond]: (input, metadata) => {
+          if (Option.isNone(workPanelBroker)) {
+            return Effect.fail(
+              new WorkPanelBrokerRpcError({
+                code: "unavailable",
+                message: "Work panel broker is unavailable.",
+              }),
+            );
+          }
+          const connectionId = workPanelConnectionId(metadata);
+          return workPanelBroker.value.respond(connectionId, input).pipe(
+            Effect.mapError(
+              (cause) =>
+                new WorkPanelBrokerRpcError({
+                  code: "not_found",
+                  message: cause.message,
+                }),
+            ),
+          );
+        },
+        [WS_METHODS.workFilesListHistory]: (input) => {
+          if (Option.isNone(workFileWriter)) {
+            return Effect.fail(
+              new WorkFilesHistoryError({
+                code: "unavailable",
+                message: "Work file writer is unavailable.",
+              }),
+            );
+          }
+          const verifyWorkspace = Option.isSome(knownWorkspaces)
+            ? knownWorkspaces.value
+                .assertContains(input.cwd)
+                .pipe(Effect.mapError(mapWorkFileWriteErrorToHistoryError))
+            : Effect.void;
+          return verifyWorkspace.pipe(
+            Effect.andThen(
+              workFileWriter.value
+                .listHistory({ workspaceRoot: input.cwd, relativePath: input.relativePath })
+                .pipe(Effect.mapError(mapWorkFileWriteErrorToHistoryError)),
+            ),
+            Effect.map((entries) => ({
+              relativePath: input.relativePath,
+              entries,
+            })),
+          );
+        },
+        [WS_METHODS.workFilesRestoreHistory]: (input) => {
+          if (Option.isNone(workFileWriter)) {
+            return Effect.fail(
+              new WorkFilesHistoryError({
+                code: "unavailable",
+                message: "Work file writer is unavailable.",
+              }),
+            );
+          }
+          const verifyWorkspace = Option.isSome(knownWorkspaces)
+            ? knownWorkspaces.value
+                .assertContains(input.cwd)
+                .pipe(Effect.mapError(mapWorkFileWriteErrorToHistoryError))
+            : Effect.void;
+          return verifyWorkspace.pipe(
+            Effect.andThen(
+              workFileWriter.value
+                .restoreHistory({
+                  threadId: input.threadId,
+                  workspaceRoot: input.cwd,
+                  relativePath: input.relativePath,
+                  entryId: input.entryId,
+                  baseSha256: input.baseSha256,
+                  requestId: input.requestId,
+                })
+                .pipe(Effect.mapError(mapWorkFileWriteErrorToHistoryError)),
+            ),
+            Effect.map((result) =>
+              result.status === "already_committed"
+                ? {
+                    relativePath: result.relativePath,
+                    resultSha256: result.resultSha256,
+                    alreadyCommitted: true,
+                    currentSha256: result.currentSha256,
+                  }
+                : {
+                    relativePath: result.relativePath,
+                    resultSha256: result.resultSha256,
+                    alreadyCommitted: false,
+                    currentSha256: result.resultSha256,
+                  },
+            ),
+          );
         },
         [WS_METHODS.workflowsSubscribe]: (input) =>
           input.changes === true ? workflows.watch : Workflows.wholeLists(workflows.watch),
@@ -4217,6 +4419,10 @@ export const layerWsRpc = (
           ),
         [WS_METHODS.projectsSearchEntries]: (input) =>
           workspaceEntries.search(input).pipe(
+            Effect.map((result) => ({
+              ...result,
+              entries: result.entries.filter((entry) => !isHiddenWorkHistoryPath(entry.path)),
+            })),
             Effect.mapError(
               (cause) =>
                 new ProjectSearchEntriesError({
@@ -4230,6 +4436,10 @@ export const layerWsRpc = (
           ),
         [WS_METHODS.projectsSearchContents]: (input) =>
           workspaceEntries.searchContents(input).pipe(
+            Effect.map((result) => ({
+              ...result,
+              matches: result.matches.filter((match) => !isHiddenWorkHistoryPath(match.path)),
+            })),
             Effect.mapError(
               (cause) =>
                 new ProjectSearchContentsError({
@@ -4242,16 +4452,28 @@ export const layerWsRpc = (
             ),
           ),
         [WS_METHODS.projectsListEntries]: (input) =>
-          workspaceEntries.list(input).pipe(
-            Effect.mapError(
-              (cause) =>
-                new ProjectListEntriesError({
-                  ...input,
-                  ...projectEntriesFailureContext(cause),
-                  cause,
-                }),
-            ),
-          ),
+          input.directoryPath !== undefined && isHiddenWorkHistoryPath(input.directoryPath)
+            ? Effect.succeed({ entries: [], truncated: false })
+            : workspaceEntries.list(input).pipe(
+                Effect.flatMap((result) =>
+                  Effect.promise(() =>
+                    filterHiddenWorkHistoryEntries(input.cwd, result.entries),
+                  ).pipe(
+                    Effect.map((entries) => ({
+                      ...result,
+                      entries,
+                    })),
+                  ),
+                ),
+                Effect.mapError(
+                  (cause) =>
+                    new ProjectListEntriesError({
+                      ...input,
+                      ...projectEntriesFailureContext(cause),
+                      cause,
+                    }),
+                ),
+              ),
         [WS_METHODS.projectsListIgnoredFiles]: (input) =>
           workspaceEntries.listIgnoredFiles(input).pipe(
             Effect.mapError(
@@ -4275,17 +4497,27 @@ export const layerWsRpc = (
             ),
           ),
         [WS_METHODS.projectsWriteFile]: (input) =>
-          workspaceFileSystem.writeFile(input).pipe(
-            Effect.mapError(
-              (cause) =>
-                new ProjectWriteFileError({
-                  cwd: input.cwd,
-                  relativePath: input.relativePath,
-                  ...projectFileFailureContext(cause),
-                  cause,
-                }),
-            ),
-          ),
+          input.threadId !== undefined && Option.isSome(workFileWriter)
+            ? writeWorkFileViaRpc(
+                Option.getOrUndefined(knownWorkspaces),
+                workFileWriter.value,
+                {
+                  ...input,
+                  threadId: input.threadId,
+                },
+                Option.getOrUndefined(workPanelService),
+              )
+            : workspaceFileSystem.writeFile(input).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProjectWriteFileError({
+                      cwd: input.cwd,
+                      relativePath: input.relativePath,
+                      ...projectFileFailureContext(cause),
+                      cause,
+                    }),
+                ),
+              ),
         [WS_METHODS.projectsMutate]: (mutation) =>
           startup.enqueueCommand(mutateProject(mutation)).pipe(
             Effect.mapError(

@@ -7,6 +7,7 @@ import AtumMigration0002 from "./002_WorkPresentation.ts";
 import AtumMigration0003 from "./003_McpLaunchReceipts.ts";
 import AtumMigration0004 from "./004_PhoneDoor.ts";
 import AtumMigration0005 from "./005_WorkThreadViewState.ts";
+import AtumMigration0006 from "./006_WorkFileWriteLog.ts";
 
 export const ATUM_MIGRATIONS_TABLE = "atum_sql_migrations";
 
@@ -46,6 +47,7 @@ const atumMigrationEntries = [
   [3, "McpLaunchReceipts", AtumMigration0003],
   [4, "PhoneDoor", AtumMigration0004],
   [5, "WorkThreadViewState", AtumMigration0005],
+  [6, "WorkFileWriteLog", AtumMigration0006],
 ] as const;
 
 export const atumMigrationManifest = atumMigrationEntries.map(([id, name]) => [id, name] as const);

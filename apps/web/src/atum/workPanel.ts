@@ -536,6 +536,30 @@ export function openWorkFile(ref: ScopedThreadRef, target: WorkFileOpenTarget): 
 
 const ACTIVE_PANEL_MAX_OPEN_FILES = 32;
 
+interface ActivePanelSyncBinding {
+  readonly windowId: string;
+  readonly panelRevision: number;
+  readonly connectionId?: string | undefined;
+}
+
+const activePanelSyncBindings = new Map<string, ActivePanelSyncBinding>();
+
+export function setActivePanelSyncBinding(
+  ref: ScopedThreadRef,
+  binding: ActivePanelSyncBinding | null,
+): void {
+  const key = scopedThreadKey(rightPanelHostRef(ref));
+  if (binding === null) {
+    activePanelSyncBindings.delete(key);
+  } else {
+    activePanelSyncBindings.set(key, binding);
+  }
+}
+
+export function resetActivePanelSyncBindingsForTests(): void {
+  activePanelSyncBindings.clear();
+}
+
 export function readActivePanelContext(ref: ScopedThreadRef): ActivePanelContext | undefined {
   const state = useRightPanelStore.getState();
   const hostRef = rightPanelHostRef(ref);
@@ -605,11 +629,26 @@ export function readActivePanelContext(ref: ScopedThreadRef): ActivePanelContext
     panel.activeSurfaceId.trim().length <= 1024
       ? panel.activeSurfaceId.trim()
       : null;
+  const syncBinding = activePanelSyncBindings.get(threadKey);
+  const topLevelSelection =
+    effectiveSelection !== undefined && effectiveSelection.trim().length > 0
+      ? effectiveSelection.trim().slice(0, 2048)
+      : undefined;
   return {
     isOpen: panel.isOpen,
     activeSurfaceId,
     ...(activeFile === undefined ? {} : { activeFile }),
     openFilePaths,
+    ...(syncBinding === undefined
+      ? {}
+      : {
+          windowId: syncBinding.windowId,
+          panelRevision: syncBinding.panelRevision,
+          ...(syncBinding.connectionId === undefined
+            ? {}
+            : { connectionId: syncBinding.connectionId }),
+        }),
+    ...(topLevelSelection === undefined ? {} : { selection: topLevelSelection }),
   };
 }
 
@@ -1074,7 +1113,17 @@ export function createThreadViewStateSyncController(
   let hydrated = false;
   let suppressLocalReport = false;
   let lastServerRevision = 0;
+  let lastServerConnectionId: string | undefined;
   let lastServerState: ThreadWorkspaceState | undefined;
+  const syncBinding = () => {
+    if (disposed) return;
+    setActivePanelSyncBinding(hostRef, {
+      windowId,
+      panelRevision: lastServerRevision,
+      ...(lastServerConnectionId === undefined ? {} : { connectionId: lastServerConnectionId }),
+    });
+  };
+  syncBinding();
   let pendingServer: ThreadWorkspaceState | undefined;
   let sending = false;
   let detachedPanel: WorkPanelViewState | undefined;
@@ -1176,6 +1225,7 @@ export function createThreadViewStateSyncController(
       : state.panel;
     lastServerState = state;
     lastServerRevision = state.revision;
+    syncBinding();
     if (disposed) {
       // A detached request may finish its CAS retry, but must never hydrate a
       // newly mounted panel or read another controller's state.
@@ -1243,6 +1293,10 @@ export function createThreadViewStateSyncController(
       sending = false;
       const broadcast = pendingServer;
       pendingServer = undefined;
+      if (result !== null && result.connectionId !== undefined) {
+        lastServerConnectionId = result.connectionId;
+        syncBinding();
+      }
       if (result === null || "stale" in result) {
         dirtyPanel ||= sendPanel;
         dirtyPresence ||= sendPresence;
@@ -1265,6 +1319,7 @@ export function createThreadViewStateSyncController(
         acceptServer(broadcast);
       } else {
         lastServerRevision = result.revision;
+        syncBinding();
         lastServerState = {
           version: 1,
           revision: result.revision,
@@ -1289,6 +1344,10 @@ export function createThreadViewStateSyncController(
 
   const unsubServer = transport.subscribeServerState(hostRef, (snapshot) => {
     if (disposed) return;
+    if (!snapshot.streamLive) {
+      lastServerConnectionId = undefined;
+      syncBinding();
+    }
     const server = snapshot.workPanelState;
     if (server && server.revision > lastServerRevision) {
       if (sending) {
@@ -1342,6 +1401,7 @@ export function createThreadViewStateSyncController(
         void flush();
       }
       disposed = true;
+      setActivePanelSyncBinding(hostRef, null);
       cancelDebounce();
       unsubServer();
       unsubRightPanel();

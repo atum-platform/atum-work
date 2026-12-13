@@ -44,6 +44,7 @@ import * as Stream from "effect/Stream";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
+import * as WorkFileWriter from "../project/WorkFileWriter.ts";
 import * as WorkPanelService from "../project/WorkPanelService.ts";
 import {
   consumeRunWorkDeliverable,
@@ -1260,6 +1261,7 @@ export const layer: Layer.Layer<
               })
             : undefined;
         const workPanelService = yield* Effect.serviceOption(WorkPanelService.WorkPanelService);
+        const workFileWriter = yield* Effect.serviceOption(WorkFileWriter.WorkFileWriter);
         if (Option.isSome(workPanelService) && input.activePanelContext !== undefined) {
           yield* workPanelService.value.recordContext(input.run.threadId, input.activePanelContext);
         }
@@ -1267,10 +1269,56 @@ export const layer: Layer.Layer<
         const workPresentation =
           input.workPresentation ??
           (yield* McpSessionRegistry.isActiveMcpWorkPresentation(input.run.threadId));
-        const activePanelAppContext =
-          isNormalUserTurn && workPresentation && input.activePanelContext !== undefined
-            ? formatActivePanelAppContext(input.activePanelContext, turnWorkspaceCwd)
+        const pendingJournal =
+          isNormalUserTurn && workPresentation && Option.isSome(workPanelService)
+            ? yield* workPanelService.value.getPendingUserEdits(input.run.threadId)
             : undefined;
+        let deliveredThrough: number | undefined;
+        const effectivePanelContext =
+          input.activePanelContext ??
+          (isNormalUserTurn && workPresentation && Option.isSome(workPanelService)
+            ? yield* workPanelService.value.getContext(input.run.threadId)
+            : undefined);
+        const activePanelAppContext =
+          isNormalUserTurn &&
+          workPresentation &&
+          (effectivePanelContext !== undefined || (pendingJournal?.entries.length ?? 0) > 0)
+            ? formatActivePanelAppContext(effectivePanelContext, turnWorkspaceCwd, {
+                pendingUserEdits: pendingJournal?.entries,
+                onIncluded: (seq) => {
+                  deliveredThrough = seq;
+                },
+              })
+            : undefined;
+        // C7: Best-effort turn-start history clones for open files in view state (capped at 32).
+        if (
+          isNormalUserTurn &&
+          workPresentation &&
+          turnWorkspaceCwd !== null &&
+          Option.isSome(workFileWriter)
+        ) {
+          const persistedViewState = Option.isSome(workPanelService)
+            ? yield* workPanelService.value.getState(input.run.threadId)
+            : undefined;
+          const persistedOpenFiles =
+            persistedViewState !== undefined
+              ? persistedViewState.panel.surfaces.flatMap((surface) =>
+                  surface.kind === "file" ? [surface.relativePath] : [],
+                )
+              : [];
+          const openFilesFromView = Array.from(
+            new Set([...persistedOpenFiles, ...(effectivePanelContext?.openFilePaths ?? [])]),
+          );
+          if (openFilesFromView.length > 0) {
+            yield* workFileWriter.value
+              .snapshotTurnStart({
+                threadId: input.run.threadId,
+                workspaceRoot: turnWorkspaceCwd,
+                openRelativePaths: openFilesFromView,
+              })
+              .pipe(Effect.ignore);
+          }
+        }
         const workAuthoringContext =
           isNormalUserTurn && workPresentation
             ? yield* prepareWorkAuthoringContext({
@@ -2473,6 +2521,14 @@ export const layer: Layer.Layer<
                     ),
                   );
         yield* Effect.andThen(shouldStart, startTurn).pipe(
+          // §5.5: Advance journalAckedSeq ONLY once provider turn dispatch is confirmed delivered.
+          Effect.tap(() =>
+            deliveredThrough !== undefined && Option.isSome(workPanelService)
+              ? workPanelService.value
+                  .acknowledgeUserEdits(input.run.threadId, deliveredThrough)
+                  .pipe(Effect.ignore)
+              : Effect.void,
+          ),
           // Wait for acceptance so abandoned startup cannot leave a refresher
           // on the already-detached ingestion fiber.
           Effect.tap(() =>
