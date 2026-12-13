@@ -1324,6 +1324,12 @@ importers:
       '@betteroffice/pptx':
         specifier: 0.6.1
         version: 0.6.1(@betteroffice/fonts-cjk@0.5.0)(@betteroffice/fonts-intl@0.5.0)
+      '@betteroffice/pptx-i18n':
+        specifier: 0.6.1
+        version: 0.6.1
+      '@betteroffice/pptx-react':
+        specifier: 0.6.1
+        version: 0.6.1(@betteroffice/fonts-cjk@0.5.0)(@betteroffice/fonts-intl@0.5.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
       '@betteroffice/xlsx':
         specifier: 0.6.1
         version: 0.6.1(@betteroffice/fonts-cjk@0.5.0)(@betteroffice/fonts-intl@0.5.0)
@@ -3848,6 +3854,9 @@ packages:
       '@betteroffice/fonts-intl':
         optional: true
 
+  '@betteroffice/pptx-i18n@0.6.1':
+    resolution: {integrity: sha512-RUEN+5yJIvjYotrMtg0k6V9YLhV+HTvbjVxrVbKjsgAfOFUsecWv4w2kaCtodj+bVClyIGDyKEGT6r/wdAVnwg==}
+
   '@betteroffice/pptx-native-darwin-arm64@0.6.1':
     resolution: {integrity: sha512-WfiTFMyKuHmSiosi1uhZd0C8DTZAzS0SYDdmXMhQmGW4VqnnaVNNkgVpb5DilphFFxkdSR4nrrLNwGSc2r4QVA==}
     engines: {node: ^20.16.0 || >=22.3.0}
@@ -3903,6 +3912,12 @@ packages:
   '@betteroffice/pptx-native@0.6.1':
     resolution: {integrity: sha512-irV4HlpSf0T0bYgudg5g+65B/iwH1C0QxPBaUY0L6i2ham1Qjx1W+BskVUTbZ3pC97RiiRM3igHzU72N3g1O0w==}
     engines: {node: ^20.19.0 || >=22.12.0}
+
+  '@betteroffice/pptx-react@0.6.1':
+    resolution: {integrity: sha512-aFzAQoJX30ED08lBBefoDz3/X9bDo+ls63qe1ByOmQg2g49pChwzqyFQ54ddJGBWa8EPlLr1VBdkKwoM01mOew==}
+    peerDependencies:
+      react: ^18.0.0 || ^19.0.0
+      react-dom: ^18.0.0 || ^19.0.0
 
   '@betteroffice/pptx@0.6.1':
     resolution: {integrity: sha512-bq8Js9wCIezSRKXf95/yBlT2Wn7oOiZLqIVFXLPfv7S6uVVwwGXYI2ELNMbCreHmagYfJXHduL7wp7zDfH9nbw==}
@@ -16596,6 +16611,8 @@ snapshots:
       '@betteroffice/fonts-cjk': 0.5.0
       '@betteroffice/fonts-intl': 0.5.0
 
+  '@betteroffice/pptx-i18n@0.6.1': {}
+
   '@betteroffice/pptx-native-darwin-arm64@0.6.1':
     optional: true
 
@@ -16635,6 +16652,17 @@ snapshots:
       '@betteroffice/pptx-native-linux-x64-musl': 0.6.1
       '@betteroffice/pptx-native-win32-arm64-msvc': 0.6.1
       '@betteroffice/pptx-native-win32-x64-msvc': 0.6.1
+
+  '@betteroffice/pptx-react@0.6.1(@betteroffice/fonts-cjk@0.5.0)(@betteroffice/fonts-intl@0.5.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)':
+    dependencies:
+      '@betteroffice/fonts': 0.5.0(@betteroffice/fonts-cjk@0.5.0)(@betteroffice/fonts-intl@0.5.0)
+      '@betteroffice/pptx': 0.6.1(@betteroffice/fonts-cjk@0.5.0)(@betteroffice/fonts-intl@0.5.0)
+      '@betteroffice/pptx-i18n': 0.6.1
+      react: 19.3.0
+      react-dom: 19.3.0(react@19.3.0)
+    transitivePeerDependencies:
+      - '@betteroffice/fonts-cjk'
+      - '@betteroffice/fonts-intl'
 
   '@betteroffice/pptx@0.6.1(@betteroffice/fonts-cjk@0.5.0)(@betteroffice/fonts-intl@0.5.0)':
     dependencies:

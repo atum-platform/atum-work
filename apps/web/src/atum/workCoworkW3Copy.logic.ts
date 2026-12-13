@@ -1,6 +1,6 @@
 /**
  * Locked 5-locale copy for Work's studios (REQ-WORK-COWORK-UPGRADE-01 W3, copy lock 2026-12-14):
- * the shared studio shell, the Docs studio and the Sheets studio. Strings come verbatim from
+ * the shared studio shell and the Docs, Sheets and Slides studios. Strings come verbatim from
  * `workCoworkW3CopyTable.ts`; this module only picks the locale and fills the positional
  * placeholders (`%1$@`, `%1$lld`). Locale resolution is the W2b copy's.
  */

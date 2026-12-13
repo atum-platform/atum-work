@@ -20,6 +20,8 @@ import { selectWorkFileDocumentTitle, useWorkFileViewStore } from "./workPanel";
 import { attachLiveWorkThreadViewStateSync } from "./workPanelTransport";
 import { isWorkDocsStudioEnabled } from "./studios/workDocsStudioFlag";
 import { isWorkSheetsStudioEnabled } from "./studios/workSheetsStudioFlag";
+import { isWorkSlidesStudioEnabled } from "./studios/workSlidesStudioFlag";
+import WorkSlidesStudio from "./studios/WorkSlidesStudio";
 
 const LazyWorkDocxEditor = lazy(() => import("../components/files/WorkDocxEditor"));
 const LazyWorkDocsStudio = lazy(() => import("./studios/WorkDocsStudio"));
@@ -35,6 +37,8 @@ export interface FilePreviewSeamInput {
   readonly refreshRevision?: number | undefined;
   readonly initialPage?: number | undefined;
   readonly targetPage?: number | undefined;
+  /** 1-based slide a `work_open_file` request shows (presentations). */
+  readonly targetSlide?: number | undefined;
   readonly highlight?: WorkPanelHighlightTarget | undefined;
   readonly navigationRequestId?: number | undefined;
   readonly canEdit?: boolean | undefined;
@@ -85,10 +89,16 @@ export function isEditableWorkXlsx(relativePath: string): boolean {
   return relativePath.toLowerCase().endsWith(".xlsx");
 }
 
+/** `.pptx` only: `.ppt`, `.odp` and other decks stay on upstream's presentation viewer. */
+export function isEditableWorkPptx(relativePath: string): boolean {
+  return relativePath.toLowerCase().endsWith(".pptx");
+}
+
 /**
  * S-1 file preview seam: an Atum studio in Work mode, else `null` (upstream's viewer; always in
  * Code mode). `.docx`: Docs studio with `work.docsStudio.betterOffice`, else EigenPal. `.xlsx`:
- * Sheets studio only with `work.sheetsStudio.betterOffice` (both off until BO-PROOF).
+ * Sheets studio only with `work.sheetsStudio.betterOffice`; `.pptx`: Slides studio only with
+ * `work.slidesStudio.betterOffice` (all three off until BO-PROOF).
  */
 export function filePreviewRenderer(
   file: FilePreviewSeamInput,
@@ -96,7 +106,15 @@ export function filePreviewRenderer(
 ): ReactNode | null {
   if (mode !== "work" || file.canEdit === false) return null;
   const sheets = isEditableWorkXlsx(file.relativePath);
-  if (sheets ? !isWorkSheetsStudioEnabled() : !isEditableWorkDocx(file.relativePath)) return null;
+  const slides = isEditableWorkPptx(file.relativePath);
+  if (
+    slides
+      ? !isWorkSlidesStudioEnabled()
+      : sheets
+        ? !isWorkSheetsStudioEnabled()
+        : !isEditableWorkDocx(file.relativePath)
+  )
+    return null;
   const editorProps = {
     environmentId: file.environmentId,
     threadRef:
@@ -115,6 +133,15 @@ export function filePreviewRenderer(
     navigationRequestId: file.navigationRequestId,
     fallback: file.fallback,
   };
+  if (slides) {
+    const { initialPage: _page, targetPage: _target, ...slidesProps } = editorProps;
+    // Keep the refusal boundary outside the lazy editor chunk so a failed import is counted too.
+    return createElement(WorkSlidesStudio, {
+      ...slidesProps,
+      targetSlide: file.targetSlide,
+      loadingFallback: file.loadingFallback,
+    });
+  }
   if (sheets) {
     const { initialPage: _page, targetPage: _target, ...sheetsProps } = editorProps;
     return createElement(

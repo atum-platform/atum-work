@@ -1,6 +1,7 @@
 /**
  * Read-only comparison for the conflict dialog's "See changes": a Word file compares by
- * paragraph text, a workbook by stored cell (`Sheet!A1: value`), anything else by line. Uses the `diff` package the app already ships.
+ * paragraph text, a workbook by stored cell (`Sheet!A1: value`), a deck slide by slide
+ * (`Slide 2: text`, `Slide 2 notes: text`), anything else by line. Uses the `diff` package the app already ships.
  */
 import { diffArrays } from "diff";
 import JSZip from "jszip";
@@ -77,6 +78,64 @@ async function workbookCells(bytes: Uint8Array): Promise<ReadonlyArray<string>> 
   return lines;
 }
 
+const DRAWING_NS = "http://schemas.openxmlformats.org/drawingml/2006/main";
+const PRESENTATION_NS = "http://schemas.openxmlformats.org/presentationml/2006/main";
+
+function partPath(fromPart: string, target: string): string {
+  if (target.startsWith("/")) return target.slice(1);
+  const parts = fromPart.split("/").slice(0, -1);
+  for (const segment of target.split("/")) {
+    if (segment === "..") parts.pop();
+    else if (segment !== ".") parts.push(segment);
+  }
+  return parts.join("/");
+}
+
+/** One line per text paragraph, `Slide 2: text`, and per notes paragraph, in deck order. */
+async function deckLines(bytes: Uint8Array): Promise<ReadonlyArray<string>> {
+  const zip = await JSZip.loadAsync(bytes);
+  const parse = async (path: string) => {
+    const xml = await zip.file(path)?.async("string");
+    return xml === undefined ? null : new DOMParser().parseFromString(xml, "application/xml");
+  };
+  const relsOf = async (part: string) => {
+    const slash = part.lastIndexOf("/");
+    const rels = await parse(`${part.slice(0, slash)}/_rels/${part.slice(slash + 1)}.rels`);
+    return rels === null
+      ? []
+      : Array.from(rels.getElementsByTagName("Relationship"), (rel) => ({
+          id: rel.getAttribute("Id") ?? "",
+          type: rel.getAttribute("Type") ?? "",
+          target: partPath(part, rel.getAttribute("Target") ?? ""),
+        }));
+  };
+  const paragraphs = (document: Document) =>
+    Array.from(document.getElementsByTagNameNS(DRAWING_NS, "p"), (paragraph) =>
+      Array.from(
+        paragraph.getElementsByTagNameNS(DRAWING_NS, "t"),
+        (node) => node.textContent ?? "",
+      ).join(""),
+    ).filter((text) => text.length > 0);
+  const presentation = await parse("ppt/presentation.xml");
+  if (presentation === null) return [];
+  const rels = await relsOf("ppt/presentation.xml");
+  const lines: string[] = [];
+  const slideIds = Array.from(presentation.getElementsByTagNameNS(PRESENTATION_NS, "sldId"));
+  for (const [index, slideId] of slideIds.entries()) {
+    const relId = slideId.getAttributeNS(REL_NS, "id") ?? "";
+    const target = rels.find((rel) => rel.id === relId)?.target;
+    const slide = target === undefined ? null : await parse(target);
+    if (slide === null || target === undefined) continue;
+    for (const text of paragraphs(slide)) lines.push(`Slide ${index + 1}: ${text}`);
+    const notesPart = (await relsOf(target)).find((rel) => rel.type.endsWith("/notesSlide"));
+    const notes = notesPart === undefined ? null : await parse(notesPart.target);
+    if (notes !== null) {
+      for (const text of paragraphs(notes)) lines.push(`Slide ${index + 1} notes: ${text}`);
+    }
+  }
+  return lines;
+}
+
 export async function comparableLines(
   relativePath: string,
   bytes: Uint8Array,
@@ -86,6 +145,9 @@ export async function comparableLines(
   }
   if (/\.xlsx$/i.test(relativePath)) {
     return workbookCells(bytes).catch(() => []);
+  }
+  if (/\.pptx$/i.test(relativePath)) {
+    return deckLines(bytes).catch(() => []);
   }
   return new TextDecoder().decode(bytes).split(/\r?\n/);
 }

@@ -96,6 +96,7 @@ import {
 import { extractDocumentTitleFromText } from "~/atum/documentTitle";
 import { filePreviewRenderer, missingFileRenderer, workFileNotices } from "~/atum/seams";
 import { isWorkSheetsStudioEnabled } from "~/atum/studios/workSheetsStudioFlag";
+import { isWorkSlidesStudioEnabled } from "~/atum/studios/workSlidesStudioFlag";
 import { useActiveAtumSurfaceMode } from "~/atum/surfaceMode";
 import {
   getWorkEditorMountKey,
@@ -789,6 +790,7 @@ function WorkspaceDocumentPreview(props: {
             refreshRevision: props.refreshRevision,
             initialPage: savedFileView?.page,
             targetPage: props.revealTarget?.page,
+            targetSlide: props.revealTarget?.slide,
             highlight: props.revealTarget?.highlight,
             navigationRequestId: props.revealRequestId,
             canEdit: true,
@@ -1696,6 +1698,7 @@ function FilePreviewPanelContent({
     canWriteFiles,
     binaryFileWrites: serverConfig?.environment.capabilities.binaryFileWrites === true,
     sheetsStudio: isWorkSheetsStudioEnabled(),
+    slidesStudio: isWorkSlidesStudioEnabled(),
   });
   const [explorerOpen, setExplorerOpen] = useState(() => initialExplorerOpen(explorerPreference));
   const [documentActionsSlot, setDocumentActionsSlot] = useState<HTMLElement | null>(null);

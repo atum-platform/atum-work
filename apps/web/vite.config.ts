@@ -120,6 +120,17 @@ const networkGuards = new WeakMap<object, { external: string[]; local: string[] 
 
 const browserTestProject = {
   extends: true,
+  plugins: [
+    {
+      name: "atum-presentation-worker-test-imports",
+      transform(code, id) {
+        if (!id.includes("/office/presentation.worker.ts?")) return;
+        // Vitest installs this helper in the worker body. Static dependencies already use
+        // dynamic imports during initialization, so it must run before those imports.
+        return `import "data:text/javascript,globalThis.__vitest_browser_runner__={wrapDynamicImport:(f,s)=>f(s)}";\n${code}`;
+      },
+    },
+  ],
   // Pre-bundle lazy browser and worker dependencies to avoid mid-run reloads.
   optimizeDeps: {
     include: [
@@ -142,6 +153,8 @@ const browserTestProject = {
       "@betteroffice/docx/yrs",
       "@betteroffice/fonts",
       "@betteroffice/pptx",
+      "@betteroffice/pptx-i18n",
+      "@betteroffice/pptx-react",
       "@betteroffice/xlsx",
       "@betteroffice/xlsx/headless",
       "@betteroffice/xlsx-react",
@@ -181,13 +194,24 @@ const browserTestProject = {
         pointerUp: async ({ page }) => {
           await page.mouse.up();
         },
+        // A pointer drag in steps, for canvas gestures (moving a slide shape).
+        pointerMove: async ({ page }, x: number, y: number) => {
+          await page.mouse.move(x, y, { steps: 8 });
+        },
         // Work studio offline proof (plan 6.1 BO-3): refuses every request that would leave the
         // test server, workers included, and lists what was refused. The lists only grow: test
         // files run side by side, so one file's guard must not erase another's evidence.
         blockExternalNetwork: async ({ page }) => {
           const origin = new URL(page.url()).origin;
           const context = page.context();
-          if (networkGuards.has(context)) return;
+          // Vitest reuses contexts between files when there are fewer workers than suites.
+          // Keep the route installed, but start a fresh request log for each guarded test.
+          const existing = networkGuards.get(context);
+          if (existing) {
+            existing.external.length = 0;
+            existing.local.length = 0;
+            return;
+          }
           const guard = { external: [] as string[], local: [] as string[] };
           networkGuards.set(context, guard);
           await context.route("**/*", (route) => {
@@ -246,6 +270,33 @@ const browserTestProject = {
               verify: await workbook.verify(),
               sheets: workbook.list(),
               reads: refs.map((ref) => workbook.readCells(ref)),
+            }),
+          ) as unknown;
+        },
+        // The same engine for a deck the Slides studio saved: verify (save and reopen), the
+        // outline of every slide, and the slide count after an exported copy reopens.
+        officeVerifyPptx: async (_context, base64: string) => {
+          const { createRequire } = await import("node:module");
+          const { pathToFileURL } = await import("node:url");
+          const serverRequire = createRequire(new URL("../server/package.json", import.meta.url));
+          const agents = (await import(
+            pathToFileURL(serverRequire.resolve("@betteroffice/agents")).href
+          )) as {
+            openPptx: (bytes: Uint8Array) => Promise<{
+              verify?: () => Promise<unknown>;
+              overview: () => { slides: number };
+              outline: (options?: unknown) => unknown;
+              export: () => Promise<Uint8Array>;
+            }>;
+          };
+          const deck = await agents.openPptx(new Uint8Array(Buffer.from(base64, "base64")));
+          const reopened = await agents.openPptx(await deck.export());
+          return JSON.parse(
+            JSON.stringify({
+              verify: typeof deck.verify === "function" ? await deck.verify() : null,
+              slides: deck.overview().slides,
+              outline: deck.outline(),
+              reopenedSlides: reopened.overview().slides,
             }),
           ) as unknown;
         },
