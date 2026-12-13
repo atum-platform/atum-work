@@ -10,6 +10,8 @@ import type {
   RunId,
   ThreadId,
   WorkDeliverableFormat,
+  WorkUserEditEntry,
+  WorkUserEditSummary,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -2038,31 +2040,85 @@ const resolvePanelFileWithinWorkspace = (
   };
 };
 
+const WORK_ACTIVE_PANEL_MAX_JOURNAL_LINES = 10;
+const WORK_ACTIVE_PANEL_MAX_JOURNAL_BYTES = 1_536;
+
+export function formatUserEditSummaryLine(entry: WorkUserEditEntry): string {
+  const raw = entry.summary;
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return `[#${entry.seq}] ${entry.path}: changed`;
+  }
+  const summary = raw as Partial<WorkUserEditSummary>;
+  switch (summary.kind) {
+    case "text": {
+      const anchor = summary.anchor ? ` @ ${summary.anchor}` : "";
+      const diff = (summary.diff ?? "").trim().replace(/\s+/gu, " ");
+      return `[#${entry.seq}] ${entry.path} (text${anchor}): ${diff || "updated"}`;
+    }
+    case "cells": {
+      const sampleText =
+        summary.samples && summary.samples.length > 0
+          ? ` (${summary.samples
+              .slice(0, 3)
+              .map((s) => `${s.cell}: ${s.before ?? ""} -> ${s.after ?? ""}`)
+              .join("; ")})`
+          : "";
+      return `[#${entry.seq}] ${entry.path} (cells ${summary.sheet}!${summary.range}, ${summary.count} ${summary.valueKind ?? "value"} edits)${sampleText}`;
+    }
+    case "format": {
+      const props = (summary.properties ?? []).join(", ");
+      return `[#${entry.seq}] ${entry.path} (format ${summary.target}): ${props || "updated"}`;
+    }
+    case "layout": {
+      const move =
+        summary.from || summary.to ? ` (${summary.from ?? "?"} -> ${summary.to ?? "?"})` : "";
+      return `[#${entry.seq}] ${entry.path} (layout ${summary.action} ${summary.target})${move}`;
+    }
+    case "structure": {
+      const detail = summary.detail ? `: ${summary.detail}` : "";
+      return `[#${entry.seq}] ${entry.path} (structure ${summary.change})${detail}`;
+    }
+    case "collapsed":
+      return `[#${entry.seq}] ${summary.text ?? `${summary.count} earlier edits to ${entry.path}`}`;
+    case "opaque":
+      return `[#${entry.seq}] ${entry.path}: ${summary.note ?? "changed, details unavailable"}`;
+    default:
+      return `[#${entry.seq}] ${entry.path}: changed`;
+  }
+}
+
 export function formatActivePanelAppContext(
-  panel: ActivePanelContext,
+  panel: ActivePanelContext | undefined,
   cwd: string | null,
+  options?: { readonly pendingUserEdits?: ReadonlyArray<WorkUserEditEntry> | undefined },
 ): { readonly key: "work_active_panel"; readonly text: string } | undefined {
+  const pendingUserEdits = options?.pendingUserEdits ?? [];
   const resolvedRoot = cwd ? NodePath.resolve(cwd) : null;
   const canonicalRoot = resolvedRoot === null ? undefined : canonicalRealPath(resolvedRoot);
   const resolvedActive =
-    panel.activeFile === undefined
+    panel?.activeFile === undefined
       ? undefined
       : resolvePanelFileWithinWorkspace(resolvedRoot, canonicalRoot, panel.activeFile.relativePath);
   const seenTabs = new Set<string>(
     resolvedActive === undefined ? [] : [resolvedActive.relativePath],
   );
   const otherFiles: ResolvedPanelFilePath[] = [];
-  for (const filePath of panel.openFilePaths) {
+  for (const filePath of panel?.openFilePaths ?? []) {
     const resolvedTab = resolvePanelFileWithinWorkspace(resolvedRoot, canonicalRoot, filePath);
     if (resolvedTab === undefined || seenTabs.has(resolvedTab.relativePath)) continue;
     seenTabs.add(resolvedTab.relativePath);
     otherFiles.push(resolvedTab);
   }
-  if (resolvedActive === undefined && otherFiles.length === 0) return undefined;
+  if (resolvedActive === undefined && otherFiles.length === 0 && pendingUserEdits.length === 0) {
+    return undefined;
+  }
 
-  const headerLine = `Right-hand side panel: ${panel.isOpen ? "open" : "closed"}`;
+  const headerParts = [`Right-hand side panel: ${panel?.isOpen ? "open" : "closed"}`];
+  if (panel?.windowId) headerParts.push(`window: ${panel.windowId}`);
+  if (panel?.panelRevision !== undefined) headerParts.push(`revision: ${panel.panelRevision}`);
+  const headerLine = headerParts.join(" | ");
   const lines: string[] = [headerLine];
-  if (resolvedActive !== undefined && panel.activeFile !== undefined) {
+  if (resolvedActive !== undefined && panel?.activeFile !== undefined) {
     const detailLines: string[] = [];
     if (panel.activeFile.slideIndex !== undefined) {
       detailLines.push(
@@ -2099,15 +2155,23 @@ export function formatActivePanelAppContext(
         lines.push(detailLine);
       }
     }
-    const normalizedSelection = panel.activeFile.selection?.trim().replace(/\s+/gu, " ");
+    const rawSelection = panel.selection ?? panel.activeFile.selection;
+    const normalizedSelection = rawSelection?.trim().replace(/\s+/gu, " ");
     if (normalizedSelection) {
       const currentBytes = utf8ByteLength(lines.join("\n"));
       const remainingSelectionBytes = WORK_APP_CONTEXT_MAX_BYTES - currentBytes - 1;
       const selectionCap =
-        otherFiles.length > 0 ? Math.min(remainingSelectionBytes, 1_024) : remainingSelectionBytes;
+        otherFiles.length > 0 || pendingUserEdits.length > 0
+          ? Math.min(remainingSelectionBytes, 1_024)
+          : remainingSelectionBytes;
       if (selectionCap > utf8ByteLength("Selection: …")) {
         lines.push(truncateUtf8Bytes(`Selection: ${normalizedSelection}`, selectionCap));
       }
+    }
+  } else if (panel?.selection) {
+    const normalizedSelection = panel.selection.trim().replace(/\s+/gu, " ");
+    if (normalizedSelection) {
+      lines.push(truncateUtf8Bytes(`Selection: ${normalizedSelection}`, 1_024));
     }
   }
   if (otherFiles.length > 0) {
@@ -2137,6 +2201,29 @@ export function formatActivePanelAppContext(
       const summary = `Other open file tabs: +${hidden} more`;
       if (baseBytes + 1 + utf8ByteLength(summary) <= WORK_APP_CONTEXT_MAX_BYTES) {
         lines.push(summary);
+      }
+    }
+  }
+  if (pendingUserEdits.length > 0) {
+    const journalHeader = "Recent manual edits since last turn:";
+    const recentEdits = pendingUserEdits.slice(-WORK_ACTIVE_PANEL_MAX_JOURNAL_LINES);
+    const journalLines: string[] = [journalHeader];
+    let journalBytes = utf8ByteLength(journalHeader);
+    for (const entry of recentEdits) {
+      const formatted = `- ${truncateUtf8Bytes(formatUserEditSummaryLine(entry), 240)}`;
+      const lineBytes = 1 + utf8ByteLength(formatted);
+      if (journalBytes + lineBytes > WORK_ACTIVE_PANEL_MAX_JOURNAL_BYTES) break;
+      journalLines.push(formatted);
+      journalBytes += lineBytes;
+    }
+    if (journalLines.length > 1) {
+      const currentBytes = utf8ByteLength(lines.join("\n"));
+      const block = journalLines.join("\n");
+      const remaining = WORK_APP_CONTEXT_MAX_BYTES - currentBytes - 1;
+      if (remaining > utf8ByteLength(journalHeader) + 8) {
+        lines.push(
+          truncateUtf8Bytes(block, Math.min(remaining, WORK_ACTIVE_PANEL_MAX_JOURNAL_BYTES)),
+        );
       }
     }
   }

@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
+  ARTIFACT_LIVE_DEDUP_CAPACITY,
+  ARTIFACT_MAX_REQUEST_REPLAY_MS,
+  ArtifactFileSync,
+  type ArtifactWriteOutcome,
+  type ArtifactWriteRequest,
+} from "./artifactFileSync";
+import {
   bytesToBase64,
   diskChangeAction,
   DocxFileSync,
@@ -144,4 +151,241 @@ it("encodes bytes as base64 the way the server decodes them", () => {
   const large = Uint8Array.from({ length: 70_000 }, (_, index) => index % 256);
   expect(bytesToBase64(bytes(0, 255, 128))).toBe("AP+A");
   expect(atob(bytesToBase64(large)).length).toBe(large.length);
+});
+
+describe("ArtifactFileSync (W2a C4/C6 & §5.5)", () => {
+  it("re-checks dirty AFTER async serialize(): renewed typing during serialization reports 'dirty', never 'clean'", async () => {
+    const initial: Uint8Array = bytes(1);
+    const disk: { bytes: Uint8Array } = { bytes: initial };
+    const editor: { bytes: Uint8Array } = { bytes: initial };
+    let resolveSerialize!: (value: Uint8Array | null) => void;
+    const serializeStarted = new Promise<void>((resolve) => {
+      // resolved when serialize starts
+      void resolve;
+    });
+    void serializeStarted;
+    let serializeHook: (() => void) | undefined;
+
+    const sync = new ArtifactFileSync(
+      {
+        serialize: () =>
+          new Promise<Uint8Array | null>((resolve) => {
+            resolveSerialize = resolve;
+            serializeHook?.();
+          }),
+        load: (next) => {
+          editor.bytes = next;
+        },
+        write: async (req) => {
+          disk.bytes = req.bytes;
+          return { status: "saved", resultSha256: await sha256Hex(req.bytes) };
+        },
+        readDisk: async () => disk.bytes,
+        onStateChange: () => {},
+      },
+      await sha256Hex(initial),
+      100,
+    );
+
+    editor.bytes = bytes(1, 2);
+    sync.edited();
+
+    const serializeBegan = new Promise<void>((resolve) => {
+      serializeHook = resolve;
+    });
+    const flushPromise = sync.flush();
+    await serializeBegan;
+
+    // Renewed typing arrives WHILE serialize() is held open!
+    editor.bytes = bytes(1, 2, 3);
+    sync.edited();
+
+    resolveSerialize(bytes(1, 2));
+    const flushResult = await flushPromise;
+    expect(flushResult.status).toBe("dirty");
+    expect(sync.dirty).toBe(true);
+    sync.dispose();
+  });
+
+  it("reports 'failed' when serialize() returns null instead of silently resolving clean", async () => {
+    const initial = bytes(1);
+    const states: DocxFileSyncState[] = [];
+    const sync = new ArtifactFileSync(
+      {
+        serialize: async () => null,
+        load: () => {},
+        write: async () => ({ status: "saved" }),
+        readDisk: async () => initial,
+        onStateChange: (state) => states.push(state),
+      },
+      await sha256Hex(initial),
+      100,
+    );
+
+    sync.edited();
+    const res = await sync.flush();
+    expect(res.status).toBe("failed");
+    expect(res.diskSha256).toBeNull();
+    expect(states.at(-1)?.saveFailed).toBe(true);
+    sync.dispose();
+  });
+
+  it("attaches requestId to every write, replays within 10 minutes on lost ACK, and refuses replay after 10 minutes", async () => {
+    const initial: Uint8Array = bytes(1);
+    const disk: { bytes: Uint8Array } = { bytes: initial };
+    const editor: { bytes: Uint8Array } = { bytes: bytes(1, 2) };
+    let now = 1_000_000;
+    let idSeq = 0;
+    const sentRequests: ArtifactWriteRequest[] = [];
+    const nextOutcome: ArtifactWriteOutcome = { status: "failed" };
+
+    const sync = new ArtifactFileSync(
+      {
+        serialize: async () => editor.bytes,
+        load: (next) => {
+          editor.bytes = next;
+        },
+        write: async (req) => {
+          sentRequests.push(req);
+          return nextOutcome;
+        },
+        readDisk: async () => disk.bytes,
+        onStateChange: () => {},
+        now: () => now,
+        createId: () => `id-${++idSeq}`,
+      },
+      await sha256Hex(initial),
+      100,
+    );
+
+    sync.edited();
+    // First send fails (e.g. lost ACK)
+    const r1 = await sync.flush();
+    expect(r1.status).toBe("failed");
+    expect(sentRequests).toHaveLength(1);
+    const firstReqId = sentRequests[0]!.requestId;
+
+    // Retry 5 minutes later -> reuses the EXACT same requestId!
+    now += 5 * 60 * 1000;
+    const r2 = await sync.flush();
+    expect(r2.status).toBe("failed");
+    expect(sentRequests).toHaveLength(2);
+    expect(sentRequests[1]!.requestId).toBe(firstReqId);
+
+    // Retry past 10 minutes (> ARTIFACT_MAX_REQUEST_REPLAY_MS) -> MUST NOT replay old requestId!
+    now += ARTIFACT_MAX_REQUEST_REPLAY_MS + 1;
+    const r3 = await sync.flush();
+    expect(r3.status).toBe("failed");
+    expect(sentRequests).toHaveLength(2); // did NOT send a replay!
+    sync.dispose();
+  });
+
+  it("handles already_committed when disk moved to restored H0 by reloading clean editor with fresh editorInstanceId", async () => {
+    const h0Bytes: Uint8Array = bytes(10);
+    const h1Bytes: Uint8Array = bytes(20);
+    const h0 = await sha256Hex(h0Bytes);
+    const h1 = await sha256Hex(h1Bytes);
+    const disk: { bytes: Uint8Array } = { bytes: h0Bytes }; // user restored H0 on disk
+    const editor: { bytes: Uint8Array } = { bytes: h1Bytes };
+    const loads: Uint8Array[] = [];
+
+    const sync = new ArtifactFileSync(
+      {
+        serialize: async () => editor.bytes,
+        load: (next) => {
+          editor.bytes = next;
+          loads.push(next);
+        },
+        write: async () => ({
+          status: "already_committed",
+          resultSha256: h1,
+          currentSha256: h0,
+        }),
+        readDisk: async () => disk.bytes,
+        onStateChange: () => {},
+      },
+      h0,
+      100,
+    );
+
+    const originalInstanceId = sync.editorInstanceId;
+    sync.edited();
+    const res = await sync.flush();
+    expect(res.status).toBe("clean");
+    expect(loads).toEqual([h0Bytes]);
+    expect(editor.bytes).toEqual(h0Bytes);
+    expect(sync.baseSha256).toBe(h0);
+    expect(sync.editorInstanceId).not.toBe(originalInstanceId);
+    sync.dispose();
+  });
+
+  it("maintains 64-entry live-request dedup memory, attaches liveRequestIds on first save, and regenerates editorInstanceId on reload", async () => {
+    const initial: Uint8Array = bytes(1);
+    const disk: { bytes: Uint8Array } = { bytes: initial };
+    let editorBytes: Uint8Array = initial;
+    const sentLiveIds: ReadonlyArray<string>[] = [];
+
+    const sync = new ArtifactFileSync(
+      {
+        serialize: async () => editorBytes,
+        load: (next) => {
+          editorBytes = next;
+        },
+        write: async (req) => {
+          sentLiveIds.push(req.liveRequestIds);
+          disk.bytes = req.bytes;
+          return { status: "saved", resultSha256: await sha256Hex(req.bytes) };
+        },
+        readDisk: async () => disk.bytes,
+        onStateChange: () => {},
+      },
+      await sha256Hex(initial),
+      100,
+    );
+
+    const instance1 = sync.editorInstanceId;
+    let applyCount = 0;
+    const first = await sync.executeLiveRequest("live-1", () => {
+      applyCount += 1;
+      editorBytes = bytes(1, 9);
+      return { ok: true };
+    });
+    expect(first.deduplicated).toBe(false);
+    expect(applyCount).toBe(1);
+
+    // Repeating same requestId returns recorded result WITHOUT re-applying!
+    const dup = await sync.executeLiveRequest("live-1", () => {
+      applyCount += 1;
+      return { ok: false };
+    });
+    expect(dup.deduplicated).toBe(true);
+    expect(dup.result).toEqual({ ok: true });
+    expect(applyCount).toBe(1);
+    expect(sync.lookupLiveRequest("live-1")).toMatchObject({
+      found: true,
+      outcome: "applied",
+      editorVersion: first.editorVersion,
+    });
+
+    // First save attaches liveRequestIds: ["live-1"]; second save clears it!
+    const flush1 = await sync.flush();
+    expect(flush1.status).toBe("clean");
+    expect(sentLiveIds).toEqual([["live-1"]]);
+    expect(sync.pendingLiveRequestIds).toEqual([]);
+
+    // Fill 64 more live requests -> evicts `live-1` beyond 64-entry capacity!
+    for (let i = 2; i <= ARTIFACT_LIVE_DEDUP_CAPACITY + 1; i += 1) {
+      await sync.executeLiveRequest(`live-${i}`, () => i);
+    }
+    expect(sync.lookupLiveRequest("live-1")).toEqual({ found: false });
+    expect(sync.lookupLiveRequest(`live-${ARTIFACT_LIVE_DEDUP_CAPACITY + 1}`).found).toBe(true);
+
+    // Reload regenerates editorInstanceId!
+    disk.bytes = bytes(9, 9);
+    await sync.flush();
+    disk.bytes = bytes(8, 8);
+    await sync.diskChanged();
+    expect(sync.editorInstanceId).not.toBe(instance1);
+    sync.dispose();
+  });
 });

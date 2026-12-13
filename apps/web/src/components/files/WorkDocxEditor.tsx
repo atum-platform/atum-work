@@ -110,7 +110,14 @@ export default function WorkDocxEditor(props: WorkDocxEditorProps) {
     return bytes;
   };
 
-  const write = async (bytes: Uint8Array, expectedSha256: string): Promise<DocxWriteOutcome> => {
+  const write = async (
+    bytes: Uint8Array,
+    expectedSha256: string,
+    meta?: {
+      readonly requestId: string;
+      readonly liveRequestIds: ReadonlyArray<string>;
+    },
+  ): Promise<DocxWriteOutcome> => {
     const { writeFile: run, props: current } = latest.current;
     const result = await run({
       environmentId: current.environmentId,
@@ -120,9 +127,28 @@ export default function WorkDocxEditor(props: WorkDocxEditorProps) {
         contents: bytesToBase64(bytes),
         encoding: "base64",
         expectedSha256,
+        ...(current.threadRef === undefined ? {} : { threadId: current.threadRef.threadId }),
+        ...(meta?.requestId === undefined ? {} : { requestId: meta.requestId }),
+        ...(meta !== undefined && meta.liveRequestIds.length > 0
+          ? { liveRequestIds: [...meta.liveRequestIds] }
+          : {}),
       },
     });
-    if (result._tag === "Success") return "saved";
+    if (result._tag === "Success") {
+      if (result.value.alreadyCommitted && result.value.resultSha256 !== undefined) {
+        return {
+          status: "already_committed",
+          resultSha256: result.value.resultSha256,
+          currentSha256: result.value.currentSha256 ?? null,
+        };
+      }
+      return {
+        status: "saved",
+        ...(result.value.resultSha256 === undefined
+          ? {}
+          : { resultSha256: result.value.resultSha256 }),
+      };
+    }
     if (isAtomCommandInterrupted(result)) return "failed";
     return isStaleWrite(squashAtomCommandFailure(result)) ? "stale" : "failed";
   };

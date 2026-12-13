@@ -3,6 +3,7 @@ import { GitPreparePullRequestThreadInput, GitRunStackedActionInput } from "./gi
 import {
   AuthAccessWriteScope,
   AuthEnvironmentMaintainScope,
+  AuthFilesystemReadScope,
   AuthFilesystemWriteScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
@@ -119,6 +120,11 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.agentFeedbackAnswerRequest]: AuthOrchestrationOperateScope,
   // Persists durable Work thread view state on the server.
   [WS_METHODS.workPanelReport]: AuthOrchestrationOperateScope,
+  [WS_METHODS.workPanelBrokerConnect]: AuthOrchestrationOperateScope,
+  [WS_METHODS.workPanelBrokerUpdateOpenFiles]: AuthOrchestrationOperateScope,
+  [WS_METHODS.workPanelBrokerRespond]: AuthOrchestrationOperateScope,
+  [WS_METHODS.workFilesListHistory]: AuthFilesystemReadScope,
+  [WS_METHODS.workFilesRestoreHistory]: AuthFilesystemWriteScope,
 } as const;
 export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 

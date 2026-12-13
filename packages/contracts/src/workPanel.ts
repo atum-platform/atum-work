@@ -13,6 +13,8 @@ export const WORK_THREAD_VIEW_STATE_MAX_BYTES = 64 * 1024;
 export const WORK_THREAD_VIEW_STATE_MAX_FILES = 32;
 export const WORK_THREAD_VIEW_STATE_MAX_SURFACES = 64;
 export const WORK_THREAD_VIEW_STATE_MAX_USER_EDITS = 200;
+export const WORK_USER_EDITS_MAX_BYTES = 16 * 1024;
+export const WORK_USER_EDITS_MAX_CELL_SAMPLES = 8;
 
 export const WorkPanelFileSurface = Schema.Struct({
   id: TrimmedNonEmptyString,
@@ -85,11 +87,94 @@ export const WorkFileViewState = Schema.Struct({
 });
 export type WorkFileViewState = typeof WorkFileViewState.Type;
 
+export const WorkUserEditTextSummary = Schema.Struct({
+  kind: Schema.Literal("text"),
+  path: TrimmedNonEmptyString,
+  anchor: Schema.optionalKey(TrimmedNonEmptyString),
+  diff: Schema.String,
+});
+export type WorkUserEditTextSummary = typeof WorkUserEditTextSummary.Type;
+
+export const WorkUserEditCellSample = Schema.Struct({
+  cell: TrimmedNonEmptyString,
+  before: Schema.optionalKey(Schema.String),
+  after: Schema.optionalKey(Schema.String),
+});
+export type WorkUserEditCellSample = typeof WorkUserEditCellSample.Type;
+
+export const WorkUserEditCellsSummary = Schema.Struct({
+  kind: Schema.Literal("cells"),
+  sheet: TrimmedNonEmptyString,
+  range: TrimmedNonEmptyString,
+  valueKind: Schema.Literals(["value", "formula"]),
+  count: PositiveInt,
+  samples: Schema.Array(WorkUserEditCellSample).check(
+    Schema.isMaxLength(WORK_USER_EDITS_MAX_CELL_SAMPLES),
+  ),
+});
+export type WorkUserEditCellsSummary = typeof WorkUserEditCellsSummary.Type;
+
+export const WorkUserEditFormatSummary = Schema.Struct({
+  kind: Schema.Literal("format"),
+  target: TrimmedNonEmptyString,
+  properties: Schema.Array(TrimmedNonEmptyString),
+});
+export type WorkUserEditFormatSummary = typeof WorkUserEditFormatSummary.Type;
+
+export const WorkUserEditLayoutSummary = Schema.Struct({
+  kind: Schema.Literal("layout"),
+  target: TrimmedNonEmptyString,
+  action: Schema.Literals(["move", "resize", "reorder", "insert", "delete"]),
+  from: Schema.optionalKey(Schema.String),
+  to: Schema.optionalKey(Schema.String),
+});
+export type WorkUserEditLayoutSummary = typeof WorkUserEditLayoutSummary.Type;
+
+export const WorkUserEditStructureSummary = Schema.Struct({
+  kind: Schema.Literal("structure"),
+  change: TrimmedNonEmptyString,
+  detail: Schema.optionalKey(Schema.String),
+});
+export type WorkUserEditStructureSummary = typeof WorkUserEditStructureSummary.Type;
+
+export const WorkUserEditOpaqueSummary = Schema.Struct({
+  kind: Schema.Literal("opaque"),
+  path: TrimmedNonEmptyString,
+  note: Schema.optionalKey(Schema.String),
+});
+export type WorkUserEditOpaqueSummary = typeof WorkUserEditOpaqueSummary.Type;
+
+export const WorkUserEditCollapsedSummary = Schema.Struct({
+  kind: Schema.Literal("collapsed"),
+  path: TrimmedNonEmptyString,
+  count: PositiveInt,
+  text: TrimmedNonEmptyString,
+});
+export type WorkUserEditCollapsedSummary = typeof WorkUserEditCollapsedSummary.Type;
+
+export const WorkUserEditSummary = Schema.Union([
+  WorkUserEditTextSummary,
+  WorkUserEditCellsSummary,
+  WorkUserEditFormatSummary,
+  WorkUserEditLayoutSummary,
+  WorkUserEditStructureSummary,
+  WorkUserEditOpaqueSummary,
+  WorkUserEditCollapsedSummary,
+]);
+export type WorkUserEditSummary = typeof WorkUserEditSummary.Type;
+
+export const WorkUserEditInput = Schema.Struct({
+  path: TrimmedNonEmptyString,
+  at: Schema.optionalKey(IsoDateTime),
+  summary: WorkUserEditSummary,
+});
+export type WorkUserEditInput = typeof WorkUserEditInput.Type;
+
 export const WorkUserEditEntry = Schema.Struct({
   seq: NonNegativeInt,
   path: TrimmedNonEmptyString,
   at: IsoDateTime,
-  summary: Schema.Json,
+  summary: Schema.Union([WorkUserEditSummary, Schema.Json]),
 });
 export type WorkUserEditEntry = typeof WorkUserEditEntry.Type;
 
@@ -131,6 +216,7 @@ export const WorkPanelReportPatch = Schema.Struct({
   panel: Schema.optionalKey(WorkPanelViewState),
   files: Schema.optionalKey(Schema.Record(Schema.String, Schema.NullOr(WorkFileViewState))),
   presence: Schema.optionalKey(WorkPanelPresencePatch),
+  userEdits: Schema.optionalKey(Schema.Array(WorkUserEditInput)),
 });
 export type WorkPanelReportPatch = typeof WorkPanelReportPatch.Type;
 
@@ -152,9 +238,11 @@ export const WorkPanelReportResult = Schema.Union([
     stale: Schema.Literal(true),
     revision: NonNegativeInt,
     state: ThreadWorkspaceState,
+    connectionId: Schema.optionalKey(TrimmedNonEmptyString),
   }),
   Schema.Struct({
     revision: NonNegativeInt,
+    connectionId: Schema.optionalKey(TrimmedNonEmptyString),
   }),
 ]);
 export type WorkPanelReportResult = typeof WorkPanelReportResult.Type;
@@ -164,5 +252,183 @@ export class WorkPanelReportError extends Schema.TaggedError<WorkPanelReportErro
   {
     code: Schema.Literals(["payload_too_large", "invalid_state", "unavailable"]),
     message: Schema.String,
+  },
+) {}
+
+export const WorkPanelBrokerOpenFile = Schema.Struct({
+  relativePath: TrimmedNonEmptyString,
+  editorInstanceId: TrimmedNonEmptyString,
+  editorVersion: Schema.optionalKey(NonNegativeInt),
+});
+export type WorkPanelBrokerOpenFile = typeof WorkPanelBrokerOpenFile.Type;
+
+export const WorkPanelBrokerConnectInput = Schema.Struct({
+  threadId: ThreadId,
+  windowId: TrimmedNonEmptyString,
+  openFiles: Schema.Array(WorkPanelBrokerOpenFile),
+});
+export type WorkPanelBrokerConnectInput = typeof WorkPanelBrokerConnectInput.Type;
+
+export const WorkPanelBrokerUpdateOpenFilesInput = Schema.Struct({
+  threadId: ThreadId,
+  openFiles: Schema.Array(WorkPanelBrokerOpenFile),
+});
+export type WorkPanelBrokerUpdateOpenFilesInput = typeof WorkPanelBrokerUpdateOpenFilesInput.Type;
+
+export const WorkPanelBrokerFlushRequest = Schema.Struct({
+  kind: Schema.Literal("flush"),
+  requestId: TrimmedNonEmptyString,
+  threadId: ThreadId,
+  relativePath: TrimmedNonEmptyString,
+});
+export type WorkPanelBrokerFlushRequest = typeof WorkPanelBrokerFlushRequest.Type;
+
+export const WorkPanelBrokerLiveEditRequest = Schema.Struct({
+  kind: Schema.Literal("live_edit"),
+  requestId: TrimmedNonEmptyString,
+  threadId: ThreadId,
+  relativePath: TrimmedNonEmptyString,
+  baseSha256: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
+  expectedVersion: NonNegativeInt,
+  selection: Schema.optionalKey(Schema.String),
+  operation: TrimmedNonEmptyString,
+  payload: Schema.Json,
+});
+export type WorkPanelBrokerLiveEditRequest = typeof WorkPanelBrokerLiveEditRequest.Type;
+
+export const WorkPanelBrokerDedupQueryRequest = Schema.Struct({
+  kind: Schema.Literal("dedup_query"),
+  requestId: TrimmedNonEmptyString,
+  threadId: ThreadId,
+  relativePath: TrimmedNonEmptyString,
+  queryRequestId: TrimmedNonEmptyString,
+});
+export type WorkPanelBrokerDedupQueryRequest = typeof WorkPanelBrokerDedupQueryRequest.Type;
+
+export const WorkPanelBrokerConnectedEvent = Schema.Struct({
+  kind: Schema.Literal("connected"),
+  connectionId: TrimmedNonEmptyString,
+});
+export type WorkPanelBrokerConnectedEvent = typeof WorkPanelBrokerConnectedEvent.Type;
+
+export const WorkPanelBrokerServerEvent = Schema.Union([
+  WorkPanelBrokerConnectedEvent,
+  WorkPanelBrokerFlushRequest,
+  WorkPanelBrokerLiveEditRequest,
+  WorkPanelBrokerDedupQueryRequest,
+]);
+export type WorkPanelBrokerServerEvent = typeof WorkPanelBrokerServerEvent.Type;
+
+export const WorkPanelBrokerFlushResponse = Schema.Struct({
+  kind: Schema.Literal("flush"),
+  requestId: TrimmedNonEmptyString,
+  state: Schema.Literals(["clean", "dirty", "conflict", "failed"]),
+  diskSha256: Schema.NullOr(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))),
+  editorVersion: NonNegativeInt,
+});
+export type WorkPanelBrokerFlushResponse = typeof WorkPanelBrokerFlushResponse.Type;
+
+export const WorkPanelBrokerLiveEditResponse = Schema.Struct({
+  kind: Schema.Literal("live_edit"),
+  requestId: TrimmedNonEmptyString,
+  status: Schema.Literals(["applied", "stale_target", "failed"]),
+  editorVersion: Schema.optionalKey(NonNegativeInt),
+  currentSha256: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  reason: Schema.optionalKey(Schema.String),
+  result: Schema.optionalKey(Schema.Json),
+});
+export type WorkPanelBrokerLiveEditResponse = typeof WorkPanelBrokerLiveEditResponse.Type;
+
+export const WorkPanelBrokerDedupQueryResponse = Schema.Struct({
+  kind: Schema.Literal("dedup_query"),
+  requestId: TrimmedNonEmptyString,
+  found: Schema.Boolean,
+  outcome: Schema.optionalKey(Schema.Literals(["applied", "not_applied"])),
+  editorVersion: Schema.optionalKey(NonNegativeInt),
+});
+export type WorkPanelBrokerDedupQueryResponse = typeof WorkPanelBrokerDedupQueryResponse.Type;
+
+export const WorkPanelBrokerRespondInput = Schema.Union([
+  WorkPanelBrokerFlushResponse,
+  WorkPanelBrokerLiveEditResponse,
+  WorkPanelBrokerDedupQueryResponse,
+]);
+export type WorkPanelBrokerRespondInput = typeof WorkPanelBrokerRespondInput.Type;
+
+export class WorkPanelBrokerRpcError extends Schema.TaggedError<WorkPanelBrokerRpcError>()(
+  "WorkPanelBrokerRpcError",
+  {
+    code: Schema.Literals(["unavailable", "not_found", "invalid_request"]),
+    message: Schema.String,
+  },
+) {}
+
+export const WorkHeldPathSummary = Schema.Struct({
+  requestId: TrimmedNonEmptyString,
+  path: TrimmedNonEmptyString,
+  baseSha256: Schema.NullOr(Schema.String),
+  expectedVersion: Schema.NullOr(NonNegativeInt),
+  state: Schema.Literals(["dispatched", "unknown_outcome"]),
+  at: IsoDateTime,
+});
+export type WorkHeldPathSummary = typeof WorkHeldPathSummary.Type;
+
+export const WorkFileHistoryWriter = Schema.Literals(["user", "assistant", "restore", "turnstart"]);
+export type WorkFileHistoryWriter = typeof WorkFileHistoryWriter.Type;
+
+export const WorkFileHistoryEntry = Schema.Struct({
+  entryId: TrimmedNonEmptyString,
+  relativePath: TrimmedNonEmptyString,
+  timestamp: TrimmedNonEmptyString,
+  writer: WorkFileHistoryWriter,
+  sizeBytes: NonNegativeInt,
+  sha256: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
+});
+export type WorkFileHistoryEntry = typeof WorkFileHistoryEntry.Type;
+
+export const WorkFilesListHistoryInput = Schema.Struct({
+  threadId: ThreadId,
+  cwd: TrimmedNonEmptyString,
+  relativePath: TrimmedNonEmptyString,
+});
+export type WorkFilesListHistoryInput = typeof WorkFilesListHistoryInput.Type;
+
+export const WorkFilesListHistoryResult = Schema.Struct({
+  relativePath: TrimmedNonEmptyString,
+  entries: Schema.Array(WorkFileHistoryEntry),
+});
+export type WorkFilesListHistoryResult = typeof WorkFilesListHistoryResult.Type;
+
+export const WorkFilesRestoreHistoryInput = Schema.Struct({
+  threadId: ThreadId,
+  cwd: TrimmedNonEmptyString,
+  relativePath: TrimmedNonEmptyString,
+  entryId: TrimmedNonEmptyString,
+  baseSha256: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
+  requestId: TrimmedNonEmptyString,
+});
+export type WorkFilesRestoreHistoryInput = typeof WorkFilesRestoreHistoryInput.Type;
+
+export const WorkFilesRestoreHistoryResult = Schema.Struct({
+  relativePath: TrimmedNonEmptyString,
+  resultSha256: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
+  alreadyCommitted: Schema.Boolean,
+  currentSha256: Schema.NullOr(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))),
+});
+export type WorkFilesRestoreHistoryResult = typeof WorkFilesRestoreHistoryResult.Type;
+
+export class WorkFilesHistoryError extends Schema.TaggedError<WorkFilesHistoryError>()(
+  "WorkFilesHistoryError",
+  {
+    code: Schema.Literals([
+      "unavailable",
+      "invalid_path",
+      "not_found",
+      "stale_base",
+      "missing_base",
+      "io_error",
+    ]),
+    message: Schema.String,
+    currentSha256: Schema.optionalKey(Schema.NullOr(Schema.String)),
   },
 ) {}

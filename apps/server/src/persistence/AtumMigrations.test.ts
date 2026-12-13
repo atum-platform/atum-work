@@ -1057,10 +1057,13 @@ describe("AtumMigrations", () => {
               atumRows.map((row) => [row.migration_id, row.name] as const),
               atumMigrationManifest,
             );
-            assert.deepStrictEqual(atumRows.at(-1), {
-              migration_id: 5,
-              name: "WorkThreadViewState",
-            });
+            assert.deepStrictEqual(
+              atumRows.find((row) => row.migration_id === 5),
+              {
+                migration_id: 5,
+                name: "WorkThreadViewState",
+              },
+            );
 
             const columns = yield* sql<{ readonly name: string }>`
               PRAGMA table_info(work_thread_view_state)
@@ -1094,6 +1097,120 @@ describe("AtumMigrations", () => {
             `;
             const remaining = yield* sql<{ readonly thread_id: string }>`
               SELECT thread_id FROM work_thread_view_state WHERE thread_id = 't-005'
+            `;
+            assert.deepStrictEqual(remaining, []);
+          }).pipe(Effect.provide(layerFromPath(dbPath).pipe(Layer.provide(NodeServices.layer))));
+        } finally {
+          NodeFS.rmSync(tempDir, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  it.effect(
+    "applies Atum migration 6 (WorkFileWriteLog) with indexes and cleans up rows on thread deletion",
+    () =>
+      Effect.gen(function* () {
+        const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "atum-mig-006-"));
+        const dbPath = NodePath.join(tempDir, "statev2.sqlite");
+        try {
+          yield* Effect.gen(function* () {
+            yield* runMigrations();
+            const sql = yield* SqlClient.SqlClient;
+            const atumRows = yield* sql<{ readonly migration_id: number; readonly name: string }>`
+              SELECT migration_id, name FROM ${sql(ATUM_MIGRATIONS_TABLE)} ORDER BY migration_id
+            `;
+            assert.deepStrictEqual(
+              atumRows.map((row) => [row.migration_id, row.name] as const),
+              atumMigrationManifest,
+            );
+            assert.deepStrictEqual(atumRows.at(-1), {
+              migration_id: 6,
+              name: "WorkFileWriteLog",
+            });
+
+            const columns = yield* sql<{ readonly name: string; readonly pk: number }>`
+              PRAGMA table_info(work_file_write_log)
+            `;
+            assert.deepStrictEqual(
+              columns.map((col) => col.name),
+              [
+                "thread_id",
+                "request_id",
+                "kind",
+                "path",
+                "base_sha256",
+                "result_sha256",
+                "temp_file_name",
+                "expected_version",
+                "writer",
+                "state",
+                "live_request_ids",
+                "window_id",
+                "editor_instance_id",
+                "at",
+              ],
+            );
+            assert.deepStrictEqual(
+              columns.filter((col) => col.pk > 0).map((col) => col.name),
+              ["thread_id", "request_id"],
+            );
+
+            const indexes = yield* sql<{ readonly name: string }>`
+              SELECT name FROM sqlite_master
+              WHERE type = 'index' AND tbl_name = 'work_file_write_log' AND sql IS NOT NULL
+              ORDER BY name
+            `;
+            assert.deepStrictEqual(
+              indexes.map((row) => row.name),
+              [
+                "idx_work_file_write_log_kind_state",
+                "idx_work_file_write_log_thread_at",
+                "idx_work_file_write_log_thread_path_state",
+              ],
+            );
+
+            const now = "2026-12-13T12:00:00.000Z";
+            yield* sql`
+              INSERT INTO orchestration_v2_projection_threads (
+                thread_id, project_id, title, default_provider, runtime_mode,
+                interaction_mode, active_provider_thread_id, created_at, updated_at,
+                archived_at, deleted_at, payload_json
+              ) VALUES (
+                't-006-soft', 'p-006', 'Memo', 'codex', 'full-access',
+                'default', NULL, ${now}, ${now},
+                NULL, NULL, '{}'
+              ), (
+                't-006-hard', 'p-006', 'Deck', 'codex', 'full-access',
+                'default', NULL, ${now}, ${now},
+                NULL, NULL, '{}'
+              )
+            `;
+            yield* sql`
+              INSERT INTO work_file_write_log (
+                thread_id, request_id, kind, path, base_sha256, result_sha256,
+                temp_file_name, expected_version, writer, state, live_request_ids, at
+              ) VALUES (
+                't-006-soft', 'req-1', 'write', 'Memo.docx', NULL, 'abc',
+                NULL, NULL, 'user', 'committed', NULL, ${now}
+              ), (
+                't-006-hard', 'req-2', 'live', 'Deck.pptx', 'def', NULL,
+                NULL, 1, 'assistant', 'unknown_outcome', NULL, ${now}
+              )
+            `;
+
+            // Soft delete cleans up work_file_write_log rows
+            yield* sql`
+              UPDATE orchestration_v2_projection_threads
+              SET deleted_at = ${now}
+              WHERE thread_id = 't-006-soft'
+            `;
+            // Hard delete cleans up work_file_write_log rows
+            yield* sql`
+              DELETE FROM orchestration_v2_projection_threads
+              WHERE thread_id = 't-006-hard'
+            `;
+            const remaining = yield* sql<{ readonly thread_id: string }>`
+              SELECT thread_id FROM work_file_write_log
             `;
             assert.deepStrictEqual(remaining, []);
           }).pipe(Effect.provide(layerFromPath(dbPath).pipe(Layer.provide(NodeServices.layer))));
