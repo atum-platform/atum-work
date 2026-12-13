@@ -8,7 +8,11 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 
-import { hasPendingMigrations, runMigrations } from "./Migrations.ts";
+import {
+  assertMigrationHistoryCompatible,
+  hasPendingMigrations,
+  runMigrations,
+} from "./Migrations.ts";
 import { initializeV2Database } from "./initializeV2Database.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
@@ -75,6 +79,11 @@ const makeLayerSetup = <E, R>(migrate: Effect.Effect<unknown, E, R>) =>
       const tables = yield* sql<{
         readonly count: number;
       }>`SELECT COUNT(*) AS count FROM sqlite_schema WHERE type = 'table'`;
+      // Reject incompatible migration histories before switching journal_mode to WAL so an
+      // incompatible existing database stays byte-identical on disk.
+      if ((tables[0]?.count ?? 0) > 0) {
+        yield* assertMigrationHistoryCompatible();
+      }
       if (tables[0]?.count === 0) yield* sql`PRAGMA auto_vacuum = INCREMENTAL;`;
       yield* sql`PRAGMA journal_mode = WAL;`;
       // FULL fsyncs every event commit; NORMAL syncs only at WAL checkpoints.

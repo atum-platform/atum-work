@@ -6,10 +6,14 @@ import {
   DATABASE_MIGRATIONS_FINISHED_MESSAGE,
   DATABASE_MIGRATIONS_STARTED_MESSAGE,
 } from "@t3tools/shared/databaseMigrationLog";
-import { reconcileV2PreviewMigration } from "./reconcileV2PreviewMigration.ts";
+import {
+  reconciledV2PreviewHistory,
+  reconcileV2PreviewMigration,
+} from "./reconcileV2PreviewMigration.ts";
 import {
   ATUM_FORK_COLLISION_START_ID,
   hasPendingAtumMigrations,
+  projectValidatedAtumForkHistory,
   reconcileAtumForkHistory,
   runAtumMigrations,
 } from "./AtumMigrations/AtumMigrations.ts";
@@ -324,9 +328,57 @@ export interface RunMigrationsOptions {
   readonly toMigrationInclusive?: number | undefined;
 }
 
+/**
+ * Pure read-only validation of recorded migration history (including projected V2-preview and
+ * Atum fork reconciliations). Runs before persistent SQLite WAL setup and before any ledger
+ * write so incompatible databases fail with BadState while remaining byte-identical on disk.
+ */
+export const assertMigrationHistoryCompatible = Effect.fn("assertMigrationHistoryCompatible")(
+  function* (throughId?: number) {
+    const sql = yield* SqlClient.SqlClient;
+    const tables = yield* sql`
+      SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
+    `;
+    if (tables.length === 0) return;
+    const recorded = yield* sql<{
+      readonly migration_id: number;
+      readonly name: string;
+    }>`SELECT migration_id, name FROM effect_sql_migrations`;
+    const includesV2 = throughId === undefined || throughId >= FIRST_V2_MIGRATION_ID;
+    let projected: ReadonlyArray<{ readonly id: number; readonly name: string }> = recorded.map(
+      (row) => ({ id: row.migration_id, name: row.name }),
+    );
+    if (includesV2) {
+      const afterPreview = reconciledV2PreviewHistory(projected);
+      if (afterPreview === null) {
+        return yield* new Migrator.MigrationError({
+          kind: "BadState",
+          message: "Cannot upgrade V2 preview with unexpected later migrations.",
+        });
+      }
+      projected = afterPreview;
+    }
+    if (throughId === undefined || throughId >= ATUM_FORK_COLLISION_START_ID) {
+      projected = yield* projectValidatedAtumForkHistory(projected);
+    }
+    if (includesV2) {
+      const skipped = skippedV2Migrations(projected, throughId);
+      const latestRecordedId = Math.max(0, ...projected.map((row) => row.id));
+      if (skipped.length > 0) {
+        return yield* new Migrator.MigrationError({
+          kind: "BadState",
+          message: `This database's migration history would skip required schema migrations: ${skipped.join(", ")}. The migrator skips every id up to the highest recorded id (${latestRecordedId}), regardless of name. It was probably written by a different build. Start the build that wrote it, or report this migration history so an upgrade path can be added.`,
+        });
+      }
+    }
+  },
+);
+
 export const runMigrations = Effect.fn("runMigrations")(function* ({
   toMigrationInclusive,
 }: RunMigrationsOptions = {}) {
+  // Validate projected compatibility read-only before any reconciliation write can mutate the DB.
+  yield* assertMigrationHistoryCompatible(toMigrationInclusive);
   // The desktop waits past its readiness budget until the finished line follows this one.
   const hasPending = yield* hasPendingMigrations();
   if (hasPending) yield* Effect.log(DATABASE_MIGRATIONS_STARTED_MESSAGE);

@@ -85,7 +85,7 @@ function formatRow(row: MigrationRow): string {
 
 function analyzeAtumForkHistory<Row extends MigrationRow>(
   rowsAtOrAbove111: ReadonlyArray<Row>,
-  existingAtumIds?: ReadonlySet<number>,
+  existingAtumRows?: ReadonlyMap<number, string>,
 ): ForkHistoryAnalysis<Row> {
   const forkRows: Array<{ readonly entry: ForkCollisionEntry; readonly row: Row }> = [];
   const upstreamCollisionRows: Array<Row> = [];
@@ -133,7 +133,27 @@ function analyzeAtumForkHistory<Row extends MigrationRow>(
     };
   }
 
-  const coveredAtumIds = new Set<number>(existingAtumIds);
+  const conflictingAtumRows: Array<string> = [];
+  const coveredAtumIds = new Set<number>();
+  if (existingAtumRows !== undefined) {
+    for (const entry of ATUM_FORK_COLLISION_ENTRIES) {
+      const recordedName = existingAtumRows.get(entry.atumId);
+      if (recordedName === undefined) continue;
+      if (recordedName === entry.name) {
+        coveredAtumIds.add(entry.atumId);
+      } else {
+        conflictingAtumRows.push(
+          `${entry.atumId}_${recordedName} (expected: ${entry.atumId}_${entry.name})`,
+        );
+      }
+    }
+  }
+  if (conflictingAtumRows.length > 0) {
+    return {
+      status: "invalid",
+      reason: `Conflicting rows in ${ATUM_MIGRATIONS_TABLE}: ${conflictingAtumRows.join(", ")}.`,
+    };
+  }
   for (const { entry } of forkRows) {
     coveredAtumIds.add(entry.atumId);
   }
@@ -172,16 +192,16 @@ export function reconciledAtumForkHistory(
   };
 }
 
-const readAtumLedgerIds = Effect.fn("AtumMigrations.readAtumLedgerIds")(function* () {
+const readAtumLedgerRows = Effect.fn("AtumMigrations.readAtumLedgerRows")(function* () {
   const sql = yield* SqlClient.SqlClient;
   const tables = yield* sql`
     SELECT name FROM sqlite_master WHERE type = 'table' AND name = ${ATUM_MIGRATIONS_TABLE}
   `;
-  if (tables.length === 0) return new Set<number>();
-  const rows = yield* sql<{ readonly migration_id: number }>`
-    SELECT migration_id FROM ${sql(ATUM_MIGRATIONS_TABLE)}
+  if (tables.length === 0) return new Map<number, string>();
+  const rows = yield* sql<{ readonly migration_id: number; readonly name: string }>`
+    SELECT migration_id, name FROM ${sql(ATUM_MIGRATIONS_TABLE)}
   `;
-  return new Set(rows.map((row) => row.migration_id));
+  return new Map(rows.map((row) => [row.migration_id, row.name]));
 });
 
 const readForkRangeAnalysis = Effect.fn("AtumMigrations.readForkRangeAnalysis")(function* () {
@@ -197,15 +217,40 @@ const readForkRangeAnalysis = Effect.fn("AtumMigrations.readForkRangeAnalysis")(
     ORDER BY migration_id
   `;
   if (rows.length === 0) return { status: "noop", forkRows: [] } as const;
-  const existingAtumIds = yield* readAtumLedgerIds();
+  const existingAtumRows = yield* readAtumLedgerRows();
   return analyzeAtumForkHistory(
     rows.map((row) => ({
       id: row.migration_id,
       name: row.name,
       created_at: row.created_at,
     })),
-    existingAtumIds,
+    existingAtumRows,
   );
+});
+
+/**
+ * Read-only validation of the Atum fork collision range against the current SQLite ledger.
+ * Returns the projected upstream history after removing valid legacy Atum rows, or fails
+ * with BadState without writing to disk.
+ */
+export const projectValidatedAtumForkHistory = Effect.fn(
+  "AtumMigrations.projectValidatedAtumForkHistory",
+)(function* (history: ReadonlyArray<MigrationRow>) {
+  const later = history.filter((row) => row.id >= ATUM_FORK_COLLISION_START_ID);
+  if (later.length === 0) return history;
+  const existingAtumRows = yield* readAtumLedgerRows();
+  const analysis = analyzeAtumForkHistory(later, existingAtumRows);
+  if (analysis.status === "invalid") {
+    return yield* new Migrator.MigrationError({
+      kind: "BadState",
+      message: analysis.reason,
+    });
+  }
+  if (analysis.status === "noop") {
+    return history;
+  }
+  const removedIds = new Set(analysis.forkRows.map(({ row }) => row.id));
+  return history.filter((row) => !removedIds.has(row.id));
 });
 
 export const hasPendingAtumMigrations = Effect.fn("hasPendingAtumMigrations")(function* () {

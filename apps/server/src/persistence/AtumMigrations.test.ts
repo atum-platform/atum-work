@@ -11,6 +11,7 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Migrator from "effect/sql/Migrator";
@@ -24,6 +25,7 @@ import AtumMigration0002 from "./AtumMigrations/002_WorkPresentation.ts";
 import AtumMigration0003 from "./AtumMigrations/003_McpLaunchReceipts.ts";
 import { ATUM_MIGRATIONS_TABLE, atumMigrationManifest } from "./AtumMigrations/AtumMigrations.ts";
 import { hasPendingMigrations, migrationManifest, runMigrations } from "./Migrations.ts";
+import { layerFromPath } from "./Sqlite.ts";
 
 const LEGACY_TIMESTAMPS = {
   111: "2026-12-01 01:00:00",
@@ -688,6 +690,118 @@ describe("AtumMigrations", () => {
             assert.isFalse(NodeFS.existsSync(`${dbPath}-wal`));
             assert.isFalse(NodeFS.existsSync(`${dbPath}-shm`));
           }
+        }).pipe(
+          Effect.ensuring(
+            Effect.sync(() => NodeFS.rmSync(tempDir, { recursive: true, force: true })),
+          ),
+        );
+      }),
+  );
+
+  it.effect(
+    "preserves DELETE-mode bytes, avoids mutating legacy 111 on upstream mismatch, and rejects conflicting atum_sql_migrations names through production Sqlite startup",
+    () =>
+      Effect.gen(function* () {
+        const tempDir = NodeFS.mkdtempSync(
+          NodePath.join(NodeOS.tmpdir(), "atum-migrations-sqlite-startup-"),
+        );
+        yield* Effect.gen(function* () {
+          // Case 1 (P1a): DELETE-mode DB with unknown ID 112 stays byte-identical through layerFromPath
+          const unknownPath = NodePath.join(tempDir, "delete-unknown-112.sqlite");
+          yield* Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            yield* sql`PRAGMA journal_mode = DELETE`;
+            yield* runMigrations({ toMigrationInclusive: 110 });
+            yield* sql`
+              INSERT INTO effect_sql_migrations (migration_id, name)
+              VALUES (112, 'UnknownStartupMigration')
+            `;
+          }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: unknownPath })));
+
+          const unknownBytesBefore = NodeFS.readFileSync(unknownPath);
+          const unknownExit = yield* Effect.exit(
+            Effect.void.pipe(
+              Effect.provide(layerFromPath(unknownPath).pipe(Layer.provide(NodeServices.layer))),
+            ),
+          );
+          assert.include(extractBadStateMessage(unknownExit), "112_UnknownStartupMigration");
+          assert.isTrue(
+            unknownBytesBefore.equals(NodeFS.readFileSync(unknownPath)),
+            "DELETE-mode DB with unknown 112 must remain byte-identical through Sqlite startup",
+          );
+          assert.isFalse(NodeFS.existsSync(`${unknownPath}-wal`));
+          assert.isFalse(NodeFS.existsSync(`${unknownPath}-shm`));
+
+          // Case 2 (P1b): WAL DB with valid legacy 111 + incompatible upstream row 92 must not reconcile 111
+          const badUpstreamPath = NodePath.join(tempDir, "wal-legacy-111-bad-92.sqlite");
+          yield* Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            yield* sql`PRAGMA journal_mode = WAL`;
+            yield* seedLegacyForkDatabase(111);
+            yield* sql`
+              UPDATE effect_sql_migrations
+              SET name = 'WrongUpstreamMigration92'
+              WHERE migration_id = 92
+            `;
+          }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: badUpstreamPath })));
+
+          const badUpstreamExit = yield* Effect.exit(
+            Effect.void.pipe(
+              Effect.provide(
+                layerFromPath(badUpstreamPath).pipe(Layer.provide(NodeServices.layer)),
+              ),
+            ),
+          );
+          assert.include(extractBadStateMessage(badUpstreamExit), "92_");
+
+          yield* Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            const legacyRows = yield* sql`
+              SELECT migration_id, name FROM effect_sql_migrations WHERE migration_id = 111
+            `;
+            assert.deepStrictEqual(legacyRows, [
+              { migration_id: 111, name: "NativeForwardConsent" },
+            ]);
+            const atumTables = yield* sql`
+              SELECT name FROM sqlite_master WHERE type = 'table' AND name = ${ATUM_MIGRATIONS_TABLE}
+            `;
+            assert.deepStrictEqual(atumTables, []);
+          }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: badUpstreamPath })));
+
+          // Case 3 (P2): occupied atum_sql_migrations ID with conflicting name rejects with BadState
+          const conflictAtumPath = NodePath.join(tempDir, "conflict-atum-name.sqlite");
+          yield* Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            yield* sql`PRAGMA journal_mode = DELETE`;
+            yield* seedLegacyForkDatabase(111);
+            yield* sql`
+              CREATE TABLE atum_sql_migrations (
+                migration_id integer PRIMARY KEY NOT NULL,
+                created_at datetime NOT NULL DEFAULT current_timestamp,
+                name VARCHAR(255) NOT NULL
+              )
+            `;
+            yield* sql`
+              INSERT INTO atum_sql_migrations (migration_id, created_at, name)
+              VALUES (1, '2026-11-30 00:00:00', 'UnexpectedAtumMigration')
+            `;
+          }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: conflictAtumPath })));
+
+          const conflictBytesBefore = NodeFS.readFileSync(conflictAtumPath);
+          const conflictExit = yield* Effect.exit(
+            Effect.void.pipe(
+              Effect.provide(
+                layerFromPath(conflictAtumPath).pipe(Layer.provide(NodeServices.layer)),
+              ),
+            ),
+          );
+          const conflictMsg = extractBadStateMessage(conflictExit);
+          assert.include(conflictMsg, "1_UnexpectedAtumMigration");
+          assert.include(conflictMsg, "1_NativeForwardConsent");
+          assert.isTrue(
+            conflictBytesBefore.equals(NodeFS.readFileSync(conflictAtumPath)),
+            "DB with conflicting atum_sql_migrations name must remain byte-identical",
+          );
         }).pipe(
           Effect.ensuring(
             Effect.sync(() => NodeFS.rmSync(tempDir, { recursive: true, force: true })),
