@@ -345,7 +345,9 @@ it("keeps the touch keyboard down while choosing a provider", async () => {
   await vi.waitFor(() => expect(document.activeElement).toBe(popup));
 
   await page.getByRole("button", { name: /^Claude/ }).click();
-  await expect.element(page.getByRole("option", { name: /Claude model/ })).toBeVisible();
+  const rowName =
+    import.meta.env.VITE_ATUM_WORK_BUILD === "1" ? /model\s*, Claude/ : /Claude model/;
+  await expect.element(page.getByRole("option", { name: rowName })).toBeVisible();
   await expect.element(search).not.toHaveFocus();
 });
 
@@ -399,6 +401,68 @@ it("hides an enabled delegated provider from tabs and model search", async () =>
   await expect
     .element(page.getByRole("option", { name: /Delegated Luna/ }))
     .not.toBeInTheDocument();
+});
+
+it("keeps the active legacy model visible when collapsing older models", async () => {
+  const instanceId = ProviderInstanceId.make("atum-managed");
+  const luna = "atum-managed:nguyet-thuc";
+  const opus = "atum-managed:opus";
+  const entries = deriveProviderInstanceEntries([
+    {
+      instanceId,
+      driver: ProviderDriverKind.make("acpRegistry"),
+      displayName: "Old ACP provider",
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-01-01T00:00:00.000Z",
+      models: [
+        opus,
+        "atum-managed:grok",
+        "atum-managed:sonnet",
+        luna,
+        "atum-managed:nhat-thuc",
+      ].map((slug) => ({
+        slug,
+        name: "Old ACP label",
+        isCustom: false,
+        capabilities: null,
+      })),
+      slashCommands: [],
+      skills: [],
+    },
+  ]);
+  const onInstanceModelChange = vi.fn();
+  await using screen = await render(
+    <ProviderModelPicker
+      environmentId={null}
+      activeInstanceId={instanceId}
+      model={opus}
+      lockedProvider={null}
+      instanceEntries={entries}
+      modelOptionsByInstance={
+        new Map(
+          entries.map((entry) => [
+            entry.instanceId,
+            getAppModelOptionsForInstance(DEFAULT_UNIFIED_SETTINGS, entry, opus),
+          ]),
+        )
+      }
+      onInstanceModelChange={onInstanceModelChange}
+    />,
+  );
+  await screen.getByRole("button", { name: "Opus 5.5", exact: true }).click();
+  const selected = page.getByRole("option", { name: /Opus 5.5/ });
+  const other = page.getByRole("option", { name: /Grok 4.7/ });
+  await expect.element(other).toBeVisible();
+  await page.getByText("Show less", { exact: true }).click();
+  await expect.element(other).not.toBeInTheDocument();
+  await expect.element(selected).toBeVisible();
+  await page.getByText("Show more", { exact: true }).click();
+  await expect.element(selected).toBeVisible();
+  expect(onInstanceModelChange).not.toHaveBeenCalled();
 });
 
 it("uses native expansion and search for Atum and selects the original ACP slug", async () => {
@@ -456,6 +520,9 @@ it("uses native expansion and search for Atum and selects the original ACP slug"
   await expect.element(expandedModel).toBeVisible();
   await page.getByText("Show less", { exact: true }).click();
   await expect.element(expandedModel).not.toBeInTheDocument();
+  // Search also matches a model's route slug.
+  await page.getByRole("combobox").fill("nguyet");
+  await expect.element(page.getByRole("option").filter({ hasText: "GPT-6 Luna" })).toBeVisible();
   await page.getByRole("combobox").fill("Opus");
   await expandedModel.click();
   expect(onInstanceModelChange).toHaveBeenCalledWith(instanceId, opus);
@@ -499,6 +566,13 @@ it("resolves legacy atum-managed:binh-minh to GPT-6 Luna without an Unavailable 
     },
   ]);
 
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    favorites: [{ provider: instanceId, model: legacy }],
+  });
+  using _settings = {
+    [Symbol.dispose]: () => __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS),
+  };
   await using screen = await render(
     <ProviderModelPicker
       environmentId={null}
@@ -521,4 +595,9 @@ it("resolves legacy atum-managed:binh-minh to GPT-6 Luna without an Unavailable 
   const trigger = screen.getByRole("button", { name: "GPT-6 Luna", exact: true });
   await expect.element(trigger).toBeVisible();
   await expect.element(screen.getByText("Unavailable")).not.toBeInTheDocument();
+  await trigger.click();
+  await expect.element(page.getByRole("option", { name: /GPT-6 Luna/ })).toBeVisible();
+  await expect.element(page.getByRole("option", { name: /Terra/ })).not.toBeInTheDocument();
+  await page.getByRole("button", { name: "Favorites", exact: true }).click();
+  await expect.element(page.getByRole("option", { name: /GPT-6 Luna/ })).toBeVisible();
 });
