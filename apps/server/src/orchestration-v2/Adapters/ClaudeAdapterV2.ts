@@ -4,6 +4,11 @@ import {
   mcpToolResultOutput,
   toolOutputImages,
 } from "@t3tools/shared/toolOutput";
+import {
+  attachPhoneApprovalEvidence,
+  attachPhoneQuestionSupport,
+  buildClaudeBashCommandEvidence,
+} from "../../atum/phone/approvalEvidence.ts";
 import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
 import { repeatsAttachmentPrompt } from "./promptSuggestion.ts";
 import { claudeTaskOutputRoot, tailClaudeTaskOutput } from "./ClaudeTaskOutputTail.ts";
@@ -14313,6 +14318,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               requestKind: "user_input",
               questions,
             });
+            attachPhoneQuestionSupport(artifacts.turnItem, true);
             const answers = yield* Deferred.make<ProviderUserInputAnswers, never>();
             yield* Ref.update(pendingRuntimeRequests, (current) => {
               const updated = new Map(current);
@@ -14453,6 +14459,15 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               callbackOptions,
             }),
           });
+          attachPhoneApprovalEvidence(
+            artifacts.turnItem,
+            buildClaudeBashCommandEvidence(
+              artifacts.request.id,
+              toolName,
+              nativeToolInput,
+              context.input.runtimePolicy.cwd,
+            ),
+          );
           const decision = yield* Deferred.make<ClaudeApprovalResponse, never>();
           yield* Ref.update(pendingRuntimeRequests, (current) => {
             const updated = new Map(current);

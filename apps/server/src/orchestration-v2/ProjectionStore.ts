@@ -13,6 +13,7 @@ import {
 } from "@t3tools/contracts";
 import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullRequests.ts";
 import { projectTurnItemForWire } from "./WireProjection.ts";
+import { consumePhoneTurnItemMetadata } from "../atum/phone/approvalEvidence.ts";
 import { recordInstrumentedRead } from "../atum/phone/readInstrumentation.ts";
 import {
   type ThreadVisibilityFieldsSnapshot,
@@ -3744,6 +3745,38 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 payload_json = excluded.payload_json,
                 inline_work_output = excluded.inline_work_output
             `;
+              const phoneMeta = consumePhoneTurnItemMetadata(event.payload);
+              if (
+                phoneMeta?.approvalEvidence !== undefined &&
+                event.payload.type === "approval_request"
+              ) {
+                yield* sql`
+                  INSERT OR REPLACE INTO atum_phone_approval_evidence (
+                    request_id, thread_id, canonical_json, sha256, created_at
+                  ) VALUES (
+                    ${event.payload.requestId},
+                    ${event.payload.threadId},
+                    ${phoneMeta.approvalEvidence.canonical},
+                    ${phoneMeta.approvalEvidence.sha256},
+                    ${updatedAt}
+                  )
+                `.pipe(Effect.ignore);
+              }
+              if (
+                phoneMeta?.phoneAnswerable === true &&
+                event.payload.type === "user_input_request"
+              ) {
+                yield* sql`
+                  INSERT OR REPLACE INTO atum_phone_question_support (
+                    request_id, thread_id, phone_answerable, created_at
+                  ) VALUES (
+                    ${event.payload.requestId},
+                    ${event.payload.threadId},
+                    1,
+                    ${updatedAt}
+                  )
+                `.pipe(Effect.ignore);
+              }
               break;
             }
             case "checkpoint-scope.created": {

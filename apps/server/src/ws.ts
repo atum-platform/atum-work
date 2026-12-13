@@ -232,6 +232,7 @@ import { dedupeSnapshotBodies } from "@t3tools/shared/orchestrationV2DedupedBodi
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
+import { PhoneOwnerSessionRegistry } from "./atum/phone/ownerSessionRegistry.ts";
 import { userFacingDispatchErrorMessage } from "./orchestration-v2/UserFacingErrors.ts";
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
@@ -2118,6 +2119,38 @@ export const layerWsRpc = (
   Layer.effectContext(
     Effect.gen(function* () {
       const currentSessionId = currentSession.sessionId;
+      const phoneOwnerSessionRegistry = yield* Effect.serviceOption(PhoneOwnerSessionRegistry);
+      const stampOwnerViewIntake = (
+        messages: ReadonlyArray<{ readonly threadId: string; readonly messageId: string }>,
+      ) =>
+        Option.isNone(phoneOwnerSessionRegistry) || messages.length === 0
+          ? Effect.void
+          : phoneOwnerSessionRegistry.value.isRegistered(currentSessionId).pipe(
+              Effect.flatMap((registered) => {
+                if (!registered) return Effect.void;
+                return DateTime.now.pipe(
+                  Effect.flatMap((now) => {
+                    const recordedAt = DateTime.formatIso(now);
+                    return Effect.forEach(
+                      messages,
+                      ({ threadId, messageId }) =>
+                        sql`
+                          INSERT OR IGNORE INTO atum_phone_owner_intake (
+                            thread_id, message_id, intake, recorded_at
+                          ) VALUES (
+                            ${threadId},
+                            ${messageId},
+                            'owner_view',
+                            ${recordedAt}
+                          )
+                        `,
+                      { discard: true },
+                    );
+                  }),
+                );
+              }),
+              Effect.ignore,
+            );
       const threadMcp = yield* Effect.serviceOption(ThreadMcpServers);
       const sql = yield* SqlClient.SqlClient;
       const threadManagement = yield* ThreadManagementService.ThreadManagementService;
@@ -2840,6 +2873,23 @@ export const layerWsRpc = (
                 )
                 .pipe(
                   Effect.tap((result) =>
+                    command.type === "message.dispatch"
+                      ? stampOwnerViewIntake(
+                          result.storedEvents.flatMap(({ event }) =>
+                            event.type === "message.updated" &&
+                            event.payload.createdBy === "user" &&
+                            event.payload.notification === undefined &&
+                            event.payload.scheduledTaskId === undefined &&
+                            event.payload.senderThreadId === undefined &&
+                            event.payload.linkedSender === undefined &&
+                            event.payload.delegatedCompletion === undefined
+                              ? [{ threadId: event.payload.threadId, messageId: event.payload.id }]
+                              : [],
+                          ),
+                        )
+                      : Effect.void,
+                  ),
+                  Effect.tap((result) =>
                     result.replayed ? Effect.void : recordClientCommandAnalytics(command),
                   ),
                   Effect.map((result) => ({ sequence: result.sequence })),
@@ -3153,6 +3203,24 @@ export const layerWsRpc = (
                   ),
                 )
                 .pipe(
+                  Effect.tap((result) =>
+                    input.initialMessage === undefined
+                      ? Effect.void
+                      : stampOwnerViewIntake(
+                          result.projection.messages.flatMap((message) =>
+                            message.createdBy === "user" &&
+                            message.notification === undefined &&
+                            message.scheduledTaskId === undefined &&
+                            message.senderThreadId === undefined &&
+                            message.linkedSender === undefined &&
+                            message.delegatedCompletion === undefined &&
+                            (input.initialMessage?.messageId === undefined ||
+                              message.id === input.initialMessage.messageId)
+                              ? [{ threadId: message.threadId, messageId: message.id }]
+                              : [],
+                          ),
+                        ),
+                  ),
                   // A resumed launch is a retry of one already counted.
                   Effect.tap((result) =>
                     result.resumed

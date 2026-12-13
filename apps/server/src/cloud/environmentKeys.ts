@@ -1,3 +1,5 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Raw Ed25519 digest countersignature for Desktop RD-7 host statements (§7.1).
+import * as NodeCrypto from "node:crypto";
 import { importRelayPrivateKey, RelayJwtError, signRelayJwt } from "@t3tools/shared/relayJwt";
 import * as Context from "effect/Context";
 import * as Signature from "effect/crypto/Signature";
@@ -124,6 +126,8 @@ export class EnvironmentSigningKey extends Context.Service<
       readonly typ: string;
       readonly payload: Readonly<Record<string, unknown>>;
     }) => Effect.Effect<string, RelayJwtError>;
+    /** Raw Ed25519 signature (base64url) over a 32-byte digest for Desktop RD-7 host statement countersigning (§7.1). */
+    readonly signDigest: (digest: Uint8Array) => Effect.Effect<string, RelayJwtError>;
   }
 >()("t3/cloud/environmentKeys/EnvironmentSigningKey") {}
 
@@ -135,6 +139,7 @@ export const layer = Layer.effect(
     const keyPair = yield* getOrCreateEnvironmentKeyPairFromSecretStore(secrets);
     // Parsed lazily so corrupt key material fails Connect operations, not server startup.
     let privateKey: Jwk.PrivateKey | undefined;
+    let nodePrivateKey: NodeCrypto.KeyObject | undefined;
     return EnvironmentSigningKey.of({
       publicKey: keyPair.publicKey,
       sign: Effect.fn("EnvironmentSigningKey.sign")(function* (input) {
@@ -148,6 +153,18 @@ export const layer = Layer.effect(
         return yield* signRelayJwt({ ...input, privateKey }).pipe(
           Effect.provideService(Signature.Signature, signature),
         );
+      }),
+      signDigest: Effect.fn("EnvironmentSigningKey.signDigest")(function* (digest) {
+        return yield* Effect.try({
+          try: () => {
+            if (nodePrivateKey === undefined) {
+              nodePrivateKey = NodeCrypto.createPrivateKey(keyPair.privateKey);
+            }
+            return NodeCrypto.sign(null, digest, nodePrivateKey).toString("base64url");
+          },
+          catch: (cause) =>
+            new RelayJwtError({ operation: "sign", typ: "atum.work-phone/1", cause }),
+        });
       }),
     });
   }),
