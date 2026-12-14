@@ -1,4 +1,5 @@
 import type {
+  CompanyRunWithdrawal,
   OrchestrationV2ThreadLinkMetadata,
   GuestShareId,
   OrchestrationV2SearchThreadInput,
@@ -1394,6 +1395,7 @@ function queuedRunCancellationEvents(
   projection: Pick<OrchestrationV2ThreadProjection, "nodes" | "attempts">,
   run: OrchestrationV2Run,
   now: DateTime.Utc,
+  companyWithdrawn?: CompanyRunWithdrawal,
 ): ReadonlyArray<Omit<OrchestrationV2DomainEvent, "id">> {
   const rootNode = projection.nodes.find((node) => node.id === run.rootNodeId);
   const attempt = projection.attempts.find((candidate) => candidate.id === run.activeAttemptId);
@@ -1405,7 +1407,13 @@ function queuedRunCancellationEvents(
       ...(run.rootNodeId === null ? {} : { nodeId: run.rootNodeId }),
       providerInstanceId: run.providerInstanceId,
       occurredAt: now,
-      payload: { ...run, status: "cancelled", queuePosition: null, completedAt: now },
+      payload: {
+        ...run,
+        status: "cancelled",
+        queuePosition: null,
+        completedAt: now,
+        ...(companyWithdrawn === undefined ? {} : { companyWithdrawn }),
+      },
     },
   ];
   if (attempt !== undefined && rootNode !== undefined) {
@@ -2780,6 +2788,35 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return true;
   });
 
+  const companyWithdrawalEvents = Effect.fnUntraced(function* (
+    projection: Pick<
+      OrchestrationV2ThreadProjection,
+      "thread" | "nodes" | "attempts" | "turnItems"
+    >,
+    run: OrchestrationV2Run,
+    { reason, detail }: CompanyRunWithdrawal,
+  ) {
+    const now = yield* DateTime.now;
+    const withdrawal = { reason, ...(detail === undefined ? {} : { detail }) };
+    return [
+      ...queuedRunCancellationEvents(projection, run, now, withdrawal),
+      {
+        type: "turn-item.updated" as const,
+        threadId: run.threadId,
+        runId: run.id,
+        ...(run.rootNodeId === null ? {} : { nodeId: run.rootNodeId }),
+        providerInstanceId: run.providerInstanceId,
+        occurredAt: now,
+        payload: buildCompanyWithdrawnTurnItem({
+          run,
+          ordinal: yield* nextTurnItemOrdinal(projection),
+          now,
+          ...withdrawal,
+        }),
+      },
+    ];
+  });
+
   const startNextQueuedRunOnce = Effect.fn("Orchestrator.startNextQueuedRun")(
     function* (
       threadId: ThreadId,
@@ -2828,59 +2865,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         );
         projection = yield* readCommandProjection(threadId, recentRuns);
         storedQueuedRun = nextQueuedRun(projection);
-      }
-      if (companyModeActive !== null) {
-        while (storedQueuedRun !== undefined) {
-          const runMessage = projection.messages.find(
-            (candidate) => candidate.id === storedQueuedRun!.userMessageId,
-          );
-          const gateDecision = yield* evaluateCompanyRunStartGate(companyModeActive, {
-            threadId,
-            runId: storedQueuedRun.id,
-            runBinding: storedQueuedRun.companyBinding,
-            runDesignationEpoch: storedQueuedRun.companyDesignationEpoch,
-            actor: storedQueuedRun.companyActor ?? runMessage?.companyActor,
-            startGate: companyStartGate,
-          });
-          if (gateDecision.allowed) {
-            break;
-          }
-          const now = yield* DateTime.now;
-          const withdrawal = {
-            reason: gateDecision.reason,
-            ...(gateDecision.detail === undefined ? {} : { detail: gateDecision.detail }),
-          };
-          const cancelEvents = queuedRunCancellationEvents(projection, storedQueuedRun, now).map(
-            (event) =>
-              event.type === "run.updated"
-                ? { ...event, payload: { ...event.payload, companyWithdrawn: withdrawal } }
-                : event,
-          );
-          const withdrawnItem = buildCompanyWithdrawnTurnItem({
-            run: storedQueuedRun,
-            ordinal: yield* nextTurnItemOrdinal(projection),
-            now,
-            reason: gateDecision.reason,
-            detail: gateDecision.detail,
-          });
-          yield* writeSystemEvents([
-            ...cancelEvents,
-            {
-              type: "turn-item.updated",
-              threadId,
-              runId: storedQueuedRun.id,
-              ...(storedQueuedRun.rootNodeId === null
-                ? {}
-                : { nodeId: storedQueuedRun.rootNodeId }),
-              providerInstanceId: storedQueuedRun.providerInstanceId,
-              occurredAt: now,
-              payload: withdrawnItem,
-            },
-          ]);
-          projection = yield* readCommandProjection(threadId, recentRuns);
-          storedQueuedRun =
-            options?.queuedRunId === undefined ? nextQueuedRun(projection) : undefined;
-        }
       }
       // A wake that outlived some of its pull requests tells only the current ones.
       const currentWake =
@@ -3211,6 +3195,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             })),
         );
         return;
+      }
+      // Opening a company run reserves funds. Leave held work unreserved.
+      if (companyModeActive !== null) {
+        const decision = yield* evaluateCompanyRunStartGate(companyModeActive, {
+          threadId,
+          runId: storedQueuedRun.id,
+          runBinding: storedQueuedRun.companyBinding,
+          runDesignationEpoch: storedQueuedRun.companyDesignationEpoch,
+          actor: storedQueuedRun.companyActor ?? queuedMessage.companyActor,
+          startGate: companyStartGate,
+        });
+        if (!decision.allowed) {
+          yield* writeSystemEvents(
+            yield* companyWithdrawalEvents(projection, storedQueuedRun, decision),
+          );
+          return "withdrawn" as const;
+        }
       }
       const sessionsToDetach = releasableSessions.filter(
         (session) => !busySessionIds.has(session.id),
@@ -3781,13 +3782,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
   );
 
-  // A provider failure hold leaves buffered wakes unheld, so a second pass starts the first one.
-  const startNextQueuedRun = (...args: Parameters<typeof startNextQueuedRunOnce>) =>
-    startNextQueuedRunOnce(...args).pipe(
-      Effect.flatMap((wakeLeftUnheld) =>
-        wakeLeftUnheld === true ? startNextQueuedRunOnce(args[0]) : Effect.void,
-      ),
-    );
+  const startNextQueuedRun = Effect.fnUntraced(function* (
+    ...[threadId, options]: Parameters<typeof startNextQueuedRunOnce>
+  ) {
+    let result = yield* startNextQueuedRunOnce(threadId, options);
+    // Re-select under the same lock after each withdrawal, including a manual Send now.
+    // A provider failure hold leaves buffered wakes unheld for one more pass.
+    const { queuedRunId: _, ...remaining } = options ?? {};
+    while (result === "withdrawn") result = yield* startNextQueuedRunOnce(threadId, remaining);
+    if (result === true) {
+      do {
+        result = yield* startNextQueuedRunOnce(threadId);
+      } while (result === "withdrawn");
+    }
+  });
 
   const readContinuationStartRetry = Effect.fnUntraced(function* (
     threadId: ThreadId,
@@ -7718,6 +7726,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             }),
         ),
       );
+    // A restart retains the run's original reservation and origin, even when its input changes.
+    if (companyModeActive !== null) {
+      const decision = yield* evaluateCompanyRunStartGate(companyModeActive, {
+        threadId: targetRun.threadId,
+        runId: targetRun.id,
+        runBinding: targetRun.companyBinding,
+        runDesignationEpoch: targetRun.companyDesignationEpoch,
+        actor: targetRun.companyActor ?? targetMessage?.companyActor,
+        startGate: companyStartGate,
+      });
+      if (!decision.allowed) {
+        return yield* new OrchestratorDispatchError({
+          commandId: input.command.commandId,
+          commandType: input.command.type,
+          cause: new CompanyStartGateDeniedError({
+            threadId: targetRun.threadId,
+            runId: targetRun.id,
+            reason: decision.reason,
+            ...(decision.detail === undefined ? {} : { detail: decision.detail }),
+          }),
+        });
+      }
+    }
     const restartedRun: OrchestrationV2Run = {
       ...targetRun,
       providerInstanceId: input.modelSelection.instanceId,
@@ -14233,6 +14264,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: `Run ${command.runId} is not awaiting workspace preparation.`,
         });
       }
+      const emitEvent = emit(events, command);
+      const completedPreparation = (now: DateTime.Utc) =>
+        ({
+          type: "turn-item.updated",
+          threadId: command.threadId,
+          runId: state.run.id,
+          nodeId: state.rootNode.id,
+          providerInstanceId: state.run.providerInstanceId,
+          occurredAt: now,
+          payload: {
+            ...state.preparationItem,
+            status: "completed",
+            title: "Workspace ready",
+            output: "Workspace preparation completed.",
+            exitCode: 0,
+            completedAt: now,
+            updatedAt: now,
+          },
+        }) as const;
       if (companyModeActive !== null) {
         yield* assertCompanyBindingMatches(
           companyModeActive,
@@ -14248,16 +14298,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           startGate: companyStartGate,
         });
         if (!gateDecision.allowed) {
-          return yield* new OrchestratorDispatchError({
-            commandId: command.commandId,
-            commandType: command.type,
-            cause: new CompanyStartGateDeniedError({
-              threadId: command.threadId,
-              runId: state.run.id,
-              reason: gateDecision.reason,
-              ...(gateDecision.detail === undefined ? {} : { detail: gateDecision.detail }),
-            }),
-          });
+          // Preparation succeeded. Commit the withdrawal instead of retrying workspace setup.
+          yield* emitEvent(completedPreparation(yield* DateTime.now));
+          for (const event of yield* companyWithdrawalEvents(projection, state.run, gateDecision)) {
+            yield* emitEvent(event);
+          }
+          return;
         }
       }
       const now = yield* DateTime.now;
@@ -14274,7 +14320,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           createdAt: now,
         })
         .pipe(mapDispatchError(command));
-      const emitEvent = emit(events, command);
       yield* emitEvent({
         type: "checkpoint-scope.created",
         threadId: command.threadId,
@@ -14293,23 +14338,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         occurredAt: now,
         payload: { ...state.rootNode, checkpointScopeId: checkpointScope.id },
       });
-      yield* emitEvent({
-        type: "turn-item.updated",
-        threadId: command.threadId,
-        runId: state.run.id,
-        nodeId: state.rootNode.id,
-        providerInstanceId: state.run.providerInstanceId,
-        occurredAt: now,
-        payload: {
-          ...state.preparationItem,
-          status: "completed",
-          title: "Workspace ready",
-          output: "Workspace preparation completed.",
-          exitCode: 0,
-          completedAt: now,
-          updatedAt: now,
-        },
-      });
+      yield* emitEvent(completedPreparation(now));
       yield* emitEvent({
         type: "run.updated",
         threadId: command.threadId,

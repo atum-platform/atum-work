@@ -39,6 +39,7 @@ import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ProviderSessionManager from "../../orchestration-v2/ProviderSessionManager.ts";
 import * as ProviderReplayHarness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import {
@@ -155,11 +156,28 @@ function makeFakeAdapter(instanceId: ProviderInstanceId, driver: ProviderDriverK
     driver,
     getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
-    openSession: () =>
+    openSession: ({
+      providerSessionId,
+      runtimePolicy,
+    }: Parameters<ProviderAdapter.ProviderAdapterV2["Service"]["openSession"]>[0]) =>
       Effect.succeed({
-        sessionId: ProviderSessionId.make(`session:${instanceId}`),
+        instanceId,
+        driver,
+        providerSessionId,
+        providerSession: {
+          id: providerSessionId,
+          driver,
+          providerInstanceId: instanceId,
+          status: "ready",
+          cwd: runtimePolicy.cwd,
+          model: "managed-default",
+          capabilities: CodexProviderCapabilitiesV2,
+          createdAt: DateTime.makeUnsafe("2026-12-14T00:00:00.000Z"),
+          updatedAt: DateTime.makeUnsafe("2026-12-14T00:00:00.000Z"),
+          lastError: null,
+        },
         providerThreadId: ProviderThreadId.make(`pthread:${instanceId}`),
-        events: Stream.empty,
+        events: Stream.never,
         startTurn: () =>
           Effect.succeed({
             providerTurnId: ProviderTurnId.make("pturn:1"),
@@ -198,7 +216,11 @@ function buildHarnessLayer(options: {
           : { runtimePolicyOverride: { cwd: options.companyActive.workspaceRoot } }),
       },
       ProviderAdapterRegistry.layerFromAdapters(adapters),
-      { databaseLayer: layerDatabase, runEffectWorker: false },
+      {
+        databaseLayer: layerDatabase,
+        runEffectWorker: false,
+        ...(options.companyActive === undefined ? {} : { managedPolicy: VALID_COMPANY_PROFILE }),
+      },
     ),
   );
 
@@ -555,6 +577,69 @@ describe("W1a Deliverables 4, 5, 6 — Orchestrator company mode end-to-end", ()
           const msg1 = projAfterRun1!.messages.find((m) => m.id === MessageId.make("msg:1"));
           expect(msg1?.companyActor).toEqual(actorA);
 
+          const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+          const providerThread = projAfterRun1.providerThreads.find(
+            (row) => row.id === activeRun.providerThreadId,
+          )!;
+          yield* sessions.open({
+            threadId,
+            providerSessionId: providerThread.providerSessionId!,
+            modelSelection,
+            runtimePolicy: {
+              cwd: companyRoot,
+              runtimeMode: "approval-required",
+              interactionMode: "default",
+            },
+          });
+          const startedAt = yield* DateTime.now;
+          yield* projections.apply({
+            id: EventId.make("evt:running"),
+            threadId,
+            occurredAt: startedAt,
+            type: "run.updated",
+            payload: { ...activeRun, status: "running", startedAt },
+          });
+          yield* projections.apply({
+            id: EventId.make("evt:turn"),
+            threadId,
+            occurredAt: startedAt,
+            type: "provider-turn.updated",
+            payload: {
+              id: ProviderTurnId.make("turn:restart"),
+              providerThreadId: providerThread.id,
+              nodeId: activeRun.rootNodeId!,
+              runAttemptId: activeRun.activeAttemptId!,
+              nativeTurnRef: {
+                driver: providerThread.driver,
+                nativeId: "turn:restart",
+                strength: "strong",
+              },
+              ordinal: 1,
+              status: "running",
+              startedAt,
+              completedAt: null,
+            },
+          });
+          gatePolicy = () => ({ allowed: false, reason: "authority_denied" });
+          const beforeRestart = gateCalls.length;
+          const restart = yield* Effect.exit(
+            orchestrator.dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make("cmd:restart"),
+              threadId,
+              messageId: MessageId.make("msg:restart"),
+              text: "restart",
+              attachments: [],
+              dispatchMode: { type: "restart_active", targetRunId: activeRun.id },
+              createdBy: "user",
+              creationSource: "web",
+            }),
+          );
+          expect(Exit.isFailure(restart)).toBe(true);
+          expect(gateCalls.slice(beforeRestart)).toEqual([gateCalls[beforeRestart - 1]]);
+          expect((yield* projections.getThreadProjection(threadId)).attempts).toHaveLength(1);
+          gatePolicy = (req) => ({ allowed: true, reservationId: `res:${req.runId}` });
+
           const queueMsg = (id: string, actor: CompanyWorkActor) =>
             orchestrator.dispatch({
               type: "message.dispatch",
@@ -571,9 +656,13 @@ describe("W1a Deliverables 4, 5, 6 — Orchestrator company mode end-to-end", ()
 
           yield* queueMsg("a1", makeActor("member_a", "tkt_qa1"));
           yield* queueMsg("a2", makeActor("member_a", "tkt_qa2"));
-          yield* queueMsg("a3", makeActor("member_a", "tkt_qa3"));
-
-          const fourthActorA = yield* Effect.exit(queueMsg("a4", makeActor("member_a", "tkt_qa4")));
+          const actorRace = yield* Effect.forEach(
+            ["a3", "a4"],
+            (id) => Effect.exit(queueMsg(id, makeActor("member_a", `tkt_q${id}`))),
+            { concurrency: 2 },
+          );
+          expect(actorRace.filter(Exit.isSuccess)).toHaveLength(1);
+          const fourthActorA = actorRace.find(Exit.isFailure)!;
           expect(Exit.isFailure(fourthActorA)).toBe(true);
           if (Exit.isFailure(fourthActorA)) {
             const err = Cause.findErrorOption(fourthActorA.cause);
@@ -598,9 +687,13 @@ describe("W1a Deliverables 4, 5, 6 — Orchestrator company mode end-to-end", ()
           yield* queueMsg("b2", actorB);
           yield* queueMsg("b3", actorB);
           yield* queueMsg("c1", actorC);
-          yield* queueMsg("c2", actorC);
-
-          const ninthThreadRun = yield* Effect.exit(queueMsg("c3", actorC));
+          const threadRace = yield* Effect.forEach(
+            ["c2", "c3"],
+            (id) => Effect.exit(queueMsg(id, actorC)),
+            { concurrency: 2 },
+          );
+          expect(threadRace.filter(Exit.isSuccess)).toHaveLength(1);
+          const ninthThreadRun = threadRace.find(Exit.isFailure)!;
           expect(Exit.isFailure(ninthThreadRun)).toBe(true);
           if (Exit.isFailure(ninthThreadRun)) {
             const err = Cause.findErrorOption(ninthThreadRun.cause);
@@ -644,6 +737,27 @@ describe("W1a Deliverables 4, 5, 6 — Orchestrator company mode end-to-end", ()
             },
           });
 
+          // A restored thread above the current ceiling waits without reserving a run.
+          yield* projections.apply({
+            id: EventId.make("evt:old-runtime-mode"),
+            threadId,
+            occurredAt: completeTime,
+            type: "thread.runtime-mode-updated",
+            payload: { ...projBeforeAdvance!.thread, runtimeMode: "full-access" },
+          });
+          const beforeHold = gateCalls.length;
+          yield* orchestrator.dispatch({
+            type: "queue.resume",
+            commandId: CommandId.make("cmd:hold-queue"),
+            threadId,
+          });
+          expect(gateCalls).toHaveLength(beforeHold);
+          expect(
+            (yield* projections.getThreadProjection(threadId)).runs.filter(
+              (run) => run.status === "queued",
+            ),
+          ).toHaveLength(8);
+
           gatePolicy = (req) => {
             if (req.runId === firstQueuedRun.id) {
               return { allowed: false, reason: "stale_epoch", detail: "designation epoch rotated" };
@@ -652,7 +766,8 @@ describe("W1a Deliverables 4, 5, 6 — Orchestrator company mode end-to-end", ()
           };
 
           yield* orchestrator.dispatch({
-            type: "queue.resume",
+            type: "thread.runtime-mode.set",
+            runtimeMode: "approval-required",
             commandId: CommandId.make("cmd:drain-queue"),
             threadId,
           });
@@ -750,6 +865,78 @@ describe("W1a Deliverables 4, 5, 6 — Orchestrator company mode end-to-end", ()
           expect(yield* ownerRegistry.isRegistered("other-session-2")).toBe(false);
         }).pipe(Effect.provide(layer));
       }).pipe(Effect.scoped),
+  );
+
+  it.live("withdraws a refused prepared release and leaves no active preparation", () =>
+    Effect.gen(function* () {
+      const root = yield* Effect.acquireRelease(
+        Effect.sync(() => NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "w1a-release-"))),
+        (dir) => Effect.sync(() => NodeFS.rmSync(dir, { recursive: true, force: true })),
+      );
+      const projectId = ProjectId.make("project:release");
+      const threadId = ThreadId.make("thread:release");
+      let refuse = false;
+      const layer = buildHarnessLayer({
+        companyActive: makeCompanyActive(root, projectId),
+        startGateDecision: (req) =>
+          refuse
+            ? { allowed: false, reason: "authority_denied" }
+            : { allowed: true, reservationId: `res:${req.runId}` },
+      });
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const projects = yield* ProjectStore.ProjectStoreV2;
+        yield* projects.apply(makeProjectCreatedEvent(1, projectId, "Company", root));
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("cmd:release-create"),
+          threadId,
+          projectId,
+          title: "Prepared",
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("atum-managed"),
+            model: "managed-default",
+          },
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("cmd:prepare"),
+          threadId,
+          messageId: MessageId.make("msg:prepare"),
+          text: "Prepare workspace",
+          attachments: [],
+          dispatchMode: { type: "defer_start" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const runId = (yield* projections.getThreadProjection(threadId)).runs[0]!.id;
+        refuse = true;
+        yield* orchestrator.dispatch({
+          type: "prepared-run.release",
+          commandId: CommandId.make("cmd:release"),
+          threadId,
+          runId,
+        });
+        const after = yield* projections.getThreadProjection(threadId);
+        expect(after.runs[0]?.status).toBe("cancelled");
+        expect(after.runs[0]?.companyWithdrawn?.reason).toBe("authority_denied");
+        expect(after.turnItems.find((item) => item.type === "system_notice")?.status).toBe(
+          "cancelled",
+        );
+        expect(after.turnItems.find((item) => item.type === "command_execution")?.status).toBe(
+          "completed",
+        );
+        expect(after.nodes[0]?.status).toBe("cancelled");
+        expect(after.attempts[0]?.status).toBe("cancelled");
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.scoped),
   );
 
   it.live("fails closed if CompanyStartGate service is absent in company mode", () =>
