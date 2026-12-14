@@ -510,3 +510,27 @@ export class WorkFilesHistoryError extends Schema.TaggedError<WorkFilesHistoryEr
     currentSha256: Schema.optionalKey(Schema.NullOr(Schema.String)),
   },
 ) {}
+
+/** `work.design.editGrant` (plan 6.3 G-2): edit rendering for a signed `.html` page preview. */
+export const WorkDesignEditGrantInput = Schema.Struct({
+  /** The preview frame's signed asset URL (absolute or root-relative). */
+  src: TrimmedNonEmptyString.check(Schema.isMaxLength(8192)),
+});
+export type WorkDesignEditGrantInput = typeof WorkDesignEditGrantInput.Type;
+
+export const WorkDesignEditGrantResult = Schema.Struct({
+  /** Added to the preview URL as `atum-edit-grant`, with `atum-render=file-edit`. */
+  grant: TrimmedNonEmptyString,
+  /** Hash of the exact bytes the edit rendering is built from; every frame message carries it. */
+  sourceSha256: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
+  contentsBase64: Schema.String,
+});
+export type WorkDesignEditGrantResult = typeof WorkDesignEditGrantResult.Type;
+
+export class WorkDesignEditError extends Schema.TaggedError<WorkDesignEditError>()(
+  "WorkDesignEditError",
+  {
+    code: Schema.Literals(["not_editable", "too_large", "not_utf8", "unavailable"]),
+    message: Schema.String,
+  },
+) {}

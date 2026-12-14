@@ -1,0 +1,30 @@
+{
+  "name": "OpenDesign",
+  "repository": "https://github.com/nexu-io/open-design",
+  "tag": "open-design-v0.27.3",
+  "commit": "2fadcd53cdd628e4e5f771f31a7298c15a288658",
+  "license": "Apache-2.0",
+  "upstreamDir": "apps/web/src/edit-mode",
+  "files": {
+    "bridge.ts": {
+      "upstream": "apps/web/src/edit-mode/bridge.ts",
+      "sha256": "aed1454f4dda8b85d5200c0f52d4efe5a0159c619014ac554840363579d4527c",
+      "bytes": 58551
+    },
+    "source-patches.ts": {
+      "upstream": "apps/web/src/edit-mode/source-patches.ts",
+      "sha256": "7a9cb90147f24754e6acad9f057f1dfaa378f4941c6fb9a7ad566fe603971a14",
+      "bytes": 28200
+    },
+    "types.ts": {
+      "upstream": "apps/web/src/edit-mode/types.ts",
+      "sha256": "35706abcab7d8fca94d682d193a1490a4c2f2d44462b2683ba28597dd3b4c412",
+      "bytes": 5890
+    },
+    "LICENSE": {
+      "upstream": "LICENSE",
+      "sha256": "9d95806a26532623360eb84bb17d298f394b55ef73fb4c0796d99b4319b2b0da",
+      "bytes": 11296
+    }
+  }
+}

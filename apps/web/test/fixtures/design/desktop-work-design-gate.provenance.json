@@ -1,0 +1,8 @@
+{
+  "source": "atum-desktop apps/desktop/electron/matrix/work-design-native.ts (nativeWorkDesign, verbatim)",
+  "commit": "ffc25fe4cf27d66253ddf72c6e4fd8cc51cfb4c3",
+  "checkedAt": "9e5eb8c940d845977d0db095501dd8b49cdbdcc6",
+  "sha256": "c292f57b64a3eb7977a6fb74ffad7910254e29fb6431d88742d1a0aae65822f3",
+  "bytes": 7430,
+  "purpose": "Test-only copy of Desktop's HTML/SVG settlement markup gate, so fixtures R and S are checked against the real rules (plan 6.3 G-7). Re-copy when Desktop's gate changes."
+}

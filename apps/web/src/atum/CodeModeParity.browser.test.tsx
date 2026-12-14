@@ -19,6 +19,7 @@ import {
 import { setWorkDocsStudioFlagForTests } from "./studios/workDocsStudioFlag";
 import { setWorkSheetsStudioFlagForTests } from "./studios/workSheetsStudioFlag";
 import { setWorkSlidesStudioFlagForTests } from "./studios/workSlidesStudioFlag";
+import { setWorkDesignStudioFlagForTests } from "./design-studio/workDesignStudioFlag";
 import {
   readActivePanelContext,
   usePresentationSlideStore,
@@ -51,6 +52,7 @@ const mocks = vi.hoisted(() => ({
   docsStudioMounts: 0,
   sheetsStudioMounts: 0,
   slidesStudioMounts: 0,
+  designStudioMounts: 0,
   slideScrollCalls: [] as number[],
   presentationSlideCount: 4,
 }));
@@ -178,6 +180,15 @@ vi.mock(import("./studios/WorkSlidesStudio"), () => ({
       mocks.slidesStudioMounts += 1;
     }, []);
     return <div data-testid="mock-work-slides-studio" />;
+  },
+}));
+
+vi.mock(import("./design-studio/WorkDesignStudio"), () => ({
+  default: () => {
+    useEffect(() => {
+      mocks.designStudioMounts += 1;
+    }, []);
+    return <div data-testid="mock-work-design-studio" />;
   },
 }));
 
@@ -476,6 +487,78 @@ describe.runIf(import.meta.env.VITE_ATUM_WORK_BUILD === "1")(
         mocks.assetUrlState = { _tag: "Loading" };
         mocks.fileReadError = null;
         await xlsxScreen.unmount();
+      }
+    });
+
+    it("keeps an .html page on upstream's preview in Code mode with the Work design studio on", async () => {
+      // Plan 6.3 G-7: the design studio mounts only in Work mode; Code mode is untouched.
+      mocks.serverConfig = { environment: { capabilities: { binaryFileWrites: true } } };
+      const html = "<!doctype html><html><body><h1>Code parity page</h1></body></html>";
+      mocks.fileData = {
+        relativePath: "site/code-parity.html",
+        contents: html,
+        byteLength: html.length,
+        truncated: false,
+      } as ProjectReadFileResult;
+      mocks.fileReadError = null;
+      mocks.assetUrlState = {
+        _tag: "Success",
+        url: URL.createObjectURL(new Blob([html], { type: "text/html" })),
+        expiresAt: 4_102_444_800_000,
+        waiting: false,
+      };
+      setWorkDesignStudioFlagForTests(true);
+      const threadId = ThreadId.make("thread-code-mode-design");
+      const ref = scopeThreadRef(envId, threadId);
+      const panel = () => (
+        <FilePreviewPanel
+          environmentId={envId}
+          cwd="/workspace"
+          projectName="demo"
+          relativePath="site/code-parity.html"
+          threadRef={ref}
+          composerDraftTarget={ref}
+          keybindings={[] as never}
+          availableEditors={[]}
+          openInShortcutEnabled={false}
+          revealLine={null}
+          revealRequestId={0}
+          revealTarget={undefined}
+          refreshRevision={0}
+          onOpenFile={vi.fn()}
+          onNavigateFolder={vi.fn()}
+          folderTrail={undefined}
+          onPendingChange={vi.fn()}
+          selectedFilePending={false}
+          workspaceMutationId={null}
+        />
+      );
+      try {
+        for (const mode of ["code", "work"] as const) {
+          mocks.surfaceMode = mode;
+          mocks.designStudioMounts = 0;
+          const screen = await render(panel());
+          try {
+            if (mode === "code") {
+              await vi.waitFor(() => {
+                expect(screen.container.querySelector("iframe")).not.toBeNull();
+              });
+              expect(
+                screen.container.querySelector('[data-testid="mock-work-design-studio"]'),
+              ).toBeNull();
+              expect(mocks.designStudioMounts).toBe(0);
+            } else {
+              // The same panel in Work mode does reach the studio through the seam.
+              await vi.waitFor(() => expect(mocks.designStudioMounts).toBe(1));
+            }
+          } finally {
+            await screen.unmount();
+          }
+        }
+      } finally {
+        setWorkDesignStudioFlagForTests(undefined);
+        mocks.surfaceMode = "code";
+        mocks.assetUrlState = { _tag: "Loading" };
       }
     });
 

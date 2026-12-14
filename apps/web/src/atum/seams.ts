@@ -22,10 +22,15 @@ import { isWorkDocsStudioEnabled } from "./studios/workDocsStudioFlag";
 import { isWorkSheetsStudioEnabled } from "./studios/workSheetsStudioFlag";
 import { isWorkSlidesStudioEnabled } from "./studios/workSlidesStudioFlag";
 import WorkSlidesStudio from "./studios/WorkSlidesStudio";
+import {
+  isEditableWorkHtml,
+  isWorkDesignStudioEnabled,
+} from "./design-studio/workDesignStudioFlag";
 
 const LazyWorkDocxEditor = lazy(() => import("../components/files/WorkDocxEditor"));
 const LazyWorkDocsStudio = lazy(() => import("./studios/WorkDocsStudio"));
 const LazyWorkSheetsStudio = lazy(() => import("./studios/WorkSheetsStudio"));
+const LazyWorkDesignStudio = lazy(() => import("./design-studio/WorkDesignStudio"));
 
 export interface FilePreviewSeamInput {
   readonly environmentId: EnvironmentId;
@@ -42,6 +47,10 @@ export interface FilePreviewSeamInput {
   readonly highlight?: WorkPanelHighlightTarget | undefined;
   readonly navigationRequestId?: number | undefined;
   readonly canEdit?: boolean | undefined;
+  /** HTML pages: the preview frame's signed URL with its revision, its key and title. */
+  readonly previewSrc?: string | null | undefined;
+  readonly documentKey?: string | undefined;
+  readonly title?: string | undefined;
   readonly fallback: ReactNode;
   readonly loadingFallback?: ReactNode;
 }
@@ -96,15 +105,49 @@ export function isEditableWorkPptx(relativePath: string): boolean {
 
 /**
  * S-1 file preview seam: an Atum studio in Work mode, else `null` (upstream's viewer; always in
- * Code mode). `.docx`: Docs studio with `work.docsStudio.betterOffice`, else EigenPal. `.xlsx`:
- * Sheets studio only with `work.sheetsStudio.betterOffice`; `.pptx`: Slides studio only with
- * `work.slidesStudio.betterOffice` (all three off until BO-PROOF).
+ * Code mode). `.docx`: Docs studio or EigenPal. `.xlsx`, `.pptx` and `.html`: their studios only
+ * with their flags (`work.sheetsStudio.betterOffice`, `.slidesStudio.…`, `designStudio.htmlEdit`).
  */
 export function filePreviewRenderer(
   file: FilePreviewSeamInput,
   mode: AtumSurfaceMode,
 ): ReactNode | null {
   if (mode !== "work" || file.canEdit === false) return null;
+  // `.html`/`.htm`: the design studio (plan 6.3) only with `work.designStudio.htmlEdit`; `.svg`
+  // never matches and stays view-only (G-8).
+  if (isEditableWorkHtml(file.relativePath)) {
+    if (!isWorkDesignStudioEnabled()) return null;
+    return createElement(
+      Suspense,
+      { fallback: file.loadingFallback ?? null },
+      createElement(LazyWorkDesignStudio, {
+        key: JSON.stringify([
+          file.environmentId,
+          file.threadRef?.threadId,
+          file.cwd,
+          file.relativePath,
+          file.documentKey,
+        ]),
+        environmentId: file.environmentId,
+        threadRef:
+          file.threadRef ??
+          ("threadId" in file.resource
+            ? { environmentId: file.environmentId, threadId: file.resource.threadId }
+            : undefined),
+        resource: file.resource,
+        cwd: file.cwd,
+        relativePath: file.relativePath,
+        revision: file.revision,
+        refreshRevision: file.refreshRevision,
+        previewSrc: file.previewSrc ?? null,
+        documentKey: file.documentKey ?? file.relativePath,
+        title: file.title ?? file.relativePath,
+        highlight: file.highlight,
+        navigationRequestId: file.navigationRequestId,
+        fallback: file.fallback,
+      }),
+    );
+  }
   const sheets = isEditableWorkXlsx(file.relativePath);
   const slides = isEditableWorkPptx(file.relativePath);
   if (

@@ -1,0 +1,12 @@
+body {
+  margin: 0;
+  font-family: Arial, sans-serif;
+  background: #f4efe6;
+}
+.flyer {
+  padding: 32px;
+}
+h1 {
+  color: rgb(13, 79, 108);
+  font-size: 40px;
+}

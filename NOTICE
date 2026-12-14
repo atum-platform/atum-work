@@ -57,6 +57,15 @@ Additional Third-Party Notices (Atum Work)
    Source: https://github.com/emilkowalski/sonner
    License: MIT
 
+6. OpenDesign edit mode (`apps/web/src/edit-mode/bridge.ts`, `source-patches.ts`, `types.ts`),
+   vendored byte for byte into `apps/web/src/atum/design-studio/vendor/open-design/` from tag
+   `open-design-v0.27.3` (commit 2fadcd53cdd628e4e5f771f31a7298c15a288658), unmodified; verified
+   by `node scripts/atum-work/open-design-kit.mjs --check`. Its license file is vendored beside it.
+   Source: https://github.com/nexu-io/open-design
+   License: Apache-2.0. Copyright 2026 Open Design contributors.
+
 Licence gate: `node scripts/atum-work/license-gate.mjs` refuses AGPL, GPL, SSPL, BUSL,
 NOASSERTION and unknown licences across the web and server production dependencies. JSZip's
-dual licence passes only through the MIT election recorded in item 3.
+dual licence passes only through the MIT election recorded in item 3. Vendored source (item 6) is
+gated through its provenance: an allowed licence, named here, and carried by the web licence
+manifest through `third-party-licenses.atum.config.json`.

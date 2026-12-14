@@ -44,3 +44,23 @@ NodeTest.test("reviewed upstream packages are reported, new violations refused",
     ["jszip:MIT"],
   );
 });
+
+NodeTest.test(
+  "vendored OpenDesign passes through its provenance, NOTICE and the web licence manifest",
+  async () => {
+    const { ATUM_CUSTOM_NOTICES, checkVendoredLicenses, renderAtumLicenseConfig } =
+      await import("./license-gate.mjs");
+    NodeAssert.deepEqual(checkVendoredLicenses(), [
+      {
+        name: "OpenDesign",
+        license: "Apache-2.0",
+        commit: "2fadcd53cdd628e4e5f771f31a7298c15a288658",
+      },
+    ]);
+    const merged = JSON.parse(
+      renderAtumLicenseConfig('{"customNotices":[{"name":"x"}],"packageOverrides":[]}'),
+    );
+    NodeAssert.deepEqual(merged.customNotices, [{ name: "x" }, ...ATUM_CUSTOM_NOTICES]);
+    NodeAssert.deepEqual(merged.packageOverrides, []);
+  },
+);

@@ -117,6 +117,13 @@ const browserTestApiPort = 20_000 + ((Hash.string(import.meta.dirname) >>> 0) % 
 // Requests the Docs studio browser test refused (see `blockExternalNetwork`).
 // One guard per browser context: test files run side by side in separate contexts.
 const networkGuards = new WeakMap<object, { external: string[]; local: string[] }>();
+// The design studio's test "server": per-context responses for `/__design/**` (see `designServe`).
+interface DesignTestResponse {
+  readonly status: number;
+  readonly headers: Record<string, string>;
+  readonly bodyBase64: string;
+}
+const designRoutes = new WeakMap<object, Map<string, DesignTestResponse>>();
 
 const browserTestProject = {
   extends: true,
@@ -299,6 +306,70 @@ const browserTestProject = {
               reopenedSlides: reopened.overview().slides,
             }),
           ) as unknown;
+        },
+        // Serves the design studio's signed-URL stand-ins (`/__design/<token>/<file>[?…]`) with the
+        // exact bytes and headers the test built, so the frame's CSP and sandbox are real.
+        designServe: async ({ page }, routes: Record<string, DesignTestResponse>) => {
+          const context = page.context();
+          let table = designRoutes.get(context);
+          if (!table) {
+            table = new Map();
+            designRoutes.set(context, table);
+            const served = table;
+            await context.route("**/__design/**", (route) => {
+              const url = new URL(route.request().url());
+              const response = served.get(url.pathname + url.search) ?? served.get(url.pathname);
+              if (!response) return route.fulfill({ status: 404, body: "" });
+              return route.fulfill({
+                status: response.status,
+                headers: response.headers,
+                body: Buffer.from(response.bodyBase64, "base64"),
+              });
+            });
+          }
+          table.clear();
+          for (const [path, response] of Object.entries(routes)) table.set(path, response);
+        },
+        // Acts inside the (cross-origin, sandboxed) design frame whose URL contains `match`.
+        designFrame: async (
+          { page },
+          match: string,
+          action:
+            | { readonly kind: "click"; readonly selector: string }
+            | { readonly kind: "press"; readonly key: string }
+            | { readonly kind: "evaluate"; readonly expression: string },
+        ) => {
+          const frame = page.frames().find((candidate) => candidate.url().includes(match));
+          if (!frame) throw new Error(`No frame matches ${match}`);
+          if (action.kind === "click") {
+            await frame.click(action.selector);
+            return null;
+          }
+          if (action.kind === "press") {
+            await page.keyboard.press(action.key);
+            return null;
+          }
+          return (await frame.evaluate(action.expression)) as unknown;
+        },
+        designFrameUrls: async ({ page }) => page.frames().map((frame) => frame.url()),
+        // Desktop's HTML/SVG settlement markup gate (verbatim copy in test/fixtures/design).
+        desktopDesignGate: async (_context, base64: string, format: "html" | "svg") => {
+          const { execFileSync } = await import("node:child_process");
+          const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+          const { tmpdir } = await import("node:os");
+          const { join } = await import("node:path");
+          const { fileURLToPath } = await import("node:url");
+          const dir = mkdtempSync(join(tmpdir(), "work-design-gate-"));
+          try {
+            const file = join(dir, `Design.${format}`);
+            writeFileSync(file, Buffer.from(base64, "base64"));
+            const runner = fileURLToPath(
+              new URL("./test/fixtures/design/run-desktop-gate.py", import.meta.url),
+            );
+            return execFileSync("python3", [runner, file, format], { encoding: "utf8" }).trim();
+          } finally {
+            rmSync(dir, { recursive: true, force: true });
+          }
         },
         // Types text as an input method would (the grid's cell editor takes composed text).
         insertText: async ({ page }, text: string) => {
@@ -553,7 +624,8 @@ export default defineConfig(({ command, mode }) => {
         ? undefined
         : thirdPartyLicensesPlugin({
             bundleName: "web",
-            configFile: new URL("../../third-party-licenses.config.json", import.meta.url),
+            // Upstream's notices plus Atum's vendored code (scripts/atum-work/license-gate.mjs).
+            configFile: new URL("../../third-party-licenses.atum.config.json", import.meta.url),
             packageManifests: [
               { bundle: "web", path: new URL("./package.json", import.meta.url) },
               { bundle: "server", path: new URL("../server/package.json", import.meta.url) },

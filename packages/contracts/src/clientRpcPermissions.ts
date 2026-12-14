@@ -125,6 +125,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.workPanelBrokerRespond]: AuthOrchestrationOperateScope,
   [WS_METHODS.workFilesListHistory]: AuthFilesystemReadScope,
   [WS_METHODS.workFilesRestoreHistory]: AuthFilesystemWriteScope,
+  [WS_METHODS.workDesignEditGrant]: AuthFilesystemReadScope,
 } as const;
 export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 

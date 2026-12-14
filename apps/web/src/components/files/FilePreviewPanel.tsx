@@ -97,6 +97,7 @@ import { extractDocumentTitleFromText } from "~/atum/documentTitle";
 import { filePreviewRenderer, missingFileRenderer, workFileNotices } from "~/atum/seams";
 import { isWorkSheetsStudioEnabled } from "~/atum/studios/workSheetsStudioFlag";
 import { isWorkSlidesStudioEnabled } from "~/atum/studios/workSlidesStudioFlag";
+import { isWorkDesignStudioEnabled } from "~/atum/design-studio/workDesignStudioFlag";
 import { useActiveAtumSurfaceMode } from "~/atum/surfaceMode";
 import {
   getWorkEditorMountKey,
@@ -325,6 +326,8 @@ export function WorkspaceBrowserPreview(props: {
   readonly revealTarget?: WorkFileRevealTarget | undefined;
   readonly revealRequestId?: number | undefined;
   readonly surfaceMode?: "work" | "code" | undefined;
+  /** An HTML page Work may edit (the design studio's flag is on); null keeps the preview. */
+  readonly editableRelativePath?: string | null | undefined;
 }) {
   const messages = useMessages();
   const isLocalFile = useAtomValue(clientHostEnvironmentAtom(props.environmentId));
@@ -416,7 +419,7 @@ export function WorkspaceBrowserPreview(props: {
     );
   }
   const documentId = `${props.environmentId}:${resource._tag}:${props.threadRef.threadId}:${props.absolutePath}`;
-  return (
+  const viewer = (
     <BrowserDocumentFrame
       src={`${url}${revisionSuffix}`}
       documentKey={`${documentId}:${revision}${pdf ? "" : `:${frame?.renewAt}`}`}
@@ -483,6 +486,33 @@ export function WorkspaceBrowserPreview(props: {
       }
     />
   );
+  // Work's design studio for an HTML page (plan 6.3), through the S-1 seam; null in Code mode.
+  const designStudio =
+    pdf || props.editableRelativePath == null
+      ? null
+      : filePreviewRenderer(
+          {
+            environmentId: props.environmentId,
+            threadRef: props.threadRef,
+            resource,
+            cwd: props.workspaceRoot,
+            relativePath: props.editableRelativePath,
+            revision: revision ?? null,
+            refreshRevision: props.refreshRevision,
+            highlight: props.revealTarget?.highlight,
+            navigationRequestId: props.revealRequestId,
+            canEdit: true,
+            previewSrc: url === null ? null : `${url}${revisionSuffix}`,
+            documentKey: documentId,
+            title: props.title,
+            fallback: viewer,
+          },
+          props.surfaceMode ?? "code",
+        );
+  if (designStudio !== null) {
+    return <RenderErrorBoundary fallback={viewer}>{designStudio}</RenderErrorBoundary>;
+  }
+  return viewer;
 }
 
 function WorkspacePdfSaveAction(props: {
@@ -1699,6 +1729,7 @@ function FilePreviewPanelContent({
     binaryFileWrites: serverConfig?.environment.capabilities.binaryFileWrites === true,
     sheetsStudio: isWorkSheetsStudioEnabled(),
     slidesStudio: isWorkSlidesStudioEnabled(),
+    designStudio: isWorkDesignStudioEnabled(),
   });
   const [explorerOpen, setExplorerOpen] = useState(() => initialExplorerOpen(explorerPreference));
   const [documentActionsSlot, setDocumentActionsSlot] = useState<HTMLElement | null>(null);
@@ -2239,6 +2270,7 @@ function FilePreviewPanelContent({
               revealTarget={revealTarget}
               revealRequestId={revealRequestId}
               surfaceMode={surfaceMode}
+              editableRelativePath={isHtml ? editableOfficePath : null}
             />
           ) : relativePath && absolutePath && showsLargeText ? (
             <WorkspaceLargeTextPreview
@@ -2284,7 +2316,7 @@ function FilePreviewPanelContent({
               refreshRevision={effectiveRefreshRevision}
               revealTarget={revealTarget}
               revealRequestId={revealRequestId}
-              editableRelativePath={editableOfficePath}
+              editableRelativePath={isHtml ? null : editableOfficePath}
               surfaceMode={surfaceMode}
               actionsTarget={showsHeader ? documentActionsSlot : undefined}
             />
