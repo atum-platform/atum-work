@@ -15,6 +15,10 @@
       "types": "./src/workBetterOffice.ts",
       "import": "./src/workBetterOffice.ts"
     },
+    "./workDesignEdit": {
+      "types": "./src/workDesignEdit.ts",
+      "import": "./src/workDesignEdit.ts"
+    },
     "./read-aloud": "./src/readAloud.ts",
     "./formatBytes": {
       "types": "./src/formatBytes.ts",
@@ -792,6 +796,7 @@
     "micromark-extension-directive": "catalog:",
     "micromark-util-character": "catalog:",
     "micromark-util-decode-string": "catalog:",
+    "parse5": "8.0.1",
     "property-information": "^7.2.0",
     "rehype-raw": "catalog:",
     "rehype-sanitize": "catalog:",

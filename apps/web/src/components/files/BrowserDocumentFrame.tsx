@@ -251,6 +251,10 @@ export function BrowserDocumentFrame(props: {
   readonly onSlideChange?:
     | ((slide: { readonly slideIndex: number; readonly slideCount: number }) => void)
     | undefined;
+  /** Every message the window receives, with the frame on screen (Work's design editor checks its source). */
+  readonly onShownFrameMessage?:
+    | ((event: MessageEvent, shownFrame: HTMLIFrameElement | null) => void)
+    | undefined;
 }) {
   const key = props.documentKey ?? props.src;
   return props.pdf ? (
@@ -290,6 +294,7 @@ export function BrowserDocumentFrame(props: {
       highlight={props.highlight}
       navigationRequestId={props.navigationRequestId}
       onSlideChange={props.onSlideChange}
+      onShownFrameMessage={props.onShownFrameMessage}
     />
   );
 }
@@ -354,6 +359,9 @@ function FileDocument(props: {
   readonly onSlideChange?:
     | ((slide: { readonly slideIndex: number; readonly slideCount: number }) => void)
     | undefined;
+  readonly onShownFrameMessage?:
+    | ((event: MessageEvent, shownFrame: HTMLIFrameElement | null) => void)
+    | undefined;
 }) {
   const [frames, setFrames] = useState<FileDocumentFrames>(() => ({
     shown: { key: props.documentKey, src: props.src },
@@ -417,6 +425,7 @@ function FileDocument(props: {
   const reveal = (revision: FileDocumentRevision) =>
     requestAnimationFrame(() => requestAnimationFrame(() => setFrames(showRevision(revision))));
   const onFrameMessage = useEffectEvent((event: MessageEvent) => {
+    props.onShownFrameMessage?.(event, shownFrame.current);
     const position = readFilePreviewScroll(event.data);
     if (position !== undefined) {
       if (event.source === shownFrame.current?.contentWindow) scroll.current = position;

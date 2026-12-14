@@ -123,6 +123,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.workPanelBrokerRespond]: "orchestrationV2",
   [WS_METHODS.workFilesListHistory]: "workspace",
   [WS_METHODS.workFilesRestoreHistory]: "workspace",
+  [WS_METHODS.workDesignEditGrant]: "workspace",
   [WS_METHODS.workflowsSubscribe]: "workflows",
   [WS_METHODS.workflowsCounts]: "workflows",
   [WS_METHODS.workflowsGet]: "workflows",

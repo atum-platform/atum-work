@@ -154,6 +154,7 @@ import {
   RpcClientId,
   EnvironmentAuthorizationError,
   ThreadId,
+  WorkDesignEditError,
   WorkFilesHistoryError,
   WorkPanelBrokerRpcError,
   WorkPanelReportError,
@@ -278,6 +279,7 @@ import * as DeviceService from "./device/DeviceService.ts";
 import { remoteSshDeviceHosts } from "./device/localSshDeviceHost.ts";
 import * as PreviewManager from "./preview/Manager.ts";
 import { issueAssetUrl } from "./assets/AssetAccess.ts";
+import { mintWorkDesignEditGrant } from "./assets/WorkDesignEdit.ts";
 import {
   attachmentRelativePath,
   chatAttachmentStableKey,
@@ -3689,6 +3691,24 @@ export const layerWsRpc = (
             ),
           );
         },
+        [WS_METHODS.workDesignEditGrant]: (input) =>
+          mintWorkDesignEditGrant(input.src).pipe(
+            Effect.orElseSucceed(() => ({ ok: false as const, refusal: "unavailable" as const })),
+            Effect.flatMap((result) =>
+              result.ok
+                ? Effect.succeed({
+                    grant: result.grant,
+                    sourceSha256: result.sourceSha256,
+                    contentsBase64: result.contentsBase64,
+                  })
+                : Effect.fail(
+                    new WorkDesignEditError({
+                      code: result.refusal,
+                      message: "This page cannot be opened for editing.",
+                    }),
+                  ),
+            ),
+          ),
         [WS_METHODS.workflowsSubscribe]: (input) =>
           input.changes === true ? workflows.watch : Workflows.wholeLists(workflows.watch),
         [WS_METHODS.workflowsCounts]: (_input) => workflows.counts,

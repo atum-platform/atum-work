@@ -46,10 +46,9 @@ export function fileExplorerPreference(workMode: boolean) {
     : { storageKey: "t3code.fileExplorerOpen", openByDefault: true };
 }
 
-/** Work edits a .docx in place (owner 2026-11-29), a .xlsx while the Sheets studio is on
- * (plan 6.2) and a .pptx while the Slides studio is on (plan 6.3), when it may write the file
- * and the server takes binary writes; everything else keeps the read-only viewer. Returns the
- * path to write. */
+/** Work edits a .docx in place (owner 2026-11-29), and a .xlsx, .pptx or .html page while its
+ * studio's flag is on (plan 6.2, 6.3), when it may write the file and the server takes binary
+ * writes; everything else keeps the read-only viewer. Returns the path to write. */
 export function workEditableOfficePath(input: {
   readonly workMode: boolean;
   readonly previewPath: string | null;
@@ -58,6 +57,7 @@ export function workEditableOfficePath(input: {
   readonly binaryFileWrites: boolean;
   readonly sheetsStudio?: boolean | undefined;
   readonly slidesStudio?: boolean | undefined;
+  readonly designStudio?: boolean | undefined;
 }): string | null {
   const { previewPath } = input;
   if (
@@ -69,6 +69,8 @@ export function workEditableOfficePath(input: {
   ) {
     return null;
   }
+  // An HTML page while the design studio is on (plan 6.3); `.svg` is never edited here (G-8).
+  if (input.designStudio === true && /\.html?$/iu.test(previewPath)) return previewPath;
   const kind = officePreviewKind({ name: previewPath });
   return kind === "docx" ||
     (kind === "xlsx" && input.sheetsStudio === true) ||

@@ -1,4 +1,7 @@
 import {
+  WorkDesignEditError,
+  WorkDesignEditGrantInput,
+  WorkDesignEditGrantResult,
   WorkFilesHistoryError,
   WorkFilesListHistoryInput,
   WorkFilesListHistoryResult,
@@ -808,6 +811,7 @@ export const WS_METHODS = {
   workPanelBrokerRespond: "work.panel.broker.respond",
   workFilesListHistory: "work.files.listHistory",
   workFilesRestoreHistory: "work.files.restoreHistory",
+  workDesignEditGrant: "work.design.editGrant",
 } as const;
 
 const WsServerUpsertKeybindingRpc = Rpc.make(WS_METHODS.serverUpsertKeybinding, {
@@ -2740,6 +2744,12 @@ const WsWorkFilesRestoreHistoryRpc = Rpc.make(WS_METHODS.workFilesRestoreHistory
   error: Schema.Union([WorkFilesHistoryError, EnvironmentAuthorizationError]),
 });
 
+const WsWorkDesignEditGrantRpc = Rpc.make(WS_METHODS.workDesignEditGrant, {
+  payload: WorkDesignEditGrantInput,
+  success: WorkDesignEditGrantResult,
+  error: Schema.Union([WorkDesignEditError, EnvironmentAuthorizationError]),
+});
+
 export class RpcScopeAuthorization extends RpcMiddleware.Service<RpcScopeAuthorization>()(
   "t3/contracts/RpcScopeAuthorization",
   { error: EnvironmentAuthorizationError },
@@ -3026,4 +3036,5 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkPanelBrokerRespondRpc,
   WsWorkFilesListHistoryRpc,
   WsWorkFilesRestoreHistoryRpc,
+  WsWorkDesignEditGrantRpc,
 ).middleware(RpcScopeAuthorization);

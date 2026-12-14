@@ -30,6 +30,11 @@ documented in `scripts/atum-work/code-mode-gate.allowlist.json`).
 refuses AGPL, GPL (not LGPL), SSPL, BUSL, NOASSERTION and unknown licences. A dual licence with a
 refused option passes only through an election recorded in the script (JSZip: MIT, see `NOTICE`);
 reviewed upstream packages with proprietary terms are listed with their reason.
+Vendored source (no npm package) is gated through its `provenance.json`: an allowed licence, named
+in `NOTICE`, and carried by the web licence manifest. Atum's notices are appended to upstream's in
+the fork-owned `third-party-licenses.atum.config.json` (the web build reads it; upstream's
+`third-party-licenses.config.json` stays untouched). Regenerate it after an upstream sync with
+`node scripts/atum-work/license-gate.mjs --write-config`; the gate fails while it is stale.
 
 ## Generate and build
 
@@ -64,6 +69,21 @@ environment theme (`theme set <path>/atum.json` with the scoped `T3CODE_HOME`), 
 this copy as its fallback, painted whenever no theme resolves (`apps/web/src/atum/atumPalette.ts`), so Work
 never shows stock T3's colours. Layout changes go in components under the Atum build flag, not in theme CSS
 (`docs/work-layout-consistency-1127.md`).
+
+## OpenDesign edit mode (HTML design studio)
+
+`apps/web/src/atum/design-studio/vendor/open-design/{bridge,source-patches,types}.ts` and its
+`LICENSE` are OpenDesign's `apps/web/src/edit-mode` at `open-design-v0.27.3`
+(`2fadcd53cdd628e4e5f771f31a7298c15a288658`, Apache-2.0), byte for byte. Never edit them: every Atum
+rule lives in `design-studio/designEdit.logic.ts` and the server's `assets/WorkDesignEdit.ts`. The
+server injects the bridge from `packages/shared/src/workDesignBridge.generated.ts`, generated from
+the vendored builders:
+
+```sh
+node scripts/atum-work/open-design-kit.mjs --check          # CI: digests, pin, generated bridge current
+node scripts/atum-work/open-design-kit.mjs --write-bridge   # after a re-vendor
+node scripts/atum-work/open-design-kit.mjs --sync <open-design checkout>   # re-vendor at the pin
+```
 
 ## Shell sheet
 

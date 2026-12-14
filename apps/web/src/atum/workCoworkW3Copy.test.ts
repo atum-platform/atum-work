@@ -28,7 +28,7 @@ function parseLockedTable(markdown: string): Map<string, ReadonlyArray<string>> 
   const rows = new Map<string, ReadonlyArray<string>>();
   for (const line of markdown.split("\n")) {
     const match =
-      /^\| `(work\.cowork\.w3\.(?:common|docs|sheets|slides)\.[A-Za-z.]+)` \| (.*) \|\s*$/.exec(
+      /^\| `(work\.cowork\.w3\.(?:common|docs|sheets|slides|design)\.[A-Za-z.]+)` \| (.*) \|\s*$/.exec(
         line,
       );
     if (!match) continue;
@@ -51,26 +51,30 @@ const LIVE_UNDO_KEYS = new Set<WorkCoworkW3Key>([
   "work.cowork.w3.common.liveUndoHint",
 ]);
 
-describe("Work cowork W3 copy lock (shared studio + Docs + Sheets + Slides)", () => {
+describe("Work cowork W3 copy lock (shared studio + Docs + Sheets + Slides + Design)", () => {
   it("vendors the owner's locked copy file byte for byte", () => {
     if (!NodeFS.existsSync(SESSION_MEMORY_LOCK)) return;
     expect(lockMarkdown).toBe(NodeFS.readFileSync(SESSION_MEMORY_LOCK, "utf8"));
   });
 
-  it("matches all 147 keys x 5 locales = 735 strings verbatim", () => {
-    expect(locked.size).toBe(147);
-    expect(keys).toHaveLength(147);
+  it("matches all 198 keys x 5 locales = 990 strings verbatim, byte for byte in NFC", () => {
+    expect(locked.size).toBe(198);
+    expect(keys).toHaveLength(198);
     expect(new Set(keys)).toEqual(new Set(locked.keys()));
     let compared = 0;
     for (const key of keys) {
       const row = locked.get(key)!;
       WORK_COWORK_W3_LOCALES.forEach((locale, index) => {
-        expect(WORK_COWORK_W3_COPY_TABLE[key][locale], `${key} ${locale}`).toBe(row[index]);
+        const value = WORK_COWORK_W3_COPY_TABLE[key][locale];
+        expect(value, `${key} ${locale}`).toBe(row[index]);
+        expect(new TextEncoder().encode(value), `${key} ${locale} bytes`).toEqual(
+          new TextEncoder().encode(row[index]!.normalize("NFC")),
+        );
         compared += 1;
       });
     }
-    expect(compared).toBe(735);
-    expect(allStrings).toHaveLength(735);
+    expect(compared).toBe(990);
+    expect(allStrings).toHaveLength(990);
   });
 
   it("keeps the section totals from the lock", () => {
@@ -79,6 +83,7 @@ describe("Work cowork W3 copy lock (shared studio + Docs + Sheets + Slides)", ()
     expect(count("work.cowork.w3.docs.")).toBe(38);
     expect(count("work.cowork.w3.sheets.")).toBe(43);
     expect(count("work.cowork.w3.slides.")).toBe(37);
+    expect(count("work.cowork.w3.design.")).toBe(51);
   });
 
   it("says Undo only on the two live-editor keys, never on a replacement or restore", () => {
@@ -181,6 +186,15 @@ describe("Work cowork W3 copy lock (shared studio + Docs + Sheets + Slides)", ()
     );
     expect(formatWorkCoworkW3Copy("work.cowork.w3.slides.slideshowExitHint", "en", "Esc")).toBe(
       "Press Esc to exit slideshow",
+    );
+    expect(
+      formatWorkCoworkW3Copy("work.cowork.w3.design.selectionElementBadge", "vi", "Tiêu đề"),
+    ).toBe("Đang chọn: Tiêu đề");
+    expect(
+      formatWorkCoworkW3Copy("work.cowork.w3.design.exportSuccessToast", "zh-Hant", "提案.pptx"),
+    ).toBe("已匯出 提案.pptx。");
+    expect(WORK_COWORK_W3_COPY_TABLE["work.cowork.w3.design.assistantUpdatedBanner"].en).toBe(
+      "The assistant updated this design. Use Restore previous version to go back.",
     );
     expect(shortcutChord("Z", "MacIntel")).toBe("⌘Z");
     expect(shortcutChord("Z", "Win32")).toBe("Ctrl+Z");
