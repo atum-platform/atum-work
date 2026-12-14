@@ -45,6 +45,8 @@ export const COMPANY_MODE_ENV_KEYS = {
   launchCommandPath: "ATUM_COMPANY_LAUNCH_COMMAND_PATH",
   launchCommandArgsJson: "ATUM_COMPANY_LAUNCH_COMMAND_ARGS_JSON",
   launchEnvJson: "ATUM_COMPANY_LAUNCH_ENV_JSON",
+  mountDoor: "ATUM_COMPANY_WORK_DOOR",
+  mountDoorAlias: "ATUM_COMPANY_MOUNT_DOOR",
   connectorUrl: "ATUM_COMPANY_CONNECTOR_URL",
   connectorToken: "ATUM_COMPANY_CONNECTOR_TOKEN",
 } as const;
@@ -76,6 +78,7 @@ export interface CompanyModeStartInput {
   readonly launchCommandPath: string;
   readonly launchCommandArgs: ReadonlyArray<string>;
   readonly launchEnvironment: Readonly<Record<string, string>>;
+  readonly mountDoor?: boolean | undefined;
   readonly connectorUrl?: string | undefined;
   readonly connectorToken?: string | undefined;
 }
@@ -93,6 +96,8 @@ export interface CompanyModeActive {
   readonly trustedLaunch: CompanyAcpTrustedLaunchSpec;
   readonly profileDigest: string;
   readonly effectivePolicyDocument: ManagedPolicyDocument;
+  /** Whether the external `/atum/company/v1/*` Company Door is mounted (false during unmounted pre-designation verification). */
+  readonly mountDoor?: boolean | undefined;
   readonly connectorUrl: string | undefined;
   readonly connectorToken: string | undefined;
 }
@@ -130,6 +135,19 @@ export function isCompanyModeRequestedEnv(
 ): boolean {
   const raw = env[COMPANY_MODE_ENV_KEYS.enabled]?.trim().toLowerCase();
   return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
+}
+
+export function isCompanyDoorMountRequestedEnv(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): boolean {
+  const raw = (env[COMPANY_MODE_ENV_KEYS.mountDoor] ?? env[COMPANY_MODE_ENV_KEYS.mountDoorAlias])
+    ?.trim()
+    .toLowerCase();
+  return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
+}
+
+export function isCompanyDoorMounted(active: CompanyModeActive | null | undefined): boolean {
+  return active?.mountDoor === true;
 }
 
 function requireNonEmptyString(
@@ -343,14 +361,9 @@ export const parseCompanyModeStartInputFromEnv = Effect.fn("CompanyMode.parseSta
     const rawProfileJson = env[COMPANY_MODE_ENV_KEYS.profileJson];
     const rawProfilePath = env[COMPANY_MODE_ENV_KEYS.profilePath]?.trim();
     const rawExpectedDigest = env[COMPANY_MODE_ENV_KEYS.expectedProfileDigest]?.trim();
-    const connectorUrl =
-      env[COMPANY_MODE_ENV_KEYS.connectorUrl]?.trim() ||
-      env["ATUM_CONNECTOR_URL"]?.trim() ||
-      undefined;
-    const connectorToken =
-      env[COMPANY_MODE_ENV_KEYS.connectorToken]?.trim() ||
-      env["ATUM_CONNECTOR_TOKEN"]?.trim() ||
-      undefined;
+    const mountDoor = isCompanyDoorMountRequestedEnv(env);
+    const connectorUrl = env[COMPANY_MODE_ENV_KEYS.connectorUrl]?.trim() || undefined;
+    const connectorToken = env[COMPANY_MODE_ENV_KEYS.connectorToken]?.trim() || undefined;
     return {
       companyId,
       designationId,
@@ -364,6 +377,7 @@ export const parseCompanyModeStartInputFromEnv = Effect.fn("CompanyMode.parseSta
       launchCommandPath,
       launchCommandArgs,
       launchEnvironment,
+      mountDoor,
       connectorUrl,
       connectorToken,
     } satisfies CompanyModeStartInput;

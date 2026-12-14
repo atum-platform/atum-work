@@ -109,12 +109,15 @@ import * as PhoneOwnerSessionRegistry from "./atum/phone/ownerSessionRegistry.ts
 import * as PhoneDoorStore from "./atum/phone/phoneStore.ts";
 import * as CompanyMode from "./atum/company/companyMode.ts";
 import * as CompanyProfile from "./atum/company/companyProfile.ts";
+import * as CompanyDoorHttp from "./atum/company/companyDoorHttp.ts";
+import * as CompanyDoorStore from "./atum/company/companyStore.ts";
 import {
   provideCompanyAcpLaunchGuardIfActive,
   sanitizeCompanyProviderHostEnvironment,
 } from "./atum/company/companyLaunchGuard.ts";
 import {
-  layerCompanyLoopbackIdentityRoute,
+  CompanyDoorTunnelHandlerRegistry,
+  layerCompanyDoorTunnelHandlerRegistry,
   layerCompanyRemoteSurfaceMiddleware,
   startCompanyManagedTunnelIngress,
 } from "./atum/company/companyRemoteSurface.ts";
@@ -332,6 +335,7 @@ const layerPtyAdapter = NodePtyAdapter.layer;
 // One memoized policy + company-mode layer shared across the entire server.
 // Absent ATUM_COMPANY_MODE, delegates unchanged to ManagedPolicy.layer.
 const layerManagedPolicyAndCompanyMode = CompanyProfile.layerServerPolicyAndCompanyMode;
+const layerSharedCompanyDoorTunnelRegistry = layerCompanyDoorTunnelHandlerRegistry;
 
 const layerServerSettings = ServerSettings.layer.pipe(
   Layer.provide(ServerSecretStore.layer),
@@ -1016,7 +1020,19 @@ const layerMakeRoutes = Layer.mergeAll(
     ),
   ),
   AtumAdmission.layer,
-  layerCompanyLoopbackIdentityRoute,
+  CompanyDoorHttp.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        CompanyDoorStore.layer,
+        ProjectionStoreV2.layer,
+        ProjectStore.layer,
+        RuntimeLayer.layerEventSink,
+        CommandReceiptStore.layerFromApplicationReceipts.pipe(
+          Layer.provide(RuntimeLayer.layerEventInfrastructure),
+        ),
+      ),
+    ),
+  ),
   Layer.unwrap(
     Effect.gen(function* () {
       const companyMode = yield* CompanyMode.CompanyMode;
@@ -1233,8 +1249,16 @@ const layerMakeServer = Layer.unwrap(
             const address = server.address;
             if (typeof address === "string" || !("port" in address)) return;
             const companyMode = yield* CompanyMode.CompanyMode;
+            const tunnelHandlerRegistry = yield* Effect.serviceOption(
+              CompanyDoorTunnelHandlerRegistry,
+            );
             const companyIngress = companyMode.isCompanyMode
-              ? yield* startCompanyManagedTunnelIngress()
+              ? yield* startCompanyManagedTunnelIngress({
+                  getDoorHandler: () =>
+                    Option.isSome(tunnelHandlerRegistry)
+                      ? tunnelHandlerRegistry.value.getHandler()
+                      : null,
+                })
               : null;
             const localOrigin =
               companyIngress !== null
@@ -1467,7 +1491,7 @@ const layerMakeServer = Layer.unwrap(
       Layer.provideMerge(AgentMcpServers.layer),
       Layer.provideMerge(McpServerIcons.layer),
       Layer.provideMerge(McpSessionRegistry.layer.pipe(Layer.provide(layerServerEnvironment))),
-      Layer.provide(layerActivation),
+      Layer.provide(Layer.merge(layerActivation, layerSharedCompanyDoorTunnelRegistry)),
       Layer.provideMerge(
         RelayTracing.layerServerRelayBroker.pipe(Layer.provide(layerManagedPolicyAndCompanyMode)),
       ),

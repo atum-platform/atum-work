@@ -12,6 +12,7 @@ import type {
 } from "./ProjectionStore.ts";
 import {
   type ChatAttachment,
+  type CompanyWorkActor,
   CommandId,
   isDelegatedAppThread,
   isListedThreadLineage,
@@ -112,6 +113,8 @@ export type ThreadManagementSendMode = "auto" | "queue" | "steer" | "restart";
 export interface ThreadManagementProvenance {
   readonly createdBy: OrchestrationV2Actor;
   readonly creationSource: OrchestrationV2CreationSource;
+  /** Server-only company member actor stamp set exclusively by the Company Door. */
+  readonly companyActor?: CompanyWorkActor | undefined;
 }
 
 export function withCreationProvenance(
@@ -200,6 +203,8 @@ export interface ThreadManagementSendInput {
   readonly outputSchema?: Readonly<Record<string, Schema.Json>>;
   readonly createdBy: OrchestrationV2Actor;
   readonly creationSource: OrchestrationV2CreationSource;
+  /** Server-only company member actor stamp set exclusively by the Company Door. */
+  readonly companyActor?: CompanyWorkActor | undefined;
 }
 
 export interface ThreadManagementSendResult {
@@ -1220,6 +1225,7 @@ const make = Effect.gen(function* () {
       dispatchMode,
       ...(mode === "auto" ? { deliveryIntent: "auto" } : {}),
       ...(mode === "queue" ? { explicitQueue: true as const } : {}),
+      ...(input.companyActor === undefined ? {} : { companyActor: input.companyActor }),
       createdBy: input.createdBy,
       creationSource: input.creationSource,
     });

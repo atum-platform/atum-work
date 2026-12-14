@@ -1123,9 +1123,16 @@ describe("AtumMigrations", () => {
               atumRows.map((row) => [row.migration_id, row.name] as const),
               atumMigrationManifest,
             );
+            assert.deepStrictEqual(
+              atumRows.find((row) => row.migration_id === 6),
+              {
+                migration_id: 6,
+                name: "WorkFileWriteLog",
+              },
+            );
             assert.deepStrictEqual(atumRows.at(-1), {
-              migration_id: 6,
-              name: "WorkFileWriteLog",
+              migration_id: 7,
+              name: "CompanyDoor",
             });
 
             const columns = yield* sql<{ readonly name: string; readonly pk: number }>`

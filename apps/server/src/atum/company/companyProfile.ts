@@ -468,6 +468,7 @@ export const loadCompanyProfileAndMode = Effect.fn("companyProfile.loadCompanyPr
       trustedLaunch,
       profileDigest,
       effectivePolicyDocument: combinedDocument,
+      mountDoor: input.mountDoor === true,
       connectorUrl: input.connectorUrl,
       connectorToken: input.connectorToken,
     };
