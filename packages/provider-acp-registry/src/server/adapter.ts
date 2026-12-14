@@ -63,6 +63,7 @@ import {
 import {
   AcpProviderCapabilitiesV2,
   COMPANY_MANAGED_ACP_INSTANCE_ID,
+  CompanyAcpLaunchGuard,
   makeAcpAdapterV2,
   type AcpAdapterV2ExtensionContext,
   type AcpAdapterV2Flavor,
@@ -152,6 +153,26 @@ function makeAcpRegistryRuntime(
   > =>
     Effect.gen(function* () {
       const { processEnvironment, ...runtimeInput } = input;
+      const companyLaunchGuard = Option.getOrUndefined(
+        yield* Effect.serviceOption(CompanyAcpLaunchGuard),
+      );
+      if (companyLaunchGuard !== undefined) {
+        yield* companyLaunchGuard
+          .verifyInstance({
+            stage: input.resumeSessionId === undefined ? "spawn" : "resume",
+            instanceId: options.instanceId,
+            driver: ACP_REGISTRY_PROVIDER,
+          })
+          .pipe(
+            Effect.mapError(
+              (cause) =>
+                new EffectAcpErrors.AcpSpawnError({
+                  command: options.settings.agentId || ACP_REGISTRY_PROVIDER,
+                  cause,
+                }),
+            ),
+          );
+      }
       const resolved = yield* catalog
         .resolve(options.settings, input.cwd, options.environment)
         .pipe(
@@ -163,21 +184,51 @@ function makeAcpRegistryRuntime(
               }),
           ),
         );
+      const effectiveSpawn =
+        processEnvironment === undefined
+          ? companyLaunchGuard === undefined
+            ? resolved.spawn
+            : { ...resolved.spawn, extendEnv: false }
+          : {
+              ...resolved.spawn,
+              env: { ...resolved.spawn.env, ...processEnvironment },
+              ...(companyLaunchGuard === undefined ? {} : { extendEnv: false }),
+            };
+      if (companyLaunchGuard !== undefined) {
+        yield* companyLaunchGuard
+          .verifyEffectiveLaunch({
+            stage: input.resumeSessionId === undefined ? "spawn" : "resume",
+            instanceId: options.instanceId,
+            driver: ACP_REGISTRY_PROVIDER,
+            command: effectiveSpawn.command,
+            args: effectiveSpawn.args,
+            env: effectiveSpawn.env,
+            extendEnv: effectiveSpawn.extendEnv !== false,
+          })
+          .pipe(
+            Effect.mapError(
+              (cause) =>
+                new EffectAcpErrors.AcpSpawnError({
+                  command: effectiveSpawn.command,
+                  cause,
+                }),
+            ),
+          );
+      }
+      const baseRuntimeLayer = AcpSessionRuntime.layer({
+        ...runtimeInput,
+        spawn: effectiveSpawn,
+        ...(options.settings.authMethodId ? { authMethodId: options.settings.authMethodId } : {}),
+        customModels: readCustomModelEntries(options.settings.customModels).map(
+          (entry) => entry.slug,
+        ),
+      });
       const context = yield* Layer.build(
-        AcpSessionRuntime.layer({
-          ...runtimeInput,
-          spawn:
-            processEnvironment === undefined
-              ? resolved.spawn
-              : {
-                  ...resolved.spawn,
-                  env: { ...resolved.spawn.env, ...processEnvironment },
-                },
-          ...(options.settings.authMethodId ? { authMethodId: options.settings.authMethodId } : {}),
-          customModels: readCustomModelEntries(options.settings.customModels).map(
-            (entry) => entry.slug,
-          ),
-        }),
+        companyLaunchGuard === undefined
+          ? baseRuntimeLayer
+          : baseRuntimeLayer.pipe(
+              Layer.provide(Layer.succeed(CompanyAcpLaunchGuard, companyLaunchGuard)),
+            ),
       );
       return yield* Effect.service(AcpSessionRuntime.AcpSessionRuntime).pipe(
         Effect.provide(context),
@@ -461,14 +512,29 @@ export const AcpRegistryAdapterV2Driver: ProviderAdapterDriver<
   defaultConfig: (): AcpRegistrySettings => DEFAULT_ACP_REGISTRY_SETTINGS,
   create: Effect.fn("AcpRegistryAdapterV2Driver.create")(
     function* (input: ProviderAdapterDriverCreateInput<AcpRegistrySettings>) {
+      const companyLaunchGuard = Option.getOrUndefined(
+        yield* Effect.serviceOption(CompanyAcpLaunchGuard),
+      );
+      if (companyLaunchGuard !== undefined) {
+        yield* companyLaunchGuard.verifyInstance({
+          stage: "adapter_create",
+          instanceId: input.instanceId,
+          driver: ACP_REGISTRY_PROVIDER,
+        });
+      }
       const hostEnvironment = yield* HostProcess.Environment;
       const selfInvocation = yield* resolveSelfInvocation();
       const providerEventLoggers = yield* ProviderEventLoggers.ProviderEventLoggers;
       const makeNativeLogger = yield* makeAcpNativeLoggerFactory();
+      // In company mode, child processes must NOT inherit parent host env vars (§4.3).
+      const mergedEnvironment =
+        companyLaunchGuard !== undefined
+          ? yield* mergeProviderInstanceEnvironment(input.environment, {})
+          : yield* mergeProviderInstanceEnvironment(input.environment, hostEnvironment);
       return yield* makeAcpRegistryAdapterV2({
         instanceId: input.instanceId,
         settings: { ...input.config, enabled: input.enabled },
-        environment: yield* mergeProviderInstanceEnvironment(input.environment, hostEnvironment),
+        environment: mergedEnvironment,
         selfInvocation,
         continuationRequests: yield* ProviderContinuationRequests.ProviderContinuationRequests,
         nativeLogging: (threadId) =>

@@ -77,6 +77,9 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as ThreadMcpServers from "../mcp/ThreadMcpServers.ts";
+import { getActiveCompanyMode } from "../atum/company/companyMode.ts";
+import { assertCompanySessionLaunchAllowed } from "../atum/company/companyLaunchGuard.ts";
+import { assertPathInsideCompanyRoot } from "../atum/company/companyProjectGuard.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import {
@@ -3927,6 +3930,20 @@ export const layerWithOptions = (
                   providerSessionId: input.providerSessionId,
                   cause,
                 });
+              const companyModeActive = yield* getActiveCompanyMode;
+              if (companyModeActive !== null) {
+                yield* assertCompanySessionLaunchAllowed(companyModeActive, {
+                  instanceId: input.modelSelection.instanceId,
+                  expectedDriver: input.expectedDriver,
+                }).pipe(Effect.mapError(relayError));
+                if (input.runtimePolicy.cwd !== null) {
+                  yield* assertPathInsideCompanyRoot(
+                    companyModeActive,
+                    input.runtimePolicy.cwd,
+                    "Provider session cwd",
+                  ).pipe(Effect.mapError(relayError));
+                }
+              }
               if (input.cloudBrowserRelay) {
                 yield* McpProviderSessions.requireCloudBrowserRelayAttachment(
                   mcpSessions,
@@ -3956,6 +3973,12 @@ export const layerWithOptions = (
                 expectedDriver: input.expectedDriver,
               };
               if (existing !== undefined) {
+                if (companyModeActive !== null) {
+                  yield* assertCompanySessionLaunchAllowed(companyModeActive, {
+                    instanceId: existing.runtime.instanceId,
+                    actualDriver: existing.runtime.driver,
+                  }).pipe(Effect.mapError(relayError));
+                }
                 yield* checkDriver(target, existing.runtime.driver);
                 if (input.unattended) {
                   const refusal = unattendedProviderRefusal(existing.runtime.driver);
@@ -3991,6 +4014,12 @@ export const layerWithOptions = (
               }
 
               const adapter = yield* lookupAdapter(target);
+              if (companyModeActive !== null) {
+                yield* assertCompanySessionLaunchAllowed(companyModeActive, {
+                  instanceId: input.modelSelection.instanceId,
+                  actualDriver: adapter.driver,
+                }).pipe(Effect.mapError(relayError));
+              }
               yield* checkDriver(target, adapter.driver);
               if (input.unattended) {
                 const refusal = unattendedProviderRefusal(adapter.driver);

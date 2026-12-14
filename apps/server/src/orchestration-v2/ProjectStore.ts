@@ -19,6 +19,11 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlSchema from "effect/sql/SqlSchema";
 import { visibilityClockForSql } from "../atum/phone/visibilityClock.ts";
+import { getActiveCompanyMode } from "../atum/company/companyMode.ts";
+import {
+  assertCompanyProjectCreateAllowed,
+  assertCompanyProjectUpdateAllowed,
+} from "../atum/company/companyProjectGuard.ts";
 
 export class ProjectStoreV2Error extends Schema.TaggedError<ProjectStoreV2Error>()(
   "ProjectStoreV2Error",
@@ -115,6 +120,7 @@ export class ProjectStoreV2 extends Context.Service<
 export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const visibilityClock = visibilityClockForSql(sql);
+  const companyModeActive = yield* getActiveCompanyMode;
   const encodeRow = Schema.encodeEffect(ProjectDbRow);
 
   const selectRows = SqlSchema.findAll({
@@ -271,6 +277,14 @@ export const make = Effect.gen(function* () {
     function* (event) {
       if (event.type === "project.created") {
         const payload = event.payload;
+        if (companyModeActive !== null) {
+          const activeProjects = yield* list();
+          yield* assertCompanyProjectCreateAllowed(
+            companyModeActive,
+            { projectId: payload.projectId, workspaceRoot: payload.workspaceRoot },
+            activeProjects,
+          ).pipe(mapError("apply"));
+        }
         const previous = yield* get(payload.projectId, { includeDeleted: true });
         visibilityClock.recordProjectTransition(
           payload.projectId,
@@ -314,6 +328,13 @@ export const make = Effect.gen(function* () {
         }).pipe(mapError("apply"));
       }
       const payload = event.payload;
+      if (companyModeActive !== null && payload.workspaceRoot !== undefined) {
+        yield* assertCompanyProjectUpdateAllowed(companyModeActive, {
+          projectId: payload.projectId,
+          workspaceRoot: payload.workspaceRoot,
+          existingWorkspaceRoot: row.workspaceRoot,
+        }).pipe(mapError("apply"));
+      }
       const nextWorkspaceRoot =
         payload.workspaceRoot === undefined ? row.workspaceRoot : payload.workspaceRoot;
       visibilityClock.recordProjectTransition(

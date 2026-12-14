@@ -586,10 +586,55 @@ export function missingWorkspacePath(message: string | null | undefined): string
     : cwd;
 }
 
+/**
+ * Company-mode server-written stamps (REQ-SPACE-WORK-SPLIT-01 Phase 2 §6.5, §6.6, §11.1).
+ * Absent in Personal Work mode; never populated from untrusted client payloads.
+ */
+export const CompanyWorkBinding = Schema.Struct({
+  designation: TrimmedNonEmptyString,
+  homeId: TrimmedNonEmptyString,
+});
+export type CompanyWorkBinding = typeof CompanyWorkBinding.Type;
+
+export const CompanyWorkActor = Schema.Struct({
+  ref: Schema.NullOr(TrimmedNonEmptyString),
+  role: TrimmedNonEmptyString,
+  authority: Schema.Literals(["read", "reply", "approve"]),
+  via: Schema.Literals(["desktop", "ios", "host_local"]),
+  ticket: TrimmedNonEmptyString,
+  stampedAt: IsoDateTime,
+});
+export type CompanyWorkActor = typeof CompanyWorkActor.Type;
+
+export const CompanyWorkResolver = Schema.Union([
+  Schema.Struct({ ticket: TrimmedNonEmptyString }),
+  Schema.Struct({ via: Schema.Literal("host_local") }),
+  Schema.Struct({ via: Schema.Literal("unknown") }),
+]);
+export type CompanyWorkResolver = typeof CompanyWorkResolver.Type;
+
+export const CompanyStartGateRefusalReason = Schema.Literals([
+  "authority_denied",
+  "stale_epoch",
+  "funding_unavailable",
+  "payer_stopped",
+  "daily_limit",
+  "host_suspended",
+  "gate_unavailable",
+]);
+export type CompanyStartGateRefusalReason = typeof CompanyStartGateRefusalReason.Type;
+
+export const CompanyRunWithdrawal = Schema.Struct({
+  reason: CompanyStartGateRefusalReason,
+  detail: Schema.optional(Schema.String),
+});
+export type CompanyRunWithdrawal = typeof CompanyRunWithdrawal.Type;
+
 export const OrchestrationV2AppThread = Schema.Struct({
   ...OrchestrationV2CreationFields,
   id: ThreadId,
   projectId: ProjectId,
+  companyBinding: Schema.optional(CompanyWorkBinding),
   title: TrimmedNonEmptyString,
   providerInstanceId: ProviderInstanceId,
   modelSelection: ModelSelection,
@@ -1027,6 +1072,14 @@ export const OrchestrationV2Run = Schema.Struct({
   ),
   /** Absent for Word receipts written before design settlements. */
   workDeliverableFormat: Schema.optionalKey(WorkDeliverableFormat),
+  /** Server-written company designation binding; absent outside company mode. */
+  companyBinding: Schema.optional(CompanyWorkBinding),
+  /** Designation epoch under which this run was created; checked at start gate. */
+  companyDesignationEpoch: Schema.optional(NonNegativeInt),
+  /** Server-written originating member actor for queued runs in company mode. */
+  companyActor: Schema.optional(CompanyWorkActor),
+  /** Set when a queued run is cancelled by the company start gate before starting. */
+  companyWithdrawn: Schema.optional(CompanyRunWithdrawal),
 });
 export type OrchestrationV2Run = typeof OrchestrationV2Run.Type;
 
@@ -1607,6 +1660,8 @@ export const OrchestrationV2RuntimeRequest = Schema.Struct({
   decision: Schema.optional(ProviderApprovalDecision),
   feedback: Schema.optional(Schema.String),
   answers: Schema.optional(ProviderUserInputAnswers),
+  /** Server-written company resolver stamp; absent outside company mode. */
+  companyResolver: Schema.optional(CompanyWorkResolver),
 });
 export type OrchestrationV2RuntimeRequest = typeof OrchestrationV2RuntimeRequest.Type;
 
@@ -1726,6 +1781,8 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
       taskIds: Schema.Array(NodeId),
     }),
   ),
+  /** Server-written company member actor; set only by the company door, absent outside company mode. */
+  companyActor: Schema.optional(CompanyWorkActor),
 });
 export type OrchestrationV2ConversationMessage = typeof OrchestrationV2ConversationMessage.Type;
 
@@ -2295,6 +2352,7 @@ export const OrchestrationV2TurnItem = Schema.Union([
     message: Schema.String,
     level: Schema.optional(OrchestrationV2SystemNoticeLevel),
     mcpSignIn: Schema.optional(OrchestrationV2McpSignIn),
+    companyWithdrawn: Schema.optional(CompanyRunWithdrawal),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
@@ -2693,6 +2751,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
   workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
   handoff: Schema.optional(OrchestrationV2ThreadHandoff),
+  companyBinding: Schema.optional(CompanyWorkBinding),
   latestRunId: Schema.NullOr(RunId),
   latestRunRequestedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   latestRunStartedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -2793,6 +2852,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   delegatedFrom: OrchestrationV2ThreadShell.fields.delegatedFrom,
   workflowRun: OrchestrationV2ThreadShell.fields.workflowRun,
   handoff: OrchestrationV2ThreadShell.fields.handoff,
+  companyBinding: OrchestrationV2ThreadShell.fields.companyBinding,
   latestRunId: Schema.optionalKey(OrchestrationV2ThreadShell.fields.latestRunId),
   latestRunRequestedAt: OrchestrationV2ThreadShell.fields.latestRunRequestedAt,
   latestRunStartedAt: OrchestrationV2ThreadShell.fields.latestRunStartedAt,
@@ -3362,6 +3422,7 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     message: Schema.String,
     level: Schema.optional(OrchestrationV2SystemNoticeLevel),
     mcpSignIn: Schema.optional(OrchestrationV2McpSignIn),
+    companyWithdrawn: Schema.optional(CompanyRunWithdrawal),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
@@ -4081,6 +4142,8 @@ export const OrchestrationV2Command = Schema.Union([
     usageLimitRecoveryRequestId: Schema.optional(CommandId),
     deliveryIntent: Schema.optional(Schema.Literals(["auto", "steer", "restart"])),
     explicitQueue: Schema.optional(Schema.Literal(true)),
+    /** Server-only company actor stamp; stripped at untrusted client boundaries. */
+    companyActor: Schema.optional(CompanyWorkActor),
     delegatedCompletion: Schema.optional(
       Schema.Struct({
         parentRunId: RunId,
@@ -4197,6 +4260,8 @@ export const OrchestrationV2Command = Schema.Union([
     feedback: Schema.optional(Schema.String),
     answers: Schema.optional(ProviderUserInputAnswers),
     attachmentsByQuestionId: Schema.optional(UserInputAttachments),
+    /** Server-only company resolver stamp; stripped at untrusted client boundaries. */
+    companyResolver: Schema.optional(CompanyWorkResolver),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.user-input.dismiss"),

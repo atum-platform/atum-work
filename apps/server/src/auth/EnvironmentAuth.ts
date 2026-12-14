@@ -62,6 +62,11 @@ import {
   notifyOwnerSessionRevoked,
 } from "../atum/phone/ownerSessionRegistry.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import { getActiveCompanyMode } from "../atum/company/companyMode.ts";
+import {
+  isCompanyDisallowedRemoteSubject,
+  isCompanyLocalLoopbackHttpRequest,
+} from "../atum/company/companyRemoteSurface.ts";
 import {
   MCP_APPROVAL_SUBJECT_PREFIX,
   PEER_LINK_PAIRING_SUBJECT_PREFIX,
@@ -849,6 +854,7 @@ export const make = Effect.gen(function* () {
   const descriptor = yield* policy.getDescriptor();
   const config = yield* ServerConfig.ServerConfig;
   const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
+  const companyModeActive = yield* getActiveCompanyMode;
   const devAuth = resolveReusableDevAuth(config);
 
   const utf8Encoder = new TextEncoder();
@@ -896,6 +902,22 @@ export const make = Effect.gen(function* () {
       ),
       mapSessionVerificationErrors,
       Effect.flatMap(rejectMcpClientAudience),
+      Effect.flatMap((session) => {
+        if (companyModeActive !== null) {
+          if (
+            isCompanyDisallowedRemoteSubject(session.subject) ||
+            (session.client.ipAddress !== undefined &&
+              !isLocalLoopbackHost(session.client.ipAddress))
+          ) {
+            return Effect.fail(
+              new ServerAuthInvalidCredentialError({
+                diagnostic: "Remote client sessions are not accepted in company mode.",
+              }),
+            );
+          }
+        }
+        return Effect.succeed(session);
+      }),
       Effect.map((session) => ({
         sessionId: session.sessionId,
         subject: session.subject,
@@ -945,6 +967,13 @@ export const make = Effect.gen(function* () {
     request: HttpServerRequest.HttpServerRequest,
     options?: { readonly allowLoopbackBootstrap?: boolean },
   ): Effect.Effect<AuthenticatedSession, ServerAuthCredentialError | ServerAuthInternalError> => {
+    if (companyModeActive !== null && !isCompanyLocalLoopbackHttpRequest(request)) {
+      return Effect.fail(
+        new ServerAuthInvalidCredentialError({
+          diagnostic: "Remote native sessions are not accepted in company mode.",
+        }),
+      );
+    }
     const allowLoopbackBootstrap = options?.allowLoopbackBootstrap === true;
     const dpopToken = parseDpopToken(request);
     const credential = resolveRequestCredential(request);
@@ -1094,6 +1123,16 @@ export const make = Effect.gen(function* () {
     const grant = yield* bootstrapCredentials
       .consume(credential)
       .pipe(Effect.mapError(toBootstrapExchangeError));
+    if (
+      companyModeActive !== null &&
+      (isCompanyDisallowedRemoteSubject(grant.subject) ||
+        (requestMetadata.ipAddress !== undefined &&
+          !isLocalLoopbackHost(requestMetadata.ipAddress)))
+    ) {
+      return yield* new ServerAuthInvalidCredentialError({
+        diagnostic: "Remote client sessions cannot be minted in company mode.",
+      });
+    }
     const session = yield* issueUnlessOthersRevokedSince(
       revocationsAtStart,
       sessions
@@ -1238,6 +1277,16 @@ export const make = Effect.gen(function* () {
           ),
           Effect.flatMap((grant) =>
             Effect.gen(function* () {
+              if (
+                companyModeActive !== null &&
+                (isCompanyDisallowedRemoteSubject(grant.subject) ||
+                  (requestMetadata.ipAddress !== undefined &&
+                    !isLocalLoopbackHost(requestMetadata.ipAddress)))
+              ) {
+                return yield* new ServerAuthInvalidCredentialError({
+                  diagnostic: "Remote client sessions cannot be minted in company mode.",
+                });
+              }
               const grantedScopes =
                 requestedScopes === undefined
                   ? grant.scopes
@@ -1327,7 +1376,10 @@ export const make = Effect.gen(function* () {
     "EnvironmentAuth.createPairingLink",
   )(function* (input) {
     // The startup link is for a browser on this machine; every other link lets a device pair.
-    if (input?.purpose !== "startup" && !ManagedLimits.allowsRemoteClients(managedPolicy)) {
+    if (
+      input?.purpose !== "startup" &&
+      (companyModeActive !== null || !ManagedLimits.allowsRemoteClients(managedPolicy))
+    ) {
       return yield* ManagedLimits.refuseRemoteClients(
         managedPolicy,
         "so this server cannot create pairing links",
@@ -1382,6 +1434,12 @@ export const make = Effect.gen(function* () {
     proofKeyThumbprint,
     requireApproval,
   }: Parameters<EnvironmentAuth["Service"]["issueConnectCredential"]>[0]) {
+    if (companyModeActive !== null) {
+      return yield* ManagedLimits.refuseRemoteClients(
+        managedPolicy,
+        "so this server cannot issue T3 Connect client credentials in company mode",
+      );
+    }
     const mustWait =
       requireApproval &&
       !(yield* bootstrapCredentials
@@ -1410,10 +1468,12 @@ export const make = Effect.gen(function* () {
   const approveConnectDevice: EnvironmentAuth["Service"]["approveConnectDevice"] = (
     pairingLinkId,
   ) =>
-    bootstrapCredentials.approveConnectRequest(pairingLinkId).pipe(
-      Effect.mapError((cause) => new ServerAuthConnectDevicesError({ cause })),
-      Effect.withSpan("EnvironmentAuth.approveConnectDevice"),
-    );
+    companyModeActive !== null
+      ? Effect.succeed(false)
+      : bootstrapCredentials.approveConnectRequest(pairingLinkId).pipe(
+          Effect.mapError((cause) => new ServerAuthConnectDevicesError({ cause })),
+          Effect.withSpan("EnvironmentAuth.approveConnectDevice"),
+        );
 
   const connectRequestsShowingCode: EnvironmentAuth["Service"]["connectRequestsShowingCode"] =
     Effect.fn("EnvironmentAuth.connectRequestsShowingCode")(function* (verificationCode) {
@@ -1666,6 +1726,11 @@ export const make = Effect.gen(function* () {
 
   const authenticateWebSocketUpgrade: EnvironmentAuth["Service"]["authenticateWebSocketUpgrade"] =
     Effect.fn("EnvironmentAuth.authenticateWebSocketUpgrade")(function* (request, use) {
+      if (companyModeActive !== null && !isCompanyLocalLoopbackHttpRequest(request)) {
+        return yield* new ServerAuthInvalidCredentialError({
+          diagnostic: "Remote WebSocket sessions are not accepted in company mode.",
+        });
+      }
       const url = requestUrl(request);
       if (Option.isSome(url)) {
         const query = yield* decodeWebSocketUpgradeQuery(
@@ -1676,6 +1741,11 @@ export const make = Effect.gen(function* () {
           const session = yield* sessions
             .verifyWebSocketToken(websocketTicket)
             .pipe(mapSessionVerificationErrors, Effect.flatMap(rejectMcpClientAudience));
+          if (companyModeActive !== null && isCompanyDisallowedRemoteSubject(session.subject)) {
+            return yield* new ServerAuthInvalidCredentialError({
+              diagnostic: "Remote client WebSocket sessions are not accepted in company mode.",
+            });
+          }
           if (session.audience !== undefined && session.audience !== use) {
             return yield* new ServerAuthInvalidCredentialError({
               diagnostic: `WebSocket ticket was issued for the ${session.audience} route.`,
@@ -1743,6 +1813,13 @@ export const make = Effect.gen(function* () {
   });
 
   const authenticateMcpClient: EnvironmentAuth["Service"]["authenticateMcpClient"] = (request) => {
+    if (companyModeActive !== null) {
+      return Effect.fail(
+        new ServerAuthInvalidCredentialError({
+          diagnostic: "MCP client sessions are not served in company mode.",
+        }),
+      );
+    }
     const token = parseBearerToken(request);
     if (token === null) return Effect.fail(new ServerAuthMissingCredentialError({}));
     return sessions.verify(token).pipe(
@@ -1825,30 +1902,36 @@ export const make = Effect.gen(function* () {
     access,
     peerLink = false,
   ) =>
-    resolveBootstrapGrant(code.trim(), {
-      requiredScopes: mcpClientScopes(access),
-      allowedSubject: `${peerLink ? PEER_LINK_PAIRING_SUBJECT_PREFIX : MCP_APPROVAL_SUBJECT_PREFIX}${access}`,
-    }).pipe(
-      Effect.catchTags({
-        ServerAuthInvalidCredentialError: () =>
-          Effect.fail(new ServerAuthMcpApprovalCodeError({ reason: "unknown_or_used" })),
-        ServerAuthConnectApprovalPendingError: () =>
-          Effect.fail(new ServerAuthMcpApprovalCodeError({ reason: "unknown_or_used" })),
-        ServerAuthScopeNotGrantedError: () =>
-          Effect.fail(new ServerAuthMcpApprovalCodeError({ reason: "insufficient_scope" })),
-      }),
-      Effect.flatMap((grant) =>
-        grant.method !== "one-time-token" && grant.method !== "reusable-dev-token"
-          ? Effect.fail(new ServerAuthMcpApprovalCodeError({ reason: "not_a_pairing_code" }))
-          : Effect.succeed(mcpApprovalLevel(grant.subject) ?? access),
-      ),
-      Effect.withSpan("EnvironmentAuth.consumeMcpApprovalCode"),
-    );
+    companyModeActive !== null
+      ? Effect.fail(new ServerAuthMcpApprovalCodeError({ reason: "unknown_or_used" }))
+      : resolveBootstrapGrant(code.trim(), {
+          requiredScopes: mcpClientScopes(access),
+          allowedSubject: `${peerLink ? PEER_LINK_PAIRING_SUBJECT_PREFIX : MCP_APPROVAL_SUBJECT_PREFIX}${access}`,
+        }).pipe(
+          Effect.catchTags({
+            ServerAuthInvalidCredentialError: () =>
+              Effect.fail(new ServerAuthMcpApprovalCodeError({ reason: "unknown_or_used" })),
+            ServerAuthConnectApprovalPendingError: () =>
+              Effect.fail(new ServerAuthMcpApprovalCodeError({ reason: "unknown_or_used" })),
+            ServerAuthScopeNotGrantedError: () =>
+              Effect.fail(new ServerAuthMcpApprovalCodeError({ reason: "insufficient_scope" })),
+          }),
+          Effect.flatMap((grant) =>
+            grant.method !== "one-time-token" && grant.method !== "reusable-dev-token"
+              ? Effect.fail(new ServerAuthMcpApprovalCodeError({ reason: "not_a_pairing_code" }))
+              : Effect.succeed(mcpApprovalLevel(grant.subject) ?? access),
+          ),
+          Effect.withSpan("EnvironmentAuth.consumeMcpApprovalCode"),
+        );
 
-  yield* revokePairedClientsThePolicyDisallows(managedPolicy, {
-    sessions,
-    pairingLinks: bootstrapCredentials,
-  });
+  yield* revokePairedClientsThePolicyDisallows(
+    managedPolicy,
+    {
+      sessions,
+      pairingLinks: bootstrapCredentials,
+    },
+    { forceRevokeRemoteClients: companyModeActive !== null },
+  );
 
   return EnvironmentAuth.of({
     getDescriptor: Effect.fn("EnvironmentAuth.getDescriptor")(function () {
@@ -1915,15 +1998,23 @@ const revokePairedClientsThePolicyDisallows = Effect.fn(
     readonly sessions: SessionStore.SessionStore["Service"];
     readonly pairingLinks: PairingGrantStore.PairingGrantStore["Service"];
   },
+  options?: { readonly forceRevokeRemoteClients?: boolean },
 ) {
-  const remoteAllowed = ManagedLimits.allowsRemoteClients(policy);
+  const forceRemoteRevoke = options?.forceRevokeRemoteClients === true;
+  const remoteAllowed = !forceRemoteRevoke && ManagedLimits.allowsRemoteClients(policy);
   const disallowed = new Set<string>();
   if (!remoteAllowed) disallowed.add(LINK_PAIRED_SUBJECTS.link);
-  if (!ManagedLimits.allowsConnect(policy)) disallowed.add(LINK_PAIRED_SUBJECTS.connect);
+  if (forceRemoteRevoke || !ManagedLimits.allowsConnect(policy)) {
+    disallowed.add(LINK_PAIRED_SUBJECTS.connect);
+  }
   if (disallowed.size === 0) return;
   const sessions = (yield* stores.sessions.listActive()).filter(
     (session) =>
       disallowed.has(session.subject) ||
+      (forceRemoteRevoke && isCompanyDisallowedRemoteSubject(session.subject)) ||
+      (forceRemoteRevoke &&
+        session.client.ipAddress !== undefined &&
+        !isLocalLoopbackHost(session.client.ipAddress)) ||
       // The startup link also pairs browsers on this machine; only a device elsewhere goes.
       (!remoteAllowed &&
         session.subject === INTERNAL_ADMINISTRATIVE_BOOTSTRAP_SUBJECT &&
@@ -1933,6 +2024,7 @@ const revokePairedClientsThePolicyDisallows = Effect.fn(
   const links = (yield* stores.pairingLinks.listActive()).filter(
     (link) =>
       disallowed.has(link.subject) ||
+      (forceRemoteRevoke && isCompanyDisallowedRemoteSubject(link.subject)) ||
       // Approval codes let an agent elsewhere sign in, as plain codes do.
       (!remoteAllowed && link.subject.startsWith(MCP_APPROVAL_SUBJECT_PREFIX)),
   );
@@ -1940,6 +2032,9 @@ const revokePairedClientsThePolicyDisallows = Effect.fn(
     discard: true,
   });
   yield* Effect.forEach(links, (link) => stores.pairingLinks.revoke(link.id), { discard: true });
+  if (forceRemoteRevoke) {
+    yield* stores.pairingLinks.revokeConnectDevicesExcept(null).pipe(Effect.ignore);
+  }
   if (sessions.length > 0 || links.length > 0) {
     yield* Effect.logInfo("Revoked clients the managed policy does not allow.", {
       sessions: sessions.length,

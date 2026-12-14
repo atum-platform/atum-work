@@ -107,6 +107,18 @@ import * as AtumAdmission from "./mcp/toolkits/atum/admission.ts";
 import * as PhoneDoorHttp from "./atum/phone/http.ts";
 import * as PhoneOwnerSessionRegistry from "./atum/phone/ownerSessionRegistry.ts";
 import * as PhoneDoorStore from "./atum/phone/phoneStore.ts";
+import * as CompanyMode from "./atum/company/companyMode.ts";
+import * as CompanyProfile from "./atum/company/companyProfile.ts";
+import {
+  provideCompanyAcpLaunchGuardIfActive,
+  sanitizeCompanyProviderHostEnvironment,
+} from "./atum/company/companyLaunchGuard.ts";
+import {
+  layerCompanyLoopbackIdentityRoute,
+  layerCompanyRemoteSurfaceMiddleware,
+  startCompanyManagedTunnelIngress,
+} from "./atum/company/companyRemoteSurface.ts";
+import { layerDesktopCompanyStartGate } from "./atum/company/companyStartGate.ts";
 import * as CommandReceiptStore from "./orchestration-v2/CommandReceiptStore.ts";
 import * as PeerForwarding from "./peer/PeerForwarding.ts";
 import * as RemoteDelegation from "./peer/RemoteDelegation.ts";
@@ -317,9 +329,13 @@ const layerProviderEventLoggers = Layer.effect(
 
 const layerPtyAdapter = NodePtyAdapter.layer;
 
+// One memoized policy + company-mode layer shared across the entire server.
+// Absent ATUM_COMPANY_MODE, delegates unchanged to ManagedPolicy.layer.
+const layerManagedPolicyAndCompanyMode = CompanyProfile.layerServerPolicyAndCompanyMode;
+
 const layerServerSettings = ServerSettings.layer.pipe(
   Layer.provide(ServerSecretStore.layer),
-  Layer.provideMerge(ManagedPolicy.layer),
+  Layer.provideMerge(layerManagedPolicyAndCompanyMode),
   Layer.provideMerge(SqlitePersistence.layerConfig),
 );
 
@@ -394,7 +410,7 @@ const layerRelayClient = Layer.unwrap(
       }),
     ).pipe(Layer.provide(layerCloudflared));
   }),
-).pipe(Layer.provide(ManagedPolicy.layer));
+).pipe(Layer.provide(layerManagedPolicyAndCompanyMode));
 
 // NodeServices and NodeHttpServer each output Node's own spawner and file system, so each is
 // followed by these.
@@ -439,7 +455,7 @@ const layerHttpServer = Layer.unwrap(
     ).pipe(Layer.merge(layerSpawner), Layer.merge(layerFileSystem));
   }),
 ).pipe(
-  Layer.provide(ManagedPolicy.layer),
+  Layer.provide(layerManagedPolicyAndCompanyMode),
   // NodeHttpServer.layer also outputs NodeServices, whose spawner would shadow the wrapped one.
   (layer) => ProcessLauncher.layerServer.pipe(Layer.provideMerge(layer)),
 );
@@ -671,7 +687,7 @@ const layerTaskFolders = TaskFolders.layer.pipe(
     Layer.mergeAll(
       TaskFolderStore.layer,
       LayoutCommandApprovals.layer,
-      ManagedPolicy.layer,
+      layerManagedPolicyAndCompanyMode,
       ProjectStore.layer,
       ProjectionStoreV2.layer,
       VcsProcess.layer,
@@ -839,9 +855,24 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   Layer.provideMerge(Layer.mergeAll(Keybindings.layer, UsageLimitSources.layer)),
   Layer.provideMerge(ProviderRegistry.layer),
   Layer.provideMerge(
-    ProviderInstanceRegistryHydration.layer.pipe(
-      Layer.provide(SqlitePersistence.layerConfig),
-      Layer.provide(layerNativeTelemetry),
+    Layer.merge(
+      provideCompanyAcpLaunchGuardIfActive(
+        Layer.unwrap(
+          Effect.gen(function* () {
+            const companyMode = yield* CompanyMode.CompanyMode;
+            const base = ProviderInstanceRegistryHydration.layer.pipe(
+              Layer.provide(SqlitePersistence.layerConfig),
+              Layer.provide(layerNativeTelemetry),
+            );
+            if (!companyMode.isCompanyMode) return base;
+            const sanitizedEnv = sanitizeCompanyProviderHostEnvironment(
+              yield* HostProcess.Environment,
+            );
+            return base.pipe(Layer.provide(Layer.succeed(HostProcess.Environment, sanitizedEnv)));
+          }),
+        ),
+      ),
+      layerDesktopCompanyStartGate,
     ),
   ),
   // One gate for the server, below hydration so the Claude adapter sees it: layers memoize by
@@ -923,7 +954,7 @@ const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
   Layer.provideMerge(TraceDiagnostics.layer),
   Layer.provideMerge(TriageService.layer.pipe(Layer.provide(GitVcsDriver.layer))),
   // Layers memoize by reference, so this is the same policy the settings layer reads.
-  Layer.provideMerge(AnalyticsService.layer.pipe(Layer.provide(ManagedPolicy.layer))),
+  Layer.provideMerge(AnalyticsService.layer.pipe(Layer.provide(layerManagedPolicyAndCompanyMode))),
   Layer.provideMerge(ExternalLauncher.layer),
   Layer.provideMerge(RemoteOpenTargets.layer),
   Layer.provideMerge(DirectEndpoints.layer.pipe(Layer.provide(layerServerEnvironment))),
@@ -985,24 +1016,37 @@ const layerMakeRoutes = Layer.mergeAll(
     ),
   ),
   AtumAdmission.layer,
-  PhoneDoorHttp.layer.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        PhoneDoorStore.layer,
-        ProjectionStoreV2.layer,
-        ProjectStore.layer,
-        RuntimeLayer.layerEventSink,
-        CommandReceiptStore.layerFromApplicationReceipts.pipe(
-          Layer.provide(RuntimeLayer.layerEventInfrastructure),
+  layerCompanyLoopbackIdentityRoute,
+  Layer.unwrap(
+    Effect.gen(function* () {
+      const companyMode = yield* CompanyMode.CompanyMode;
+      if (companyMode.isCompanyMode) return Layer.empty;
+      return PhoneDoorHttp.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            PhoneDoorStore.layer,
+            ProjectionStoreV2.layer,
+            ProjectStore.layer,
+            RuntimeLayer.layerEventSink,
+            CommandReceiptStore.layerFromApplicationReceipts.pipe(
+              Layer.provide(RuntimeLayer.layerEventInfrastructure),
+            ),
+          ),
         ),
-      ),
-    ),
+      );
+    }),
   ),
-  McpHttpServer.layer.pipe(
-    Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
-    Layer.provide(McpOAuth.layerMcpClientAuthenticator),
-    Layer.provide(ProjectionStoreV2.layer),
-    Layer.provide(McpLaunchReceipts.layer),
+  Layer.unwrap(
+    Effect.gen(function* () {
+      const companyMode = yield* CompanyMode.CompanyMode;
+      if (companyMode.isCompanyMode) return Layer.empty;
+      return McpHttpServer.layer.pipe(
+        Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
+        Layer.provide(McpOAuth.layerMcpClientAuthenticator),
+        Layer.provide(ProjectionStoreV2.layer),
+        Layer.provide(McpLaunchReceipts.layer),
+      );
+    }),
   ),
   // Follows delegated tasks running in linked environments, including after a restart.
   Layer.effectDiscard(
@@ -1068,7 +1112,7 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.provide(PreviewAutomationBroker.layer),
   Layer.provide(ServerSelfUpdate.layer.pipe(Layer.provide(layerDesktopAppUpdate))),
   Layer.provide(ProviderMaintenanceRunner.layer),
-  Layer.provide(layerCommandReadiness),
+  Layer.provide(Layer.merge(layerCommandReadiness, layerCompanyRemoteSurfaceMiddleware)),
   Layer.provide(ServerHttp.layerBrowserApiCors),
   Layer.provide(ServerHttp.layerHttpCompression),
 );
@@ -1188,7 +1232,14 @@ const layerMakeServer = Layer.unwrap(
             const server = yield* HttpServer.HttpServer;
             const address = server.address;
             if (typeof address === "string" || !("port" in address)) return;
-            const localOrigin = `http://${loopbackUrlHostForAddress(address)}:${address.port}`;
+            const companyMode = yield* CompanyMode.CompanyMode;
+            const companyIngress = companyMode.isCompanyMode
+              ? yield* startCompanyManagedTunnelIngress()
+              : null;
+            const localOrigin =
+              companyIngress !== null
+                ? companyIngress.origin
+                : `http://${loopbackUrlHostForAddress(address)}:${address.port}`;
             const endpointRuntime = yield* CloudManagedEndpointRuntime.CloudManagedEndpointRuntime;
             const runManagedTunnelRecovery = yield* makeManagedTunnelRecovery({
               recover: (config: RelayManagedEndpointRuntimeConfig) =>
@@ -1418,7 +1469,7 @@ const layerMakeServer = Layer.unwrap(
       Layer.provideMerge(McpSessionRegistry.layer.pipe(Layer.provide(layerServerEnvironment))),
       Layer.provide(layerActivation),
       Layer.provideMerge(
-        RelayTracing.layerServerRelayBroker.pipe(Layer.provide(ManagedPolicy.layer)),
+        RelayTracing.layerServerRelayBroker.pipe(Layer.provide(layerManagedPolicyAndCompanyMode)),
       ),
       Layer.provideMerge(layerHttpServer),
       Layer.provide(DatabaseMigrationProgress.layer),
