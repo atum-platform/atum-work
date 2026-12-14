@@ -23,7 +23,6 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import {
   ArtifactFileSync,
   bytesToBase64,
-  sha256Hex,
   type ArtifactFileSyncState,
   type ArtifactWriteOutcome,
   type ArtifactWriteRequest,
@@ -35,7 +34,7 @@ import { useAtomCommand } from "~/state/use-atom-command";
 
 import { WorkConflictResolver } from "../WorkConflictResolver";
 import { shortcutChord, useWorkCoworkW3Copy } from "../workCoworkW3Copy";
-import { queueWorkUserEdits, useWorkFileViewStore } from "../workPanel";
+import { getWorkEditorMountKey, queueWorkUserEdits, useWorkFileViewStore } from "../workPanel";
 import { attachWorkEditor } from "../workPanelTransport";
 import {
   openWorkVersionHistory,
@@ -90,10 +89,21 @@ interface LoadedRevision {
 
 interface HistoryEntry {
   readonly before: Uint8Array;
+  readonly beforeSha256: string;
   readonly after: Uint8Array;
   readonly afterSha256: string;
   readonly summaries: ReadonlyArray<WorkUserEditSummary>;
 }
+
+interface PendingEdit {
+  readonly bytes: Uint8Array;
+  readonly summaries: ReadonlyArray<WorkUserEditSummary>;
+  readonly historyIndex?: number;
+}
+
+// As in the Docs studio, reopening waits for the previous mount's save before reading disk.
+type DesignDraft = Pick<PendingEdit, "bytes" | "summaries"> & { readonly baseSha256: string };
+const closingFiles = new Map<string, Promise<DesignDraft | null>>();
 
 type Notice = "runtime" | "refused" | "replaced" | null;
 
@@ -116,8 +126,11 @@ function isStaleWrite(error: unknown): boolean {
 function reversed(summaries: ReadonlyArray<WorkUserEditSummary>): WorkUserEditSummary[] {
   return summaries.map((summary) => {
     if (summary.kind !== "text") return summary;
-    const [from = "", to = ""] = summary.diff.split("\n");
-    return { ...summary, diff: `- ${to.slice(2)}\n+ ${from.slice(2)}` };
+    const split = summary.diff.indexOf("\n+ ");
+    return {
+      ...summary,
+      diff: `- ${summary.diff.slice(split + 3)}\n+ ${summary.diff.slice(2, split)}`,
+    };
   });
 }
 
@@ -135,6 +148,11 @@ function readSelectedTarget(value: unknown, source: string): DesignSelectedTarge
     }
   }
   const document = parseDesignSource(source);
+  let element: Element | undefined = document.body;
+  for (const part of value.id.split("-").slice(1)) {
+    element = element?.children[Number(part)];
+  }
+  const outerHtml = element?.outerHTML ?? value.outerHtml;
   stampDesignDocument(document);
   const stamped = `<!doctype html>\n${document.documentElement.outerHTML}`;
   return {
@@ -142,7 +160,7 @@ function readSelectedTarget(value: unknown, source: string): DesignSelectedTarge
     kind: kind === "link" || kind === "image" || kind === "text" ? kind : "container",
     label: boundedText(value.label, 42) || value.id,
     tagName: boundedText(value.tagName, 32).toLowerCase() || "element",
-    outerHtml: boundedText(value.outerHtml, SELECTION_OUTER_HTML_MAX),
+    outerHtml: boundedText(outerHtml, SELECTION_OUTER_HTML_MAX),
     fields: {
       ...(typeof fields.text === "string" ? { text: fields.text.slice(0, 10_000) } : {}),
       ...(typeof fields.href === "string" ? { href: fields.href.slice(0, 2048) } : {}),
@@ -165,6 +183,12 @@ export default function WorkDesignStudio(props: WorkDesignStudioProps) {
   });
 
   const previewSrc = props.previewSrc;
+  const [draftKey] = useState(() =>
+    props.threadRef
+      ? getWorkEditorMountKey(props.threadRef, props.relativePath)
+      : JSON.stringify([props.environmentId, props.cwd, props.relativePath]),
+  );
+  const draftRef = useRef<DesignDraft | null>(null);
   const revisionKey = `${props.revision ?? ""}:${props.refreshRevision ?? 0}`;
   const [mode, setMode] = useState<"preview" | "edit">("preview");
   const modeRef = useRef(mode);
@@ -190,12 +214,12 @@ export default function WorkDesignStudio(props: WorkDesignStudioProps) {
   }>({ entries: [], index: 0 });
   const historyRef = useRef(history);
   const syncRef = useRef<ArtifactFileSync | null>(null);
-  const pendingRef = useRef<Uint8Array | null>(null);
-  const journalRef = useRef<WorkUserEditSummary[]>([]);
+  const pendingRef = useRef<PendingEdit | null>(null);
   const busyRef = useRef(false);
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const mismatchRef = useRef<string | null>(null);
+  const reselectRef = useRef<string | null>(null);
 
   const setModeBoth = (next: "preview" | "edit") => {
     modeRef.current = next;
@@ -242,7 +266,7 @@ export default function WorkDesignStudio(props: WorkDesignStudioProps) {
   const write = async (request: ArtifactWriteRequest): Promise<ArtifactWriteOutcome> => {
     const { writeFile: run, props: current } = latest.current;
     setSaving(true);
-    const journal = journalRef.current.splice(0);
+    const journal = pendingRef.current?.summaries ?? [];
     let outcome: ArtifactWriteOutcome;
     try {
       const result = await run({
@@ -291,8 +315,6 @@ export default function WorkDesignStudio(props: WorkDesignStudioProps) {
           journal.map((summary) => ({ path: current.relativePath, summary })),
         );
       }
-    } else {
-      journalRef.current.unshift(...journal);
     }
     return outcome;
   };
@@ -300,6 +322,42 @@ export default function WorkDesignStudio(props: WorkDesignStudioProps) {
   const readDisk = async (): Promise<Uint8Array> => {
     const revision = await fetchRevision();
     return revision.bytes;
+  };
+
+  const select = (target: DesignSelectedTarget | null) => {
+    reselectRef.current = null;
+    selectionRef.current = target;
+    setSelection(target);
+    updateView({ selection: target === null ? "" : designSelectionLabel(target) });
+  };
+
+  // Retry, Keep mine and broker flushes can finish the write after the initial flush returned.
+  const finishSave = (sha256: string) => {
+    const pending = pendingRef.current;
+    const revision = loadedRef.current;
+    if (pending === null || revision === null) return;
+    pendingRef.current = null;
+    const { bytes, summaries, historyIndex } = pending;
+    const { entries, index } = historyRef.current;
+    if (historyIndex === undefined) {
+      const entry = {
+        before: revision.bytes,
+        beforeSha256: revision.sha256,
+        after: bytes,
+        afterSha256: sha256,
+        summaries,
+      };
+      setHistoryBoth({ entries: [...entries.slice(0, index), entry], index: index + 1 });
+    } else {
+      setHistoryBoth({ entries, index: historyIndex });
+    }
+    reselectRef.current = selectionRef.current?.id ?? null;
+    selectionRef.current = null;
+    setSelection(null);
+    adoptRevision({ ...revision, sha256, bytes, text: decoder.decode(bytes) });
+    setNotice(null);
+    reloadFrame();
+    recordOutcome("saved");
   };
 
   /** A fetched revision: adopted, or handed to the controller when somebody else changed it. */
@@ -318,8 +376,14 @@ export default function WorkDesignStudio(props: WorkDesignStudioProps) {
   useEffect(() => {
     if (mode !== "edit" || previewSrc === null) return;
     let cancelled = false;
-    void fetchRevisionEvent()
-      .then((revision) => (cancelled ? undefined : onRevisionFetched(revision, () => cancelled)))
+    void Promise.resolve(closingFiles.get(draftKey))
+      .then(async (draft) => {
+        if (cancelled) return;
+        const revision = await fetchRevisionEvent();
+        if (cancelled) return;
+        if (loadedRef.current === null) draftRef.current = draft ?? null;
+        await onRevisionFetched(revision, () => cancelled);
+      })
       .catch(() => {
         if (!cancelled) setLoadFailed(true);
       });
@@ -327,38 +391,46 @@ export default function WorkDesignStudio(props: WorkDesignStudioProps) {
       cancelled = true;
     };
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- the revision and reload key are re-fetch triggers.
-  }, [mode, previewSrc, revisionKey, reloadKey]);
+  }, [mode, previewSrc, revisionKey, reloadKey, draftKey]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Owns the file sync controller and broker registration once the first revision is loaded.
   useEffect(() => {
     if (loaded === null || syncRef.current !== null) return;
+    const draft = draftRef.current;
+    draftRef.current = null;
     let registration: ReturnType<typeof attachWorkEditor> | undefined;
+    let diskBytes: Uint8Array | null = null;
     const sync = new ArtifactFileSync(
       {
-        serialize: async () => pendingRef.current,
+        serialize: async () => pendingRef.current?.bytes ?? null,
         load: (bytes) => {
+          if (syncRef.current !== sync) return;
           pendingRef.current = null;
+          diskBytes = bytes;
+          select(null);
           // An outside replacement is not one of the person's steps.
           setHistoryBoth({ entries: [], index: 0 });
-          void sha256Hex(bytes).then((sha256) => {
-            const current = loadedRef.current;
-            adoptRevision({
-              sha256,
-              bytes,
-              text: decoder.decode(bytes),
-              editSrc: current?.editSrc ?? "",
-            });
-            reloadFrame();
-          });
         },
         write,
         readDisk,
         onStateChange: (next) => {
+          if (syncRef.current !== sync) return;
+          if (!sync.dirty) finishSave(sync.baseSha256);
           setSyncState(next);
           updateView({ dirty: sync.dirty, baseSha256: sync.baseSha256 });
           registration?.refresh();
         },
         onAdopt: (event) => {
+          if (syncRef.current !== sync || diskBytes === null) return;
+          const bytes = diskBytes;
+          diskBytes = null;
+          adoptRevision({
+            sha256: event.sha256,
+            bytes,
+            text: decoder.decode(bytes),
+            editSrc: loadedRef.current?.editSrc ?? "",
+          });
+          reloadFrame();
           const current = latest.current.props;
           if (event.cause !== "disk") return;
           setNotice("replaced");
@@ -367,9 +439,17 @@ export default function WorkDesignStudio(props: WorkDesignStudioProps) {
           }
         },
       },
-      loaded.sha256,
+      draft?.baseSha256 ?? loaded.sha256,
     );
     syncRef.current = sync;
+    if (draft) {
+      closingFiles.delete(draftKey);
+      pendingRef.current = draft;
+      sync.resumeDraft([]);
+      if (draft.baseSha256 !== loaded.sha256) void sync.diskChanged();
+      else void sync.flush();
+    }
+    updateView({ dirty: sync.dirty, selection: "" });
     const current = latest.current.props;
     let unregisterReload: (() => void) | null = null;
     if (current.threadRef !== undefined) {
@@ -388,30 +468,44 @@ export default function WorkDesignStudio(props: WorkDesignStudioProps) {
     return () => {
       unregisterReload?.();
       registration?.dispose();
-      void sync.flushForClose().finally(() => sync.dispose());
       syncRef.current = null;
+      if (!sync.dirty) {
+        sync.dispose();
+        return;
+      }
+      const closing = sync
+        .flushForClose()
+        .then((result): DesignDraft | null => {
+          const pending = pendingRef.current;
+          if (result.status === "clean" || pending === null) return null;
+          return {
+            bytes: pending.bytes,
+            summaries: pending.summaries,
+            baseSha256: sync.baseSha256,
+          };
+        })
+        .finally(() => sync.dispose());
+      closingFiles.set(draftKey, closing);
+      void closing.then((remaining) => {
+        if (!remaining && closingFiles.get(draftKey) === closing) {
+          closingFiles.delete(draftKey);
+          updateView({ dirty: false, baseSha256: sync.baseSha256 });
+        }
+      });
     };
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- created once per mount; ports read the latest props through refs.
   }, [loaded === null]);
 
-  /** Writes `next` over the loaded revision through the hash-bound sync; true when saved. */
-  const commitBytes = async (
-    next: Uint8Array,
-    summaries: ReadonlyArray<WorkUserEditSummary>,
-  ): Promise<boolean> => {
+  const commitBytes = async (edit: PendingEdit) => {
     const sync = syncRef.current;
     const revision = loadedRef.current;
-    if (sync === null || revision === null || sync.hasConflict) return false;
-    if (sync.baseSha256 !== revision.sha256) return false;
-    pendingRef.current = next;
-    journalRef.current.push(...summaries);
+    if (sync === null || revision === null || sync.hasConflict || sync.dirty) return;
+    if (sync.baseSha256 !== revision.sha256) return;
+    pendingRef.current = edit;
     sync.edited();
+    updateView({ dirty: true });
     const result = await sync.flush();
-    if (result.status !== "clean") return false;
-    const sha256 = sync.baseSha256;
-    adoptRevision({ sha256, bytes: next, text: decoder.decode(next), editSrc: revision.editSrc });
-    reloadFrame();
-    return true;
+    if (result.status !== "clean") recordOutcome("refused");
   };
 
   /**
@@ -431,7 +525,7 @@ export default function WorkDesignStudio(props: WorkDesignStudioProps) {
     const revision = loadedRef.current;
     const pageUrl = latest.current.props.previewSrc;
     if (modeRef.current !== "edit" || revision === null || pageUrl === null) return;
-    if (!studioFocused(origin) || busyRef.current) return;
+    if (!studioFocused(origin) || busyRef.current || pendingRef.current !== null) return;
     const base = URL.canParse(pageUrl) ? pageUrl : new URL(pageUrl, window.location.href).href;
     const validated = validateDesignPatch(raw, base);
     if (!validated.ok) {
@@ -464,17 +558,7 @@ export default function WorkDesignStudio(props: WorkDesignStudioProps) {
     const next = new TextEncoder().encode(result.source);
     busyRef.current = true;
     try {
-      const saved = await commitBytes(next, summaries);
-      if (saved) {
-        const entries = historyRef.current.entries.slice(0, historyRef.current.index);
-        const afterSha256 = loadedRef.current?.sha256 ?? "";
-        setHistoryBoth({
-          entries: [...entries, { before: revision.bytes, after: next, afterSha256, summaries }],
-          index: entries.length + 1,
-        });
-        setNotice(null);
-      }
-      recordOutcome(saved ? "saved" : "refused");
+      await commitBytes({ bytes: next, summaries });
     } finally {
       busyRef.current = false;
     }
@@ -485,15 +569,15 @@ export default function WorkDesignStudio(props: WorkDesignStudioProps) {
     const entry = direction === "undo" ? entries[index - 1] : entries[index];
     const revision = loadedRef.current;
     if (entry === undefined || revision === null || busyRef.current) return;
-    const expected = direction === "undo" ? entry.afterSha256 : await sha256Hex(entry.before);
+    const expected = direction === "undo" ? entry.afterSha256 : entry.beforeSha256;
     if (revision.sha256 !== expected) return;
     busyRef.current = true;
     try {
-      const saved = await commitBytes(
-        direction === "undo" ? entry.before : entry.after,
-        direction === "undo" ? reversed(entry.summaries) : entry.summaries,
-      );
-      if (saved) setHistoryBoth({ entries, index: direction === "undo" ? index - 1 : index + 1 });
+      await commitBytes({
+        bytes: direction === "undo" ? entry.before : entry.after,
+        summaries: direction === "undo" ? reversed(entry.summaries) : entry.summaries,
+        historyIndex: direction === "undo" ? index - 1 : index + 1,
+      });
     } finally {
       busyRef.current = false;
     }
@@ -501,12 +585,6 @@ export default function WorkDesignStudio(props: WorkDesignStudioProps) {
 
   const postToFrame = (message: unknown) => {
     frameRef.current?.contentWindow?.postMessage(message, "*");
-  };
-
-  const select = (target: DesignSelectedTarget | null) => {
-    selectionRef.current = target;
-    setSelection(target);
-    updateView({ selection: target === null ? "" : designSelectionLabel(target) });
   };
 
   /** G-5: the only door from the frame. */
@@ -523,6 +601,7 @@ export default function WorkDesignStudio(props: WorkDesignStudioProps) {
     if (revision === null) return;
     if (data.sourceSha256 !== revision.sha256 || syncRef.current?.baseSha256 !== revision.sha256) {
       // Another revision is on screen: drop the message and show the one this studio holds.
+      select(null);
       const seen = typeof data.sourceSha256 === "string" ? data.sourceSha256 : "";
       recordOutcome("dropped");
       if (mismatchRef.current !== seen) {
@@ -534,6 +613,13 @@ export default function WorkDesignStudio(props: WorkDesignStudioProps) {
     mismatchRef.current = null;
     switch (data.type) {
       case "od-edit-targets": {
+        const id = reselectRef.current;
+        if (id !== null && Array.isArray(data.targets)) {
+          const target: unknown = data.targets.find(
+            (item: unknown) => isRecord(item) && item.id === id,
+          );
+          select(readSelectedTarget(target, revision.text));
+        }
         const selected = selectionRef.current;
         if (selected !== null) postToFrame({ type: "od-edit-selected-target", id: selected.id });
         return;
@@ -567,7 +653,7 @@ export default function WorkDesignStudio(props: WorkDesignStudioProps) {
 
   const onInspectorPatch = (patch: DesignInspectorPatch) => {
     const target = selectionRef.current;
-    if (target === null) return;
+    if (target === null || target !== selection) return;
     void requestPatch({ ...patch, id: target.id }, "inspector");
   };
 
@@ -591,6 +677,7 @@ export default function WorkDesignStudio(props: WorkDesignStudioProps) {
     shortcutChord(key, isMacPlatform(globalThis.navigator?.platform ?? "") ? "MacIntel" : "Win32");
   const slides = loaded === null ? [] : designDeckSlides(loaded.text);
   const linkedAssets = loaded !== null && designUsesLinkedAssets(loaded.text);
+  const editBlocked = saving || syncState.conflict || syncState.saveFailed || loadFailed;
   const status = syncState.saveFailed
     ? "failed"
     : saving
@@ -657,7 +744,7 @@ export default function WorkDesignStudio(props: WorkDesignStudioProps) {
               size="icon-sm"
               variant="ghost"
               aria-label={copy("work.cowork.w3.common.shortcutUndoLive", chord("Z"))}
-              disabled={history.index === 0 || saving}
+              disabled={history.index === 0 || editBlocked}
               data-work-design-undo=""
               onClick={() => void step("undo")}
             >
@@ -667,7 +754,7 @@ export default function WorkDesignStudio(props: WorkDesignStudioProps) {
               size="icon-sm"
               variant="ghost"
               aria-label={copy("work.cowork.w3.common.shortcutRedoLive", chord("⇧Z"))}
-              disabled={history.index >= history.entries.length || saving}
+              disabled={history.index >= history.entries.length || editBlocked}
               data-work-design-redo=""
               onClick={() => void step("redo")}
             >
@@ -766,7 +853,7 @@ export default function WorkDesignStudio(props: WorkDesignStudioProps) {
             keepMine: () =>
               syncRef.current?.keepMine() ?? Promise.resolve({ status: "failed" as const }),
             reloadFromDisk: () => syncRef.current?.reloadFromDisk() ?? Promise.resolve(),
-            serialize: async () => pendingRef.current,
+            serialize: async () => pendingRef.current?.bytes ?? null,
           }}
         />
       ) : null}
@@ -794,7 +881,10 @@ export default function WorkDesignStudio(props: WorkDesignStudioProps) {
             ))}
           </nav>
         ) : null}
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <div
+          className="flex min-h-0 min-w-0 flex-1 flex-col"
+          inert={mode === "edit" && !loadFailed && editBlocked}
+        >
           {mode === "preview" ? (
             props.fallback
           ) : loadFailed ? (
@@ -829,9 +919,10 @@ export default function WorkDesignStudio(props: WorkDesignStudioProps) {
         </div>
         {mode === "edit" && loaded !== null ? (
           <DesignInspector
+            key={selection?.id}
             copy={copy}
             target={selection}
-            disabled={saving || syncState.conflict}
+            disabled={editBlocked}
             onPatch={onInspectorPatch}
           />
         ) : null}

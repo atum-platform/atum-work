@@ -114,3 +114,12 @@ nothing; a frame showing another revision is dropped without a write; 0 external
   pointer-drag Chromium test yet.
 - The test-only copy of Desktop's gate (`apps/web/test/fixtures/design/desktop-work-design-gate.py`,
   provenance beside it) must be re-copied when Desktop's gate changes.
+
+## Local review and recovery fixes above e71c61a6ea
+
+- Compared all four files directly with upstream commit `2fadcd53cdd628e4e5f771f31a7298c15a288658`. Both the kit and license checks now verify the pinned digests independently of regenerated provenance. The vendor directory and generated bridge are unchanged.
+- Reproduced a failed write followed by a successful Retry save leaving Undo disabled. The studio now completes history and revision changes from the clean notification of the existing `ArtifactFileSync`. It keeps one pending edit together with its journal, blocks further edits until resolution and discards that journal when taking the newer file. Reopening waits for the prior close and recovers unresolved edits using the same in-memory approach as the Docs studio. This does not persist drafts through a process exit.
+- A different file or thread gets a distinct studio. A disk replacement clears the selection and history. After a local save, the inspector reads fresh fields for the selected element from the new frame. The selection excerpt is taken from source and truncated on a UTF-8 boundary.
+- Edit mode limits styles, images, media and fonts to local resources or permitted inline data. Preview retains its existing policy. The adapter counts UTF-8 bytes, checks template contents and existing script markup, and declines output with residual OpenDesign attributes.
+- Before commit, the kit and license script tests passed 9/9 and the Design Studio Chromium suites passed 20/20. Coverage includes retry and undo, replacement, discarded journal entries, switching away from an unresolved conflict, keeping the draft on reopen and editing with a remote image reference while the request log stays local. Focused lint and web typecheck passed. These are functional checks, not an independent adversarial assessment.
+- The default flag remains off. The packaged relaunch, settlement and Drive proof above remains the activation gate. Local handoff only.

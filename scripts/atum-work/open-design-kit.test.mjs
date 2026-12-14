@@ -1,8 +1,10 @@
 import * as NodeAssert from "node:assert/strict";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
+import { checkVendoredLicenses, VENDORED_PROVENANCE } from "./license-gate.mjs";
 
 import {
   checkGeneratedBridge,
@@ -11,14 +13,6 @@ import {
   openDesignDir,
   OPEN_DESIGN_PIN,
 } from "./open-design-kit.mjs";
-
-// The vendored files are open-design-v0.27.3's; a re-vendor that changes them updates these on purpose.
-const DIGESTS = {
-  "bridge.ts": "aed1454f4dda8b85d5200c0f52d4efe5a0159c619014ac554840363579d4527c",
-  "source-patches.ts": "7a9cb90147f24754e6acad9f057f1dfaa378f4941c6fb9a7ad566fe603971a14",
-  "types.ts": "35706abcab7d8fca94d682d193a1490a4c2f2d44462b2683ba28597dd3b4c412",
-  LICENSE: "9d95806a26532623360eb84bb17d298f394b55ef73fb4c0796d99b4319b2b0da",
-};
 
 function scratchCopy(t) {
   const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "atum-open-design-"));
@@ -35,9 +29,6 @@ NodeTest.test("the vendored edit-mode files are the pinned upstream's, byte for 
   NodeAssert.equal(kit.tag, "open-design-v0.27.3");
   NodeAssert.equal(kit.commit, "2fadcd53cdd628e4e5f771f31a7298c15a288658");
   NodeAssert.equal(kit.license, "Apache-2.0");
-  for (const [file, sha256] of Object.entries(DIGESTS)) {
-    NodeAssert.equal(kit.files[file].sha256, sha256, file);
-  }
   NodeAssert.deepEqual(OPEN_DESIGN_PIN.tag, kit.tag);
   await checkGeneratedBridge();
 });
@@ -58,6 +49,24 @@ NodeTest.test("an extra file in the vendor dir fails the check", (t) => {
   const dir = scratchCopy(t);
   NodeFS.writeFileSync(NodePath.join(dir, "adapter.ts"), "export {};\n");
   NodeAssert.throws(() => checkOpenDesignKit(dir), /Unexpected files in the vendor dir/);
+});
+
+NodeTest.test("the license gate rejects drift even with regenerated provenance", (t) => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "atum-licenses-"));
+  t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
+  const manifest = NodePath.join(root, VENDORED_PROVENANCE[0]);
+  const dir = NodePath.dirname(manifest);
+  NodeFS.cpSync(openDesignDir, dir, { recursive: true });
+  NodeFS.writeFileSync(NodePath.join(root, "NOTICE"), OPEN_DESIGN_PIN.repository);
+  const file = NodePath.join(dir, "LICENSE");
+  const bytes = NodeFS.readFileSync(file);
+  bytes[0] ^= 1;
+  NodeFS.writeFileSync(file, bytes);
+  NodeAssert.throws(() => checkVendoredLicenses(root), /SHA-256 mismatch in vendored LICENSE/);
+  const provenance = JSON.parse(NodeFS.readFileSync(manifest, "utf8"));
+  provenance.files.LICENSE.sha256 = NodeCrypto.hash("sha256", bytes);
+  NodeFS.writeFileSync(manifest, JSON.stringify(provenance));
+  NodeAssert.throws(() => checkVendoredLicenses(root), /LICENSE differs from the pinned digest/);
 });
 
 NodeTest.test("a hand edit to the generated server bridge fails the check", async (t) => {

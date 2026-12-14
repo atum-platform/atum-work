@@ -121,6 +121,13 @@ export function filePreviewRenderer(
       Suspense,
       { fallback: file.loadingFallback ?? null },
       createElement(LazyWorkDesignStudio, {
+        key: JSON.stringify([
+          file.environmentId,
+          file.threadRef?.threadId,
+          file.cwd,
+          file.relativePath,
+          file.documentKey,
+        ]),
         environmentId: file.environmentId,
         threadRef:
           file.threadRef ??

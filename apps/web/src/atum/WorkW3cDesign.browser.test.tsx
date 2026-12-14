@@ -26,6 +26,7 @@ import { sha256Hex } from "~/components/files/artifactFileSync";
 import { BrowserDocumentFrame } from "~/components/files/BrowserDocumentFrame";
 import { setWorkDesignStudioFlagForTests } from "./design-studio/workDesignStudioFlag";
 import { filePreviewRenderer } from "./seams";
+import { getWorkEditorReload } from "./workVersionHistory";
 import {
   readQueuedWorkUserEditsForTests,
   resetQueuedWorkUserEditsForTests,
@@ -61,6 +62,7 @@ const disk = vi.hoisted(() => ({
   page: "Spring Market.html",
   /** When set, the edit rendering is built from these bytes instead of the file (stale frame). */
   frameOverride: null as Uint8Array | null,
+  failNextSave: false,
   writes: [] as Array<{ readonly expectedSha256: string | undefined; readonly bytes: Uint8Array }>,
   serve: async () => undefined as void,
 }));
@@ -72,6 +74,10 @@ vi.mock(import("~/state/use-atom-command"), async (original) => ({
     async (request: {
       readonly input: { readonly contents: string; readonly expectedSha256?: string };
     }) => {
+      if (disk.failNextSave) {
+        disk.failNextSave = false;
+        throw new Error("Temporary write failure");
+      }
       const current = disk.files.get(disk.page)!;
       if (request.input.expectedSha256 !== (await sha256Hex(current))) {
         return AsyncResult.failure(
@@ -187,6 +193,7 @@ async function setFiles(page: string, html: string): Promise<void> {
   ]);
   disk.writes = [];
   disk.frameOverride = null;
+  disk.failNextSave = false;
   disk.serve = serve;
   await serve();
 }
@@ -386,6 +393,12 @@ it("fixture R: preview runs page scripts, edit runs only the bridge, and relativ
       disk.page,
     );
     expect(view?.selection).toMatch(/^<img> path-0-2: <img /u);
+    await vi.waitFor(() =>
+      expect(
+        selectWorkFileViewState(useWorkFileViewStore.getState().byFileKey, threadRef, disk.page)
+          ?.selection,
+      ).toContain("img/stall-2.png"),
+    );
 
     // Undo and redo are file writes bound to the shown revision.
     const edited = text();
@@ -473,6 +486,91 @@ it("fixture S: headline, colour and spacing edits keep Desktop's settlement form
   expect(await commands.desktopDesignGate(base64(disk.files.get(disk.page)!), "html")).toBe(
     "ready 1200x1600",
   );
+});
+
+it("retries one pending edit, preserves undo and drops the selection on disk replacement", async () => {
+  await using _session = await designSession("Launch Flyer.html", fixtureS);
+  await using _screen = await mount();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await waitForFrame(EDIT_MATCH, "document.querySelector('h1').textContent", "Spring Launch");
+  disk.failNextSave = true;
+  await editHeadline("Retried Launch");
+  const retry = page.getByRole("button", { name: "Retry save" });
+  await expect.element(retry).toBeVisible();
+  expect(readQueuedWorkUserEditsForTests(threadRef)).toHaveLength(0);
+  expect(text()).toBe(fixtureS);
+  await retry.click();
+  await waitForFrame(EDIT_MATCH, "document.querySelector('h1').textContent", "Retried Launch");
+  const undo = page.getByRole("button", { name: /^Undo last edit/u });
+  await expect.element(undo).toBeEnabled();
+  await undo.click();
+  await vi.waitFor(() => expect(text()).toBe(fixtureS));
+  await waitForFrame(EDIT_MATCH, "document.querySelector('h1').textContent", "Spring Launch");
+  expect(readQueuedWorkUserEditsForTests(threadRef).map(({ summary }) => summary)).toMatchObject([
+    { kind: "text", diff: "- Spring Launch\n+ Retried Launch" },
+    { kind: "text", diff: "- Retried Launch\n+ Spring Launch" },
+  ]);
+  await commands.designFrame(EDIT_MATCH, { kind: "click", selector: "h1" });
+  await expect.element(page.getByText("Selected: Spring Launch")).toBeVisible();
+  disk.files.set(disk.page, encoder.encode(fixtureS.replace("Spring Launch", "New page")));
+  await serve();
+  await getWorkEditorReload(threadRef, disk.page)!.diskChanged();
+  await waitForFrame(EDIT_MATCH, "document.querySelector('h1').textContent", "New page");
+  await expect.element(page.getByText("Selected: Spring Launch")).not.toBeInTheDocument();
+  expect(
+    selectWorkFileViewState(useWorkFileViewStore.getState().byFileKey, threadRef, disk.page)
+      ?.selection ?? "",
+  ).toBe("");
+  expect(disk.writes).toHaveLength(2);
+});
+
+it("discards the unsaved journal on conflict reload and keeps imported resources offline in edit", async () => {
+  await using _session = await designSession("Launch Flyer.html", fixtureS);
+  await using _screen = await mount();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await waitForFrame(EDIT_MATCH, "document.querySelector('h1').textContent", "Spring Launch");
+  const replacement = fixtureR.replace(
+    "</main>",
+    '<img src="https://example.invalid/banner.png" /></main>',
+  );
+  disk.files.set(disk.page, encoder.encode(replacement));
+  await serve();
+  await editHeadline("Discarded draft");
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Use the newer file" }).click();
+  await waitForFrame(EDIT_MATCH, "document.querySelector('h1').textContent", "Spring Market");
+  await waitForFrame(EDIT_MATCH, "document.querySelector('img').naturalWidth", 16);
+  expect(text()).toBe(replacement);
+  await editHeadline("Summer Market");
+  await vi.waitFor(() => expect(text()).toContain("<h1>Summer Market</h1>"));
+  await nextOutcome(0, "saved");
+  expect(readQueuedWorkUserEditsForTests(threadRef).map(({ summary }) => summary)).toMatchObject([
+    { kind: "text", diff: "- Spring Market\n+ Summer Market" },
+  ]);
+});
+
+it("restores the conflict when a tab closes with a draft and a newer file", async () => {
+  await using _session = await designSession("Launch Flyer.html", fixtureS);
+  const replacement = fixtureS.replace("Spring Launch", "Updated elsewhere");
+  {
+    await using _screen = await mount();
+    await page.getByRole("button", { name: "Edit", exact: true }).click();
+    await waitForFrame(EDIT_MATCH, "document.querySelector('h1').textContent", "Spring Launch");
+    disk.files.set(disk.page, encoder.encode(replacement));
+    await serve();
+    await editHeadline("My draft");
+    await expect.element(page.getByRole("dialog")).toBeVisible();
+  }
+  await using _reopened = await mount();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await expect.element(dialog).toBeVisible();
+  expect(text()).toBe(replacement);
+  await dialog.getByRole("button", { name: "Keep mine" }).click();
+  await waitForFrame(EDIT_MATCH, "document.querySelector('h1').textContent", "My draft");
+  expect(disk.writes).toHaveLength(1);
+  expect(disk.writes[0]?.expectedSha256).toBe(await sha256Hex(encoder.encode(replacement)));
+  expect(readQueuedWorkUserEditsForTests(threadRef)).toHaveLength(1);
 });
 
 it("drops edits from a frame showing another revision, without writing", async () => {

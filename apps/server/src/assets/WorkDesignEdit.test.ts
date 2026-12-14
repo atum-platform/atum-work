@@ -147,8 +147,8 @@ describe("Work design file-edit rendering (plan 6.3 G-2 to G-5, G-8)", () => {
         const csp = response.headers.get("content-security-policy")!;
         const nonce = /script-src 'nonce-([A-Za-z0-9_-]+)'/u.exec(csp)?.[1];
         expect(nonce).toBeDefined();
-        expect(csp).toBe(
-          `${WORK_DESIGN_PREVIEW_CSP}; script-src 'nonce-${nonce}'; object-src 'none'; base-uri 'none'`,
+        expect(csp).toContain(
+          `sandbox allow-scripts; script-src 'nonce-${nonce}'; object-src 'none'; base-uri 'none'; default-src 'none'`,
         );
         expect(csp).not.toContain("allow-same-origin");
         expect(response.headers.get("cache-control")).toBe("private, no-store");

@@ -91,7 +91,8 @@ export function validateDesignPatch(
   pageUrl: string,
 ): { readonly ok: true; readonly patch: ManualEditPatch } | { readonly ok: false } {
   if (!isRecord(value) || typeof value.kind !== "string") return { ok: false };
-  if (JSON.stringify(value).length > DESIGN_PATCH_MAX_BYTES) return { ok: false };
+  if (new TextEncoder().encode(JSON.stringify(value)).byteLength > DESIGN_PATCH_MAX_BYTES)
+    return { ok: false };
   const id = value.id;
   if (typeof id !== "string" || !DESIGN_TARGET_ID.test(id)) return { ok: false };
   switch (value.kind) {
@@ -239,6 +240,7 @@ export function serializeSettlementShaped(document: Document, doctype: string): 
 
 interface DesignAudit {
   readonly scripts: number;
+  readonly scriptMarkup: ReadonlyArray<string>;
   readonly runtimeOverrides: boolean;
   readonly handlers: ReadonlyArray<string>;
   readonly externalUrls: ReadonlyArray<string>;
@@ -246,7 +248,16 @@ interface DesignAudit {
   readonly dataOd: number;
 }
 
-const URL_ATTRIBUTES = ["src", "href", "srcset", "poster", "action", "formaction", "data"];
+const URL_ATTRIBUTES = [
+  "src",
+  "href",
+  "xlink:href",
+  "srcset",
+  "poster",
+  "action",
+  "formaction",
+  "data",
+];
 
 function externalUrlsIn(text: string): string[] {
   const urls: string[] = [];
@@ -266,9 +277,22 @@ export function auditDesignSource(source: string): DesignAudit {
   const document = parseDesignSource(source);
   const handlers: string[] = [];
   const urls: string[] = [];
+  const scriptMarkup: string[] = [];
+  let runtimeOverrides = false;
   let stamps = 0;
   let dataOd = 0;
-  for (const element of Array.from(document.querySelectorAll("*"))) {
+  const elements = Array.from(document.querySelectorAll("*"));
+  for (const element of elements) {
+    if (element instanceof HTMLTemplateElement) {
+      for (const child of element.content.querySelectorAll("*")) elements.push(child);
+    }
+    if (element.localName === "script") scriptMarkup.push(element.outerHTML);
+    if (
+      element.id === "od-manual-edit-runtime-overrides" ||
+      element.id === "od-manual-edit-runtime-apply" ||
+      element.matches("style[data-od-manual-edit-runtime-overrides]")
+    )
+      runtimeOverrides = true;
     for (const attribute of Array.from(element.attributes)) {
       const name = attribute.name.toLowerCase();
       if (name.startsWith("on")) handlers.push(`${name}=${attribute.value}`);
@@ -287,11 +311,9 @@ export function auditDesignSource(source: string): DesignAudit {
     if (element.localName === "style") urls.push(...externalUrlsIn(element.textContent ?? ""));
   }
   return {
-    scripts: document.querySelectorAll("script").length,
-    runtimeOverrides:
-      document.getElementById("od-manual-edit-runtime-overrides") !== null ||
-      document.getElementById("od-manual-edit-runtime-apply") !== null ||
-      document.querySelector("style[data-od-manual-edit-runtime-overrides]") !== null,
+    scripts: scriptMarkup.length,
+    scriptMarkup,
+    runtimeOverrides,
     handlers,
     externalUrls: urls.filter(isExternalUrl),
     stamps,
@@ -321,11 +343,12 @@ export function verifyDesignPatchResult(
   const next = auditDesignSource(after);
   return (
     !next.runtimeOverrides &&
-    next.scripts <= old.scripts &&
+    next.scripts === old.scripts &&
+    next.scriptMarkup.every((script, index) => script === old.scriptMarkup[index]) &&
     next.stamps === 0 &&
-    next.dataOd <= old.dataOd &&
+    next.dataOd === 0 &&
     added(old.handlers, next.handlers).length === 0 &&
-    added(old.externalUrls, next.externalUrls).every((url) => allowedUrls.includes(url))
+    added([...old.externalUrls, ...allowedUrls], next.externalUrls).length === 0
   );
 }
 
@@ -346,7 +369,13 @@ export function applyDesignPatch(
   source: string,
   patch: ManualEditPatch,
 ): DesignPatchApplied | { readonly ok: false; readonly reason: DesignPatchRefusal } {
-  if (!("id" in patch) || !DESIGN_TARGET_ID.test(patch.id)) return { ok: false, reason: "refused" };
+  if (
+    !("id" in patch) ||
+    !DESIGN_TARGET_ID.test(patch.id) ||
+    patch.kind === "set-outer-html" ||
+    patch.kind === "remove-element"
+  )
+    return { ok: false, reason: "refused" };
   // The patcher serializes a fragment as `body.innerHTML`, which would drop its head content.
   if (!isManualEditFullHtmlDocument(source)) return { ok: false, reason: "refused" };
   const document = parseDesignSource(source);
@@ -391,9 +420,8 @@ export function applyDesignPatch(
 function truncateUtf8(value: string, maxBytes: number): string {
   const encoder = new TextEncoder();
   if (encoder.encode(value).byteLength <= maxBytes) return value;
-  let end = value.length;
-  while (end > 0 && encoder.encode(`${value.slice(0, end)}…`).byteLength > maxBytes) end -= 1;
-  return `${value.slice(0, end)}…`;
+  const { read } = encoder.encodeInto(value, new Uint8Array(maxBytes - 3));
+  return `${value.slice(0, read)}…`;
 }
 
 /** The panel report's selection (plan 5.2): element id, tag and a 1 KiB `outerHtml` excerpt. */

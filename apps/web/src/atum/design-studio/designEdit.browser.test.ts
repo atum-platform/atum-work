@@ -58,6 +58,7 @@ describe("design adapter: G-5 allow-list", () => {
       { id: "path-0-0", kind: "set-attributes", attributes: { src: "https://evil.example/x.png" } },
       { id: "#hero", kind: "set-text", value: "x" },
       { id: "path-0-0", kind: "set-text", value: "x".repeat(20_000) },
+      { id: "path-0-0", kind: "set-text", value: "春".repeat(6_000) },
       { id: "path-0-0", kind: "set-style", styles: { backgroundImage: "url(https://x)" } },
       { id: "path-0-0", kind: "set-style", styles: { color: "red; background: url(x)" } },
       { id: "path-0-0", kind: "set-style", styles: { position: "fixed" } },

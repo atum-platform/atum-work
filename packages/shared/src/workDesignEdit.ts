@@ -26,13 +26,24 @@ export const WORK_DESIGN_EDIT_MAX_BYTES = 2 * 1024 * 1024;
 export const WORK_DESIGN_SOURCE_PATH_ATTR = "data-od-source-path";
 /** Host to frame: scroll a stamped element into view (the deck slide rail). */
 export const WORK_DESIGN_REVEAL_MESSAGE = "atum-design-reveal";
-/** The `file-preview` policy for HTML (apps/server/src/http.ts); edit mode only adds to it. */
+/** The unchanged `file-preview` policy for HTML (apps/server/src/http.ts). */
 export const WORK_DESIGN_PREVIEW_CSP =
   "sandbox allow-scripts allow-forms allow-popups allow-downloads";
 
 /** Only the injected scripts carry the nonce, so the page's own scripts never run in edit mode. */
 export function workDesignEditCsp(nonce: string): string {
-  return `${WORK_DESIGN_PREVIEW_CSP}; script-src 'nonce-${nonce}'; object-src 'none'; base-uri 'none'`;
+  return [
+    "sandbox allow-scripts",
+    `script-src 'nonce-${nonce}'`,
+    "object-src 'none'",
+    "base-uri 'none'",
+    "default-src 'none'",
+    "form-action 'none'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data:",
+    "font-src 'self' data:",
+    "media-src 'self' data:",
+  ].join("; ");
 }
 
 /** `.html` and `.htm` only; `.svg` stays view-only (G-8). */

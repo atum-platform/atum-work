@@ -65,11 +65,13 @@ describe("Work design file-edit document (plan 6.3 G-2, G-4, G-5)", () => {
     ).toBe(true);
   });
 
-  it("adds only a nonce script source, no-plugin and no-base rules to the preview policy", () => {
+  it("keeps edit subresources local and leaves the preview policy alone", () => {
     expect(workDesignEditCsp("n0nce")).toBe(
-      `${WORK_DESIGN_PREVIEW_CSP}; script-src 'nonce-n0nce'; object-src 'none'; base-uri 'none'`,
+      "sandbox allow-scripts; script-src 'nonce-n0nce'; object-src 'none'; base-uri 'none'; default-src 'none'; form-action 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; media-src 'self' data:",
     );
-    expect(WORK_DESIGN_PREVIEW_CSP).not.toContain("allow-same-origin");
+    expect(WORK_DESIGN_PREVIEW_CSP).toBe(
+      "sandbox allow-scripts allow-forms allow-popups allow-downloads",
+    );
     expect(workDesignEditGrantPayload("tok", "a b.html")).toBe("atum-file-edit:tok:a b.html");
     expect(["a.html", "b.HTM", "c.svg", "d.html.svg"].map(isWorkDesignHtmlPath)).toEqual([
       true,

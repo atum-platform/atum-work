@@ -7,6 +7,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
+import { checkOpenDesignKit } from "./open-design-kit.mjs";
 
 const repo = NodePath.resolve(import.meta.dirname, "../..");
 export const GATED_PACKAGES = ["@t3tools/web", "t3"];
@@ -124,7 +125,7 @@ export function renderAtumLicenseConfig(upstreamText) {
 export function checkVendoredLicenses(root = repo) {
   const notice = NodeFS.readFileSync(NodePath.join(root, "NOTICE"), "utf8");
   const vendored = VENDORED_PROVENANCE.map((relative) => {
-    const provenance = JSON.parse(NodeFS.readFileSync(NodePath.join(root, relative), "utf8"));
+    const provenance = checkOpenDesignKit(NodePath.dirname(NodePath.join(root, relative)));
     const verdict = classifyLicense(provenance.name, provenance.license);
     NodeAssert.equal(
       verdict.status,
