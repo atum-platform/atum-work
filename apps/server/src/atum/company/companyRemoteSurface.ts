@@ -16,6 +16,7 @@ import { CompanyMode, type CompanyModeActive } from "./companyMode.ts";
 
 export const COMPANY_DOOR_PATH_PREFIX = "/atum/company/v1/";
 export const COMPANY_LOOPBACK_IDENTITY_PATH = "/atum/company/v1/identity";
+export const COMPANY_LOOPBACK_LOCAL_PREFIX = "/atum/company/v1/local/";
 export const PHONE_DOOR_PATH_PREFIX = "/atum/phone/v1/";
 
 const REMOTE_SESSION_SUBJECTS: ReadonlySet<string> = new Set(["one-time-token", "cloud-connect"]);
@@ -54,6 +55,14 @@ export function isLoopbackAddress(address: string | undefined): boolean {
 
 export function isCompanyDoorPath(pathname: string): boolean {
   return pathname.startsWith(COMPANY_DOOR_PATH_PREFIX);
+}
+
+export function isCompanyLoopbackOnlyPath(pathname: string): boolean {
+  return (
+    pathname === COMPANY_LOOPBACK_IDENTITY_PATH ||
+    pathname === "/atum/company/v1/local" ||
+    pathname.startsWith(COMPANY_LOOPBACK_LOCAL_PREFIX)
+  );
 }
 
 export function isCompanyForbiddenLocalOrRemotePath(pathname: string): boolean {
@@ -177,9 +186,9 @@ export function evaluateCompanyHttpSurfaceGate(input: {
       reason: "path_forbidden_in_company_mode",
     };
   }
-  // Loopback-only identity route must never be reachable over the managed tunnel or forwarded headers.
+  // Loopback-only identity and host-control routes must never be reachable over the managed tunnel or forwarded headers.
   if (
-    input.pathname === COMPANY_LOOPBACK_IDENTITY_PATH &&
+    isCompanyLoopbackOnlyPath(input.pathname) &&
     isRequestViaManagedOrRemoteOrigin(input, input.managedOriginHostnames)
   ) {
     return {
@@ -300,6 +309,27 @@ export type CompanyDoorRawHandler = (
   pathname: string,
 ) => void | Promise<void>;
 
+export interface CompanyDoorTunnelHandlerRegistryShape {
+  readonly getHandler: () => CompanyDoorRawHandler | null;
+  readonly setHandler: (handler: CompanyDoorRawHandler | null) => void;
+}
+
+export class CompanyDoorTunnelHandlerRegistry extends Context.Service<
+  CompanyDoorTunnelHandlerRegistry,
+  CompanyDoorTunnelHandlerRegistryShape
+>()("t3/atum/company/companyRemoteSurface/CompanyDoorTunnelHandlerRegistry") {}
+
+export const layerCompanyDoorTunnelHandlerRegistry: Layer.Layer<CompanyDoorTunnelHandlerRegistry> =
+  Layer.sync(CompanyDoorTunnelHandlerRegistry, () => {
+    let handler: CompanyDoorRawHandler | null = null;
+    return CompanyDoorTunnelHandlerRegistry.of({
+      getHandler: () => handler,
+      setHandler: (next) => {
+        handler = next;
+      },
+    });
+  });
+
 export interface CompanyManagedTunnelIngressShape {
   /** Loopback origin passed to `cloudLink` as the managed tunnel's ingress target in company mode. */
   readonly origin: string;
@@ -327,6 +357,7 @@ export class CompanyManagedTunnelIngress extends Context.Service<
 /** Start loopback HTTP ingress for the managed tunnel; answers 404 outside `/atum/company/v1/*` (§4.3). */
 export const startCompanyManagedTunnelIngress = (options?: {
   readonly doorHandler?: CompanyDoorRawHandler | null;
+  readonly getDoorHandler?: () => CompanyDoorRawHandler | null;
 }) =>
   Effect.acquireRelease(
     Effect.callback<
@@ -343,20 +374,21 @@ export const startCompanyManagedTunnelIngress = (options?: {
         const pathname = rawUrl.split("?", 1)[0] ?? "/";
         res.setHeader("cache-control", "no-store");
         res.setHeader("x-content-type-options", "nosniff");
-        // Strictly allow ONLY `/atum/company/v1/*` (excluding loopback-only `/identity`).
-        if (!isCompanyDoorPath(pathname) || pathname === COMPANY_LOOPBACK_IDENTITY_PATH) {
+        // Strictly allow ONLY `/atum/company/v1/*` (excluding loopback-only `/identity` and `/local/*`).
+        if (!isCompanyDoorPath(pathname) || isCompanyLoopbackOnlyPath(pathname)) {
           res.statusCode = 404;
           res.setHeader("content-type", "text/plain; charset=utf-8");
           res.end("Not Found");
           return;
         }
-        if (currentHandler === null) {
+        const activeHandler = currentHandler ?? options?.getDoorHandler?.() ?? null;
+        if (activeHandler === null) {
           res.statusCode = 404;
           res.setHeader("content-type", "application/json; charset=utf-8");
           res.end(JSON.stringify({ error: "company_door_not_mounted" }));
           return;
         }
-        Promise.resolve(currentHandler(req, res, pathname)).catch(() => {
+        Promise.resolve(activeHandler(req, res, pathname)).catch(() => {
           if (!res.headersSent) {
             res.statusCode = 500;
             res.setHeader("content-type", "application/json; charset=utf-8");
