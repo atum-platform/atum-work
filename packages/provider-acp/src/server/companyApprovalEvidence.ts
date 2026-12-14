@@ -245,14 +245,13 @@ export function buildManagedAcpCommandApprovalMark(input: {
     cwd = toolCall.rawInput.cwd;
   }
 
-  // Require exactly ONE unambiguous `allow_once` option and at least one `reject_once` option.
-  const allowOnceOptions = input.answerableOptions.filter(
-    (option) =>
-      option.kind === "allow_once" &&
-      typeof option.optionId === "string" &&
-      option.optionId.length > 0,
-  );
-  if (allowOnceOptions.length !== 1) {
+  // Hermes resolves by option ID, while the native adapter selects the first matching kind.
+  const allowOnceOptions = input.answerableOptions.filter((option) => option.kind === "allow_once");
+  if (
+    allowOnceOptions.length !== 1 ||
+    allowOnceOptions[0]?.optionId !== "allow_once" ||
+    input.nativeParams.options.filter((option) => option.optionId === "allow_once").length !== 1
+  ) {
     return null;
   }
   const hasRejectOnce = input.answerableOptions.some(
@@ -329,6 +328,9 @@ export function evaluateCompanyAcpCommandAllowOnce(input: {
   const recomputed = sha256Utf8Hex(mark.evidence.canonical);
   if (!constantTimeHexEqual(recomputed, mark.evidence.sha256)) {
     return { eligible: false, reason: "evidence_corrupted" };
+  }
+  if (readCompanyAcpApprovalMarkByRequestId(mark.requestId) !== mark) {
+    return { eligible: false, reason: "live_mark_mismatch" };
   }
   return { eligible: true, mark };
 }
@@ -416,10 +418,7 @@ export function validateCompanyAcpApprovalAcceptance(input: {
  * attaches enumerable properties onto `OrchestrationV2TurnItem`, preserving byte-identical
  * native wire payloads and leaving Personal RD-7 completely untouched.
  */
-const companyApprovalMarkByTurnItem = new WeakMap<
-  OrchestrationV2TurnItem,
-  CompanyAcpCommandApprovalMark
->();
+// A retained turn item must lose its mark as soon as the live callback closes.
 const MAX_COMPANY_APPROVAL_MARKS = 2_048;
 const companyApprovalMarkByRequestId = new Map<RuntimeRequestId, CompanyAcpCommandApprovalMark>();
 
@@ -430,7 +429,6 @@ export function attachCompanyAcpApprovalMark(
   if (mark === null || turnItem.type !== "approval_request") {
     return;
   }
-  companyApprovalMarkByTurnItem.set(turnItem, mark);
   if (companyApprovalMarkByRequestId.size >= MAX_COMPANY_APPROVAL_MARKS) {
     const oldest = companyApprovalMarkByRequestId.keys().next().value;
     if (oldest !== undefined) {
@@ -443,10 +441,6 @@ export function attachCompanyAcpApprovalMark(
 export function readCompanyAcpApprovalMark(
   turnItem: OrchestrationV2TurnItem,
 ): CompanyAcpCommandApprovalMark | undefined {
-  const direct = companyApprovalMarkByTurnItem.get(turnItem);
-  if (direct !== undefined) {
-    return direct;
-  }
   if (turnItem.type === "approval_request") {
     return companyApprovalMarkByRequestId.get(turnItem.requestId);
   }
@@ -469,38 +463,40 @@ export function clearCompanyAcpApprovalMark(requestId: RuntimeRequestId): void {
  * changed-evidence refusal directly on the live pending callback without modifying
  * upstream `ProviderAdapterV2RuntimeRequestResponseInput`.
  */
-const expectedCompanyEvidenceDigestByInput = new WeakMap<
-  ProviderAdapterV2RuntimeRequestResponseInput,
-  string
->();
+// Survives object spread without adding a JSON field. Only an unbound host response
+// may return undefined. A company response with no digest is explicitly invalid.
+const companyEvidenceDigest = Symbol("companyEvidenceDigest");
 
 export function withCompanyApprovalEvidenceDigest<
   T extends ProviderAdapterV2RuntimeRequestResponseInput,
->(input: T, expectedEvidenceSha256: string): T {
-  const bound = { ...input };
-  expectedCompanyEvidenceDigestByInput.set(bound, expectedEvidenceSha256);
-  return bound;
+>(input: T, expectedEvidenceSha256: string | null | undefined): T {
+  return { ...input, [companyEvidenceDigest]: expectedEvidenceSha256 ?? null };
 }
 
 export function readExpectedCompanyEvidenceDigest(
-  input: ProviderAdapterV2RuntimeRequestResponseInput,
-): string | undefined {
-  return expectedCompanyEvidenceDigestByInput.get(input);
+  input: ProviderAdapterV2RuntimeRequestResponseInput & {
+    readonly [companyEvidenceDigest]?: string | null;
+  },
+): string | null | undefined {
+  return input[companyEvidenceDigest];
 }
 
 export function verifyLiveCompanyApprovalEvidenceDigest(input: {
-  readonly expectedSha256: string;
+  readonly expectedSha256: string | null;
   readonly mark: CompanyAcpCommandApprovalMark | undefined;
 }):
   | { readonly ok: true; readonly mark: CompanyAcpCommandApprovalMark }
   | { readonly ok: false; readonly detail: string } {
-  if (input.mark === undefined) {
+  if (
+    input.mark === undefined ||
+    readCompanyAcpApprovalMarkByRequestId(input.mark.requestId) !== input.mark
+  ) {
     return {
       ok: false,
       detail: "ACP approval request has no positive company command approval mark",
     };
   }
-  if (!SHA256_HEX_RE.test(input.expectedSha256)) {
+  if (typeof input.expectedSha256 !== "string" || !SHA256_HEX_RE.test(input.expectedSha256)) {
     return {
       ok: false,
       detail: "Presented company approval evidence digest is not a valid SHA-256 hex string",

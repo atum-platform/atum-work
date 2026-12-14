@@ -39,6 +39,7 @@ import {
   evaluateCompanyAcpCommandAllowOnce,
   projectCompanyAcpApprovalForDisplay,
   readCompanyAcpApprovalMark,
+  readCompanyAcpApprovalMarkByRequestId,
   sha256Utf8Hex,
   validateCompanyAcpApprovalAcceptance,
   withCompanyApprovalEvidenceDigest,
@@ -119,6 +120,7 @@ const managedAcpFrames = {
   ],
   managedCommandPermissionRequest: (input: {
     readonly toolCallId: string;
+    readonly sessionId?: string;
     readonly command: string;
     readonly description: string;
     readonly cwd?: string;
@@ -133,7 +135,7 @@ const managedAcpFrames = {
       kind: "request",
       method: "session/request_permission",
       params: {
-        sessionId: MANAGED_SESSION_ID,
+        sessionId: input.sessionId ?? MANAGED_SESSION_ID,
         toolCall: {
           toolCallId: input.toolCallId,
           title: input.description ? `${input.description}: ${input.command}` : input.command,
@@ -321,7 +323,7 @@ function projectForPersonalPhone(
 
 describe("Phase 2 W1c · Gate G-ACP: Managed ACP permission trace, immutable evidence & company-only mark", () => {
   it.effect(
-    "traces real managed ACP session/request_permission end-to-end with golden bytes, changed-evidence refusal, one-time replay refusal, and Personal RD-7 isolation",
+    "replays managed ACP session/request_permission with golden bytes, changed-evidence refusal, one-time replay refusal, and Personal RD-7 isolation",
     () =>
       Effect.gen(function* () {
         const command = "git status --short";
@@ -427,6 +429,19 @@ describe("Phase 2 W1c · Gate G-ACP: Managed ACP permission trace, immutable evi
         );
         assert.isTrue(Exit.isFailure(mutatedRespondExit));
 
+        // Missing company evidence must not collapse into an ordinary host answer.
+        for (const digest of [undefined, null, "", mutatedEvidence.sha256]) {
+          const response = withCompanyApprovalEvidenceDigest(
+            { requestId: runtimeRequest.id, decision: "accept" },
+            digest,
+          );
+          const refused = yield* Effect.flip(
+            session.runtime.respondToRuntimeRequest({ ...response }),
+          );
+          assert.equal(refused._tag, "ProviderAdapterRuntimeRequestResponseError");
+          assert.strictEqual(readCompanyAcpApprovalMark(turnItem), mark);
+        }
+
         // Session-wide approval with company evidence digest is also refused without settling.
         const sessionScopeExit = yield* Effect.exit(
           session.runtime.respondToRuntimeRequest(
@@ -460,6 +475,21 @@ describe("Phase 2 W1c · Gate G-ACP: Managed ACP permission trace, immutable evi
         assert.equal(terminal.status, "completed");
 
         // 7. One-time response semantics: replay after resolution is refused cleanly.
+        assert.isUndefined(readCompanyAcpApprovalMark(turnItem));
+        assert.isUndefined(readCompanyAcpApprovalMarkByRequestId(runtimeRequest.id));
+        assert.isFalse(
+          projectCompanyAcpApprovalForDisplay({ mark, runtimeRequest, turnItem }).allowOnceEligible,
+        );
+        assert.deepEqual(
+          validateCompanyAcpApprovalAcceptance({
+            mark,
+            runtimeRequest,
+            turnItem,
+            decision: "allow_once",
+            presentedEvidenceSha256: expectedSha256,
+          }),
+          { ok: false, reason: "live_mark_mismatch" },
+        );
         const replayAcceptExit = yield* Effect.exit(
           session.runtime.respondToRuntimeRequest(
             withCompanyApprovalEvidenceDigest(
@@ -842,9 +872,35 @@ describe("Phase 2 W1c · Gate G-ACP: Managed ACP permission trace, immutable evi
       }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("clears a pending command mark when the session scope closes", () =>
+    Effect.gen(function* () {
+      const { runtimeRequest, turnItem } = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const session = yield* openManagedAcpReplaySession({
+            scenario: "g-acp-dispose-pending",
+            entries: [
+              ...managedAcpFrames.open(),
+              managedAcpFrames.managedCommandPermissionRequest({
+                toolCallId: "perm-check-dispose",
+                command: "git status",
+                description: "Inspect status",
+              }),
+              { type: "runtime_exit", status: "cancelled" },
+            ],
+          });
+          const pending = yield* session.nextPendingRequest;
+          assert.isDefined(readCompanyAcpApprovalMark(pending.turnItem));
+          return pending;
+        }),
+      );
+      assert.isUndefined(readCompanyAcpApprovalMark(turnItem));
+      assert.isUndefined(readCompanyAcpApprovalMarkByRequestId(runtimeRequest.id));
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("grants zero automatic extension to non-managed or delegated ACP instances", () =>
     Effect.gen(function* () {
-      for (const foreignInstance of ["claude-acp", "atum-managed-delegated"]) {
+      for (const foreignInstance of ["claude-acp", "atum-managed-delegated", "atum-managed"]) {
         const foreignModel = `${foreignInstance}:nguyet-thuc`;
         const session = yield* openManagedAcpReplaySession({
           scenario: `g-acp-foreign-${foreignInstance}`,
@@ -853,6 +909,8 @@ describe("Phase 2 W1c · Gate G-ACP: Managed ACP permission trace, immutable evi
           entries: [
             ...managedAcpFrames.open(foreignModel),
             managedAcpFrames.managedCommandPermissionRequest({
+              sessionId:
+                foreignInstance === "atum-managed" ? "delegated-session" : MANAGED_SESSION_ID,
               toolCallId: "perm-check-foreign-1",
               command: "git status",
               description: "Inspect status",

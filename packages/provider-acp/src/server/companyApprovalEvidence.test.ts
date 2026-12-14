@@ -366,6 +366,22 @@ describe("companyApprovalEvidence (Phase 2 §11.3 Gate G-ACP)", () => {
       }),
     );
 
+    // The producer resolves by ID. A session grant must never be the one-shot selection.
+    const mismatchedOption = makePermissionParams({
+      options: [
+        { optionId: "allow_session", kind: "allow_once", name: "Allow once" },
+        { optionId: "deny", kind: "reject_once", name: "Deny" },
+      ],
+    });
+    assert.isNull(
+      buildManagedAcpCommandApprovalMark({
+        instanceId: ProviderInstanceId.make("atum-managed"),
+        requestId,
+        nativeParams: mismatchedOption,
+        answerableOptions: mismatchedOption.options,
+      }),
+    );
+
     // Missing allow_once or missing reject_once fails closed.
     const noAllowOnce = makePermissionParams({
       options: [{ optionId: "deny", kind: "reject_once", name: "Deny" }],
@@ -501,11 +517,13 @@ describe("companyApprovalEvidence (Phase 2 §11.3 Gate G-ACP)", () => {
       }).ok,
     );
 
-    // 6. Out-of-band digest helper binds only to the returned wrapper object.
+    // 6. In-process binding survives object spread and stays off the JSON wire.
     const rawInput = { requestId, decision: "accept" as const };
     const bound = withCompanyApprovalEvidenceDigest(rawInput, mark.evidence.sha256);
     assert.isUndefined(readExpectedCompanyEvidenceDigest(rawInput));
     assert.equal(readExpectedCompanyEvidenceDigest(bound), mark.evidence.sha256);
+    assert.equal(readExpectedCompanyEvidenceDigest({ ...bound }), mark.evidence.sha256);
+    assert.equal(JSON.stringify(bound), JSON.stringify(rawInput));
 
     clearCompanyAcpApprovalMark(requestId);
     assert.isUndefined(readCompanyAcpApprovalMarkByRequestId(requestId));

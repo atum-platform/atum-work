@@ -8518,7 +8518,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             ...(approvalOptions === undefined ? {} : { options: approvalOptions }),
           };
           const companyApprovalMark =
-            flavor.companyManagedCommandEvidence === true
+            flavor.companyManagedCommandEvidence === true &&
+            nativeParams.sessionId === (yield* Ref.get(activeSessionId))
               ? (buildManagedAcpCommandApprovalMark({
                   instanceId: options.instanceId,
                   requestId,
@@ -8527,6 +8528,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 }) ?? undefined)
               : undefined;
           if (companyApprovalMark !== undefined) {
+            // Cover interruption during admission and teardown after the generation changes.
+            yield* Effect.addFinalizer(() =>
+              Effect.sync(() => clearCompanyAcpApprovalMark(requestId)),
+            );
             attachCompanyAcpApprovalMark(turnItem, companyApprovalMark);
           }
           yield* Ref.update(pendingRuntimeRequests, (current) => {
@@ -9699,6 +9704,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               yield* acknowledgeNativeResponse(handlerGeneration, pendingTransportRequestId);
               return checked.value;
             }).pipe(
+              Effect.scoped,
               Effect.mapError(
                 (cause) =>
                   new EffectAcpErrors.AcpTransportError({
@@ -12998,6 +13004,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               yield* finalizeTurn(openTurn, "interrupted");
             }
             const requests = [...(yield* Ref.get(pendingRuntimeRequests)).values()];
+            for (const request of requests) {
+              if (request.type === "approval" && request.companyApprovalMark !== undefined) {
+                clearCompanyAcpApprovalMark(request.requestId);
+              }
+            }
             yield* Effect.forEach(
               requests,
               (request) =>
