@@ -163,9 +163,9 @@ export function formatUtcRfc3339(date: DateTime.Utc | string): string {
 /** Redact erased member attribution on a `CompanyWorkActor` stamp (`ref: null`). */
 export function projectCompanyActorStamp(
   actor: CompanyWorkActor,
-  erasedMembers: ReadonlySet<string>,
+  erasedMembers: ReadonlySet<string> | null,
 ): WireCompanyActorStamp {
-  const ref = actor.ref !== null && erasedMembers.has(actor.ref) ? null : actor.ref;
+  const ref = actor.ref !== null && erasedMembers?.has(actor.ref) !== false ? null : actor.ref;
   const role: CompanyWorkRole =
     actor.role === "owner" || actor.role === "admin" || actor.role === "member"
       ? actor.role
@@ -185,12 +185,12 @@ export function projectCompanyActorStamp(
 export function resolveCompanyRequestResolver(input: {
   readonly requestStatus: OrchestrationV2RuntimeRequest["status"];
   readonly recordedResolver: CompanyRequestResolverRow | undefined;
-  readonly erasedMembers: ReadonlySet<string>;
+  readonly erasedMembers: ReadonlySet<string> | null;
 }): WireCompanyResolver | null {
   if (input.requestStatus !== "resolved") return null;
   if (input.recordedResolver !== undefined) {
     const rawRef = input.recordedResolver.actorRef;
-    const ref = rawRef !== null && input.erasedMembers.has(rawRef) ? null : rawRef;
+    const ref = rawRef !== null && input.erasedMembers?.has(rawRef) !== false ? null : rawRef;
     return {
       ref,
       role: input.recordedResolver.actorRole,
@@ -286,8 +286,32 @@ export interface ProjectCompanyTurnItemContext {
     RuntimeRequestId,
     Exclude<WirePhoneRequestDelivery, null>
   >;
-  readonly erasedMembers: ReadonlySet<string>;
+  readonly erasedMembers: ReadonlySet<string> | null;
   readonly callerAuthority: CompanyWorkAuthority;
+}
+
+// W1a persists the run and message before a queued turn gets a timeline item.
+export function projectCompanyQueuedReply(
+  run: OrchestrationV2Run,
+  message: OrchestrationV2ConversationMessage,
+  erasedMembers: ReadonlySet<string> | null,
+  id: string = message.id,
+): WireCompanyQueuedReplyItem | null {
+  const actor = message.companyActor ?? run.companyActor;
+  if (
+    !actor ||
+    run.userMessageId !== message.id ||
+    (run.status !== "queued" && run.companyWithdrawn === undefined)
+  )
+    return null;
+  return {
+    id,
+    at: formatUtcRfc3339(message.createdAt),
+    type: "queued_reply",
+    state: run.companyWithdrawn === undefined ? "queued" : "withdrawn",
+    actor: projectCompanyActorStamp(actor, erasedMembers),
+    text: message.text.slice(0, COMPANY_WORK_LIMITS.replyTextMaxUtf8Bytes),
+  };
 }
 
 export function projectTurnItemForCompany(
@@ -303,35 +327,12 @@ export function projectTurnItemForCompany(
       return { item: null, omitted: true };
     }
     const run = ctx.runsById.get(String(turnItem.runId));
-    const actor = message.companyActor ?? run?.companyActor;
+    const queued = run && projectCompanyQueuedReply(run, message, ctx.erasedMembers, turnItem.id);
+    if (queued) return { item: queued, omitted: false };
+    const actor =
+      message.companyActor ?? (run?.userMessageId === message.id ? run.companyActor : undefined);
     if (actor !== undefined) {
       const redactedActor = projectCompanyActorStamp(actor, ctx.erasedMembers);
-      if (run?.status === "queued") {
-        return {
-          item: {
-            id: String(turnItem.id),
-            at,
-            type: "queued_reply",
-            state: "queued",
-            actor: redactedActor,
-            text: message.text.slice(0, COMPANY_WORK_LIMITS.replyTextMaxUtf8Bytes),
-          },
-          omitted: false,
-        };
-      }
-      if (run?.companyWithdrawn !== undefined) {
-        return {
-          item: {
-            id: String(turnItem.id),
-            at,
-            type: "queued_reply",
-            state: "withdrawn",
-            actor: redactedActor,
-            text: message.text.slice(0, COMPANY_WORK_LIMITS.replyTextMaxUtf8Bytes),
-          },
-          omitted: false,
-        };
-      }
       return {
         item: {
           id: String(turnItem.id),

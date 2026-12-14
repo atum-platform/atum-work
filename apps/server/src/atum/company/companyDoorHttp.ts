@@ -221,20 +221,10 @@ export function makeCompanyLocalRoutesLayer(options: CompanyLocalRoutesOptions) 
       `${COMPANY_WORK_DOOR_PREFIX}/local/identity`,
       withLoopbackLocalAuth(() => door.getLocalIdentity()),
     ),
-    // W1a compatibility alias returning the same identity payload (loopback-only; enforces bearer when configured).
     HttpRouter.add(
       "GET",
       COMPANY_LOOPBACK_IDENTITY_PATH,
-      Effect.gen(function* () {
-        const request = yield* HttpServerRequest.HttpServerRequest;
-        if (!isDirectLoopbackRequest(request)) {
-          return HttpServerResponse.text("Not Found", { status: 404, headers: NO_STORE_HEADERS });
-        }
-        if (connectorToken && !hasValidLocalBearer(request.headers.authorization, connectorToken)) {
-          return jsonDoorResponse({ status: 401, body: { error: "unauthorized" } });
-        }
-        return jsonDoorResponse(yield* door.getLocalIdentity());
-      }),
+      withLoopbackLocalAuth(() => door.getLocalIdentity()),
     ),
     HttpRouter.add(
       "POST",

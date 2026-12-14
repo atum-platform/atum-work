@@ -44,7 +44,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
-import { HttpRouter, HttpServer } from "effect/http";
+import { HttpRouter, HttpServer, HttpServerResponse } from "effect/http";
 import * as SqlClient from "effect/sql/SqlClient";
 import { describe, expect, it } from "@effect/vitest";
 
@@ -840,6 +840,7 @@ function startMockCompanyConnectorServer(
 
 const startTestCompanyDoorServer = (options: {
   readonly mountDoor: boolean;
+  readonly withoutToken?: boolean;
   readonly state: TestHarnessState;
   readonly workspaceRoot: string;
   readonly connectorOrigin: string;
@@ -898,6 +899,22 @@ const startTestCompanyDoorServer = (options: {
         ),
       findThread: (threadId: ThreadId) =>
         Effect.succeed(state.threads.get(String(threadId)) ?? null),
+      getTimelinePage: (
+        threadId: ThreadId,
+        input: { itemId?: TurnItemId; beforePosition?: number; limit: number },
+      ) => {
+        const items = (state.turnItems.get(threadId) ?? []).map((item, position) => ({
+          position,
+          sourceThreadId: threadId,
+          sourceItemId: item.id,
+          item,
+        }));
+        return Effect.succeed({
+          items: input.itemId
+            ? items.filter((row) => row.sourceItemId === input.itemId)
+            : items.slice(0, input.beforePosition).slice(-input.limit),
+        });
+      },
       getThreadRecords: (threadId: ThreadId) =>
         Effect.succeed({
           thread: state.threads.get(String(threadId)),
@@ -942,7 +959,7 @@ const startTestCompanyDoorServer = (options: {
     } as unknown as CompanyDoorServiceDeps["projectStore"];
 
     const threadManagement = {
-      getThreadSnapshotWindow: (threadId: ThreadId) =>
+      getThreadSnapshotWindow: (threadId: ThreadId, { rowLimit }: { rowLimit: number }) =>
         Effect.sync(() => {
           const thread = state.threads.get(String(threadId));
           if (!thread) return null;
@@ -950,14 +967,16 @@ const startTestCompanyDoorServer = (options: {
             thread,
             runs: state.runs.get(String(threadId)) ?? [],
             messages: state.messages.get(String(threadId)) ?? [],
-            turnItems: state.turnItems.get(String(threadId)) ?? [],
-            visibleTurnItems: (state.turnItems.get(String(threadId)) ?? []).map((item, idx) => ({
-              id: `vis:${item.id}`,
-              sourceThreadId: threadId,
-              sourceItemId: item.id,
-              ordinal: idx + 1,
-              item,
-            })),
+            turnItems: (state.turnItems.get(String(threadId)) ?? []).slice(-rowLimit),
+            visibleTurnItems: (state.turnItems.get(String(threadId)) ?? [])
+              .slice(-rowLimit)
+              .map((item, idx) => ({
+                id: `vis:${item.id}`,
+                sourceThreadId: threadId,
+                sourceItemId: item.id,
+                ordinal: idx + 1,
+                item,
+              })),
             runtimeRequests: state.runtimeRequests.get(String(threadId)) ?? [],
             providerThreads: [],
             providerTurns: [],
@@ -1021,7 +1040,7 @@ const startTestCompanyDoorServer = (options: {
       interruptThread: (input: { readonly threadId: ThreadId; readonly runId?: RunId }) => {
         const runs = state.runs.get(String(input.threadId)) ?? [];
         const target = runs.find((r) => r.id === input.runId);
-        if (!target || target.status !== "running") {
+        if (!target || (target.status !== "running" && target.status !== "waiting")) {
           return Effect.succeed({ type: "no_active_run" as const });
         }
         (target as { status: string }).status = "interrupted";
@@ -1124,18 +1143,21 @@ const startTestCompanyDoorServer = (options: {
       now: () => NOW_MS,
     });
 
-    const routesLayer = options.mountDoor
-      ? Layer.mergeAll(
-          makeCompanyLocalRoutesLayer({ door, connectorToken: CONNECTOR_TOKEN }),
-          makeCompanyDoorRoutesLayer({ door }),
-          layerCompanyRemoteSurfaceMiddleware,
-        ).pipe(Layer.provide(layerCompanyModeActive(active)))
-      : Layer.mergeAll(
-          makeCompanyLocalRoutesLayer({ door, connectorToken: CONNECTOR_TOKEN }),
-          layerCompanyRemoteSurfaceMiddleware,
-        ).pipe(Layer.provide(layerCompanyModeActive(active)));
+    const routesLayer = Layer.mergeAll(
+      makeCompanyLocalRoutesLayer({
+        door,
+        connectorToken: options.withoutToken ? undefined : CONNECTOR_TOKEN,
+      }),
+      options.mountDoor ? makeCompanyDoorRoutesLayer({ door }) : Layer.empty,
+      layerCompanyRemoteSurfaceMiddleware,
+    ).pipe(Layer.provide(layerCompanyModeActive(active)));
 
-    const serverLayer = HttpRouter.serve(routesLayer, { disableLogger: true }).pipe(
+    // Production also serves the web shell for otherwise unmatched GETs.
+    const withShell = Layer.merge(
+      routesLayer,
+      HttpRouter.add("GET", "*", Effect.succeed(HttpServerResponse.text("shell"))),
+    );
+    const serverLayer = HttpRouter.serve(withShell, { disableLogger: true }).pipe(
       Layer.provideMerge(
         NodeHttpServer.layer(NodeHttp.createServer, { host: "127.0.0.1", port: 0 }),
       ),
@@ -1243,8 +1265,12 @@ describe("W1b Deliverable 1 — Durable company keypair (0600), mountDoor flag, 
           ATUM_COMPANY_LAUNCH_COMMAND_ARGS_JSON: "[]",
           ATUM_COMPANY_LAUNCH_ENV_JSON: "{}",
           ATUM_COMPANY_WORK_DOOR: "0",
+          ATUM_CONNECTOR_TOKEN: "personal-only",
+          ATUM_CONNECTOR_URL: "http://127.0.0.1:18000",
         });
         expect(unmounted?.mountDoor).toBe(false);
+        expect(unmounted?.connectorToken).toBeUndefined();
+        expect(unmounted?.connectorUrl).toBeUndefined();
 
         const mounted = yield* parseCompanyModeStartInputFromEnv({
           ATUM_COMPANY_MODE: "1",
@@ -1402,7 +1428,25 @@ describe("W1b Deliverable 1 — Durable company keypair (0600), mountDoor flag, 
           );
           expect(resp.status).toBe(404);
         }
+        const proxied = yield* Effect.promise(() =>
+          fetch(`${srv.origin}${COMPANY_LOOPBACK_IDENTITY_PATH}`, {
+            headers: { via: "1.1 proxy", authorization: `Bearer ${CONNECTOR_TOKEN}` },
+          }),
+        );
+        expect(proxied.status).toBe(404);
         expect(state.scopePollCalls).toBe(0);
+        const unconfigured = yield* startTestCompanyDoorServer({
+          mountDoor: false,
+          withoutToken: true,
+          state,
+          workspaceRoot,
+          connectorOrigin: mockConnector.origin,
+          envKey,
+        });
+        const alias = yield* Effect.promise(() =>
+          fetch(`${unconfigured.origin}${COMPANY_LOOPBACK_IDENTITY_PATH}`),
+        );
+        expect(alias.status).toBe(401);
       }).pipe(Effect.scoped),
   );
 });
@@ -1668,6 +1712,71 @@ describe("W1b Deliverable 2 — Company Door /atum/company/v1/* (reads, Reply, S
         expect(withdrawnAfter.type).toBe("queued_reply");
         expect(withdrawnAfter.state).toBe("withdrawn");
         expect(withdrawnAfter.actor?.ref).toBe(BOB_REF);
+
+        // Native queued and withdrawn messages can exist without a turn item.
+        // The snapshot contains only the last 80 rows of this longer timeline.
+        const initialItems = state.turnItems.get(THREAD_ID)!;
+        const memberItem = initialItems.find((item) => item.id === "ti_member_01")!;
+        const history = Array.from({ length: 133 }, (_, idx) => ({
+          ...memberItem,
+          ordinal: idx + 1,
+          id: TurnItemId.make(`history_${idx}`),
+        }));
+        state.turnItems.set(THREAD_ID, history);
+        const queued = state.messages.get(THREAD_ID)!.find((m) => m.text === "Also verify pgTAP.")!;
+        const withdrawn = state.runs.get(THREAD_ID)!.find((run) => run.companyWithdrawn)!;
+        state.storedEvents.set(THREAD_ID, [
+          { sequence: 41, event: { type: "message.updated", payload: queued } },
+          { sequence: 42, event: { type: "run.updated", payload: withdrawn } },
+          { sequence: 43, event: { type: "turn-item.updated", payload: memberItem } },
+        ] as unknown as Array<OrchestrationV2StoredEvent>);
+        const read = (suffix: string) =>
+          Effect.promise(async () => {
+            const response = await fetch(
+              `${srv.origin}${COMPANY_WORK_DOOR_PREFIX}/threads/${THREAD_ID}${suffix}`,
+              {
+                headers: {
+                  [COMPANY_WORK_CONTRACT_HEADER]: COMPANY_WORK_CONTRACT_HEADER_VALUE,
+                  authorization: `${COMPANY_WORK_AUTH_SCHEME} ${desktopJwt}`,
+                },
+              },
+            );
+            expect(response.status).toBe(200);
+            return (await response.json()) as {
+              items: Array<{ id: string; actor?: { ref: string | null } }>;
+              events: Array<{ item: unknown }>;
+              older: string | null;
+            };
+          });
+        const replay = yield* read(
+          `/events?after=${encodeURIComponent(detailAfter.events)}&wait=0`,
+        );
+        const queueRows = [
+          expect.objectContaining({
+            type: "queued_reply",
+            state: "queued",
+            actor: expect.objectContaining({ ref: null }),
+          }),
+          expect.objectContaining({
+            type: "queued_reply",
+            state: "withdrawn",
+            actor: expect.objectContaining({ ref: BOB_REF }),
+          }),
+        ];
+        expect(replay.events.map((event) => event.item)).toEqual([
+          ...queueRows,
+          expect.objectContaining({ actor: expect.objectContaining({ ref: null }) }),
+        ]);
+        let page = yield* read("");
+        expect(page.items.slice(-2)).toEqual(queueRows);
+        const allItems = page.items.slice(0, -2);
+        for (let index = 0; page.older !== null && index < 4; index++) {
+          page = yield* read(`/history?cursor=${encodeURIComponent(page.older)}`);
+          allItems.unshift(...page.items);
+        }
+        expect(page.older).toBeNull();
+        expect(allItems.map((item) => item.id)).toEqual(history.map((item) => item.id));
+        expect(allItems.every((item) => item.actor?.ref === null)).toBe(true);
 
         // Fresh events poll works and returns `{ replaced: true }` when pruned.
         state.prunedThrough = 999;
@@ -2066,7 +2175,9 @@ describe("W1b Deliverable 2 — Company Door /atum/company/v1/* (reads, Reply, S
           error: "kind_not_enabled",
         });
 
-        // 4. Stop active run.
+        // A pending approval leaves an interruptible run in the native waiting state.
+        const active = state.runs.get(THREAD_ID)!.find((run) => run.id === ACTIVE_RUN_ID)!;
+        Object.assign(active, { status: "waiting" });
         const stopAction = {
           ...makeActionCommon(desktopKey),
           run: String(ACTIVE_RUN_ID),
@@ -2126,6 +2237,20 @@ describe("W1b Deliverable 2 — Company Door /atum/company/v1/* (reads, Reply, S
         expect(yield* Effect.promise(() => stopAgainResp.json())).toEqual({
           error: "run_changed",
         });
+
+        // An in-flight settlement must not restore a member after erasure was acknowledged.
+        const actionKey = `reply:${replyAction.actionId}`;
+        const resolver = yield* srv.companyStore.getRequestResolver(APPROVAL_REQ_ID);
+        expect(resolver?.actorRef).toBe(ALICE_REF);
+        yield* srv.companyStore.recordMemberErased(ALICE_REF);
+        yield* srv.companyStore.recordActionOutcome({
+          key: actionKey,
+          outcomeJson: JSON.stringify(replyBody),
+          actorRef: ALICE_REF,
+        });
+        yield* srv.companyStore.recordRequestResolver(resolver!);
+        expect((yield* srv.companyStore.getAction(actionKey))?.actorRef).toBeNull();
+        expect((yield* srv.companyStore.getRequestResolver(APPROVAL_REQ_ID))?.actorRef).toBeNull();
 
         // 5. Managed tunnel ingress with raw Company Door handler.
         const tunnelIngress = yield* startCompanyManagedTunnelIngress({

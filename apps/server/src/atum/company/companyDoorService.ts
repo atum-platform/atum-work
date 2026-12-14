@@ -61,6 +61,7 @@ import {
   formatUtcRfc3339,
   parseUnifiedDiffFiles,
   projectCompanyRow,
+  projectCompanyQueuedReply,
   projectTurnItemForCompany,
   resolveCompanyRequestResolver,
   type WireCompanyEvent,
@@ -213,14 +214,6 @@ function hasExactKeys(obj: Record<string, unknown>, allowed: ReadonlySet<string>
   return keys.length === allowed.size && keys.every((k) => allowed.has(k));
 }
 
-function isActiveRunStatus(status: OrchestrationV2Run["status"]): boolean {
-  return status === "running" || status === "queued";
-}
-
-function isInterruptibleRunStatus(status: OrchestrationV2Run["status"]): boolean {
-  return status === "running";
-}
-
 function encodeJsonValue(value: unknown): string {
   return JSON.stringify(value);
 }
@@ -326,7 +319,7 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
     ...(deps.orchestrator.visibilityClock !== undefined
       ? { visibilityClock: deps.orchestrator.visibilityClock }
       : {}),
-    desktopScopeLongPoll: deps.connector.scopeLongPoll,
+    ...(deps.active.mountDoor ? { desktopScopeLongPoll: deps.connector.scopeLongPoll } : {}),
   });
 
   // Per-action-key serialization semaphore for idempotency & recovery.
@@ -417,7 +410,7 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
       const view: CompanyWorkViewRevision = {
         processEpoch,
         settingsGen,
-        scopeGen: admitted.answer.scope,
+        scopeGen: Math.max(admitted.answer.scope, deps.connector.currentScope()),
         chainDigest: computeVisibilityRowsHash(visRows),
         rev: currentRev(),
       };
@@ -468,7 +461,7 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
       const view: CompanyWorkViewRevision = {
         processEpoch,
         settingsGen,
-        scopeGen: admitted.answer.scope,
+        scopeGen: Math.max(admitted.answer.scope, deps.connector.currentScope()),
         chainDigest,
         rev: currentRev(),
       };
@@ -548,7 +541,9 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
       .pipe(Effect.orElseSucceed(() => null));
     const pendingReqs = (records?.runtimeRequests ?? []).filter((req) => req.status === "pending");
     const firstPending = pendingReqs[0];
-    const hasRunning = (records?.runs ?? []).some((run) => isActiveRunStatus(run.status));
+    const hasRunning = (records?.runs ?? []).some(
+      (run) => ThreadManagementService.isActiveRun(run) || run.status === "queued",
+    );
     const latestRun = records?.runs.at(-1);
     const state: PhoneRowSummary["state"] =
       firstPending !== undefined
@@ -604,7 +599,7 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
           .getRequestResolversByIds(requestIds)
           .pipe(Effect.orElseSucceed(() => new Map())),
         loadRequestDeliveryMap(input.threadId, requestIds),
-        deps.companyStore.listErasedMembers().pipe(Effect.orElseSucceed(() => new Set<string>())),
+        deps.companyStore.listErasedMembers().pipe(Effect.orElseSucceed(() => null)),
       ]);
 
       const messagesBySourceKey = new Map<string, OrchestrationV2ConversationMessage>();
@@ -622,6 +617,7 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
       );
 
       const items: Array<WireCompanyItem> = [];
+      const itemIds: Array<OrchestrationV2TurnItem["id"]> = [];
       for (const entry of input.entries) {
         const projected = projectTurnItemForCompany(entry.item, {
           sourceThreadId: entry.sourceThreadId,
@@ -633,9 +629,12 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
           erasedMembers,
           callerAuthority: input.admitted.answer.authority,
         });
-        if (projected.item !== null) items.push(projected.item);
+        if (projected.item !== null) {
+          items.push(projected.item);
+          itemIds.push(entry.item.id);
+        }
       }
-      return { items, erasedMembers };
+      return { items, itemIds, erasedMembers };
     },
   );
 
@@ -713,6 +712,7 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
       return refusal("unavailable");
     }
     erasureRev += 1;
+    yield* hub.publish({ source: "desktop-scope", reason: "changed" });
     deps.connector.invalidateCache();
     return { status: 200, body: { ok: true } };
   });
@@ -854,17 +854,15 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
       projection: snapshotWindow.projection,
       snapshotSequence: snapshotWindow.snapshotSequence,
     });
-    const visibleEntries = bounded.projection.visibleTurnItems;
+    const visibleEntries = bounded.projection.visibleTurnItems.filter(
+      (entry) => entry.sourceThreadId === typedThreadId,
+    );
     const allMessages = bounded.projection.messages.map((message) => ({
       sourceThreadId: message.threadId,
       message,
     }));
 
-    const visibleLocalIds = new Set(
-      visibleEntries
-        .filter((entry) => entry.sourceThreadId === typedThreadId)
-        .map((entry) => entry.sourceItemId),
-    );
+    const visibleLocalIds = new Set(visibleEntries.map((entry) => entry.sourceItemId));
     const retainedCards = bounded.projection.turnItems.filter(
       (item) =>
         (item.type === "approval_request" || item.type === "user_input_request") &&
@@ -883,13 +881,60 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
       runtimeRequests: bounded.projection.runtimeRequests,
     });
 
-    const items = projected.items.slice(-COMPANY_WORK_LIMITS.detailMaxItems);
-    const activeRun =
-      bounded.projection.runs.findLast((run) => isInterruptibleRunStatus(run.status)) ??
-      bounded.projection.runs.findLast((run) => isActiveRunStatus(run.status));
+    const represented = new Set(
+      visibleEntries.flatMap(({ item }) => (item.type === "user_message" ? [item.messageId] : [])),
+    );
+    const queue = yield* deps.projectionStore
+      .getThreadRecords(typedThreadId, ["runs"], {
+        runStatuses: ["queued", "cancelled"],
+      })
+      .pipe(Effect.orElseSucceed(() => null));
+    if (!queue) return refusal("unavailable");
+    const missing = queue.runs
+      .filter(
+        (run) =>
+          (run.status === "queued" || run.companyWithdrawn !== undefined) &&
+          run.companyActor !== undefined &&
+          !represented.has(run.userMessageId),
+      )
+      .slice(1 - COMPANY_WORK_LIMITS.detailMaxItems);
+    const queuedItems: Array<WireCompanyItem> = [];
+    if (missing.length > 0) {
+      const pending = yield* deps.projectionStore
+        .getThreadRecords(typedThreadId, ["messages"], {
+          messageIds: missing.map((run) => run.userMessageId),
+        })
+        .pipe(Effect.orElseSucceed(() => null));
+      if (!pending) return refusal("unavailable");
+      for (const run of missing) {
+        const message = pending.messages.find((candidate) => candidate.id === run.userMessageId);
+        const item = message && projectCompanyQueuedReply(run, message, projected.erasedMembers);
+        if (item) queuedItems.push(item);
+      }
+    }
+    const items = [...projected.items, ...queuedItems].slice(-COMPANY_WORK_LIMITS.detailMaxItems);
+    const activeRun = ThreadManagementService.latestActiveRun(bounded.projection);
 
+    // The snapshot is already windowed and renumbered. Resolve the first retained
+    // row against the native visible timeline before issuing a history cursor.
+    const dropped = projected.items.length + queuedItems.length - items.length;
+    const firstEntry =
+      (dropped > 0
+        ? visibleEntries.find((entry) => entry.item.id === projected.itemIds[dropped])
+        : undefined) ?? visibleEntries[0];
+    const anchor =
+      firstEntry &&
+      (yield* deps.projectionStore
+        .getTimelinePage(typedThreadId, {
+          itemId: firstEntry.sourceItemId,
+          limit: 1,
+          view: "activity",
+        })
+        .pipe(Effect.orElseSucceed(() => null)));
+    if (anchor === null) return refusal("unavailable");
+    const beforeSeq = anchor?.items[0]?.position ?? 0;
     const olderCursor =
-      bounded.hasMoreHistory && snapshotWindow.projection.turnItems.length > items.length
+      beforeSeq > 0
         ? cursorSigner.sign({
             kind: "history",
             contract: COMPANY_WORK_CONTRACT,
@@ -900,7 +945,7 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
             designation: admitted.answer.designation,
             view: initial.view,
             thread: threadId,
-            beforeSeq: Math.max(1, snapshotWindow.projection.turnItems.length - items.length),
+            beforeSeq,
           })
         : null;
 
@@ -961,21 +1006,28 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
       return refusal("cursor_stale");
     }
 
+    const page = yield* deps.projectionStore
+      .getTimelinePage(typedThreadId, {
+        beforePosition: verified.payload.beforeSeq,
+        limit: 50,
+        view: "activity",
+      })
+      .pipe(Effect.orElseSucceed(() => null));
+    if (page === null) return refusal("unavailable");
+    const entries = page.items.filter((entry) => entry.sourceThreadId === typedThreadId);
     const records = yield* deps.projectionStore
-      .getThreadRecords(typedThreadId, ["turnItems", "messages", "runs", "runtimeRequests"])
+      .getThreadRecords(typedThreadId, ["messages", "runs", "runtimeRequests"], {
+        messageIds: entries.flatMap(({ item }) => ("messageId" in item ? [item.messageId] : [])),
+        runIds: entries.flatMap(({ item }) => (item.runId === null ? [] : [item.runId])),
+      })
       .pipe(Effect.orElseSucceed(() => null));
     if (records === null) return refusal("not_available");
-
-    const beforeSeq = verified.payload.beforeSeq;
-    const pageSize = 50;
-    const endIdx = Math.min(records.turnItems.length, beforeSeq);
-    const startIdx = Math.max(0, endIdx - pageSize);
-    const slice = records.turnItems.slice(startIdx, endIdx);
+    const startIdx = page.items[0]?.position ?? 0;
 
     const projected = yield* projectItemsForCompanyThread({
       admitted,
       threadId: typedThreadId,
-      entries: slice.map((item) => ({ sourceThreadId: typedThreadId, item })),
+      entries,
       messages: records.messages.map((message) => ({ sourceThreadId: message.threadId, message })),
       runs: records.runs,
       runtimeRequests: records.runtimeRequests,
@@ -1032,6 +1084,37 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
       let totalBytes = 0;
 
       for (const stored of storedEvents) {
+        const event = stored.event;
+        if (
+          event.type === "message.updated" ||
+          (event.type === "run.updated" && event.payload.companyWithdrawn !== undefined)
+        ) {
+          const run =
+            event.type === "run.updated"
+              ? event.payload
+              : runs.find(
+                  (candidate) =>
+                    candidate.id === event.payload.runId && candidate.status === "queued",
+                );
+          const message =
+            run && records?.messages.find((candidate) => candidate.id === run.userMessageId);
+          if (
+            run &&
+            message &&
+            (event.type !== "message.updated" || event.payload.id === message.id)
+          ) {
+            const erased = yield* deps.companyStore
+              .listErasedMembers()
+              .pipe(Effect.orElseSucceed(() => null));
+            const item = projectCompanyQueuedReply(run, message, erased);
+            if (item) {
+              const ev = { seq: stored.sequence, item };
+              totalBytes += encodeJsonByteLength(ev);
+              wireEvents.push(ev);
+              continue;
+            }
+          }
+        }
         if (stored.event.type === "turn-item.updated") {
           const projected = yield* projectItemsForCompanyThread({
             admitted,
@@ -1540,7 +1623,7 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
 
           const erased = yield* deps.companyStore
             .isMemberErased(redeemed.answer.actor.ref)
-            .pipe(Effect.orElseSucceed(() => false));
+            .pipe(Effect.orElseSucceed(() => true));
           const companyActor: CompanyWorkActor = {
             ref: erased ? null : redeemed.answer.actor.ref,
             role: redeemed.answer.actor.role,
@@ -1697,7 +1780,7 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
             .getThreadRecords(typedThreadId, ["runs"])
             .pipe(Effect.orElseSucceed(() => null));
           const targetRun = records?.runs.find((run) => String(run.id) === action.run);
-          if (targetRun === undefined || !isInterruptibleRunStatus(targetRun.status)) {
+          if (targetRun === undefined || !ThreadManagementService.isActiveRun(targetRun)) {
             return refusal("run_changed");
           }
 
@@ -1839,7 +1922,7 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
           deps.companyStore
             .getRequestResolver(typedRequestId)
             .pipe(Effect.orElseSucceed(() => null)),
-          deps.companyStore.listErasedMembers().pipe(Effect.orElseSucceed(() => new Set<string>())),
+          deps.companyStore.listErasedMembers().pipe(Effect.orElseSucceed(() => null)),
         ]);
         const resolver =
           resolveCompanyRequestResolver({
@@ -1934,7 +2017,7 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
 
           const erased = yield* deps.companyStore
             .isMemberErased(redeemed.answer.actor.ref)
-            .pipe(Effect.orElseSucceed(() => false));
+            .pipe(Effect.orElseSucceed(() => true));
           const resolvedActorRef = erased ? null : redeemed.answer.actor.ref;
 
           const dispatched = yield* deps.threadManagement

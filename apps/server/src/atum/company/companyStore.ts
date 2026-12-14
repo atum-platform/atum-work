@@ -171,6 +171,13 @@ export const makeCompanyDoorStore = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const nowIso = DateTime.now.pipe(Effect.map(DateTime.formatIso));
 
+  // A dispatch can finish after the erasure receipt. Check the tombstone in the
+  // write statement itself so late results cannot restore erased attribution.
+  const liveRef = (ref: string | null) =>
+    sql`CASE WHEN EXISTS (
+      SELECT 1 FROM atum_company_erased_members WHERE member_ref = ${ref}
+    ) THEN NULL ELSE ${ref} END`;
+
   const mapErr =
     (operation: string) =>
     (cause: unknown): CompanyStoreError =>
@@ -210,7 +217,7 @@ export const makeCompanyDoorStore = Effect.gen(function* () {
             ${input.commandId},
             'pending',
             NULL,
-            ${input.actorRef},
+            ${liveRef(input.actorRef)},
             ${input.actorRole},
             ${recordedAt}
           )
@@ -227,7 +234,7 @@ export const makeCompanyDoorStore = Effect.gen(function* () {
             UPDATE atum_company_actions
             SET state = 'recorded',
                 outcome = ${input.outcomeJson},
-                actor_ref = COALESCE(${input.actorRef ?? null}, actor_ref),
+                actor_ref = ${input.actorRef === undefined ? sql`actor_ref` : liveRef(input.actorRef)},
                 actor_role = COALESCE(${input.actorRole ?? null}, actor_role),
                 recorded_at = ${recordedAt}
             WHERE key = ${input.key}
@@ -255,7 +262,7 @@ export const makeCompanyDoorStore = Effect.gen(function* () {
             ${input.requestId},
             ${input.threadId},
             ${input.ticketId},
-            ${input.actorRef},
+            ${liveRef(input.actorRef)},
             ${input.actorRole},
             ${input.decision},
             ${resolvedAt}
@@ -314,6 +321,7 @@ export const makeCompanyDoorStore = Effect.gen(function* () {
           WHERE actor_ref = ${memberRef}
         `;
       },
+      sql.withTransaction,
       Effect.mapError(mapErr("recordMemberErased")),
     ),
 

@@ -9,10 +9,9 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
-import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import { MCP_HTTP_PATH, WORK_AGENT_MCP_PATH } from "../../httpCors.ts";
 import { requestUrl } from "../../requestUrl.ts";
-import { CompanyMode, type CompanyModeActive } from "./companyMode.ts";
+import { CompanyMode, isCompanyDoorMounted } from "./companyMode.ts";
 
 export const COMPANY_DOOR_PATH_PREFIX = "/atum/company/v1/";
 export const COMPANY_LOOPBACK_IDENTITY_PATH = "/atum/company/v1/identity";
@@ -34,9 +33,9 @@ const LOOPBACK_HOSTS: ReadonlySet<string> = new Set([
 const TUNNEL_OR_FORWARDED_HEADERS = [
   "cf-ray",
   "cf-connecting-ip",
-  "x-forwarded-host",
-  "x-forwarded-for",
-  "x-forwarded-proto",
+  "via",
+  "x-real-ip",
+  "x-forwarded",
   "forwarded",
 ] as const;
 
@@ -101,10 +100,11 @@ export function isRequestViaManagedOrRemoteOrigin(
   },
   managedOriginHostnames?: ReadonlySet<string>,
 ): boolean {
-  for (const header of TUNNEL_OR_FORWARDED_HEADERS) {
-    const raw = request.headers[header];
-    if (typeof raw === "string" && raw.trim().length > 0) return true;
-    if (Array.isArray(raw) && raw.some((v) => v.trim().length > 0)) return true;
+  if (
+    TUNNEL_OR_FORWARDED_HEADERS.some((header) => request.headers[header] !== undefined) ||
+    Object.keys(request.headers).some((header) => header.startsWith("x-forwarded-"))
+  ) {
+    return true;
   }
   if (request.remoteAddress !== undefined && !isLoopbackAddress(request.remoteAddress)) {
     return true;
@@ -215,90 +215,43 @@ export function evaluateCompanyHttpSurfaceGate(input: {
  * Global HTTP router middleware applied ONLY when `CompanyMode` is active.
  * Absent company mode, passes requests through untouched.
  */
-export const layerCompanyRemoteSurfaceMiddleware = HttpRouter.middleware(
-  (httpEffect) =>
-    Effect.flatMap(Effect.serviceOption(CompanyMode), (companyMode) => {
-      if (Option.isNone(companyMode) || !companyMode.value.isCompanyMode) {
-        return httpEffect;
-      }
-      return Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) => {
-        const url = requestUrl(request);
-        const pathname = Option.isSome(url)
-          ? url.value.pathname
-          : (request.url.split("?", 1)[0] ?? "/");
-        const sourceSocket = (
-          request.source as { readonly socket?: { readonly remoteAddress?: string } } | undefined
-        )?.socket;
-        const remoteAddress =
-          Option.getOrUndefined(request.remoteAddress) ?? sourceSocket?.remoteAddress;
-        const verdict = evaluateCompanyHttpSurfaceGate({
-          pathname,
-          headers: request.headers as Readonly<Record<string, string | string[] | undefined>>,
-          remoteAddress,
-        });
-        if (verdict.blocked) {
-          return Effect.succeed(
-            HttpServerResponse.text("Not Found", {
-              status: 404,
-              headers: { "cache-control": "no-store", "x-content-type-options": "nosniff" },
-            }),
-          );
-        }
-        return httpEffect;
-      });
-    }),
-  { global: true },
-);
-
-/**
- * Loopback-only company identity route reporting `profileDigest` (§4.3).
- * Mounted only when company mode is active; returns 404 outside company mode or over tunnel/forwarded headers.
- */
-export const layerCompanyLoopbackIdentityRoute = HttpRouter.add(
-  "GET",
-  COMPANY_LOOPBACK_IDENTITY_PATH,
+export const layerCompanyRemoteSurfaceMiddleware = Layer.unwrap(
   Effect.gen(function* () {
-    const companyMode = yield* Effect.serviceOption(CompanyMode);
-    if (
-      Option.isNone(companyMode) ||
-      !companyMode.value.isCompanyMode ||
-      companyMode.value.active === null
-    ) {
-      return HttpServerResponse.text("Not Found", { status: 404 });
-    }
-    const request = yield* HttpServerRequest.HttpServerRequest;
-    const sourceSocket = (
-      request.source as { readonly socket?: { readonly remoteAddress?: string } } | undefined
-    )?.socket;
-    const remoteAddress =
-      Option.getOrUndefined(request.remoteAddress) ?? sourceSocket?.remoteAddress;
-    if (
-      isRequestViaManagedOrRemoteOrigin({
-        headers: request.headers as Readonly<Record<string, string | string[] | undefined>>,
-        remoteAddress,
-      })
-    ) {
-      return HttpServerResponse.text("Not Found", { status: 404 });
-    }
-    const serverEnv = yield* ServerEnvironment.ServerEnvironment;
-    const environmentId = yield* serverEnv.getEnvironmentId;
-    const active: CompanyModeActive = companyMode.value.active;
-    return HttpServerResponse.jsonUnsafe(
-      {
-        environmentId,
-        companyId: active.companyId,
-        designation: active.designation,
-        homeId: active.homeId,
-        boundProjectId: active.boundProjectId,
-        profileDigest: active.profileDigest,
-      },
-      {
-        status: 200,
-        headers: {
-          "cache-control": "no-store",
-          "x-content-type-options": "nosniff",
-        },
-      },
+    // Router middleware runs outside the route layer's dependency context.
+    const companyMode = yield* CompanyMode;
+    if (!companyMode.isCompanyMode) return Layer.empty;
+    const mounted = isCompanyDoorMounted(companyMode.active);
+    return HttpRouter.middleware(
+      (httpEffect) =>
+        Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) => {
+          const url = requestUrl(request);
+          const pathname = Option.isSome(url)
+            ? url.value.pathname
+            : (request.url.split("?", 1)[0] ?? "/");
+          const sourceSocket = (
+            request.source as { readonly socket?: { readonly remoteAddress?: string } } | undefined
+          )?.socket;
+          const remoteAddress =
+            Option.getOrUndefined(request.remoteAddress) ?? sourceSocket?.remoteAddress;
+          const verdict = evaluateCompanyHttpSurfaceGate({
+            pathname,
+            headers: request.headers as Readonly<Record<string, string | string[] | undefined>>,
+            remoteAddress,
+          });
+          if (
+            verdict.blocked ||
+            (!mounted && isCompanyDoorPath(pathname) && !isCompanyLoopbackOnlyPath(pathname))
+          ) {
+            return Effect.succeed(
+              HttpServerResponse.text("Not Found", {
+                status: 404,
+                headers: { "cache-control": "no-store", "x-content-type-options": "nosniff" },
+              }),
+            );
+          }
+          return httpEffect;
+        }),
+      { global: true },
     );
   }),
 );

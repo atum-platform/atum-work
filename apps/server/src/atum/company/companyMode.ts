@@ -362,14 +362,8 @@ export const parseCompanyModeStartInputFromEnv = Effect.fn("CompanyMode.parseSta
     const rawProfilePath = env[COMPANY_MODE_ENV_KEYS.profilePath]?.trim();
     const rawExpectedDigest = env[COMPANY_MODE_ENV_KEYS.expectedProfileDigest]?.trim();
     const mountDoor = isCompanyDoorMountRequestedEnv(env);
-    const connectorUrl =
-      env[COMPANY_MODE_ENV_KEYS.connectorUrl]?.trim() ||
-      env["ATUM_CONNECTOR_URL"]?.trim() ||
-      undefined;
-    const connectorToken =
-      env[COMPANY_MODE_ENV_KEYS.connectorToken]?.trim() ||
-      env["ATUM_CONNECTOR_TOKEN"]?.trim() ||
-      undefined;
+    const connectorUrl = env[COMPANY_MODE_ENV_KEYS.connectorUrl]?.trim() || undefined;
+    const connectorToken = env[COMPANY_MODE_ENV_KEYS.connectorToken]?.trim() || undefined;
     return {
       companyId,
       designationId,
