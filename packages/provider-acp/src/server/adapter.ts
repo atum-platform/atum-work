@@ -127,6 +127,39 @@ import {
   unknownRecord,
 } from "./clientPolicy.ts";
 import {
+  attachCompanyAcpApprovalMark,
+  buildManagedAcpCommandApprovalMark,
+  clearCompanyAcpApprovalMark,
+  readExpectedCompanyEvidenceDigest,
+  verifyLiveCompanyApprovalEvidenceDigest,
+  type CompanyAcpCommandApprovalMark,
+} from "./companyApprovalEvidence.ts";
+export {
+  COMPANY_MANAGED_ACP_INSTANCE_ID,
+  attachCompanyAcpApprovalMark,
+  buildCanonicalCompanyAcpCommandEvidence,
+  buildManagedAcpCommandApprovalMark,
+  clearCompanyAcpApprovalMark,
+  encodeCompanyAcpCommandEvidenceForWire,
+  evaluateCompanyAcpCommandAllowOnce,
+  projectCompanyAcpApprovalForDisplay,
+  readCompanyAcpApprovalMark,
+  readCompanyAcpApprovalMarkByRequestId,
+  readExpectedCompanyEvidenceDigest,
+  sha256Utf8Hex,
+  validateCompanyAcpApprovalAcceptance,
+  verifyLiveCompanyApprovalEvidenceDigest,
+  withCompanyApprovalEvidenceDigest,
+  type CompanyAcpAllowOnceEligibility,
+  type CompanyAcpAllowOnceRefusalReason,
+  type CompanyAcpApprovalAcceptanceResult,
+  type CompanyAcpApprovalDisplayProjection,
+  type CompanyAcpCanonicalCommandEvidenceFields,
+  type CompanyAcpCommandApprovalMark,
+  type CompanyAcpCommandEvidence,
+  type WireCompanyAcpCommandEvidence,
+} from "./companyApprovalEvidence.ts";
+import {
   parseElicitationForm,
   withOptionalChoices,
   type ElicitationQuestionForm,
@@ -551,6 +584,12 @@ export interface AcpAdapterV2Flavor {
   /** Values the client shows for options a new session's selection leaves unset. */
   readonly unsetOptionDefaults?: Effect.Effect<NonNullable<ModelSelection["options"]>>;
   readonly resolveModelId?: (selection: ModelSelection) => string | undefined;
+  /**
+   * Company-only positive adapter mark for verified managed ACP (`atum-managed`)
+   * `session/request_permission` execute callbacks (Phase 2 §11.3 Gate G-ACP).
+   * Never read by Personal RD-7 and never applied to non-command permissions or forms.
+   */
+  readonly companyManagedCommandEvidence?: boolean;
   /**
    * The agent advertises its model option only after `session/new` returns
    * (Kiro sends it in a `config_option_update`), so in-session model switching
@@ -2677,6 +2716,7 @@ type PendingRuntimeRequest = {
   | {
       readonly type: "approval";
       readonly decision: Deferred.Deferred<ProviderApprovalDecision>;
+      readonly companyApprovalMark?: CompanyAcpCommandApprovalMark | undefined;
     }
   | {
       readonly type: "user_input";
@@ -8394,6 +8434,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           params: EffectAcpSchema.RequestPermissionRequest,
           generation: number,
           transportRequestId: string,
+          nativeParams: EffectAcpSchema.RequestPermissionRequest,
+          answerableOptions: ReadonlyArray<EffectAcpSchema.PermissionOption>,
         ) {
           yield* closeTextStreams(context);
           yield* settleAssistantPhase(context, "commentary");
@@ -8475,6 +8517,18 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             ...(parsed.detail === undefined ? {} : { prompt: parsed.detail }),
             ...(approvalOptions === undefined ? {} : { options: approvalOptions }),
           };
+          const companyApprovalMark =
+            flavor.companyManagedCommandEvidence === true
+              ? (buildManagedAcpCommandApprovalMark({
+                  instanceId: options.instanceId,
+                  requestId,
+                  nativeParams,
+                  answerableOptions,
+                }) ?? undefined)
+              : undefined;
+          if (companyApprovalMark !== undefined) {
+            attachCompanyAcpApprovalMark(turnItem, companyApprovalMark);
+          }
           yield* Ref.update(pendingRuntimeRequests, (current) => {
             const updated = new Map(current);
             updated.set(String(requestId), {
@@ -8484,6 +8538,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               requestId,
               transportRequestId,
               decision,
+              ...(companyApprovalMark === undefined ? {} : { companyApprovalMark }),
               runtimeRequest,
               node,
               turnItem,
@@ -8720,6 +8775,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             requests,
             (request) =>
               Effect.gen(function* () {
+                if (request.type === "approval") {
+                  clearCompanyAcpApprovalMark(request.requestId);
+                }
                 const cancelled = yield* request.type === "approval"
                   ? Deferred.succeed(request.decision, "cancel")
                   : Deferred.succeed(request.answers, null);
@@ -9559,6 +9617,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       params,
                       handlerGeneration,
                       transportRequestId,
+                      nativeParams,
+                      answerableParams.options,
                     ),
                   };
                 }),
@@ -9599,6 +9659,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     Ref.update(pendingRuntimeRequests, (current) => {
                       const updated = new Map(current);
                       updated.delete(String(requestId));
+                      clearCompanyAcpApprovalMark(requestId);
                       return updated;
                     }),
                   ).pipe(Effect.asVoid),
@@ -13751,6 +13812,32 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       driver,
                       detail: `No pending ACP runtime request ${requestInput.requestId}`,
                     });
+                  }
+                  const expectedCompanyEvidenceDigest =
+                    readExpectedCompanyEvidenceDigest(requestInput);
+                  if (expectedCompanyEvidenceDigest !== undefined) {
+                    if (pending.type !== "approval") {
+                      return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                        driver,
+                        detail: `ACP user-input request ${requestInput.requestId} cannot accept company command approval evidence`,
+                      });
+                    }
+                    if (requestInput.decision !== "accept") {
+                      return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                        driver,
+                        detail: `Company approval evidence on ACP request ${requestInput.requestId} only authorizes allow-once (accept)`,
+                      });
+                    }
+                    const verification = verifyLiveCompanyApprovalEvidenceDigest({
+                      expectedSha256: expectedCompanyEvidenceDigest,
+                      mark: pending.companyApprovalMark,
+                    });
+                    if (!verification.ok) {
+                      return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                        driver,
+                        detail: verification.detail,
+                      });
+                    }
                   }
                   const settled =
                     pending.type === "user_input"

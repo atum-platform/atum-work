@@ -62,6 +62,7 @@ import {
 } from "@t3tools/provider-core/server/adapterDriver";
 import {
   AcpProviderCapabilitiesV2,
+  COMPANY_MANAGED_ACP_INSTANCE_ID,
   makeAcpAdapterV2,
   type AcpAdapterV2ExtensionContext,
   type AcpAdapterV2Flavor,
@@ -267,11 +268,13 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
   const useHttpMcpServers =
     copilotRouting !== undefined || prefersHttpMcpTransport(options.settings);
   const isAtumManaged = atumProviderName(options.instanceId, ACP_REGISTRY_PROVIDER) !== undefined;
+  const isPrimaryCompanyManagedAcp = String(options.instanceId) === COMPANY_MANAGED_ACP_INSTANCE_ID;
   const flavor: AcpAdapterV2Flavor = {
     driver: ACP_REGISTRY_PROVIDER,
     ...(isAtumManaged
       ? { resolveModelId: (selection) => resolveAtumCanonicalModelSlug(selection.model) }
       : {}),
+    ...(isPrimaryCompanyManagedAcp ? { companyManagedCommandEvidence: true } : {}),
     // Cancelling a Copilot prompt also kills the background agents it started.
     capabilities: isCopilot
       ? {
