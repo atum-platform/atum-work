@@ -15,6 +15,8 @@ import { brokenRuntimeError } from "../provider/providerCompatibility.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import { ProviderAdapterDriverCreateError } from "@t3tools/provider-core/server/adapterDriver";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { getActiveCompanyMode } from "../atum/company/companyMode.ts";
+import { isCompanyAllowedInstance } from "../atum/company/companyLaunchGuard.ts";
 
 const isProviderSetupError = Schema.is(ProviderSetupError);
 
@@ -77,12 +79,25 @@ export const layerFromProviderInstanceRegistry: Layer.Layer<
   Effect.gen(function* () {
     const instances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
     const manifest = yield* ModelManifest.ModelManifest;
+    const companyModeActive = yield* getActiveCompanyMode;
     return ProviderAdapterRegistryV2.of({
       get: Effect.fn("ProviderAdapterRegistryV2.get")(function (instanceId) {
+        if (
+          companyModeActive !== null &&
+          !isCompanyAllowedInstance(companyModeActive, instanceId)
+        ) {
+          return Effect.fail(new ProviderAdapterRegistryLookupError({ instanceId }));
+        }
         return instances.getInstance(instanceId).pipe(
           Effect.flatMap((instance) => {
             if (instance === undefined)
               return new ProviderAdapterRegistryLookupError({ instanceId });
+            if (
+              companyModeActive !== null &&
+              !isCompanyAllowedInstance(companyModeActive, instanceId, instance.driverKind)
+            ) {
+              return new ProviderAdapterRegistryLookupError({ instanceId });
+            }
             const adapter = instance.orchestrationAdapter;
             const auth = instance.auth;
             const refuseBroken = Effect.fnUntraced(function* (snapshot: ServerProvider) {
@@ -158,14 +173,38 @@ export const layerFromProviderInstanceRegistry: Layer.Layer<
       }),
       list: Effect.fn("ProviderAdapterRegistryV2.list")(function () {
         return instances.listInstances.pipe(
-          Effect.map((available) => available.map((instance) => instance.instanceId)),
+          Effect.map((available) =>
+            available
+              .filter(
+                (instance) =>
+                  companyModeActive === null ||
+                  isCompanyAllowedInstance(
+                    companyModeActive,
+                    instance.instanceId,
+                    instance.driverKind,
+                  ),
+              )
+              .map((instance) => instance.instanceId),
+          ),
         );
       }),
       getSnapshot: Effect.fn("ProviderAdapterRegistryV2.getSnapshot")(function* (instanceId) {
+        if (
+          companyModeActive !== null &&
+          !isCompanyAllowedInstance(companyModeActive, instanceId)
+        ) {
+          return undefined;
+        }
         const instance = yield* instances.getInstance(instanceId);
         return instance === undefined ? undefined : yield* instance.snapshot.getSnapshot;
       }),
       getMetadata: Effect.fn("ProviderAdapterRegistry.getMetadata")(function* (instanceId) {
+        if (
+          companyModeActive !== null &&
+          !isCompanyAllowedInstance(companyModeActive, instanceId)
+        ) {
+          return yield* new ProviderAdapterRegistryLookupError({ instanceId });
+        }
         const instance = yield* instances.getInstance(instanceId);
         if (instance === undefined) {
           return yield* new ProviderAdapterRegistryLookupError({ instanceId });
@@ -190,25 +229,39 @@ export const layerFromProviderInstanceRegistry: Layer.Layer<
 
 function makeRegistry(
   adapters: ReadonlyArray<ProviderAdapter.ProviderAdapterV2["Service"]>,
+  companyModeActive: import("../atum/company/companyMode.ts").CompanyModeActive | null,
 ): ProviderAdapterRegistryV2Shape {
+  const visibleAdapters =
+    companyModeActive === null
+      ? adapters
+      : adapters.filter((adapter) =>
+          isCompanyAllowedInstance(companyModeActive, adapter.instanceId, adapter.driver),
+        );
   return {
     get: Effect.fn("ProviderAdapterRegistry.get")(function* (instanceId) {
-      const adapter = adapters.find((candidate) => candidate.instanceId === instanceId);
+      if (companyModeActive !== null && !isCompanyAllowedInstance(companyModeActive, instanceId)) {
+        return yield* new ProviderAdapterRegistryLookupError({ instanceId });
+      }
+      const adapter = visibleAdapters.find((candidate) => candidate.instanceId === instanceId);
       if (!adapter) {
         return yield* new ProviderAdapterRegistryLookupError({ instanceId });
       }
       return adapter;
     }),
-    list: () => Effect.succeed(adapters.map((adapter) => adapter.instanceId)),
+    list: () => Effect.succeed(visibleAdapters.map((adapter) => adapter.instanceId)),
   };
 }
 
 export function layerFromAdapters(
   adapters: ReadonlyArray<ProviderAdapter.ProviderAdapterV2["Service"]>,
 ): Layer.Layer<ProviderAdapterRegistryV2> {
-  return Layer.succeed(
+  return Layer.effect(
     ProviderAdapterRegistryV2,
-    ProviderAdapterRegistryV2.of(makeRegistry(adapters)),
+    getActiveCompanyMode.pipe(
+      Effect.map((companyModeActive) =>
+        ProviderAdapterRegistryV2.of(makeRegistry(adapters, companyModeActive)),
+      ),
+    ),
   );
 }
 
@@ -217,7 +270,11 @@ export function layerFromAdaptersEffect<R, E>(
 ): Layer.Layer<ProviderAdapterRegistryV2, E, Exclude<R, Scope.Scope>> {
   return Layer.effect(
     ProviderAdapterRegistryV2,
-    adapters.pipe(Effect.map((entries) => ProviderAdapterRegistryV2.of(makeRegistry(entries)))),
+    Effect.all([adapters, getActiveCompanyMode]).pipe(
+      Effect.map(([entries, companyModeActive]) =>
+        ProviderAdapterRegistryV2.of(makeRegistry(entries, companyModeActive)),
+      ),
+    ),
   );
 }
 

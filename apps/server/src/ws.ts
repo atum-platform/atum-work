@@ -1,4 +1,5 @@
 import {
+  AgentSessionScanError,
   AgentToolsListError,
   GitCommandError,
   OrchestrationDispatchCommandError,
@@ -249,6 +250,7 @@ import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
 import { PhoneOwnerSessionRegistry } from "./atum/phone/ownerSessionRegistry.ts";
+import { getActiveCompanyMode } from "./atum/company/companyMode.ts";
 import { userFacingDispatchErrorMessage } from "./orchestration-v2/UserFacingErrors.ts";
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
@@ -2200,6 +2202,7 @@ export const layerWsRpc = (
     Effect.gen(function* () {
       const currentSessionId = currentSession.sessionId;
       const phoneOwnerSessionRegistry = yield* Effect.serviceOption(PhoneOwnerSessionRegistry);
+      const companyModeActive = yield* getActiveCompanyMode;
       const stampOwnerViewIntake = (
         messages: ReadonlyArray<{ readonly threadId: string; readonly messageId: string }>,
       ) =>
@@ -2936,25 +2939,35 @@ export const layerWsRpc = (
         [WS_METHODS.issueTrackersBindProject]: (input) => issueTrackers.bindProject(input),
         [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (rawCommand, metadata) => {
           const socketConnectionId = workPanelConnectionId(metadata);
-          let command = rawCommand;
-          if ("activePanelContext" in rawCommand && rawCommand.activePanelContext !== undefined) {
+          // Strip server-only company provenance fields so untrusted WS clients can never forge them.
+          const sanitizedCommand: OrchestrationV2Command =
+            rawCommand.type === "message.dispatch"
+              ? (({ companyActor: _ignoredActor, ...rest }) => rest)(rawCommand)
+              : rawCommand.type === "runtime-request.respond"
+                ? (({ companyResolver: _ignoredResolver, ...rest }) => rest)(rawCommand)
+                : rawCommand;
+          let command = sanitizedCommand;
+          if (
+            "activePanelContext" in sanitizedCommand &&
+            sanitizedCommand.activePanelContext !== undefined
+          ) {
             const verified = verifyAndStampActivePanelConnectionId(
-              rawCommand.activePanelContext,
+              sanitizedCommand.activePanelContext,
               socketConnectionId,
             );
             if (!verified.ok) {
               return Effect.fail(
                 new OrchestrationV2DispatchCommandError({
-                  commandId: rawCommand.commandId,
-                  commandType: rawCommand.type,
+                  commandId: sanitizedCommand.commandId,
+                  commandType: sanitizedCommand.type,
                   message: verified.message,
                 }),
               );
             }
             command = {
-              ...rawCommand,
+              ...sanitizedCommand,
               activePanelContext: verified.panel,
-            } as typeof rawCommand;
+            } as typeof sanitizedCommand;
           }
           return Effect.annotateCurrentSpan({
             "orchestration_v2.command_id": command.commandId,
@@ -2977,56 +2990,83 @@ export const layerWsRpc = (
               startup
                 .enqueueCommand(
                   Effect.suspend(() => {
-                    const dispatch = (
-                      command.type === "prepared-run.retry"
-                        ? threadLaunch.retryPreparation(command)
-                        : ThreadMessageIntake.dispatchCommand(
-                            ThreadManagementService.withCreationProvenance(command, {
-                              createdBy: "user",
-                              creationSource:
-                                "creationSource" in command ? command.creationSource : "web",
-                            }),
-                            {
-                              managesProviders:
-                                currentSession.scopes.includes(AuthProvidersManageScope),
-                            },
+                    const resolveCommandToDispatch: Effect.Effect<OrchestrationV2Command> =
+                      companyModeActive !== null && command.type === "runtime-request.respond"
+                        ? (Option.isSome(phoneOwnerSessionRegistry)
+                            ? phoneOwnerSessionRegistry.value.isRegistered(currentSessionId)
+                            : Effect.succeed(false)
+                          ).pipe(
+                            Effect.map((isOwnerView): OrchestrationV2Command => ({
+                              ...command,
+                              companyResolver: isOwnerView
+                                ? ({ via: "host_local" } as const)
+                                : ({ via: "unknown" } as const),
+                            })),
                           )
-                    ).pipe(Effect.provide(intakeContext));
-                    if (command.type === "thread.delete") {
-                      return dispatch.pipe(
-                        Effect.tap(() =>
-                          Effect.all(
-                            [
-                              Option.isSome(workPanelService)
-                                ? workPanelService.value.deleteThread(command.threadId)
-                                : Effect.void,
-                              Option.isSome(workFileWriter)
-                                ? workFileWriter.value.deleteThreadLog(command.threadId)
-                                : Effect.void,
-                            ],
-                            { discard: true },
-                          ),
-                        ),
-                      );
-                    }
-                    if (command.type !== "message.dispatch" || Option.isNone(threadMcp))
-                      return dispatch;
-                    return threadMcp.value.aroundStandalone(
-                      command.threadId,
-                      dispatch,
-                      threadManagement.getThreadShell(command.threadId).pipe(
-                        Effect.flatMap((shell) =>
-                          shell?.activeRunId
-                            ? Effect.fail(
-                                new OrchestrationV2DispatchCommandError({
-                                  commandId: command.commandId,
-                                  commandType: command.type,
-                                  message: "Wait for the active Work run to finish.",
+                        : Effect.succeed(command);
+                    return resolveCommandToDispatch.pipe(
+                      Effect.flatMap((commandToDispatch) => {
+                        const dispatch = (
+                          commandToDispatch.type === "prepared-run.retry"
+                            ? threadLaunch.retryPreparation(commandToDispatch)
+                            : ThreadMessageIntake.dispatchCommand(
+                                ThreadManagementService.withCreationProvenance(commandToDispatch, {
+                                  createdBy: "user",
+                                  creationSource:
+                                    "creationSource" in commandToDispatch
+                                      ? commandToDispatch.creationSource
+                                      : "web",
                                 }),
+                                {
+                                  managesProviders:
+                                    currentSession.scopes.includes(AuthProvidersManageScope),
+                                },
                               )
-                            : Effect.void,
-                        ),
-                      ),
+                        ).pipe(Effect.provide(intakeContext));
+                        if (commandToDispatch.type === "thread.delete") {
+                          return dispatch.pipe(
+                            Effect.tap(() =>
+                              Effect.all(
+                                [
+                                  Option.isSome(workPanelService)
+                                    ? workPanelService.value.deleteThread(
+                                        commandToDispatch.threadId,
+                                      )
+                                    : Effect.void,
+                                  Option.isSome(workFileWriter)
+                                    ? workFileWriter.value.deleteThreadLog(
+                                        commandToDispatch.threadId,
+                                      )
+                                    : Effect.void,
+                                ],
+                                { discard: true },
+                              ),
+                            ),
+                          );
+                        }
+                        if (
+                          commandToDispatch.type !== "message.dispatch" ||
+                          Option.isNone(threadMcp)
+                        )
+                          return dispatch;
+                        return threadMcp.value.aroundStandalone(
+                          commandToDispatch.threadId,
+                          dispatch,
+                          threadManagement.getThreadShell(commandToDispatch.threadId).pipe(
+                            Effect.flatMap((shell) =>
+                              shell?.activeRunId
+                                ? Effect.fail(
+                                    new OrchestrationV2DispatchCommandError({
+                                      commandId: commandToDispatch.commandId,
+                                      commandType: commandToDispatch.type,
+                                      message: "Wait for the active Work run to finish.",
+                                    }),
+                                  )
+                                : Effect.void,
+                            ),
+                          ),
+                        );
+                      }),
                     );
                   }),
                 )
@@ -4661,9 +4701,24 @@ export const layerWsRpc = (
           ).pipe(Effect.andThen(taskFolders.layoutCommands(input.projectId))),
         [WS_METHODS.attachmentsCreateUploadUrl]: (input) => issueAttachmentUploadUrl(input),
         [WS_METHODS.attachmentsDelete]: (input) => deletePendingAttachment(input.attachmentId),
-        [WS_METHODS.agentSessionsScan]: () => agentSessionScanner.scan,
+        [WS_METHODS.agentSessionsScan]: () =>
+          companyModeActive !== null
+            ? DateTime.now.pipe(
+                Effect.map((now) => ({
+                  candidates: [],
+                  scannedAt: DateTime.formatIso(now),
+                })),
+              )
+            : agentSessionScanner.scan,
         [WS_METHODS.agentSessionsImport]: (input) =>
-          agentSessionImporter.importRecentAgentThreads(input),
+          companyModeActive !== null
+            ? Effect.fail(
+                new AgentSessionScanError({
+                  operation: "read-projects",
+                  cause: "Importing agent sessions from elsewhere is refused in company mode.",
+                }),
+              )
+            : agentSessionImporter.importRecentAgentThreads(input),
         [WS_METHODS.assetsCreateUrl]:
           /* Request instrumentation already owns the span; keep this helper in that context. */
           Effect.fnUntraced(function* (input) {

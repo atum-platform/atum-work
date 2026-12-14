@@ -59,6 +59,8 @@ import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import type * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { parseGitCloneProgressLine } from "../project/gitCloneProgress.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import { getActiveCompanyMode } from "../atum/company/companyMode.ts";
+import { assertPathInsideCompanyRoot } from "../atum/company/companyProjectGuard.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
@@ -1508,8 +1510,39 @@ const make = Effect.gen(function* () {
   });
 
   const workLaunchLock = yield* Semaphore.make(1);
+  const companyModeActive = yield* getActiveCompanyMode;
   const launchThread = Effect.fn("ThreadLaunchService.launch")(
     function* (request: ThreadLaunchInput) {
+      if (companyModeActive !== null) {
+        const isScratch = yield* managedFolders.isScratchProject(request.projectId);
+        if (isScratch || request.workFormat !== undefined) {
+          return yield* mapError(
+            request,
+            "resolve-project",
+          )("Scratch threads are refused in company mode.");
+        }
+        if (
+          companyModeActive.boundProjectId !== null &&
+          request.projectId !== companyModeActive.boundProjectId
+        ) {
+          return yield* mapError(
+            request,
+            "resolve-project",
+          )(
+            `Threads in company mode must belong to the bound project "${companyModeActive.boundProjectId}".`,
+          );
+        }
+        if (request.workspaceStrategy.type === "worktree" && "path" in request.workspaceStrategy) {
+          const candidate = (request.workspaceStrategy as { readonly path?: unknown }).path;
+          if (typeof candidate === "string") {
+            yield* assertPathInsideCompanyRoot(
+              companyModeActive,
+              candidate,
+              "Thread worktree path",
+            ).pipe(Effect.mapError(mapError(request, "resolve-project")));
+          }
+        }
+      }
       if (
         request.workFormat !== undefined &&
         (request.workspaceStrategy.type !== "root" ||

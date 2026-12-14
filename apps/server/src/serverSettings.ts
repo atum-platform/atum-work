@@ -62,6 +62,11 @@ import {
 } from "@t3tools/shared/serverSettings";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
+import { getActiveCompanyMode } from "./atum/company/companyMode.ts";
+import {
+  applyCompanyLaunchSettingsOverlay,
+  vetCompanyProviderSettingsWrite,
+} from "./atum/company/companyLaunchGuard.ts";
 import { secretProviderDefinitions } from "./secrets/secretProviderDefinitions.ts";
 import { watchDirectoryReplacements } from "./watchDirectoryReplacements.ts";
 import {
@@ -969,12 +974,17 @@ const make = Effect.gen(function* () {
     providers: managedProviders,
     summary: managedPolicy,
   } = yield* ManagedPolicy.ManagedPolicy;
+  const companyModeActive = yield* getActiveCompanyMode;
   // Locks are laid over every settings value that leaves this service, never persisted.
-  const toEffective = (settings: ServerSettings) =>
-    resolveTextGenerationProvider(
+  const toEffective = (settings: ServerSettings) => {
+    const policyApplied = resolveTextGenerationProvider(
       managedProviders.applyLimits(managed.applyLocks(settings)),
       managedProviders.isDriverAllowed,
     );
+    return companyModeActive === null
+      ? policyApplied
+      : applyCompanyLaunchSettingsOverlay(policyApplied, companyModeActive.trustedLaunch);
+  };
   const writeSemaphore = yield* Semaphore.make(1);
   const cacheKey = "settings" as const;
   const changesPubSub = yield* PubSub.unbounded<ServerSettings>();
@@ -1598,6 +1608,22 @@ const make = Effect.gen(function* () {
             providerLabel: vettedProviders.label,
             managedBy: managedPolicy?.organization,
           });
+        }
+        if (companyModeActive !== null) {
+          const companyVet = vetCompanyProviderSettingsWrite(
+            current,
+            vettedProviders.settings,
+            companyModeActive.trustedLaunch,
+          );
+          if (!companyVet.ok) {
+            return yield* new ServerSettingsError({
+              settingsPath,
+              operation: "write-managed-setting",
+              managedSetting: "providerInstances",
+              managedBy: managedPolicy?.organization,
+              cause: companyVet.reason,
+            });
+          }
         }
         // After vetting, which can keep stored variables a policy hides from clients.
         const persisted = yield* persistSettingsSecrets(

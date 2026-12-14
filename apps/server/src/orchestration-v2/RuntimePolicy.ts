@@ -20,6 +20,11 @@ import { antigravityUnattendedVersionRefusal } from "../provider/acp/Antigravity
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
+import { getActiveCompanyMode } from "../atum/company/companyMode.ts";
+import {
+  assertCompanyBindingMatches,
+  assertPathInsideCompanyRoot,
+} from "../atum/company/companyProjectGuard.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 
 export function unattendedProviderRefusal(
@@ -162,12 +167,29 @@ export const layerFromProjectStore: Layer.Layer<
     const projects = yield* ProjectStore.ProjectStoreV2;
     const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
     const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
+    const companyModeActive = yield* getActiveCompanyMode;
     // The same ceiling the orchestrator enforces, fixed for the server's life.
     const { managedPolicy } = yield* ServerSettings.ServerSettingsService;
     const maxRuntimeMode = managedPolicy?.limits?.maxRuntimeMode;
     return RuntimePolicyV2.of({
       resolve: Effect.fn("RuntimePolicyV2.resolve")(function* (input) {
         yield* refuseAboveCeiling(managedPolicy, input.thread);
+        if (companyModeActive !== null) {
+          yield* assertCompanyBindingMatches(
+            companyModeActive,
+            input.thread.companyBinding,
+            `Thread ${input.thread.id}`,
+          ).pipe(
+            Effect.mapError(
+              (cause) =>
+                new RuntimePolicyResolveError({
+                  projectId: input.thread.projectId,
+                  providerInstanceId: input.modelSelection.instanceId,
+                  cause,
+                }),
+            ),
+          );
+        }
         const instance = yield* providerInstances.getInstance(input.modelSelection.instanceId);
         const supportedRuntimeModes =
           instance === undefined
@@ -198,6 +220,18 @@ export const layerFromProjectStore: Layer.Layer<
               }),
             ),
           ));
+        if (companyModeActive !== null) {
+          yield* assertPathInsideCompanyRoot(companyModeActive, cwd, "Turn working directory").pipe(
+            Effect.mapError(
+              (cause) =>
+                new RuntimePolicyResolveError({
+                  projectId: input.thread.projectId,
+                  providerInstanceId: input.modelSelection.instanceId,
+                  cause,
+                }),
+            ),
+          );
+        }
         // The turn can still run in its own cwd, as a single-folder thread does.
         const workspace = yield* workspaceFolders
           .forThread({

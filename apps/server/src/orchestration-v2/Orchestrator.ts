@@ -1,4 +1,5 @@
 import type {
+  CompanyRunWithdrawal,
   OrchestrationV2ThreadLinkMetadata,
   GuestShareId,
   OrchestrationV2SearchThreadInput,
@@ -113,6 +114,19 @@ import { withoutParentSpan } from "../serverActivation.ts";
 import { readOptionalServiceField } from "../atum/phone/visibilityAuthority.ts";
 import type { VisibilityClock } from "../atum/phone/visibilityClock.ts";
 import type { PhoneRowSummary, ThreadVisibilityRow } from "../atum/phone/visibilityEligibility.ts";
+import { getActiveCompanyMode } from "../atum/company/companyMode.ts";
+import {
+  assertCompanyBindingMatches,
+  assertCompanyThreadCreateAllowed,
+  assertCompanyThreadWorkspaceMoveAllowed,
+} from "../atum/company/companyProjectGuard.ts";
+import {
+  buildCompanyWithdrawnTurnItem,
+  checkCompanyQueueBound,
+  CompanyStartGate,
+  CompanyStartGateDeniedError,
+  evaluateCompanyRunStartGate,
+} from "../atum/company/companyStartGate.ts";
 import { recordThreadOpen } from "@t3tools/shared/paletteSearch";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
 import {
@@ -1381,6 +1395,7 @@ function queuedRunCancellationEvents(
   projection: Pick<OrchestrationV2ThreadProjection, "nodes" | "attempts">,
   run: OrchestrationV2Run,
   now: DateTime.Utc,
+  companyWithdrawn?: CompanyRunWithdrawal,
 ): ReadonlyArray<Omit<OrchestrationV2DomainEvent, "id">> {
   const rootNode = projection.nodes.find((node) => node.id === run.rootNodeId);
   const attempt = projection.attempts.find((candidate) => candidate.id === run.activeAttemptId);
@@ -1392,7 +1407,13 @@ function queuedRunCancellationEvents(
       ...(run.rootNodeId === null ? {} : { nodeId: run.rootNodeId }),
       providerInstanceId: run.providerInstanceId,
       occurredAt: now,
-      payload: { ...run, status: "cancelled", queuePosition: null, completedAt: now },
+      payload: {
+        ...run,
+        status: "cancelled",
+        queuePosition: null,
+        completedAt: now,
+        ...(companyWithdrawn === undefined ? {} : { companyWithdrawn }),
+      },
     },
   ];
   if (attempt !== undefined && rootNode !== undefined) {
@@ -1839,6 +1860,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const commandReceipts = yield* CommandReceiptStoreV2;
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const projects = yield* ProjectStore.ProjectStoreV2;
+  const companyModeActive = yield* getActiveCompanyMode;
+  const companyStartGate = Option.getOrUndefined(yield* Effect.serviceOption(CompanyStartGate));
   const taskFolderStore = yield* TaskFolderStore.TaskFolderStore;
   const worktreeSetupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
   const projectionStore = yield* ProjectionStoreV2;
@@ -2765,6 +2788,35 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return true;
   });
 
+  const companyWithdrawalEvents = Effect.fnUntraced(function* (
+    projection: Pick<
+      OrchestrationV2ThreadProjection,
+      "thread" | "nodes" | "attempts" | "turnItems"
+    >,
+    run: OrchestrationV2Run,
+    { reason, detail }: CompanyRunWithdrawal,
+  ) {
+    const now = yield* DateTime.now;
+    const withdrawal = { reason, ...(detail === undefined ? {} : { detail }) };
+    return [
+      ...queuedRunCancellationEvents(projection, run, now, withdrawal),
+      {
+        type: "turn-item.updated" as const,
+        threadId: run.threadId,
+        runId: run.id,
+        ...(run.rootNodeId === null ? {} : { nodeId: run.rootNodeId }),
+        providerInstanceId: run.providerInstanceId,
+        occurredAt: now,
+        payload: buildCompanyWithdrawnTurnItem({
+          run,
+          ordinal: yield* nextTurnItemOrdinal(projection),
+          now,
+          ...withdrawal,
+        }),
+      },
+    ];
+  });
+
   const startNextQueuedRunOnce = Effect.fn("Orchestrator.startNextQueuedRun")(
     function* (
       threadId: ThreadId,
@@ -3143,6 +3195,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             })),
         );
         return;
+      }
+      // Opening a company run reserves funds. Leave held work unreserved.
+      if (companyModeActive !== null) {
+        const decision = yield* evaluateCompanyRunStartGate(companyModeActive, {
+          threadId,
+          runId: storedQueuedRun.id,
+          runBinding: storedQueuedRun.companyBinding,
+          runDesignationEpoch: storedQueuedRun.companyDesignationEpoch,
+          actor: storedQueuedRun.companyActor ?? queuedMessage.companyActor,
+          startGate: companyStartGate,
+        });
+        if (!decision.allowed) {
+          yield* writeSystemEvents(
+            yield* companyWithdrawalEvents(projection, storedQueuedRun, decision),
+          );
+          return "withdrawn" as const;
+        }
       }
       const sessionsToDetach = releasableSessions.filter(
         (session) => !busySessionIds.has(session.id),
@@ -3713,13 +3782,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
   );
 
-  // A provider failure hold leaves buffered wakes unheld, so a second pass starts the first one.
-  const startNextQueuedRun = (...args: Parameters<typeof startNextQueuedRunOnce>) =>
-    startNextQueuedRunOnce(...args).pipe(
-      Effect.flatMap((wakeLeftUnheld) =>
-        wakeLeftUnheld === true ? startNextQueuedRunOnce(args[0]) : Effect.void,
-      ),
-    );
+  const startNextQueuedRun = Effect.fnUntraced(function* (
+    ...[threadId, options]: Parameters<typeof startNextQueuedRunOnce>
+  ) {
+    let result = yield* startNextQueuedRunOnce(threadId, options);
+    // Re-select under the same lock after each withdrawal, including a manual Send now.
+    // A provider failure hold leaves buffered wakes unheld for one more pass.
+    const { queuedRunId: _, ...remaining } = options ?? {};
+    while (result === "withdrawn") result = yield* startNextQueuedRunOnce(threadId, remaining);
+    if (result === true) {
+      do {
+        result = yield* startNextQueuedRunOnce(threadId);
+      } while (result === "withdrawn");
+    }
+  });
 
   const readContinuationStartRetry = Effect.fnUntraced(function* (
     threadId: ThreadId,
@@ -4445,6 +4521,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         threadId: command.threadId,
       });
     }
+    if (companyModeActive !== null) {
+      const activeProjects = yield* projects.list().pipe(mapDispatchError(command));
+      yield* assertCompanyThreadCreateAllowed(
+        companyModeActive,
+        {
+          projectId: command.projectId,
+          worktreePath: command.worktreePath,
+          importedNativeThread: command.importedNativeThread,
+          linkOrigin: command.linkOrigin,
+          delegatedFrom: command.delegatedFrom,
+        },
+        activeProjects,
+      ).pipe(mapDispatchError(command));
+    }
 
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
@@ -4453,6 +4543,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       creationSource: command.creationSource,
       id: command.threadId,
       projectId: command.projectId,
+      ...(companyModeActive === null ? {} : { companyBinding: companyModeActive.binding }),
       title: command.title,
       ...(command.hidden === true ? { hidden: true } : {}),
       ...(command.unattended ? { unattended: true } : {}),
@@ -5157,6 +5248,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     let workspaceChanged = false;
     if (command.type === "thread.workspace.move") {
       yield* refuseMovedThread(command, thread.handoff);
+      if (companyModeActive !== null) {
+        yield* assertCompanyThreadWorkspaceMoveAllowed(companyModeActive, thread, {
+          projectId: command.projectId,
+          worktreePath: command.worktreePath,
+        }).pipe(mapDispatchError(command));
+      }
       const reject = (cause: string) =>
         new OrchestratorDispatchError({
           commandId: command.commandId,
@@ -6659,6 +6756,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
     // Read under the source's lock; validate the modes copied here, not an earlier read.
     yield* refuseAboveDispatchModeLimit(command, command.sourceThreadId, sourceProjection.thread);
+    if (companyModeActive !== null) {
+      yield* assertCompanyBindingMatches(
+        companyModeActive,
+        sourceProjection.thread.companyBinding,
+        `Fork source thread ${command.sourceThreadId}`,
+      ).pipe(mapDispatchError(command));
+    }
     if (sourceProjection.thread.deletedAt !== null) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
@@ -6745,12 +6849,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       })
       .pipe(mapDispatchError(command));
 
+    const stampedTargetThread: OrchestrationV2AppThread =
+      companyModeActive === null
+        ? targetThread
+        : { ...targetThread, companyBinding: companyModeActive.binding };
+
     yield* emitEvent({
       type: "thread.created",
       threadId: command.targetThreadId,
-      providerInstanceId: targetThread.providerInstanceId,
+      providerInstanceId: stampedTargetThread.providerInstanceId,
       occurredAt: now,
-      payload: targetThread,
+      payload: stampedTargetThread,
     });
     yield* emitEvent({
       type: "context-transfer.created",
@@ -7617,6 +7726,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             }),
         ),
       );
+    // A restart retains the run's original reservation and origin, even when its input changes.
+    if (companyModeActive !== null) {
+      const decision = yield* evaluateCompanyRunStartGate(companyModeActive, {
+        threadId: targetRun.threadId,
+        runId: targetRun.id,
+        runBinding: targetRun.companyBinding,
+        runDesignationEpoch: targetRun.companyDesignationEpoch,
+        actor: targetRun.companyActor ?? targetMessage?.companyActor,
+        startGate: companyStartGate,
+      });
+      if (!decision.allowed) {
+        return yield* new OrchestratorDispatchError({
+          commandId: input.command.commandId,
+          commandType: input.command.type,
+          cause: new CompanyStartGateDeniedError({
+            threadId: targetRun.threadId,
+            runId: targetRun.id,
+            reason: decision.reason,
+            ...(decision.detail === undefined ? {} : { detail: decision.detail }),
+          }),
+        });
+      }
+    }
     const restartedRun: OrchestrationV2Run = {
       ...targetRun,
       providerInstanceId: input.modelSelection.instanceId,
@@ -7938,6 +8070,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }
         : undefined,
     );
+    if (companyModeActive !== null) {
+      yield* assertCompanyBindingMatches(
+        companyModeActive,
+        projection.thread.companyBinding,
+        `Thread ${command.threadId}`,
+      ).pipe(mapDispatchError(command));
+    }
     if (command.steerFollowUpOfRunId !== undefined) {
       const source = projection.runs.find((run) => run.id === command.steerFollowUpOfRunId);
       if (
@@ -8988,6 +9127,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               .map((candidate) => candidate.queuePosition ?? candidate.ordinal),
           ) + 1;
       }
+      if (companyModeActive !== null) {
+        yield* checkCompanyQueueBound({
+          threadId: command.threadId,
+          runs: projection.runs,
+          messages: projection.messages,
+          incomingActor: command.companyActor,
+        }).pipe(mapDispatchError(command));
+      }
       const run: OrchestrationV2Run = {
         id: runId,
         threadId: command.threadId,
@@ -8999,6 +9146,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         rootNodeId,
         activeAttemptId: attemptId,
         status: "queued",
+        ...(companyModeActive === null
+          ? {}
+          : {
+              companyBinding: companyModeActive.binding,
+              companyDesignationEpoch: companyModeActive.designation.epoch,
+              ...(command.companyActor === undefined ? {} : { companyActor: command.companyActor }),
+            }),
         ...(command.explicitQueue === true ? { explicitQueue: true as const } : {}),
         ...(steerWhenReadyRunId === undefined ? {} : { steerWhenReadyRunId }),
         // A restart cancels its run; nobody knows whether the provider read the steer, so a person decides.
@@ -9095,6 +9249,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         updatedAt: now,
         ...(delegatedCompletion === undefined ? {} : { delegatedCompletion }),
         ...(notification === undefined ? {} : { notification }),
+        ...(companyModeActive !== null && command.companyActor !== undefined
+          ? { companyActor: command.companyActor }
+          : {}),
       };
       const emitEvent = emit(events, command);
       if (targetProviderThread === undefined) {
@@ -9456,6 +9613,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 ),
                 mapDispatchError(command),
               );
+      if (companyModeActive !== null) {
+        const gateDecision = yield* evaluateCompanyRunStartGate(companyModeActive, {
+          threadId: command.threadId,
+          runId,
+          runBinding: companyModeActive.binding,
+          runDesignationEpoch: companyModeActive.designation.epoch,
+          actor: command.companyActor,
+          startGate: companyStartGate,
+        });
+        if (!gateDecision.allowed) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: new CompanyStartGateDeniedError({
+              threadId: command.threadId,
+              runId,
+              reason: gateDecision.reason,
+              ...(gateDecision.detail === undefined ? {} : { detail: gateDecision.detail }),
+            }),
+          });
+        }
+      }
       const run: OrchestrationV2Run = {
         id: runId,
         threadId: command.threadId,
@@ -9467,6 +9646,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         rootNodeId,
         activeAttemptId: attemptId,
         status: dispatchMode.type === "defer_start" ? "preparing" : "starting",
+        ...(companyModeActive === null
+          ? {}
+          : {
+              companyBinding: companyModeActive.binding,
+              companyDesignationEpoch: companyModeActive.designation.epoch,
+              ...(command.companyActor === undefined ? {} : { companyActor: command.companyActor }),
+            }),
         queuePosition: null,
         requestedAt: now,
         startedAt: null,
@@ -9547,6 +9733,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         updatedAt: now,
         ...(delegatedCompletion === undefined ? {} : { delegatedCompletion }),
         ...(notification === undefined ? {} : { notification }),
+        ...(companyModeActive !== null && command.companyActor !== undefined
+          ? { companyActor: command.companyActor }
+          : {}),
       };
       const turnItem: OrchestrationV2TurnItem = {
         createdBy: command.createdBy,
@@ -10312,6 +10501,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             }),
         ),
       );
+    if (companyModeActive !== null) {
+      const gateDecision = yield* evaluateCompanyRunStartGate(companyModeActive, {
+        threadId: command.threadId,
+        runId,
+        runBinding: companyModeActive.binding,
+        runDesignationEpoch: companyModeActive.designation.epoch,
+        actor: command.companyActor,
+        startGate: companyStartGate,
+      });
+      if (!gateDecision.allowed) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: new CompanyStartGateDeniedError({
+            threadId: command.threadId,
+            runId,
+            reason: gateDecision.reason,
+            ...(gateDecision.detail === undefined ? {} : { detail: gateDecision.detail }),
+          }),
+        });
+      }
+    }
     const run: OrchestrationV2Run = {
       id: runId,
       threadId: command.threadId,
@@ -10323,6 +10534,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       rootNodeId,
       activeAttemptId: attemptId,
       status: "starting",
+      ...(companyModeActive === null
+        ? {}
+        : {
+            companyBinding: companyModeActive.binding,
+            companyDesignationEpoch: companyModeActive.designation.epoch,
+            ...(command.companyActor === undefined ? {} : { companyActor: command.companyActor }),
+          }),
       queuePosition: null,
       requestedAt: now,
       startedAt: null,
@@ -10403,6 +10621,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       updatedAt: now,
       ...(delegatedCompletion === undefined ? {} : { delegatedCompletion }),
       ...(notification === undefined ? {} : { notification }),
+      ...(companyModeActive !== null && command.companyActor !== undefined
+        ? { companyActor: command.companyActor }
+        : {}),
     };
     const turnItem: OrchestrationV2TurnItem = {
       createdBy: command.createdBy,
@@ -10927,6 +11148,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.title === undefined ? {} : { title: command.title }),
         ordinal: (yield* subagentCount(command.parentThreadId)) + 1,
       });
+      if (companyModeActive !== null) {
+        yield* assertCompanyBindingMatches(
+          companyModeActive,
+          parentProjection.thread.companyBinding,
+          `Delegated parent thread ${command.parentThreadId}`,
+        ).pipe(mapDispatchError(command));
+      }
       const childThread: OrchestrationV2AppThread = {
         ...makeSubagentChildThread({
           parentThread: parentProjection.thread,
@@ -10940,6 +11168,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           createdBy: command.createdBy,
           creationSource: command.creationSource,
         }),
+        ...(companyModeActive === null ? {} : { companyBinding: companyModeActive.binding }),
         runtimeMode: command.runtimeMode,
         interactionMode: command.interactionMode,
         ...(command.workspaceStrategy === undefined ? {} : { branch: null, worktreePath: null }),
@@ -12907,6 +13136,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
       }
 
+      if (companyModeActive !== null) {
+        const requestThread = yield* projectionStore
+          .getThread(command.threadId)
+          .pipe(mapDispatchError(command));
+        yield* assertCompanyBindingMatches(
+          companyModeActive,
+          requestThread.companyBinding,
+          `Thread ${command.threadId}`,
+        ).pipe(mapDispatchError(command));
+      }
       const now = yield* DateTime.now;
       const resolvedRequest = {
         ...runtimeRequest,
@@ -12915,6 +13154,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.decision === undefined ? {} : { decision: command.decision }),
         ...(command.feedback === undefined ? {} : { feedback: command.feedback }),
         ...(answers === undefined ? {} : { answers }),
+        ...(companyModeActive === null
+          ? {}
+          : { companyResolver: command.companyResolver ?? ({ via: "unknown" } as const) }),
       };
       const emitEvent = emit(events, command);
       const requestNode = context.node;
@@ -14022,6 +14264,48 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: `Run ${command.runId} is not awaiting workspace preparation.`,
         });
       }
+      const emitEvent = emit(events, command);
+      const completedPreparation = (now: DateTime.Utc) =>
+        ({
+          type: "turn-item.updated",
+          threadId: command.threadId,
+          runId: state.run.id,
+          nodeId: state.rootNode.id,
+          providerInstanceId: state.run.providerInstanceId,
+          occurredAt: now,
+          payload: {
+            ...state.preparationItem,
+            status: "completed",
+            title: "Workspace ready",
+            output: "Workspace preparation completed.",
+            exitCode: 0,
+            completedAt: now,
+            updatedAt: now,
+          },
+        }) as const;
+      if (companyModeActive !== null) {
+        yield* assertCompanyBindingMatches(
+          companyModeActive,
+          projection.thread.companyBinding,
+          `Thread ${command.threadId}`,
+        ).pipe(mapDispatchError(command));
+        const gateDecision = yield* evaluateCompanyRunStartGate(companyModeActive, {
+          threadId: command.threadId,
+          runId: state.run.id,
+          runBinding: state.run.companyBinding,
+          runDesignationEpoch: state.run.companyDesignationEpoch,
+          actor: state.run.companyActor,
+          startGate: companyStartGate,
+        });
+        if (!gateDecision.allowed) {
+          // Preparation succeeded. Commit the withdrawal instead of retrying workspace setup.
+          yield* emitEvent(completedPreparation(yield* DateTime.now));
+          for (const event of yield* companyWithdrawalEvents(projection, state.run, gateDecision)) {
+            yield* emitEvent(event);
+          }
+          return;
+        }
+      }
       const now = yield* DateTime.now;
       const resolvedRuntimePolicy = yield* runtimePolicy
         .resolve({ thread: projection.thread, modelSelection: state.run.modelSelection })
@@ -14036,7 +14320,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           createdAt: now,
         })
         .pipe(mapDispatchError(command));
-      const emitEvent = emit(events, command);
       yield* emitEvent({
         type: "checkpoint-scope.created",
         threadId: command.threadId,
@@ -14055,23 +14338,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         occurredAt: now,
         payload: { ...state.rootNode, checkpointScopeId: checkpointScope.id },
       });
-      yield* emitEvent({
-        type: "turn-item.updated",
-        threadId: command.threadId,
-        runId: state.run.id,
-        nodeId: state.rootNode.id,
-        providerInstanceId: state.run.providerInstanceId,
-        occurredAt: now,
-        payload: {
-          ...state.preparationItem,
-          status: "completed",
-          title: "Workspace ready",
-          output: "Workspace preparation completed.",
-          exitCode: 0,
-          completedAt: now,
-          updatedAt: now,
-        },
-      });
+      yield* emitEvent(completedPreparation(now));
       yield* emitEvent({
         type: "run.updated",
         threadId: command.threadId,

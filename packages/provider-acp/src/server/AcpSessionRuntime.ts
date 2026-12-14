@@ -95,6 +95,27 @@ const maxStartupMetadataUpdates = 32;
 // Antigravity can emit an accepted 16 KiB Google authorization URL on stderr.
 const maxStderrChunkLength = 32_768;
 
+import {
+  CompanyAcpLaunchGuard,
+  isForbiddenCompanyInheritedEnvKey,
+  verifyCompanyAcpLaunchAgainstSpec,
+} from "./companyLaunchGuard.ts";
+export {
+  COMPANY_FORBIDDEN_INHERITED_ENV_EXACT,
+  COMPANY_MANAGED_DRIVER_KIND,
+  COMPANY_MANAGED_INSTANCE_ID,
+  CompanyAcpLaunchGuard,
+  CompanyAcpLaunchGuardError,
+  isForbiddenCompanyInheritedEnvKey,
+  layerCompanyAcpLaunchGuard,
+  makeCompanyAcpLaunchGuard,
+  verifyCompanyAcpLaunchAgainstSpec,
+  verifyOptionalCompanyAcpLaunch,
+  type CompanyAcpEffectiveLaunch,
+  type CompanyAcpLaunchGuardShape,
+  type CompanyAcpTrustedLaunchSpec,
+} from "./companyLaunchGuard.ts";
+
 export interface AcpSpawnInput {
   readonly command: string;
   readonly args: ReadonlyArray<string>;
@@ -1691,16 +1712,40 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
       ),
     );
 
+  const companyLaunchGuard = Option.getOrUndefined(
+    yield* Effect.serviceOption(CompanyAcpLaunchGuard),
+  );
+  const effectiveExtendEnv =
+    companyLaunchGuard !== undefined ? false : spawnExtendsEnv(options.spawn);
+  if (companyLaunchGuard !== undefined) {
+    const launchFailure = verifyCompanyAcpLaunchAgainstSpec(companyLaunchGuard.spec, {
+      stage: "runtime_spawn",
+      command: options.spawn.command,
+      args: options.spawn.args,
+      env: options.spawn.env,
+      extendEnv: options.spawn.extendEnv !== false,
+    });
+    if (launchFailure !== null) {
+      return yield* new EffectAcpErrors.AcpSpawnError({
+        command: options.spawn.command,
+        cause: launchFailure,
+      });
+    }
+  }
   const spawnCommand =
-    options.spawn.shell === false
+    options.spawn.shell === false || companyLaunchGuard !== undefined
       ? { command: options.spawn.command, args: options.spawn.args, shell: false }
       : yield* resolveSpawnCommand(options.spawn.command, options.spawn.args, {
           ...(options.spawn.env ? { env: options.spawn.env } : {}),
-          extendEnv: spawnExtendsEnv(options.spawn),
+          extendEnv: effectiveExtendEnv,
         });
-  const commandLookupEnv = spawnExtendsEnv(options.spawn)
+  const commandLookupEnv = effectiveExtendEnv
     ? { ...process.env, ...options.spawn.env }
-    : (options.spawn.env ?? {});
+    : Object.fromEntries(
+        Object.entries(options.spawn.env ?? {}).filter(
+          ([key]) => companyLaunchGuard === undefined || !isForbiddenCompanyInheritedEnvKey(key),
+        ),
+      );
   const linuxCgroupLease =
     options.ownDescendantProcessGroups === true && options.processGroupPlatform === "linux"
       ? yield* Effect.sync(() => {
@@ -1775,7 +1820,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
       ChildProcess.make(containedSpawnCommand.command, containedSpawnCommand.args, {
         ...(options.spawn.cwd ? { cwd: options.spawn.cwd } : {}),
         ...(spawnEnvironment ? { env: spawnEnvironment } : {}),
-        extendEnv: spawnExtendsEnv(options.spawn),
+        extendEnv: effectiveExtendEnv,
         // Windows `detached` gives the child its own console, which breaks stdio pipes through
         // `.cmd` shims; taskkill /T cleans up the tree there without it.
         ...(options.ownDetachedProcessGroup === undefined

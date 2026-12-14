@@ -207,6 +207,22 @@ import {
   subagentThreadTitle,
 } from "@t3tools/provider-core/server/subagentProjection";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { CompanyAcpLaunchGuard } from "./companyLaunchGuard.ts";
+export {
+  COMPANY_FORBIDDEN_INHERITED_ENV_EXACT,
+  COMPANY_MANAGED_DRIVER_KIND,
+  COMPANY_MANAGED_INSTANCE_ID,
+  CompanyAcpLaunchGuard,
+  CompanyAcpLaunchGuardError,
+  isForbiddenCompanyInheritedEnvKey,
+  layerCompanyAcpLaunchGuard,
+  makeCompanyAcpLaunchGuard,
+  verifyCompanyAcpLaunchAgainstSpec,
+  verifyOptionalCompanyAcpLaunch,
+  type CompanyAcpEffectiveLaunch,
+  type CompanyAcpLaunchGuardShape,
+  type CompanyAcpTrustedLaunchSpec,
+} from "./companyLaunchGuard.ts";
 
 export const ACP_PROTOCOL = "acp.ndjson-jsonrpc" as const;
 
@@ -2785,6 +2801,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
   const resolveExecutable = yield* SpawnExecutableResolution;
   const hostPlatform = yield* HostProcess.Platform;
   const hostEnvironment = yield* HostProcess.Environment;
+  const companyLaunchGuard = Option.getOrUndefined(
+    yield* Effect.serviceOption(CompanyAcpLaunchGuard),
+  );
   // Absolute paths for the user's stdio servers; one not found is sent as typed.
   // Each server's own env (a PATH of its own, say) applies to finding its command.
   const resolveCommands = (session: McpProviderSession.McpProviderSessionConfig | undefined) =>
@@ -2849,6 +2868,23 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
     }),
     openSession: Effect.fn("AcpAdapterV2.openSession")(
       function* (input: ProviderAdapter.ProviderAdapterV2OpenSessionInput) {
+        if (companyLaunchGuard !== undefined) {
+          yield* companyLaunchGuard
+            .verifyInstance({
+              stage: "spawn",
+              instanceId: options.instanceId,
+              driver,
+            })
+            .pipe(
+              Effect.mapError(
+                (cause) =>
+                  new EffectAcpErrors.AcpSpawnError({
+                    command: options.instanceId,
+                    cause,
+                  }),
+              ),
+            );
+        }
         const sessionScope = yield* Effect.scope;
         const relayError = (cause = McpProviderSessions.cloudBrowserRelayRequired()) =>
           new EffectAcpErrors.AcpTransportError({ detail: cause.message, cause });
@@ -9966,6 +10002,23 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           threadId: ThreadId | null,
           resumeSessionId?: string,
         ) {
+          if (companyLaunchGuard !== undefined) {
+            yield* companyLaunchGuard
+              .verifyInstance({
+                stage: resumeSessionId === undefined ? "spawn" : "resume",
+                instanceId: options.instanceId,
+                driver,
+              })
+              .pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new EffectAcpErrors.AcpSpawnError({
+                      command: options.instanceId,
+                      cause,
+                    }),
+                ),
+              );
+          }
           const mcpContext = yield* readMcpContext(threadId);
           if (runtimeScope !== undefined) {
             yield* Scope.close(runtimeScope, Exit.void);
@@ -9975,7 +10028,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           runtimeMcpBridge = yield* makeRuntimeMcpBridge(mcpContext, runtimeScope);
           const runtimeGeneration = yield* Ref.get(runtimeCallbackGeneration);
           openAgentRequests = new Set();
-          runtime = yield* flavor
+          const baseRuntime = flavor
             .makeRuntime(
               makeRuntimeInput(runtimeGeneration, openAgentRequests, mcpContext, resumeSessionId),
             )
@@ -9986,6 +10039,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               Effect.provideService(AgentScope, agentScope),
               Effect.provideService(AgentScopeThreadId, threadId ?? undefined),
             );
+          runtime = yield* companyLaunchGuard === undefined
+            ? baseRuntime
+            : baseRuntime.pipe(Effect.provideService(CompanyAcpLaunchGuard, companyLaunchGuard));
         });
 
         const startAcpRuntime = Effect.fnUntraced(function* (
@@ -10051,9 +10107,26 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             });
           let replacementMcpBridge: AcpMcpOverAcpBridge | undefined;
           const startup = Effect.gen(function* () {
+            if (companyLaunchGuard !== undefined) {
+              yield* companyLaunchGuard
+                .verifyInstance({
+                  stage: "restart",
+                  instanceId: options.instanceId,
+                  driver,
+                })
+                .pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new EffectAcpErrors.AcpSpawnError({
+                        command: options.instanceId,
+                        cause,
+                      }),
+                  ),
+                );
+            }
             const mcpContext = yield* readMcpContext(threadId);
             replacementMcpBridge = yield* makeRuntimeMcpBridge(mcpContext, replacementScope);
-            const replacementRuntime = yield* flavor
+            const baseReplacementRuntime = flavor
               .makeRuntime(
                 makeRuntimeInput(
                   replacementGeneration,
@@ -10070,6 +10143,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 Effect.provideService(AgentScope, agentScope),
                 Effect.provideService(AgentScopeThreadId, threadId ?? undefined),
               );
+            const replacementRuntime = yield* companyLaunchGuard === undefined
+              ? baseReplacementRuntime
+              : baseReplacementRuntime.pipe(
+                  Effect.provideService(CompanyAcpLaunchGuard, companyLaunchGuard),
+                );
             yield* replacementRuntime.handleSessionUpdate((notification) =>
               Effect.suspend(() => handleCandidateSessionUpdate(notification)),
             );
