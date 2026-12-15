@@ -32,6 +32,7 @@ import { selectCliRuntimeExternalDependencies } from "./lib/cli-external-package
 import { signWithJsign } from "./lib/windows-jsign.ts";
 import { windowsSystemTar } from "./lib/windows-tar.ts";
 import { resolveCatalogDependencies } from "./lib/resolve-catalog.ts";
+import { pruneBetterOfficeServerDuplicates } from "./atum-work/pruneBetterOfficeRuntime.ts";
 import { writeRuntimeNotices } from "./atum-work/runtimeNotices.ts";
 
 const BuildPlatform = Schema.Literals(["mac", "linux", "win"]);
@@ -646,6 +647,17 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
     arch: input.arch,
     version: input.version,
   });
+
+  const pruned = yield* Effect.promise(() =>
+    pruneBetterOfficeServerDuplicates(path.join(contentDir, "node_modules"), {
+      linkClientFonts: input.platform === "mac" && Option.isSome(input.noticeDir),
+    }),
+  );
+  if (pruned.bytesReclaimed > 0) {
+    yield* Effect.log(
+      `[cli-archive] Pruned BetterOffice server duplicates: ${pruned.removedDirs.length} dirs, ${pruned.removedFiles} files (${(pruned.bytesReclaimed / 1e6).toFixed(1)} MB uncompressed).`,
+    );
+  }
 
   if (Option.isSome(input.noticeDir)) {
     const target = path.join(contentDir, "licenses");
