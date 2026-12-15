@@ -229,15 +229,6 @@ const stageRuntimeExternals = Effect.fn("stageRuntimeExternals")(function* (inpu
   }
   // Nested .bin shims are unused symlinks, which the npm registry rejects in tarballs.
   yield* removeNestedBinDirectories(fs, path, path.join(input.stageDir, "node_modules"));
-  // Server runtime uses @betteroffice/*-native; prune duplicated browser WASM & optional CJK/intl font packs (BO-7).
-  const pruned = yield* Effect.promise(() =>
-    pruneBetterOfficeServerDuplicates(path.join(input.stageDir, "node_modules")),
-  );
-  if (pruned.bytesReclaimed > 0) {
-    yield* Effect.log(
-      `[cli-archive] Pruned BetterOffice server duplicates: ${pruned.removedDirs.length} dirs, ${pruned.removedFiles} files (${(pruned.bytesReclaimed / 1e6).toFixed(1)} MB uncompressed).`,
-    );
-  }
 });
 
 const removeNestedBinDirectories = Effect.fn("build-cli-archive.removeNestedBinDirectories")(
@@ -656,6 +647,17 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
     arch: input.arch,
     version: input.version,
   });
+
+  const pruned = yield* Effect.promise(() =>
+    pruneBetterOfficeServerDuplicates(path.join(contentDir, "node_modules"), {
+      linkClientFonts: input.platform === "mac" && Option.isSome(input.noticeDir),
+    }),
+  );
+  if (pruned.bytesReclaimed > 0) {
+    yield* Effect.log(
+      `[cli-archive] Pruned BetterOffice server duplicates: ${pruned.removedDirs.length} dirs, ${pruned.removedFiles} files (${(pruned.bytesReclaimed / 1e6).toFixed(1)} MB uncompressed).`,
+    );
+  }
 
   if (Option.isSome(input.noticeDir)) {
     const target = path.join(contentDir, "licenses");
