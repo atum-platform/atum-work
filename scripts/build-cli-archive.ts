@@ -32,6 +32,7 @@ import { selectCliRuntimeExternalDependencies } from "./lib/cli-external-package
 import { signWithJsign } from "./lib/windows-jsign.ts";
 import { windowsSystemTar } from "./lib/windows-tar.ts";
 import { resolveCatalogDependencies } from "./lib/resolve-catalog.ts";
+import { pruneBetterOfficeServerDuplicates } from "./atum-work/pruneBetterOfficeRuntime.ts";
 import { writeRuntimeNotices } from "./atum-work/runtimeNotices.ts";
 
 const BuildPlatform = Schema.Literals(["mac", "linux", "win"]);
@@ -228,6 +229,15 @@ const stageRuntimeExternals = Effect.fn("stageRuntimeExternals")(function* (inpu
   }
   // Nested .bin shims are unused symlinks, which the npm registry rejects in tarballs.
   yield* removeNestedBinDirectories(fs, path, path.join(input.stageDir, "node_modules"));
+  // Server runtime uses @betteroffice/*-native; prune duplicated browser WASM & optional CJK/intl font packs (BO-7).
+  const pruned = yield* Effect.promise(() =>
+    pruneBetterOfficeServerDuplicates(path.join(input.stageDir, "node_modules")),
+  );
+  if (pruned.bytesReclaimed > 0) {
+    yield* Effect.log(
+      `[cli-archive] Pruned BetterOffice server duplicates: ${pruned.removedDirs.length} dirs, ${pruned.removedFiles} files (${(pruned.bytesReclaimed / 1e6).toFixed(1)} MB uncompressed).`,
+    );
+  }
 });
 
 const removeNestedBinDirectories = Effect.fn("build-cli-archive.removeNestedBinDirectories")(
