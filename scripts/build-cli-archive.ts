@@ -32,7 +32,10 @@ import { selectCliRuntimeExternalDependencies } from "./lib/cli-external-package
 import { signWithJsign } from "./lib/windows-jsign.ts";
 import { windowsSystemTar } from "./lib/windows-tar.ts";
 import { resolveCatalogDependencies } from "./lib/resolve-catalog.ts";
-import { pruneBetterOfficeServerDuplicates } from "./atum-work/pruneBetterOfficeRuntime.ts";
+import {
+  BETTEROFFICE_RUNTIME_FONT_OVERRIDES,
+  pruneBetterOfficeServerDuplicates,
+} from "./atum-work/pruneBetterOfficeRuntime.ts";
 import { writeRuntimeNotices } from "./atum-work/runtimeNotices.ts";
 
 const BuildPlatform = Schema.Literals(["mac", "linux", "win"]);
@@ -187,7 +190,10 @@ const stageRuntimeExternals = Effect.fn("stageRuntimeExternals")(function* (inpu
         arch: input.arch,
         ...(workspace.allowBuilds ? { allowBuilds: workspace.allowBuilds } : {}),
         patchedDependencies,
-        overrides: resolveCatalogDependencies(workspace.overrides ?? {}, catalog, "apps/server"),
+        overrides: {
+          ...BETTEROFFICE_RUNTIME_FONT_OVERRIDES,
+          ...resolveCatalogDependencies(workspace.overrides ?? {}, catalog, "apps/server"),
+        },
       }),
       nodeLinker: "hoisted",
     }),

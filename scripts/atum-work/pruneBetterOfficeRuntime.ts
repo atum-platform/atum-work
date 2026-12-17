@@ -4,6 +4,18 @@ import * as NodePath from "node:path";
 
 const NON_RUNTIME_SERVER_SUFFIXES = [".d.ts", ".d.mts", ".map"] as const;
 
+/**
+ * Pin BetterOffice font packages in the standalone CLI runtime stage to the exact version pinned
+ * by `apps/web/package.json` / `pnpm-lock.yaml` so open transitive ranges (e.g. `docx-native`)
+ * cannot pull a newer minor from npm and nest a second ~65 MB copy of CJK/intl/latin fonts.
+ */
+export const BETTEROFFICE_RUNTIME_FONT_OVERRIDES: Readonly<Record<string, string>> = {
+  "@betteroffice/fonts": "0.5.0",
+  "@betteroffice/fonts-latin": "0.5.0",
+  "@betteroffice/fonts-cjk": "0.5.0",
+  "@betteroffice/fonts-intl": "0.5.0",
+};
+
 export interface BetterOfficePruneResult {
   readonly removedDirs: ReadonlyArray<string>;
   readonly removedFiles: number;
