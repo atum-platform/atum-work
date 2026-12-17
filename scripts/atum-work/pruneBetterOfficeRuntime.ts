@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Standalone archive staging and node:test use the same Node filesystem helper.
+// oxlint-disable effecttsgo/node-builtin-import -- Standalone archive staging and node:test use the same Node filesystem helper.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 

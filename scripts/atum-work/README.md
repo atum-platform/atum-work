@@ -1,22 +1,49 @@
 # Atum Work standalone runtime
 
-The stable fork patch queue is linear over an upstream stable tag. Q1 is the generated brand
-overlay, Q3 is the defaults, and Q6 is the composer access check. Q4 (Work/Code)
-and Q5 (Vietnamese) are reserved for a later slice. The five-seam cap includes those
-reserved entries. The tooling and workflow carry no additional product seams.
+The fork merges upstream stable tags so the release commit and the Work branch both remain
+ancestors. The current base is T3 Code `v0.1.16` (`64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff`).
+The archive workflow supplies this tag to `build.mjs` independently of the Work runtime version.
+Electron is pinned to `44.12.2` in the desktop package and the workspace lockfile.
+
+The sync adopts upstream model-search weighting, project pickers, browser tool capabilities
+and thread groups. The Work project chip and filter icon extend the upstream pickers. Work
+keeps its managed provider isolation, relay wait and error handling, and desktop peer exchange.
+Docs, Sheets, Slides and Design studios remain opt-in. Preserve the `0.5.0` font overrides
+when validating BetterOffice pruning in the staged CLI archive.
 
 ## Verify fork hygiene before or after an upstream merge
 
 ```sh
-git fetch --no-tags https://github.com/pingdotgg/t3code refs/tags/v0.1.15:refs/tags/v0.1.15
+git fetch --no-tags https://github.com/pingdotgg/t3code refs/tags/v0.1.16:refs/tags/v0.1.16
 node scripts/atum-work/fork-check.mjs --brand-map atum-work/brand.json
 node scripts/atum-work/fork-surface.mjs --check
 node scripts/atum-work/code-mode-gate.mjs
 node scripts/atum-work/license-gate.mjs
 ```
 
+Upstream `v0.1.16` removed the per-package `typecheck` tasks. Type errors and the Effect rules now
+run through Oxlint, which only the `effect-tsgo` build provides, so a bare `vp lint` fails on the
+unknown `effecttsgo` plugin. The verification workflow runs:
+
+```sh
+vp exec effect-tsgo vp check --no-fmt --no-lint apps/server apps/web scripts   # types only
+vp exec effect-tsgo vp lint --report-unused-disable-directives <named files>
+```
+
+Suppress an Effect rule with `// oxlint-disable effecttsgo/<rule> -- reason`; the older
+`@effect-diagnostics` comments fail `t3code/require-suppression-reason`. Linting whole packages
+still reports fork-owned files that predate upstream's newer rules (mostly
+`t3code/no-mock-soup-in-tests`), so the workflow lints its named files only.
+
+Every upstream sync can add Lucide icons the Work build has no glyph for; the build then stops at
+startup with `unmapped Lucide icon <Name>`. Add each one to `apps/web/src/atum/atum-icon-map.json`
+using a glyph the Atum Kit ships, then run `node apps/web/scripts/build-atum-icons.mjs` and
+`vp fmt apps/web/src/atum/lucide-phosphor.tsx`. The `v0.1.16` sync mapped `CheckCheck`, `CloudOff`,
+`FingerprintPattern` (key), `SquareArrowDownLeft` (arrows-in) and `Ungroup` (link-break); the last
+three are nearest-fit stand-ins until the Kit carries closer glyphs.
+
 `fork-check.mjs` replaces the old linear-rebase `replay.sh` for our merge-based upstream cadence:
-it verifies the pinned upstream tag (`v0.1.15` in `scripts/atum-work/fork-surface.json`) is an
+it verifies the pinned upstream tag (`v0.1.16` in `scripts/atum-work/fork-surface.json`) is an
 ancestor of `HEAD`, enforces the `fork-surface.mjs` modified-upstream-file ratchet, checks provider
 identity anchors and `git diff --check`, and optionally prints an informational merge-tree conflict
 count when `--next-tag <ref>` is passed.

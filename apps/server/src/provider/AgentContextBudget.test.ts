@@ -216,6 +216,7 @@ it.effect("advertises an Atum tool catalog and first-party instructions", () =>
           interactionMode: "default",
           hasT3Mcp: true,
           hasDeviceTools: true,
+          hasBrowserTools: true,
           workPresentation: true,
         },
       }),

@@ -14,7 +14,7 @@ export const defaultAllowlistPath = NodePath.join(
   import.meta.dirname,
   "code-mode-gate.allowlist.json",
 );
-export const PINNED_UPSTREAM_TAG = "v0.1.15";
+export const PINNED_UPSTREAM_TAG = "v0.1.16";
 
 export const REQUIRED_SEAMS = [
   "filePreviewRenderer",
@@ -25,7 +25,7 @@ export const REQUIRED_SEAMS = [
   "threadViewStateSync",
 ];
 
-// Byte-identical pinned upstream (v0.1.15) suites exercising Code-mode state, file preview,
+// Byte-identical pinned upstream (v0.1.16) suites exercising Code-mode state, file preview,
 // model selection, settings search, composer, session, sidebar, chat logic, and terminal drawer.
 export const STOCK_CODE_MODE_SUITES = [
   "src/rightPanelStore.test.ts",
@@ -40,7 +40,7 @@ export const STOCK_CODE_MODE_SUITES = [
 ];
 
 // Real browser parity suite executed under VITE_ATUM_WORK_BUILD=1 to prove Code-mode seams and
-// WorkspaceDocumentPreview / WorkspaceBrowserPreview match stock v0.1.15 in Code mode.
+// WorkspaceDocumentPreview / WorkspaceBrowserPreview match stock v0.1.16 in Code mode.
 export const FORK_CODE_MODE_BROWSER_SUITES = ["src/atum/CodeModeParity.browser.test.tsx"];
 
 export function verifySeamsSurface(seamsPath = NodePath.join(webDir, "src/atum/seams.ts")) {

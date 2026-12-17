@@ -2,8 +2,16 @@ import { workInstructionText } from "@t3tools/shared/workToolNames";
 import type { ProviderInteractionMode } from "@t3tools/contracts";
 import type { McpToolExposureMode } from "./mcpSession.ts";
 
+// In the evals only an OpenAI model (GPT-6 Luna) edited files when asked to restyle T3 Code, so
+// only Codex carries this line.
+const THEME_ROUTING = `- A user who asks by name to restyle T3 Code itself means the app they run: \`t3_theme_read\`, then \`t3_theme_set\`. One who says they are working on T3 Code's source, or on a project's own styles, wants a file edit.
+`;
+
 // Codex truncates entries over 4,000 bytes; keep each section self-contained and below that limit.
-export const t3CodeOrchestrationSections = (nativeSubagents = true): ReadonlyArray<string> => [
+export const t3CodeOrchestrationSections = (
+  nativeSubagents = true,
+  { themeRouting = false }: { readonly themeRouting?: boolean } = {},
+): ReadonlyArray<string> => [
   `## T3 Code orchestration
 
 Ordinary coding tasks need no T3 tools.
@@ -20,11 +28,11 @@ Ordinary coding tasks need no T3 tools.
   `- \`t3_thread_launch\` and \`create_threads\` make new top-level threads, only when the user asks for a new thread. "Subagent", "delegate", and "parallel" never mean one. Worktree thread: set \`workspaceStrategy\`. Honor a requested base. Otherwise independent work uses the default branch as \`remote/branch\` with \`startFromOrigin:true\`; with no remote, use the local default. Required unpublished commits and dependent work use their local base. Shell worktrees don't bind it, and no checkout setup in its prompt. No \`workspaceStrategy\`: project root, not your worktree.
 - Given a thread id, \`t3_thread_read\` it before you answer about it. Asked to settle a thread, this one too: \`t3_thread_organize\`.
 - Another machine: \`t3_environment_links\` lists linked ones. Pass its \`environmentId\` and that machine's \`threadId\` to T3 tools. Continuing this thread there: \`t3_thread_handoff\`, not a delegate.
-- Unlinked ("delegate this to my vps"): \`t3_environment_link\` with a \`hint\` from the user's words, never a pairing code in chat. No link tools: say to enable Settings → Labs → Linked environments.
+- Unlinked ("delegate this to my vps"): \`t3_environment_link\` with a \`hint\` from the user's words, never a pairing code in chat.
 - In your reply, mention a thread by its \`link\`, verbatim, never a plain title or bare id.
 - A login, token, PIN, pairing code or sudo password only the user can give: call \`request_secret\`, not a chat ask or a handoff. Not for access you have. Sudo: if \`sudo -n <cmd>\` needs a password, use \`delivery: "file"\` and run \`sudo -S -p '' <cmd> < "$file"\`; the password takes stdin, so give other input as a file argument. Asked only to schedule: \`schedule_task\` without running its prompt.
 - Adding or changing an MCP server for T3 Code's agents: \`t3_mcp_server_update\`, never settings.json.
-- T3 tools may load late. Try the name once before you call it absent.`,
+${themeRouting ? THEME_ROUTING : ""}- T3 tools may load late. Try the name once before you call it absent.`,
   `### Visuals and preview
 
 - Answer data with a trend or comparison with a chart and show any visual the user asks for here: pass an HTML file path or inline HTML to \`html_preview\`, then \`html_render\`. A screenshot on disk or a text description doesn't show it. Never start a server for it. Page tools write only on user request. Never use them to show results. Asked for an image to post, send or use elsewhere: a \`.png\` file and its path, never \`html_render\`.
@@ -126,6 +134,7 @@ export interface T3AcpInstructionState {
   readonly workPresentation?: boolean | undefined;
   readonly isGitWorkspace?: boolean | undefined;
   readonly hasDeviceTools: boolean;
+  readonly hasBrowserTools: boolean;
   readonly toolExposure?: McpToolExposureMode | undefined;
 }
 
@@ -143,6 +152,7 @@ export function t3AcpPromptWithInstructions(input: {
     input.previousState.hasDeviceTools === input.state.hasDeviceTools &&
     input.previousState.workPresentation === input.state.workPresentation &&
     input.previousState.isGitWorkspace === input.state.isGitWorkspace &&
+    input.previousState.hasBrowserTools === input.state.hasBrowserTools &&
     input.previousState.toolExposure === input.state.toolExposure
   ) {
     return input.prompt;
@@ -155,9 +165,13 @@ export function t3AcpPromptWithInstructions(input: {
     input.state.workPresentation ? workInstructionText(modeInstructions) : modeInstructions,
     ...(input.state.hasT3Mcp
       ? [
-          input.state.workPresentation
-            ? workInstructionText(T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim())
-            : T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim(),
+          ...(input.state.hasBrowserTools
+            ? [
+                input.state.workPresentation
+                  ? workInstructionText(T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim())
+                  : T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim(),
+              ]
+            : []),
           ...(input.state.hasDeviceTools
             ? [
                 input.state.workPresentation
@@ -188,6 +202,7 @@ export function t3AcpPromptWithInstructions(input: {
 
 const orchestrationInstructions = (
   hasDeviceTools: boolean,
+  hasBrowserTools: boolean,
   workPresentation = false,
   isGitWorkspace?: boolean,
 ) => {
@@ -197,7 +212,14 @@ const orchestrationInstructions = (
   const device = workPresentation
     ? workInstructionText(T3_CODE_DEVICE_TOOL_INSTRUCTIONS)
     : T3_CODE_DEVICE_TOOL_INSTRUCTIONS;
-  return hasDeviceTools ? `${base}\n${device}\n` : base;
+  const browser = hasBrowserTools
+    ? "\n" +
+      (workPresentation
+        ? workInstructionText(T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim())
+        : T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()) +
+      "\n"
+    : "";
+  return base + browser + (hasDeviceTools ? `\n${device}\n` : "");
 };
 
 /** For providers whose instructions ride on the prompt, so a compacted conversation loses them. */
@@ -205,10 +227,12 @@ export function t3OrchestrationPrompt(input: {
   readonly prompt: string;
   readonly hasT3Mcp: boolean;
   readonly hasDeviceTools: boolean;
+  readonly hasBrowserTools: boolean;
   readonly orchestrationDelivered: boolean;
   readonly workPresentation?: boolean | undefined;
   readonly isGitWorkspace?: boolean | undefined;
   readonly deviceInstructionsDelivered: boolean;
+  readonly browserInstructionsDelivered: boolean;
   /** Guidance for this provider's own tools, sent until `providerInstructionsDelivered`. */
   readonly providerInstructions?: string;
   readonly providerInstructionsDelivered?: boolean;
@@ -221,12 +245,18 @@ export function t3OrchestrationPrompt(input: {
     !input.orchestrationDelivered
       ? orchestrationInstructions(
           input.hasDeviceTools,
+          input.hasBrowserTools,
           input.workPresentation === true,
           input.isGitWorkspace,
         )
       : input.hasDeviceTools && !input.deviceInstructionsDelivered
         ? deviceInstructions
         : undefined,
+    input.orchestrationDelivered && input.hasBrowserTools && !input.browserInstructionsDelivered
+      ? input.workPresentation
+        ? workInstructionText(T3_CODE_BROWSER_TOOL_INSTRUCTIONS)
+        : T3_CODE_BROWSER_TOOL_INSTRUCTIONS
+      : undefined,
     input.providerInstructionsDelivered === true
       ? undefined
       : input.providerInstructions === undefined
@@ -246,9 +276,15 @@ export function t3OrchestrationPrompt(input: {
 export function t3OrchestrationSystemPrompt(
   hasT3Mcp: boolean,
   hasDeviceTools: boolean,
+  hasBrowserTools: boolean,
   workPresentation = false,
   isGitWorkspace?: boolean,
 ): string | undefined {
   if (!hasT3Mcp) return undefined;
-  return orchestrationInstructions(hasDeviceTools, workPresentation, isGitWorkspace);
+  return orchestrationInstructions(
+    hasDeviceTools,
+    hasBrowserTools,
+    workPresentation,
+    isGitWorkspace,
+  );
 }

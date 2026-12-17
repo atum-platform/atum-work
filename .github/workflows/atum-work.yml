@@ -51,7 +51,7 @@ jobs:
         run: node apps/web/node_modules/playwright/cli.js install --with-deps --only-shell chromium
       - name: Check fork ancestry, surface ratchet, and Code-mode parity
         run: |
-          git fetch --no-tags https://github.com/pingdotgg/t3code refs/tags/v0.1.15:refs/tags/v0.1.15
+          git fetch --no-tags https://github.com/pingdotgg/t3code refs/tags/v0.1.16:refs/tags/v0.1.16
           node --test scripts/atum-work/fork-surface.test.mjs scripts/atum-work/fork-check.test.mjs scripts/atum-work/code-mode-gate.test.mjs
           node scripts/atum-work/fork-check.mjs --brand-map atum-work/brand.json
           node scripts/atum-work/code-mode-gate.mjs
@@ -65,10 +65,12 @@ jobs:
         run: |
           node --test scripts/atum-work/shell-kit.test.mjs
           node scripts/atum-work/shell-kit.mjs --check
+      # Upstream v0.1.16 dropped the per-package typecheck tasks: types and the Effect rules now run
+      # through Oxlint, which only the effect-tsgo build provides.
       - name: Typecheck and lint
         run: |
-          vp run --filter t3 --filter @t3tools/web --filter @t3tools/scripts typecheck
-          vp lint --report-unused-disable-directives apps/server/src/telemetry/AnalyticsService.ts apps/web/src/components/chat/useComposerSend.ts apps/web/src/components/chat/workSubmitAccess* apps/web/src/routes/__root.tsx apps/web/vite.config.ts scripts/build-cli-archive.ts scripts/atum-work
+          vp exec effect-tsgo vp check --no-fmt --no-lint apps/server apps/web scripts
+          vp exec effect-tsgo vp lint --report-unused-disable-directives apps/server/src/telemetry/AnalyticsService.ts apps/web/src/components/chat/useComposerSend.ts apps/web/src/components/chat/workSubmitAccess* apps/web/src/routes/__root.tsx apps/web/vite.config.ts scripts/build-cli-archive.ts scripts/atum-work
       - name: Test composer and server defaults
         run: |
           (cd apps/web && vp test run --project unit src/components/chat/workSubmitAccess.test.ts src/components/chat/composerSubmission.test.ts src/atum/modelPickerCopies.test.ts src/atum/pickerRail.logic.test.ts src/components/settings/workProviderSignIn.test.ts)

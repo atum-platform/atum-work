@@ -8,7 +8,7 @@ import * as NodeURL from "node:url";
 
 const repo = NodePath.resolve(import.meta.dirname, "../..");
 export const defaultBaselinePath = NodePath.join(import.meta.dirname, "fork-surface.json");
-export const DEFAULT_UPSTREAM_TAG = "v0.1.15";
+export const DEFAULT_UPSTREAM_TAG = "v0.1.16";
 
 export function parseNameStatus(stdout) {
   const modified = [];

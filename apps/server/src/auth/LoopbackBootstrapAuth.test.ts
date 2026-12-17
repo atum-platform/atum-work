@@ -86,7 +86,7 @@ const makeBaseAuthDependencies = (overrides: {
     Layer.provide(ServerSettings.ServerSettingsService.layerTest()),
     Layer.provide(EnvironmentKeys.layer),
     Layer.provide(
-      Layer.mock(ConnectReachability.ConnectReachability)({ latest: Effect.succeedNone }),
+      Layer.mock(ConnectReachability.ConnectReachability)({ latest: () => Effect.succeedNone }),
     ),
     Layer.provideMerge(EnvironmentAuth.layer),
     Layer.provide([

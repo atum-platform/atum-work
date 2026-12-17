@@ -30,8 +30,8 @@ NodeTest.test(
   "evaluateRatchet passes when modified is at or below baseline even if added grows",
   () => {
     const baseline = {
-      upstreamTag: "v0.1.15",
-      upstreamSha: "4a68c84103da3859d8b363a009216590b1b795ed",
+      upstreamTag: "v0.1.16",
+      upstreamSha: "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff",
       modified: 120,
       added: 95,
     };
@@ -56,8 +56,8 @@ NodeTest.test(
 
 NodeTest.test("evaluateRatchet fails when modified upstream files rise above baseline", () => {
   const baseline = {
-    upstreamTag: "v0.1.15",
-    upstreamSha: "4a68c84103da3859d8b363a009216590b1b795ed",
+    upstreamTag: "v0.1.16",
+    upstreamSha: "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff",
     modified: 120,
     added: 95,
   };

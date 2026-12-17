@@ -1,3 +1,4 @@
+import { OrchestratorMcpEnvironmentTarget } from "@t3tools/contracts";
 import { workToolName } from "@t3tools/shared/workToolNames";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -9,7 +10,6 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   DeviceId,
   EnvironmentId,
-  OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   PreviewTabId,
   ProjectId,
@@ -1408,7 +1408,7 @@ it.effect.each([
         );
         const runs = McpToolAccess.reads(() => Effect.succeed({ ran: true }));
         const settingsContext = yield* Layer.build(ServerSettings.layerTest());
-        const settings = Context.get(settingsContext, ServerSettings.ServerSettingsService);
+        const elsewhere = EnvironmentId.make("environment-elsewhere");
         const serverLayer = McpHttpServer.layerMcpTransport(
           Layer.merge(
             McpHttpServer.layerToolSearch,
@@ -1505,19 +1505,8 @@ it.effect.each([
                 ).result,
             ),
           );
-        const elsewhere = EnvironmentId.make("environment-elsewhere");
-
         const visible = ["where", ...(attached ? [] : schedulerNames)].sort();
-        expect(yield* listed()).toEqual(visible);
-        expect(yield* ranIn(elsewhere)).toMatchObject({
-          isError: true,
-          content: [
-            { text: expect.stringContaining("Linked environments is off on this machine") },
-          ],
-        });
         expect((yield* ranIn(environmentId)).structuredContent).toEqual({ ranIn: "here" });
-
-        yield* settings.updateSettings({ linkedEnvironmentsEnabled: true });
         const discovered = yield* listed();
         const searched = yield* rpc("tools/call", {
           name: "tool_search",

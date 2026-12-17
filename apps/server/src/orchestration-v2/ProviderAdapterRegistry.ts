@@ -230,6 +230,7 @@ export const layerFromProviderInstanceRegistry: Layer.Layer<
 function makeRegistry(
   adapters: ReadonlyArray<ProviderAdapter.ProviderAdapterV2["Service"]>,
   companyModeActive: import("../atum/company/companyMode.ts").CompanyModeActive | null,
+  continuationKeys?: Readonly<Record<string, string>>,
 ): ProviderAdapterRegistryV2Shape {
   const visibleAdapters =
     companyModeActive === null
@@ -237,29 +238,50 @@ function makeRegistry(
       : adapters.filter((adapter) =>
           isCompanyAllowedInstance(companyModeActive, adapter.instanceId, adapter.driver),
         );
+  const get = Effect.fn("ProviderAdapterRegistry.get")(function* (instanceId: ProviderInstanceId) {
+    const adapter = visibleAdapters.find((candidate) => candidate.instanceId === instanceId);
+    if (!adapter) {
+      return yield* new ProviderAdapterRegistryLookupError({ instanceId });
+    }
+    return adapter;
+  });
   return {
-    get: Effect.fn("ProviderAdapterRegistry.get")(function* (instanceId) {
-      if (companyModeActive !== null && !isCompanyAllowedInstance(companyModeActive, instanceId)) {
-        return yield* new ProviderAdapterRegistryLookupError({ instanceId });
-      }
-      const adapter = visibleAdapters.find((candidate) => candidate.instanceId === instanceId);
-      if (!adapter) {
-        return yield* new ProviderAdapterRegistryLookupError({ instanceId });
-      }
-      return adapter;
-    }),
+    get,
     list: () => Effect.succeed(visibleAdapters.map((adapter) => adapter.instanceId)),
+    ...(continuationKeys === undefined
+      ? {}
+      : {
+          getMetadata: Effect.fn("ProviderAdapterRegistry.getMetadata")(function* (instanceId) {
+            const adapter = yield* get(instanceId);
+            const capabilities = yield* adapter
+              .getCapabilities()
+              .pipe(
+                Effect.mapError(
+                  (cause) => new ProviderAdapterRegistryMetadataError({ instanceId, cause }),
+                ),
+              );
+            return {
+              driver: adapter.driver,
+              continuationKey: continuationKeys[instanceId] ?? `${adapter.driver}:${instanceId}`,
+              enabled: true,
+              capabilities,
+            };
+          }),
+        }),
   };
 }
 
 export function layerFromAdapters(
   adapters: ReadonlyArray<ProviderAdapter.ProviderAdapterV2["Service"]>,
+  options?: { readonly continuationKeys?: Readonly<Record<string, string>> },
 ): Layer.Layer<ProviderAdapterRegistryV2> {
   return Layer.effect(
     ProviderAdapterRegistryV2,
     getActiveCompanyMode.pipe(
       Effect.map((companyModeActive) =>
-        ProviderAdapterRegistryV2.of(makeRegistry(adapters, companyModeActive)),
+        ProviderAdapterRegistryV2.of(
+          makeRegistry(adapters, companyModeActive, options?.continuationKeys),
+        ),
       ),
     ),
   );

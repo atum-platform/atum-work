@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The existing license generator reads installed manifests with Node.
+// oxlint-disable effecttsgo/node-builtin-import -- The existing license generator reads installed manifests with Node.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import { generateThirdPartyLicenseManifest } from "../lib/third-party-licenses.ts";

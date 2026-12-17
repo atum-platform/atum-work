@@ -35,7 +35,7 @@ NodeTest.test("verifySeamsSurface confirms all 6 S-1 extension points are export
 });
 
 NodeTest.test(
-  "verifyUpstreamPinnedSuites confirms every STOCK_CODE_MODE_SUITES file is byte-identical to v0.1.15",
+  "verifyUpstreamPinnedSuites confirms every STOCK_CODE_MODE_SUITES file is byte-identical to v0.1.16",
   () => {
     const result = verifyUpstreamPinnedSuites();
     NodeAssert.equal(result.upstreamTag, PINNED_UPSTREAM_TAG);
@@ -46,7 +46,7 @@ NodeTest.test(
 NodeTest.test("verifyUpstreamPinnedSuites rejects fork-modified upstream test files", () => {
   NodeAssert.throws(
     () => verifyUpstreamPinnedSuites({ suites: ["src/threadRoutes.test.ts"] }),
-    /differs from pinned v0\.1\.15/u,
+    /differs from pinned v0\.1\.16/u,
   );
 });
 
