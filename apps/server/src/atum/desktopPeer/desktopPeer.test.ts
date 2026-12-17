@@ -45,8 +45,7 @@ function deps(overrides: Partial<DesktopPeerExchangeDeps> = {}): DesktopPeerExch
     enabled: true,
     connector: fakeConnector({ ok: true, callerDeviceServiceId: "caller-air" }).connector,
     environmentId: Effect.succeed(TARGET_ENVIRONMENT_ID),
-    mintBootstrap: () =>
-      Effect.succeed(Option.some({ credential: "minted-one-time", expiresAtMs: 1_234 })),
+    mintBootstrap: () => Effect.succeedSome({ credential: "minted-one-time", expiresAtMs: 1_234 }),
     ...overrides,
   };
 }
@@ -322,7 +321,7 @@ describe("POST /api/atum/desktop-peer/exchange", () => {
 
   it.effect("answers 503 when minting fails", () =>
     Effect.gen(function* () {
-      const post = yield* serve(deps({ mintBootstrap: () => Effect.succeed(Option.none()) }));
+      const post = yield* serve(deps({ mintBootstrap: () => Effect.succeedNone }));
       const response = yield* post(postJson(JSON.stringify({ assertion: "a" })));
       expect(response.status).toBe(503);
       expect(response.body).not.toHaveProperty("bootstrapToken");
