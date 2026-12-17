@@ -4,7 +4,6 @@ import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 
 import type { OrchestrationV2ProviderFailure } from "@t3tools/contracts";
-import type { AcpPromptOutcomeOptions } from "@t3tools/provider-acp/server/adapter";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -209,22 +208,10 @@ function verificationErrorInfo(text: string) {
   return undefined;
 }
 
-// Some agy builds emit the error as their entire reply before (or without) logging step 17.
-function standaloneBanner(reply: string | undefined): string | undefined {
-  const text = reply?.trim();
-  if (!text?.startsWith("⚠") || text.length > MAX_ERROR_PAYLOAD_BYTES) return undefined;
-  const body = /^⚠\uFE0F? (.+)$/u.exec(text)?.[1];
-  if (body === undefined) return undefined;
-  if (body.startsWith("agent executor error: ")) return body;
-  const match = statusError(body);
-  return match?.[0] === body && /^[45]/.test(match[1]!) ? body : undefined;
-}
-
 function turnFailure(
   stopReason: EffectAcpSchema.StopReason,
   step: LastStep | undefined,
   now: DateTime.Utc | undefined,
-  standaloneAssistantText?: string,
 ):
   | {
       readonly failure: OrchestrationV2ProviderFailure;
@@ -235,9 +222,7 @@ function turnFailure(
   const errorText =
     step?.type === ERROR_STEP_TYPE
       ? new TextDecoder().decode(step.payload ?? new Uint8Array())
-      : stopReason === "end_turn"
-        ? standaloneBanner(standaloneAssistantText)
-        : undefined;
+      : undefined;
   // The agent maps only the SDK's QUOTA_EXHAUSTED stop reason to `refusal`.
   if (errorText === undefined && stopReason !== "refusal") return undefined;
   const text = errorText ?? "";
@@ -307,7 +292,7 @@ const conversationSegments = ["antigravity-acp", "conversations"];
 
 type PromptOutcomeCheck = (
   result: EffectAcpSchema.PromptResponse,
-  options?: AcpPromptOutcomeOptions,
+  options?: { readonly retired?: boolean },
 ) => Effect.Effect<ReturnType<typeof turnFailure> | "completed">;
 
 interface PromptBaseline {
@@ -324,25 +309,16 @@ const promptBaselines = new WeakMap<PromptOutcomeCheck, PromptBaseline>();
  * Antigravity reports an upstream API failure as a chat message and `end_turn`. Its
  * session log ends that turn with an error step, so the check reads only steps the
  * current prompt added, read-only, from this session's own unlinked database. Without
- * that evidence only a typed refusal or a standalone harness banner fails the turn.
+ * that evidence a typed `refusal` still fails the turn.
  */
 export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.watch")(function* (
-  profileDirectory: string | undefined,
+  profileDirectory: string,
   sessionId: string,
   turnStart?: PromptOutcomeCheck,
 ) {
-  const withoutLog: PromptOutcomeCheck = (result, options) =>
-    DateTime.now.pipe(
-      Effect.map((now) =>
-        turnFailure(
-          result.stopReason,
-          undefined,
-          options?.retired ? undefined : now,
-          options?.standaloneAssistantText,
-        ),
-      ),
-    );
-  if (profileDirectory === undefined || !NATIVE_SESSION_ID.test(sessionId)) return withoutLog;
+  const typedOnly: PromptOutcomeCheck = (result) =>
+    DateTime.now.pipe(Effect.map((now) => turnFailure(result.stopReason, undefined, now)));
+  if (!NATIVE_SESSION_ID.test(sessionId)) return typedOnly;
   const segments = [...conversationSegments, `${sessionId}.db`];
   const before = yield* Effect.tryPromise({
     try: async () => {
@@ -366,7 +342,7 @@ export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.w
   }).pipe(Effect.orElseSucceed(() => undefined));
   if (before === undefined) {
     yield* Effect.logWarning("The Antigravity session log is not this session's own file.");
-    return withoutLog;
+    return typedOnly;
   }
   const startIndex =
     before.startIndex ??
@@ -376,7 +352,7 @@ export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.w
     ));
   if (startIndex === undefined) {
     yield* Effect.logWarning("Could not read the Antigravity session log before the prompt.");
-    return withoutLog;
+    return typedOnly;
   }
   // A turn baseline from an earlier copy of this session's log has no bearing on this one.
   const turnBaseline = turnStart === undefined ? undefined : promptBaselines.get(turnStart);
@@ -393,7 +369,7 @@ export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.w
       : startIndex;
   const check: PromptOutcomeCheck = Effect.fn("AntigravityTurnOutcome.check")(function* (
     result: EffectAcpSchema.PromptResponse,
-    options?: AcpPromptOutcomeOptions,
+    options?: { readonly retired?: boolean },
   ) {
     // The same file as before the prompt, or one this prompt created, still unlinked.
     const after = yield* Effect.tryPromise({
@@ -415,7 +391,7 @@ export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.w
     // A retired prompt's check runs long after the error, so a relative delay has no anchor.
     const retired = options?.retired === true;
     const now = retired ? undefined : yield* DateTime.now;
-    const failure = turnFailure(result.stopReason, step, now, options?.standaloneAssistantText);
+    const failure = turnFailure(result.stopReason, step, now);
     // The reply finished but session/prompt never answered.
     const finished =
       retired &&

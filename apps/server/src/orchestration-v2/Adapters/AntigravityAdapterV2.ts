@@ -50,7 +50,7 @@ import {
   readAntigravitySubagentTranscript,
 } from "../../provider/acp/AntigravityChildWork.ts";
 import { readAntigravityClientTextFile } from "../../provider/acp/AntigravityClientFiles.ts";
-import { watchAntigravityPromptOutcome } from "../../provider/acp/AntigravityTurnOutcome.ts";
+import { watchAtumAntigravityPromptOutcome } from "../../provider/acp/AtumAntigravityTurnOutcome.ts";
 import {
   antigravityApprovalOptions,
   antigravitySwarmAddChildSessionId,
@@ -449,7 +449,7 @@ export function makeAntigravityAcpAdapterFlavor(
     reportsPerTurnPromptUsage: true,
     geminiPromptUsage: true,
     watchPromptOutcome: (sessionId, turnStart) =>
-      watchAntigravityPromptOutcome(profileDirectory, sessionId, turnStart),
+      watchAtumAntigravityPromptOutcome(profileDirectory, sessionId, turnStart),
     ...(profileDirectory === undefined
       ? {}
       : {
