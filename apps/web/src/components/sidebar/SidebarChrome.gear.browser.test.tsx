@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
+import "~/index.css";
+import "~/atum/shell-kit/atum-shell.css";
 import { render, stubGlobal } from "../../../test/render";
 import { SidebarProvider } from "../ui/sidebar";
 import { SidebarChromeFooter } from "./SidebarChrome";
@@ -35,8 +37,8 @@ function atumHost(build: "0" | "1", bridge?: unknown): Disposable {
   };
 }
 
-async function pressPreferences() {
-  const screen = await render(
+function renderSidebar(path = "/environment-one/thread-one") {
+  return render(
     <SidebarProvider defaultOpen>
       <SidebarThreadHeader
         hasProjects={false}
@@ -57,13 +59,49 @@ async function pressPreferences() {
       />
       <SidebarChromeFooter />
     </SidebarProvider>,
-    { router: "/environment-one/thread-one" },
+    { router: path },
   );
+}
+
+async function pressPreferences() {
+  const screen = await renderSidebar();
   await userEvent.click(page.getByRole("button", { name: "Settings" }));
   return screen;
 }
 
 describe("Work preferences in Atum", () => {
+  // REQ-DESKTOP-SIDEBAR-CHROME-LAYOUT-01: as the desktop's MatrixScreenPreferencesButton, the sliders
+  // sit bottom-right in the panel foot, never on the search row.
+  it("anchors the sliders bottom-right in the panel foot, off the search row", async () => {
+    using _host = atumHost("1");
+    await using _screen = await renderSidebar();
+    const settings = page.getByRole("button", { name: "Settings" }).element() as HTMLElement;
+    const foot = document.querySelector<HTMLElement>("[data-atum-panel-foot]");
+    expect(foot).not.toBeNull();
+    expect(foot!.contains(settings)).toBe(true);
+    expect(settings.closest("[data-atum-panel-search]")).toBeNull();
+    expect(document.querySelectorAll("[data-atum-screen-preferences]")).toHaveLength(1);
+    expect(settings.hasAttribute("data-atum-screen-preferences")).toBe(true);
+    expect(settings.querySelector("svg[aria-hidden]")).not.toBeNull();
+    // Last in the foot, pushed to its end: flush with the foot's right padding.
+    const item = settings.closest("li")!;
+    expect(item.parentElement).toBe(foot);
+    expect(item.nextElementSibling).toBeNull();
+    expect(item.classList.contains("ms-auto")).toBe(true);
+    const footBox = foot!.getBoundingClientRect();
+    const paddingRight = Number.parseFloat(getComputedStyle(foot!).paddingRight) || 0;
+    const gap = footBox.right - paddingRight - settings.getBoundingClientRect().right;
+    expect(Math.round(gap)).toBe(0);
+  });
+
+  it("hides the sliders on a utility page, where the foot leads Back", async () => {
+    using _host = atumHost("1");
+    await using _screen = await renderSidebar("/pull-requests");
+    await expect.element(page.getByRole("button", { name: "Back" })).toBeInTheDocument();
+    expect(page.getByRole("button", { name: "Settings" }).query()).toBeNull();
+    expect(document.querySelector("[data-atum-screen-preferences]")).toBeNull();
+  });
+
   it("opens Atum's Settings › Work and leaves Work where it was", async () => {
     const openSettings = vi.fn(async () => true);
     using _host = atumHost("1", { openSettings });
