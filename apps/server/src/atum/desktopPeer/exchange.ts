@@ -1,0 +1,122 @@
+import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
+import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+
+import type { DesktopPeerConnector } from "./connector.ts";
+import {
+  DESKTOP_PEER_EXCHANGE_PATH,
+  DESKTOP_PEER_LIMITS,
+  isJsonContentType,
+  parseDesktopPeerExchangeRequest,
+} from "./protocol.ts";
+
+const NO_STORE_HEADERS = {
+  "cache-control": "no-store",
+  "x-content-type-options": "nosniff",
+} as const;
+
+function json(status: number, body: unknown): HttpServerResponse.HttpServerResponse {
+  return HttpServerResponse.text(JSON.stringify(body), {
+    status,
+    contentType: "application/json",
+    headers: NO_STORE_HEADERS,
+  });
+}
+
+export interface DesktopPeerBootstrap {
+  readonly credential: string;
+  readonly expiresAtMs: number;
+}
+
+export interface DesktopPeerExchangeDeps {
+  /** `ATUM_WORK_DESKTOP_PEER_ENABLED=1`; anything else answers 404 as if the route were absent. */
+  readonly enabled: boolean;
+  /** Null without a loopback connector URL and token: 503. */
+  readonly connector: DesktopPeerConnector | null;
+  readonly environmentId: Effect.Effect<string>;
+  readonly mintBootstrap: (input: {
+    readonly callerDeviceServiceId: string;
+  }) => Effect.Effect<DesktopPeerBootstrap, unknown>;
+}
+
+type BodyRead =
+  | { readonly ok: true; readonly parsed: unknown }
+  | { readonly ok: false; readonly error: "body_too_large" | "invalid_request" };
+
+const refuseBody = (error: "body_too_large" | "invalid_request"): BodyRead => ({
+  ok: false,
+  error,
+});
+
+const readBoundedJson = Effect.fn("desktopPeer.readBoundedJson")(function* (
+  request: HttpServerRequest.HttpServerRequest,
+) {
+  const maxBytes = DESKTOP_PEER_LIMITS.maxRequestBodyBytes;
+  const declared = Number(request.headers["content-length"]);
+  if (Number.isFinite(declared) && declared > maxBytes) return refuseBody("body_too_large");
+  const collected = yield* request.stream.pipe(
+    Stream.runFold(
+      () => ({ chunks: [] as Array<Uint8Array>, total: 0 }),
+      (acc, chunk) => {
+        if (acc.total > maxBytes) return acc;
+        acc.total += chunk.byteLength;
+        if (acc.total <= maxBytes) acc.chunks.push(chunk);
+        return acc;
+      },
+    ),
+    Effect.option,
+  );
+  if (collected._tag === "None") return refuseBody("invalid_request");
+  if (collected.value.total > maxBytes) return refuseBody("body_too_large");
+  try {
+    const parsed: unknown = JSON.parse(Buffer.concat(collected.value.chunks).toString("utf8"));
+    return { ok: true, parsed } satisfies BodyRead;
+  } catch {
+    return refuseBody("invalid_request");
+  }
+});
+
+/** `POST /api/atum/desktop-peer/exchange`: an approved assertion becomes a one-time credential. */
+export const makeDesktopPeerExchangeHandler = (deps: DesktopPeerExchangeDeps) =>
+  Effect.gen(function* () {
+    if (!deps.enabled) return json(404, { error: "not_found" });
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    if (request.method !== "POST") return json(400, { error: "invalid_request" });
+    if (deps.connector === null) return json(503, { error: "unavailable" });
+    if (!isJsonContentType(request.headers["content-type"])) {
+      return json(400, { error: "invalid_request" });
+    }
+    const body = yield* readBoundedJson(request);
+    if (!body.ok) return json(400, { error: body.error });
+    const exchange = parseDesktopPeerExchangeRequest(body.parsed);
+    if (exchange === null) return json(400, { error: "invalid_request" });
+
+    const environmentId = yield* deps.environmentId;
+    const verdict = yield* deps.connector.verify({
+      assertion: exchange.assertion,
+      environmentId,
+    });
+    if (!verdict.ok) {
+      return json(verdict.status, {
+        error: verdict.status === 503 ? "unavailable" : "not_approved",
+      });
+    }
+    const minted = yield* deps
+      .mintBootstrap({ callerDeviceServiceId: verdict.callerDeviceServiceId })
+      .pipe(Effect.option);
+    if (minted._tag === "None") return json(503, { error: "unavailable" });
+    return json(200, {
+      bootstrapToken: minted.value.credential,
+      environmentId,
+      expiresAtMs: minted.value.expiresAtMs,
+    });
+  }).pipe(
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Desktop peer exchange failed", { cause }).pipe(
+        Effect.as(json(503, { error: "unavailable" })),
+      ),
+    ),
+  );
+
+export const makeDesktopPeerRoute = (deps: DesktopPeerExchangeDeps) =>
+  HttpRouter.add("POST", DESKTOP_PEER_EXCHANGE_PATH, makeDesktopPeerExchangeHandler(deps));

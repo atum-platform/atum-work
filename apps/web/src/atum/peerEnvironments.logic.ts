@@ -1,0 +1,268 @@
+import type { EnvironmentMachineKind } from "@t3tools/contracts";
+
+/**
+ * `atum.work-desktop-peer/1`, webview half: the Atum Desktop host lists the owner's other Macs
+ * through `window.atumWork.getPeerEnvironments()`. Ready peers carry a one-time pairing credential
+ * their own server minted (`POST /api/atum/desktop-peer/exchange`); the webview pairs them through
+ * T3's native onboarding, so they join the environment catalog like any paired machine. The rest
+ * stay listed with an honest status. See docs/atum/work-desktop-peer-1217.md.
+ */
+
+export type PeerEnvironmentStatus =
+  | "ready"
+  | "connecting"
+  | "sleeping"
+  | "offline"
+  | "needs_update";
+
+/** One row as the Atum Desktop host reports it. Unknown fields are ignored. */
+export interface AtumWorkPeerEnvironmentEntry {
+  readonly id: string;
+  readonly label: string;
+  readonly reachable: boolean;
+  readonly status?: "sleeping" | "offline" | "needs_update" | "connecting";
+  readonly environmentId?: string | null;
+  readonly httpBaseUrl?: string | null;
+  readonly wsBaseUrl?: string | null;
+  readonly bootstrapToken?: string;
+  readonly machine?: EnvironmentMachineKind;
+}
+
+export interface AtumWorkPeerBridge {
+  readonly getPeerEnvironments?: () =>
+    | Promise<ReadonlyArray<AtumWorkPeerEnvironmentEntry>>
+    | ReadonlyArray<AtumWorkPeerEnvironmentEntry>;
+}
+
+export interface PeerEnvironment {
+  readonly id: string;
+  readonly label: string;
+  readonly status: PeerEnvironmentStatus;
+  readonly environmentId: string | null;
+  readonly httpBaseUrl: string | null;
+  readonly bootstrapToken: string | null;
+  readonly machine: EnvironmentMachineKind;
+}
+
+const MACHINE_KINDS: ReadonlySet<string> = new Set<EnvironmentMachineKind>([
+  "server",
+  "cloud",
+  "linux",
+  "desktop",
+  "laptop",
+  "mac-mini",
+  "mac-studio",
+]);
+
+const REPORTED_STATUSES: ReadonlySet<string> = new Set([
+  "sleeping",
+  "offline",
+  "needs_update",
+  "connecting",
+]);
+const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(["127.0.0.1", "localhost", "[::1]"]);
+const MAX_ID_LENGTH = 256;
+const MAX_LABEL_LENGTH = 120;
+const MAX_TOKEN_LENGTH = 4_096;
+
+/** Only the peer's tunnel (https) is accepted; plain http only on loopback, for local testing. */
+export function normalizePeerHttpBaseUrl(value: unknown): string | null {
+  if (typeof value !== "string" || value.length === 0) return null;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+  if (url.username !== "" || url.password !== "") return null;
+  if (url.protocol === "https:" || (url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname))) {
+    return url.origin;
+  }
+  return null;
+}
+
+function nonEmptyString(value: unknown, max: number): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 && trimmed.length <= max ? trimmed : null;
+}
+
+/** Malformed rows are dropped, never guessed at; duplicates keep the first. */
+export function normalizePeerEnvironments(raw: unknown): ReadonlyArray<PeerEnvironment> {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const peers: Array<PeerEnvironment> = [];
+  for (const candidate of raw as ReadonlyArray<unknown>) {
+    if (candidate === null || typeof candidate !== "object") continue;
+    const entry = candidate as Record<string, unknown>;
+    const id = nonEmptyString(entry.id, MAX_ID_LENGTH);
+    if (id === null || seen.has(id)) continue;
+    seen.add(id);
+    const label = nonEmptyString(entry.label, MAX_LABEL_LENGTH) ?? id;
+    const reachable = entry.reachable === true;
+    const httpBaseUrl = normalizePeerHttpBaseUrl(entry.httpBaseUrl);
+    const bootstrapToken = nonEmptyString(entry.bootstrapToken, MAX_TOKEN_LENGTH);
+    const environmentId = nonEmptyString(entry.environmentId, MAX_ID_LENGTH);
+    const reported =
+      typeof entry.status === "string" && REPORTED_STATUSES.has(entry.status)
+        ? (entry.status as PeerEnvironmentStatus)
+        : null;
+    const status: PeerEnvironmentStatus =
+      reachable && httpBaseUrl !== null && bootstrapToken !== null
+        ? "ready"
+        : (reported ?? (reachable ? "connecting" : "offline"));
+    peers.push({
+      id,
+      label,
+      status,
+      environmentId,
+      httpBaseUrl: status === "ready" ? httpBaseUrl : null,
+      bootstrapToken: status === "ready" ? bootstrapToken : null,
+      machine:
+        typeof entry.machine === "string" && MACHINE_KINDS.has(entry.machine)
+          ? (entry.machine as EnvironmentMachineKind)
+          : "desktop",
+    });
+  }
+  return peers.toSorted((a, b) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id));
+}
+
+/**
+ * Ready peers to pair now: each credential is one-time, so it is tried once, and a peer already
+ * connected keeps the session it has instead of minting another.
+ */
+export function peersToPair(
+  peers: ReadonlyArray<PeerEnvironment>,
+  context: {
+    readonly connectedEnvironmentIds: ReadonlySet<string>;
+    readonly attemptedTokens: ReadonlySet<string>;
+    readonly pairedEnvironmentIdByPeer: ReadonlyMap<string, string>;
+  },
+): ReadonlyArray<PeerEnvironment> {
+  return peers.filter((peer) => {
+    if (peer.status !== "ready" || peer.bootstrapToken === null) return false;
+    if (context.attemptedTokens.has(peer.bootstrapToken)) return false;
+    const environmentId = peer.environmentId ?? context.pairedEnvironmentIdByPeer.get(peer.id);
+    return environmentId === undefined || !context.connectedEnvironmentIds.has(environmentId);
+  });
+}
+
+/** What the picker shows for a peer: ready but not yet in the catalog reads as connecting. */
+export function peerDisplayStatus(
+  peer: PeerEnvironment,
+  connectedEnvironmentIds: ReadonlySet<string>,
+  pairedEnvironmentIdByPeer: ReadonlyMap<string, string>,
+): "available" | Exclude<PeerEnvironmentStatus, "ready"> {
+  if (peer.status !== "ready") return peer.status;
+  const environmentId = peer.environmentId ?? pairedEnvironmentIdByPeer.get(peer.id) ?? null;
+  return environmentId !== null && connectedEnvironmentIds.has(environmentId)
+    ? "available"
+    : "connecting";
+}
+
+export function peerEnvironmentIdFor(
+  peer: PeerEnvironment,
+  pairedEnvironmentIdByPeer: ReadonlyMap<string, string>,
+): string | null {
+  return peer.environmentId ?? pairedEnvironmentIdByPeer.get(peer.id) ?? null;
+}
+
+export const PEER_ENVIRONMENTS_POLL_MS = 15_000;
+
+export interface PeerEnvironmentsSnapshot {
+  readonly peers: ReadonlyArray<PeerEnvironment>;
+  /** Peer id to the environment id its pairing registered, for peers the host did not name one. */
+  readonly pairedEnvironmentIdByPeer: ReadonlyMap<string, string>;
+}
+
+export interface PeerPairingInput {
+  readonly host: string;
+  readonly pairingCode: string;
+  readonly expectedEnvironmentId?: string;
+}
+
+export interface PeerEnvironmentSyncDeps {
+  readonly bridge: AtumWorkPeerBridge;
+  /** Native T3 pairing; resolves the registered environment id, or null when it did not pair. */
+  readonly pair: (input: PeerPairingInput) => Promise<string | null>;
+  readonly connectedEnvironmentIds: () => ReadonlySet<string>;
+  readonly onError?: (cause: unknown) => void;
+}
+
+export interface PeerEnvironmentSync {
+  readonly refresh: () => Promise<void>;
+  readonly getSnapshot: () => PeerEnvironmentsSnapshot;
+  readonly subscribe: (listener: () => void) => () => void;
+}
+
+export const EMPTY_PEER_ENVIRONMENTS_SNAPSHOT: PeerEnvironmentsSnapshot = {
+  peers: [],
+  pairedEnvironmentIdByPeer: new Map(),
+};
+
+/** One host poll at a time; each one-time credential is offered to native pairing once. */
+export function createPeerEnvironmentSync(deps: PeerEnvironmentSyncDeps): PeerEnvironmentSync {
+  let snapshot = EMPTY_PEER_ENVIRONMENTS_SNAPSHOT;
+  let inFlight: Promise<void> | null = null;
+  const attemptedTokens = new Set<string>();
+  const listeners = new Set<() => void>();
+
+  const publish = (next: PeerEnvironmentsSnapshot) => {
+    snapshot = next;
+    for (const listener of listeners) listener();
+  };
+
+  const pairPeer = async (peer: PeerEnvironment) => {
+    if (peer.httpBaseUrl === null || peer.bootstrapToken === null) return;
+    attemptedTokens.add(peer.bootstrapToken);
+    const environmentId = await deps
+      .pair({
+        host: peer.httpBaseUrl,
+        pairingCode: peer.bootstrapToken,
+        ...(peer.environmentId !== null ? { expectedEnvironmentId: peer.environmentId } : {}),
+      })
+      .catch((cause: unknown) => {
+        deps.onError?.(cause);
+        return null;
+      });
+    if (environmentId === null || snapshot.pairedEnvironmentIdByPeer.get(peer.id) === environmentId)
+      return;
+    const paired = new Map(snapshot.pairedEnvironmentIdByPeer);
+    paired.set(peer.id, environmentId);
+    publish({ ...snapshot, pairedEnvironmentIdByPeer: paired });
+  };
+
+  const poll = async () => {
+    const read = deps.bridge.getPeerEnvironments;
+    if (typeof read !== "function") return;
+    let raw: unknown;
+    try {
+      raw = await read();
+    } catch (cause) {
+      deps.onError?.(cause);
+      return;
+    }
+    const peers = normalizePeerEnvironments(raw);
+    publish({ ...snapshot, peers });
+    const pending = peersToPair(peers, {
+      connectedEnvironmentIds: deps.connectedEnvironmentIds(),
+      attemptedTokens,
+      pairedEnvironmentIdByPeer: snapshot.pairedEnvironmentIdByPeer,
+    });
+    await Promise.all(pending.map(pairPeer));
+  };
+
+  return {
+    refresh: () => {
+      inFlight ??= poll().finally(() => {
+        inFlight = null;
+      });
+      return inFlight;
+    },
+    getSnapshot: () => snapshot,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+}

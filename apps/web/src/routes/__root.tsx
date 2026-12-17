@@ -21,6 +21,7 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { APP_DISPLAY_NAME, APP_VERSION } from "../branding";
 import { AtumStartupReport } from "../atum/StartupReport";
+import { AtumPeerEnvironmentSync } from "../atum/peerEnvironments";
 import { AppSidebarLayout } from "../components/AppSidebarLayout";
 import { CommandPalette } from "../components/CommandPalette";
 import { CustomSnoozeDialogHost, UseInAnotherAppDialogHost } from "../components/LazyRootDialogs";
@@ -258,6 +259,7 @@ function RootRouteBranch() {
   return (
     <>
       {import.meta.env.VITE_ATUM_WORK_BUILD === "1" ? <AtumStartupReport /> : null}
+      {import.meta.env.VITE_ATUM_WORK_BUILD === "1" ? <AtumPeerEnvironmentSync /> : null}
       <ChatGptWelcomeCoordinator />
       {isWelcome ? (
         <>

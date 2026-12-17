@@ -21,6 +21,11 @@ import { useWorkStarter } from "../atum/useWorkStarter";
 import { syncWorkDraftDefault } from "../atum/workDraftDefault";
 import { useWorkLanguage } from "../atum/workProjects";
 import { WorkThreadDetailsPanel } from "../atum/WorkThreadDetailsPanel";
+import {
+  PeerMachineStatus,
+  WorkMachinePicker,
+  useWorkMachinePresence,
+} from "../atum/WorkMachinePicker";
 import { WorkPet } from "../atum/WorkPet";
 import { useAutoswitchCoversLimit } from "./chat/ComposerAutoswitch";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
@@ -2180,16 +2185,26 @@ export default function ChatView(props: ChatViewProps) {
           providerSubagentModels,
           reportedModelSelection,
         );
+  // REQ-WORK-CODE-MACHINE-PICKER-01: the owner's other Macs (atum.work-desktop-peer/1).
+  const workMachinePresence = useWorkMachinePresence(
+    logicalProjectEnvironments,
+    activeThread?.environmentId ?? null,
+  );
+  const composerHasMachineContext =
+    Boolean(activeThread) && activeProject !== null && !showProviderSubagentBar;
   const showComposerContextStrip =
     !embedded &&
     !atumWork &&
-    shouldShowComposerContextStrip({
+    (shouldShowComposerContextStrip({
       isDraftHeroState,
       persistInActiveThreads: settings.persistComposerContextStrip,
       hasActiveProject: activeProject !== null && !showProviderSubagentBar,
       isGitRepo,
       showEnvironmentIndicator: showComposerEnvironmentIndicator,
-    });
+    }) ||
+      (composerHasMachineContext && workMachinePresence.hasUnavailablePeers));
+  const showWorkMachinePicker =
+    !embedded && atumWork && composerHasMachineContext && workMachinePresence.pickerVisible;
   const terminalShortcutLabelOptions = {
     context: {
       terminalFocus: true,
@@ -4335,7 +4350,9 @@ export default function ChatView(props: ChatViewProps) {
                     <ChildThreadApprovals threadRef={activeThreadRef} />
                     <div className="relative">
                       {workPetStage ? <WorkPet openThreadRef={activeThreadRef} /> : null}
-                      <ComposerSurface.Shell contextRow={showComposerContextStrip}>
+                      <ComposerSurface.Shell
+                        contextRow={showComposerContextStrip || showWorkMachinePicker}
+                      >
                         <ComposerSurface.Host
                           inert={queuedRunEdit.isSaving}
                           aria-busy={queuedRunEdit.isSaving}
@@ -4609,30 +4626,47 @@ export default function ChatView(props: ChatViewProps) {
                                       : undefined
                                   }
                                   availableEnvironments={logicalProjectEnvironments}
-                                  {...(isServerThread || atumWork
-                                    ? {}
-                                    : {
-                                        trailing: (
-                                          <ComposerContextPermissions
-                                            environmentId={environmentId}
-                                            runtimeMode={runtimeMode}
-                                            supportedRuntimeModes={draftSupportedRuntimeModes(
-                                              activeProviderStatus?.supportedRuntimeModes,
-                                              multipleModelSelections,
-                                              providerStatuses,
-                                            )}
-                                            instanceId={draftRuntimeModeLimitsInstance(
-                                              activeProviderStatus?.instanceId,
-                                              multipleModelSelections,
-                                            )}
-                                            cwd={gitCwd}
-                                            onRuntimeModeChange={handleRuntimeModeChangeStable}
-                                          />
-                                        ),
-                                      })}
+                                  trailing={
+                                    <>
+                                      {isServerThread || atumWork ? null : (
+                                        <ComposerContextPermissions
+                                          environmentId={environmentId}
+                                          runtimeMode={runtimeMode}
+                                          supportedRuntimeModes={draftSupportedRuntimeModes(
+                                            activeProviderStatus?.supportedRuntimeModes,
+                                            multipleModelSelections,
+                                            providerStatuses,
+                                          )}
+                                          instanceId={draftRuntimeModeLimitsInstance(
+                                            activeProviderStatus?.instanceId,
+                                            multipleModelSelections,
+                                          )}
+                                          cwd={gitCwd}
+                                          onRuntimeModeChange={handleRuntimeModeChangeStable}
+                                        />
+                                      )}
+                                      <PeerMachineStatus
+                                        environments={logicalProjectEnvironments}
+                                        activeEnvironmentId={activeThread.environmentId}
+                                      />
+                                    </>
+                                  }
                                 />
                               </div>
                             )}
+                            {showWorkMachinePicker && activeThread ? (
+                              <div className="pointer-events-auto">
+                                <ComposerSurface.ContextStrip className="gap-1 font-normal text-foreground/70 text-xs dark:text-muted-foreground">
+                                  <WorkMachinePicker
+                                    environments={logicalProjectEnvironments}
+                                    activeEnvironmentId={activeThread.environmentId}
+                                    {...(canChangeEnvironment
+                                      ? { onEnvironmentChange: onEnvironmentChangeStable }
+                                      : {})}
+                                  />
+                                </ComposerSurface.ContextStrip>
+                              </div>
+                            ) : null}
                           </div>
                         </div>
                       </ComposerSurface.Shell>

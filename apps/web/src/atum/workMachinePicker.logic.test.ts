@@ -1,0 +1,139 @@
+import { EnvironmentId } from "@t3tools/contracts";
+import { describe, expect, it } from "vite-plus/test";
+
+import type { EnvironmentOption } from "../components/BranchToolbar.logic";
+import { normalizePeerEnvironments } from "./peerEnvironments.logic";
+import { buildWorkMachinePickerModel } from "./workMachinePicker.logic";
+import {
+  WORK_MACHINE_PICKER_COPY,
+  workMachinePickerCopy,
+  workMachinePickerLocale,
+} from "./workMachinePickerCopy";
+
+const LOCAL = EnvironmentId.make("env-air");
+const MINI = EnvironmentId.make("env-mini");
+
+const thisMac: EnvironmentOption = {
+  environmentId: LOCAL,
+  projectId: null,
+  label: "Local",
+  isPrimary: true,
+  machine: "laptop",
+};
+const mini: EnvironmentOption = {
+  environmentId: MINI,
+  projectId: null,
+  label: "NM’s Mac mini",
+  isPrimary: false,
+  machine: "mac-mini",
+};
+
+const base = {
+  activeEnvironmentId: LOCAL,
+  canChangeEnvironment: true,
+  peers: [],
+  connectedEnvironmentIds: new Set<string>([LOCAL]),
+  pairedEnvironmentIdByPeer: new Map<string, string>(),
+};
+
+describe("buildWorkMachinePickerModel", () => {
+  it("stays hidden for one Mac with no peers", () => {
+    const model = buildWorkMachinePickerModel({ ...base, environments: [thisMac] });
+    expect(model.visible).toBe(false);
+  });
+
+  it("offers every connected machine on a draft, This Mac first and active", () => {
+    const model = buildWorkMachinePickerModel({ ...base, environments: [thisMac, mini] });
+    expect(model.visible).toBe(true);
+    expect(model.locked).toBe(false);
+    expect(model.active?.environmentId).toBe(LOCAL);
+    expect(model.active?.label).toBeNull();
+    expect(model.rows.map((row) => [row.label, row.selectable, row.status])).toEqual([
+      [null, true, "available"],
+      ["NM’s Mac mini", true, "available"],
+    ]);
+    expect(model.showSignInHint).toBe(true);
+  });
+
+  it("locks a started thread to its machine", () => {
+    const model = buildWorkMachinePickerModel({
+      ...base,
+      activeEnvironmentId: MINI,
+      canChangeEnvironment: false,
+      environments: [thisMac, mini],
+    });
+    expect(model.locked).toBe(true);
+    expect(model.active?.label).toBe("NM’s Mac mini");
+    expect(model.rows.map((row) => row.selectable)).toEqual([false, true]);
+  });
+
+  it("shows sleeping, offline, updating and connecting Macs as disabled rows", () => {
+    const peers = normalizePeerEnvironments([
+      { id: "a", label: "Studio", reachable: false, status: "sleeping" },
+      { id: "b", label: "Old Air", reachable: false },
+      { id: "c", label: "iMac", reachable: false, status: "needs_update" },
+      {
+        id: "d",
+        label: "Mini",
+        reachable: true,
+        httpBaseUrl: "https://mini.tunnel.example",
+        bootstrapToken: "t",
+      },
+    ]);
+    const model = buildWorkMachinePickerModel({ ...base, environments: [thisMac], peers });
+    expect(model.visible).toBe(true);
+    expect(model.showSignInHint).toBe(false);
+    expect(
+      model.rows.filter((row) => !row.selectable).map((row) => [row.label, row.status]),
+    ).toEqual([
+      ["iMac", "needs_update"],
+      ["Mini", "connecting"],
+      ["Old Air", "offline"],
+      ["Studio", "sleeping"],
+    ]);
+  });
+
+  it("lists a paired peer once, as its environment, not again as a peer", () => {
+    const peers = normalizePeerEnvironments([
+      {
+        id: "mini",
+        label: "Mini",
+        reachable: true,
+        httpBaseUrl: "https://mini.tunnel.example",
+        bootstrapToken: "t",
+      },
+    ]);
+    const model = buildWorkMachinePickerModel({
+      ...base,
+      environments: [thisMac, mini],
+      peers,
+      connectedEnvironmentIds: new Set([LOCAL, MINI]),
+      pairedEnvironmentIdByPeer: new Map([["mini", MINI]]),
+    });
+    expect(model.rows).toHaveLength(2);
+  });
+});
+
+describe("work machine picker copy", () => {
+  it("ships the locked English and Vietnamese strings verbatim", () => {
+    expect(WORK_MACHINE_PICKER_COPY).toEqual({
+      runOn: { en: "Run on", vi: "Chạy trên" },
+      chooseMachine: { en: "Choose which machine to work on", vi: "Chọn máy để làm việc" },
+      thisMac: { en: "This Mac", vi: "Máy Mac này" },
+      sleeping: { en: "Sleeping", vi: "Đang ngủ" },
+      offline: { en: "Offline", vi: "Ngoại tuyến" },
+      needsUpdate: { en: "Needs update", vi: "Cần cập nhật" },
+      connecting: { en: "Connecting…", vi: "Đang kết nối…" },
+      signInHint: {
+        en: "Sign in to Atum on another Mac to run Work or Code there.",
+        vi: "Đăng nhập Atum trên máy Mac khác để chạy Work hoặc Code trên máy đó.",
+      },
+    });
+  });
+
+  it("reads Vietnamese for vi and English for every other app language", () => {
+    expect(workMachinePickerLocale("vi")).toBe("vi");
+    expect(workMachinePickerLocale("ja")).toBe("en");
+    expect(workMachinePickerCopy("thisMac", workMachinePickerLocale("zh-Hant"))).toBe("This Mac");
+  });
+});

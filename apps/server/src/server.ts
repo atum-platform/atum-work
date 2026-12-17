@@ -105,6 +105,7 @@ import * as TerminalManager from "./terminal/Manager.ts";
 import * as McpHttpServer from "./mcp/McpHttpServer.ts";
 import * as AtumAdmission from "./mcp/toolkits/atum/admission.ts";
 import * as PhoneDoorHttp from "./atum/phone/http.ts";
+import * as DesktopPeerHttp from "./atum/desktopPeer/http.ts";
 import * as PhoneOwnerSessionRegistry from "./atum/phone/ownerSessionRegistry.ts";
 import * as PhoneDoorStore from "./atum/phone/phoneStore.ts";
 import * as CompanyMode from "./atum/company/companyMode.ts";
@@ -1020,6 +1021,8 @@ const layerMakeRoutes = Layer.mergeAll(
     ),
   ),
   AtumAdmission.layer,
+  // Mounts only with ATUM_WORK_DESKTOP_PEER_ENABLED=1, outside company mode and managed policy.
+  DesktopPeerHttp.layer,
   CompanyDoorHttp.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
