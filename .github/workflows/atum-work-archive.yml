@@ -20,7 +20,7 @@ on:
     inputs:
       pin:
         description: Upstream stable tag the fork is based on
-        default: v0.1.15
+        default: v0.1.16
         required: true
       version:
         description: Work runtime version to stamp
@@ -55,14 +55,14 @@ jobs:
       - name: Install locked web, server and scripts dependencies
         run: vp install --frozen-lockfile --filter=@t3tools/web... --filter=t3... --filter=@t3tools/scripts... --filter=@t3tools/oxlint-plugin-t3code...
       - name: Fetch the upstream stable tag the fork is based on
-        run: git fetch --no-tags https://github.com/pingdotgg/t3code "refs/tags/${{ inputs.pin || 'v0.1.15' }}:refs/tags/${{ inputs.pin || 'v0.1.15' }}"
+        run: git fetch --no-tags https://github.com/pingdotgg/t3code "refs/tags/${{ inputs.pin || 'v0.1.16' }}:refs/tags/${{ inputs.pin || 'v0.1.16' }}"
       - name: Fetch the Node LICENSE for the embedded Node version
         run: |
           node_version="$(node -p 'require("./package.json").engines.node')"
           test "$(node -p process.versions.node)" = "$node_version"
           curl -fsSL "https://raw.githubusercontent.com/nodejs/node/v${node_version}/LICENSE" -o "$RUNNER_TEMP/NODE_LICENSE"
       - name: Build the archive
-        run: node scripts/atum-work/build.mjs "${{ inputs.pin || 'v0.1.15' }}" atum-work/brand.json "$RUNNER_TEMP/NODE_LICENSE" "$RUNNER_TEMP/out" "${{ inputs.version || 'v0.1.17' }}"
+        run: node scripts/atum-work/build.mjs "${{ inputs.pin || 'v0.1.16' }}" atum-work/brand.json "$RUNNER_TEMP/NODE_LICENSE" "$RUNNER_TEMP/out" "${{ inputs.version || 'v0.1.17' }}"
       - name: Smoke-test the archive
         run: |
           node apps/web/node_modules/playwright/cli.js install --only-shell chromium

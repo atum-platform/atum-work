@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 // @effect-diagnostics nodeBuiltinImport:off -- Exercises SQLite journal cursor & turn-start snapshot across RunExecutionService turns.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -227,7 +228,7 @@ describe("Work typed userEdits journal, overflow collapse, and RunExecutionServi
                   writeWithEffects: () => Effect.succeed([]),
                   writeIfRunCurrent: () => Effect.succeed({ committed: true, storedEvents: [] }),
                 }),
-                IdAllocator.layer,
+                IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layer)),
                 ThreadCommandExecutor.layer,
                 Layer.mock(ProviderEventIngestor.ProviderEventIngestorV2)({
                   ingestNormalized: () => Effect.succeed([]),

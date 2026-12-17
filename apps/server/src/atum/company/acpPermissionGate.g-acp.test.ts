@@ -70,7 +70,7 @@ const layerInjectedRuntimeCatalog = Layer.mock(AcpRegistrySupport.AcpRegistryCat
 const layerTest = Layer.mergeAll(
   NodeServices.layer,
   NodeCryptoLayer.layer,
-  IdAllocator.layer,
+  IdAllocator.layer.pipe(Layer.provide(NodeCryptoLayer.layer)),
   McpProviderSessions.layer,
   layerHost,
   ServerSettings.layerTest(),

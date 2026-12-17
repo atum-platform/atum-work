@@ -96,7 +96,7 @@ it.live(
 
         const outsideToken = "outside.fixture";
         const server = McpHttpServer.layerMcpTransport(McpHttpServer.layerAtumToolkit).pipe(
-          Layer.provide(ServerSettings.layerTest({ linkedEnvironmentsEnabled: true })),
+          Layer.provide(ServerSettings.layerTest()),
           Layer.provide(
             Layer.mock(ThreadManagement.ThreadManagementService)({
               getThreadShell: () => Effect.sync(() => shell),

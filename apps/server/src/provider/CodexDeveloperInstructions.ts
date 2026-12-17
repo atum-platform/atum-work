@@ -61,7 +61,7 @@ export function buildCodexAdditionalContext(
   const isGitWorkspace = !isNonGitWorkWorkspace(runtime.workPresentation, runtime.runtimePolicy);
   const orchestrationSections = runtime.workPresentation
     ? workOrchestrationSections({ isGitWorkspace })
-    : t3CodeOrchestrationSections(availability.nativeSubagents);
+    : t3CodeOrchestrationSections(availability.nativeSubagents, { themeRouting: true });
   // Split values to fit per-entry caps; number keys because Codex emits them in key order.
   return {
     ...Object.fromEntries(

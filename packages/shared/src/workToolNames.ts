@@ -25,6 +25,8 @@ const aliases = [
   ["t3_theme_read", "theme_read"],
   ["t3_theme_set", "theme_set"],
   ["t3_thread_configure", "thread_configure"],
+  ["t3_thread_force_stop", "thread_force_stop"],
+  ["t3_thread_group", "thread_group"],
   ["t3_thread_handoff", "thread_handoff"],
   ["t3_thread_import", "thread_import"],
   ["t3_thread_interrupt", "thread_interrupt"],
