@@ -4,7 +4,10 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
-import { pruneBetterOfficeServerDuplicates } from "./pruneBetterOfficeRuntime.ts";
+import {
+  BETTEROFFICE_RUNTIME_FONT_OVERRIDES,
+  pruneBetterOfficeServerDuplicates,
+} from "./pruneBetterOfficeRuntime.ts";
 
 const test = process.env.VITEST ? (await import("vite-plus/test")).test : NodeTest.test;
 
@@ -113,5 +116,21 @@ test("pruneBetterOfficeServerDuplicates is a clean no-op when @betteroffice is a
     NodeAssert.deepEqual(result, { removedDirs: [], removedFiles: 0, bytesReclaimed: 0 });
   } finally {
     await NodeFSP.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("BETTEROFFICE_RUNTIME_FONT_OVERRIDES stays aligned with apps/web font pins", async () => {
+  const webPkgPath = NodePath.resolve(import.meta.dirname, "../../apps/web/package.json");
+  const webPkg = JSON.parse(await NodeFSP.readFile(webPkgPath, "utf8"));
+  const expected = webPkg.dependencies["@betteroffice/fonts"];
+  NodeAssert.equal(typeof expected, "string");
+  NodeAssert.equal(webPkg.dependencies["@betteroffice/fonts-cjk"], expected);
+  for (const pkg of [
+    "@betteroffice/fonts",
+    "@betteroffice/fonts-latin",
+    "@betteroffice/fonts-cjk",
+    "@betteroffice/fonts-intl",
+  ]) {
+    NodeAssert.equal(BETTEROFFICE_RUNTIME_FONT_OVERRIDES[pkg], expected);
   }
 });
