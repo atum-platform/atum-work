@@ -179,7 +179,7 @@ export interface PeerPairingInput {
 
 export interface PeerEnvironmentSyncDeps {
   readonly bridge: AtumWorkPeerBridge;
-  /** Native T3 pairing; resolves the registered environment id, or null when it did not pair. */
+  /** Native environment pairing; resolves the registered environment id, or null when it did not pair. */
   readonly pair: (input: PeerPairingInput) => Promise<string | null>;
   readonly connectedEnvironmentIds: () => ReadonlySet<string>;
   readonly onError?: (cause: unknown) => void;
