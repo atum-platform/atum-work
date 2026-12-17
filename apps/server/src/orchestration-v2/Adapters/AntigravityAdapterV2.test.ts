@@ -2515,6 +2515,77 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
   };
 });
 
+describe("AntigravityAdapterV2 standalone error banners", () => {
+  const banner = "⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument.";
+  const chunk = (text: string, messageId = "reply") =>
+    ({ sessionUpdate: "agent_message_chunk", messageId, content: { type: "text", text } }) as const;
+  const run = Effect.fnUntraced(function* (updates: ReadonlyArray<EffectAcpSchema.SessionUpdate>) {
+    const { startTurn, throughTerminal } = yield* openSessionWithRunningCommand(
+      {},
+      undefined,
+      undefined,
+      {
+        onPrompt: (_, send) =>
+          Effect.gen(function* () {
+            for (const update of updates) yield* send(update);
+            return { stopReason: "end_turn" as const };
+          }),
+      },
+    );
+    yield* startTurn(1, false);
+    return yield* throughTerminal;
+  });
+
+  it.effect("fails a chunked banner on end_turn without a session log or usage", () =>
+    Effect.gen(function* () {
+      const events = yield* run([chunk(banner.slice(0, 8)), chunk(banner.slice(8))]);
+      const terminal = events.at(-1);
+      assert.equal(terminal?.type === "turn.terminal" && terminal.status, "failed");
+      assert.deepInclude(terminal?.type === "turn.terminal" && terminal.failure, {
+        class: "provider_error",
+        code: "INVALID_ARGUMENT",
+        retryable: false,
+      });
+      const replies = events.flatMap((event) =>
+        event.type === "turn_item.updated" && event.turnItem.type === "assistant_message"
+          ? [event.turnItem]
+          : [],
+      );
+      assert.equal(replies.at(-1)?.status, "failed");
+      assert.isFalse(
+        replies.some((item) => item.status === "completed" || item.phase === "final_answer"),
+      );
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  const precedingUpdates: ReadonlyArray<EffectAcpSchema.SessionUpdate> = [
+    {
+      sessionUpdate: "tool_call",
+      toolCallId: "read",
+      title: "Read log",
+      kind: "read",
+      status: "completed",
+    },
+    {
+      sessionUpdate: "tool_call",
+      toolCallId: "steps",
+      title: "Run update_steps",
+      kind: "other",
+      status: "completed",
+      rawInput: { steps: [{ title: "Read log", status: "done" }] },
+    },
+    chunk("The request failed with this message:", "intro"),
+  ];
+  it.effect.each(precedingUpdates)(
+    "keeps a quoted banner following other output (%j)",
+    (preceding) =>
+      Effect.gen(function* () {
+        const terminal = (yield* run([preceding, chunk(banner)])).at(-1);
+        assert.equal(terminal?.type === "turn.terminal" && terminal.status, "completed");
+      }).pipe(Effect.provide(layerSession)),
+  );
+});
+
 describe("AntigravityAdapterV2 work after the prompt ends", () => {
   // agy sets `IsDaemon` on a command it does not wait for. When it exits, the agent replies
   // with no prompt open.

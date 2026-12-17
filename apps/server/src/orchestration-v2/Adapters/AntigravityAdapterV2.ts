@@ -448,11 +448,11 @@ export function makeAntigravityAcpAdapterFlavor(
     promptInactivityTimeout: "15 minutes",
     reportsPerTurnPromptUsage: true,
     geminiPromptUsage: true,
+    watchPromptOutcome: (sessionId, turnStart) =>
+      watchAntigravityPromptOutcome(profileDirectory, sessionId, turnStart),
     ...(profileDirectory === undefined
       ? {}
       : {
-          watchPromptOutcome: (sessionId, turnStart) =>
-            watchAntigravityPromptOutcome(profileDirectory, sessionId, turnStart),
           subagentsOutlivingPrompt: ({ sessionId, nativeTaskIds, childSessionIds }) =>
             readAntigravityChildrenAtWork({
               profileDirectory,

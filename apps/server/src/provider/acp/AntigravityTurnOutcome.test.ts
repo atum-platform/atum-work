@@ -7,6 +7,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import type { OrchestrationV2ProviderFailure } from "@t3tools/contracts";
+import type { AcpPromptOutcomeOptions } from "@t3tools/provider-acp/server/adapter";
 
 import { watchAntigravityPromptOutcome } from "./AntigravityTurnOutcome.ts";
 
@@ -150,7 +151,7 @@ describe("watchAntigravityPromptOutcome", () => {
       const turn = (
         steps: ReadonlyArray<readonly [number, Uint8Array]>,
         result: EffectAcpSchema.PromptResponse = { stopReason: "end_turn" },
-        options?: { readonly retired?: boolean },
+        options?: AcpPromptOutcomeOptions,
       ) =>
         Effect.gen(function* () {
           const check = yield* watchAntigravityPromptOutcome(profileDirectory, sessionId);
@@ -167,6 +168,52 @@ describe("watchAntigravityPromptOutcome", () => {
           [PLANNER_RESPONSE, reply],
         ]),
       );
+      const banner = "⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument.";
+      const end = { stopReason: "end_turn" } as const;
+      const checkBanner = (standaloneAssistantText: string) =>
+        turn([], end, { standaloneAssistantText });
+      assert.deepInclude((yield* checkBanner(banner))?.failure, {
+        class: "provider_error",
+        code: "INVALID_ARGUMENT",
+        message: "Request contains an invalid argument.",
+        retryable: false,
+      });
+      assert.deepInclude(
+        (yield* checkBanner(" ⚠ RESOURCE_EXHAUSTED (code 429): Try later. Resets in 42s.\n"))
+          ?.failure,
+        {
+          class: "usage_limit",
+          code: "RESOURCE_EXHAUSTED",
+          retryable: true,
+          resetAt: "1970-01-01T00:00:42.000Z",
+        },
+      );
+      assert.deepInclude((yield* checkBanner("⚠ UNAVAILABLE (code 503): Try again."))?.failure, {
+        class: "provider_error",
+        code: "UNAVAILABLE",
+        retryable: true,
+      });
+      assert.deepInclude(
+        (yield* checkBanner(
+          "⚠ agent executor error: Error 502, Message: Gateway failure, Status: UNAVAILABLE",
+        ))?.failure,
+        { code: "UNAVAILABLE", retryable: true },
+      );
+      for (const text of [
+        `The log says: ${banner}`,
+        `${banner}\n\nCheck the request arguments.`,
+        `> ${banner}`,
+        banner.slice(2),
+        "⚠ SUCCESS (code 200): All good.",
+      ]) {
+        assert.isUndefined(yield* checkBanner(text));
+      }
+      assert.equal(
+        (yield* turn([[ERROR_MESSAGE, RATE_LIMIT_ERROR]], end, { standaloneAssistantText: banner }))
+          ?.failure.code,
+        "RESOURCE_EXHAUSTED",
+      );
+
       assert.deepEqual(
         yield* turn([
           [USER_INPUT, input],

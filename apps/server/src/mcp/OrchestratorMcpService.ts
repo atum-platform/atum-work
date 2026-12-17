@@ -4302,8 +4302,12 @@ const make = Effect.gen(function* () {
         result.wokeOnInterim !== true &&
         result.run !== null &&
         ThreadManagementService.isTerminalRunStatus(result.run.status);
-      if (input.includeFinalMessage === true && isTerminal) {
-        const finalRun = result.resultRun ?? result.run;
+      const finalRun =
+        input.includeFinalMessage === true && isTerminal ? (result.resultRun ?? result.run) : null;
+      // A provider may fail after closing a streamed message. Keep it in history only.
+      if (finalRun?.status === "failed") {
+        finalMessage = null;
+      } else if (finalRun !== null) {
         type TimelineRow = Effect.Success<
           ReturnType<typeof threadManagement.getTimelinePage>
         >["items"][number];
@@ -4360,17 +4364,8 @@ const make = Effect.gen(function* () {
         } else {
           finalMessage = null;
         }
-        if (nextPosition === undefined) {
-          const latestActivity = yield* threadManagement
-            .getTimelinePage(input.threadId, {
-              beforePosition: Number.POSITIVE_INFINITY,
-              limit: 1,
-              view: "activity",
-            })
-            .pipe(Effect.mapError(threadManagementFailure));
-          nextPosition = latestActivity.items.at(-1)?.position ?? null;
-        }
-      } else if (
+      }
+      if (
         nextPosition === undefined &&
         (input.wakeOnInterimAfterPosition !== undefined || input.includeFinalMessage === true)
       ) {

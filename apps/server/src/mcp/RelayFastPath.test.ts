@@ -1601,6 +1601,30 @@ describe("Slice 4 fast-path MCP relay", () => {
         expect(finalResult.finalMessage?.nextTextOffset).toBe(
           finalResult.finalMessage?.text.length,
         );
+
+        // A failed provider may already have closed its streamed message without a phase.
+        yield* Ref.update(runsRef, (runs) =>
+          runs.map((run) => (run.id === activeRunId ? { ...run, status: "failed" as const } : run)),
+        );
+        yield* Ref.update(timelineRef, (items) =>
+          items
+            .filter((row) => row.position === 22)
+            .map(({ item: { phase: _phase, ...item }, ...row }) => ({
+              ...row,
+              item: {
+                ...item,
+                text: "⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+              },
+            })),
+        );
+        const failed = yield* service.waitForThread(scope, {
+          threadId,
+          runId: activeRunId,
+          includeFinalMessage: true,
+        });
+        expect(failed.status).toBe("failed");
+        expect(failed.finalMessage).toBeNull();
+        expect(failed.nextPosition).toBe(22);
       }).pipe(Effect.scoped, Effect.provide(NodeCrypto.layer)),
   );
 
