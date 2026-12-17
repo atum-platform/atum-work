@@ -1521,10 +1521,15 @@ export default function ChatView(props: ChatViewProps) {
       activeProject,
       environmentById.get(activeProject.environmentId)?.serverConfig?.scratchWorkspaceRoot ?? null,
     );
-  const logicalProjectEnvironments = useLogicalProjectEnvironments(
+  const projectMachines = useLogicalProjectEnvironments(
     activeProject,
     activeProjectIsScratch && draftId !== null,
   );
+  const workMachinePresence = useWorkMachinePresence(
+    projectMachines,
+    activeThread?.environmentId ?? null,
+  );
+  const logicalProjectEnvironments = workMachinePresence.environments;
   const hasMultipleEnvironments = logicalProjectEnvironments.length > 1;
   const canAutoBalanceEnvironments = hasMultipleEnvironments && !activeProjectIsScratch;
   const activeEnvironmentOption =
@@ -2185,11 +2190,6 @@ export default function ChatView(props: ChatViewProps) {
           providerSubagentModels,
           reportedModelSelection,
         );
-  // REQ-WORK-CODE-MACHINE-PICKER-01: the owner's other Macs (atum.work-desktop-peer/1).
-  const workMachinePresence = useWorkMachinePresence(
-    logicalProjectEnvironments,
-    activeThread?.environmentId ?? null,
-  );
   const composerHasMachineContext =
     Boolean(activeThread) && activeProject !== null && !showProviderSubagentBar;
   const showComposerContextStrip =
@@ -4646,7 +4646,7 @@ export default function ChatView(props: ChatViewProps) {
                                         />
                                       )}
                                       <PeerMachineStatus
-                                        environments={logicalProjectEnvironments}
+                                        environments={projectMachines}
                                         activeEnvironmentId={activeThread.environmentId}
                                       />
                                     </>
@@ -4658,7 +4658,7 @@ export default function ChatView(props: ChatViewProps) {
                               <div className="pointer-events-auto">
                                 <ComposerSurface.ContextStrip className="gap-1 font-normal text-foreground/70 text-xs dark:text-muted-foreground">
                                   <WorkMachinePicker
-                                    environments={logicalProjectEnvironments}
+                                    environments={projectMachines}
                                     activeEnvironmentId={activeThread.environmentId}
                                     {...(canChangeEnvironment
                                       ? { onEnvironmentChange: onEnvironmentChangeStable }

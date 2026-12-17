@@ -1,38 +1,30 @@
 import type { EnvironmentMachineKind } from "@t3tools/contracts";
 
-/**
- * `atum.work-desktop-peer/1`, webview half: the Atum Desktop host lists the owner's other Macs
- * through `window.atumWork.getPeerEnvironments()`. Ready peers carry a one-time pairing credential
- * their own server minted (`POST /api/atum/desktop-peer/exchange`); the webview pairs them through
- * T3's native onboarding, so they join the environment catalog like any paired machine. The rest
- * stay listed with an honest status. See docs/atum/work-desktop-peer-1217.md.
- */
-
-export type PeerEnvironmentStatus =
-  | "ready"
-  | "connecting"
-  | "sleeping"
-  | "offline"
-  | "needs_update";
-
-/** One row as the Atum Desktop host reports it. Unknown fields are ignored. */
+/** Mirrors Desktop sidecar/peer-contract.ts. The host keeps the signed assertion out of the webview. */
 export interface AtumWorkPeerEnvironmentEntry {
   readonly id: string;
   readonly label: string;
+  readonly livenessState: "online" | "degraded" | "sleeping" | "offline";
   readonly reachable: boolean;
-  readonly status?: "sleeping" | "offline" | "needs_update" | "connecting";
-  readonly environmentId?: string | null;
-  readonly httpBaseUrl?: string | null;
-  readonly wsBaseUrl?: string | null;
+  readonly status: "ready" | "connecting" | "sleeping" | "offline" | "needs_update" | "unavailable";
+  readonly environmentId: string | null;
+  readonly httpBaseUrl: string | null;
+  readonly wsBaseUrl: string | null;
   readonly bootstrapToken?: string;
-  readonly machine?: EnvironmentMachineKind;
+  readonly bootstrapExpiresAtMs?: number;
+}
+
+export interface AtumWorkPeerEnvironmentsSnapshot {
+  readonly revision: number;
+  readonly peers: ReadonlyArray<AtumWorkPeerEnvironmentEntry>;
 }
 
 export interface AtumWorkPeerBridge {
-  readonly getPeerEnvironments?: () =>
-    | Promise<ReadonlyArray<AtumWorkPeerEnvironmentEntry>>
-    | ReadonlyArray<AtumWorkPeerEnvironmentEntry>;
+  readonly getPeerEnvironments?: () => Promise<AtumWorkPeerEnvironmentsSnapshot>;
+  readonly refreshPeerEnvironments?: () => Promise<AtumWorkPeerEnvironmentsSnapshot>;
 }
+
+export type PeerEnvironmentStatus = Exclude<AtumWorkPeerEnvironmentEntry["status"], "unavailable">;
 
 export interface PeerEnvironment {
   readonly id: string;
@@ -41,18 +33,9 @@ export interface PeerEnvironment {
   readonly environmentId: string | null;
   readonly httpBaseUrl: string | null;
   readonly bootstrapToken: string | null;
+  readonly bootstrapExpiresAtMs: number | null;
   readonly machine: EnvironmentMachineKind;
 }
-
-const MACHINE_KINDS: ReadonlySet<string> = new Set<EnvironmentMachineKind>([
-  "server",
-  "cloud",
-  "linux",
-  "desktop",
-  "laptop",
-  "mac-mini",
-  "mac-studio",
-]);
 
 const REPORTED_STATUSES: ReadonlySet<string> = new Set([
   "sleeping",
@@ -62,8 +45,8 @@ const REPORTED_STATUSES: ReadonlySet<string> = new Set([
 ]);
 const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(["127.0.0.1", "localhost", "[::1]"]);
 const MAX_ID_LENGTH = 256;
-const MAX_LABEL_LENGTH = 120;
-const MAX_TOKEN_LENGTH = 4_096;
+const MAX_LABEL_LENGTH = 256;
+const MAX_TOKEN_LENGTH = 8_192;
 
 /** Only the peer's tunnel (https) is accepted; plain http only on loopback, for local testing. */
 export function normalizePeerHttpBaseUrl(value: unknown): string | null {
@@ -88,11 +71,15 @@ function nonEmptyString(value: unknown, max: number): string | null {
 }
 
 /** Malformed rows are dropped, never guessed at; duplicates keep the first. */
-export function normalizePeerEnvironments(raw: unknown): ReadonlyArray<PeerEnvironment> {
-  if (!Array.isArray(raw)) return [];
+export function normalizePeerEnvironments(
+  raw: unknown,
+  now = Date.now(),
+): ReadonlyArray<PeerEnvironment> {
+  const rows = raw && typeof raw === "object" && "peers" in raw ? raw.peers : raw;
+  if (!Array.isArray(rows)) return [];
   const seen = new Set<string>();
   const peers: Array<PeerEnvironment> = [];
-  for (const candidate of raw as ReadonlyArray<unknown>) {
+  for (const candidate of rows as ReadonlyArray<unknown>) {
     if (candidate === null || typeof candidate !== "object") continue;
     const entry = candidate as Record<string, unknown>;
     const id = nonEmptyString(entry.id, MAX_ID_LENGTH);
@@ -101,27 +88,36 @@ export function normalizePeerEnvironments(raw: unknown): ReadonlyArray<PeerEnvir
     const label = nonEmptyString(entry.label, MAX_LABEL_LENGTH) ?? id;
     const reachable = entry.reachable === true;
     const httpBaseUrl = normalizePeerHttpBaseUrl(entry.httpBaseUrl);
-    const bootstrapToken = nonEmptyString(entry.bootstrapToken, MAX_TOKEN_LENGTH);
+    const bootstrapToken = entry.bootstrapToken;
+    const expiry = entry.bootstrapExpiresAtMs;
     const environmentId = nonEmptyString(entry.environmentId, MAX_ID_LENGTH);
     const reported =
       typeof entry.status === "string" && REPORTED_STATUSES.has(entry.status)
         ? (entry.status as PeerEnvironmentStatus)
         : null;
-    const status: PeerEnvironmentStatus =
-      reachable && httpBaseUrl !== null && bootstrapToken !== null
-        ? "ready"
-        : (reported ?? (reachable ? "connecting" : "offline"));
+    const ready =
+      entry.status === "ready" &&
+      reachable &&
+      (entry.livenessState === "online" || entry.livenessState === "degraded") &&
+      environmentId !== null &&
+      httpBaseUrl !== null &&
+      entry.httpBaseUrl === httpBaseUrl &&
+      entry.wsBaseUrl === httpBaseUrl.replace(/^http/u, "ws") &&
+      typeof bootstrapToken === "string" &&
+      bootstrapToken.length <= MAX_TOKEN_LENGTH &&
+      /^[!-~]+$/u.test(bootstrapToken) &&
+      typeof expiry === "number" &&
+      Number.isSafeInteger(expiry) &&
+      expiry > now;
     peers.push({
       id,
       label,
-      status,
+      status: ready ? "ready" : (reported ?? (reachable ? "connecting" : "offline")),
       environmentId,
-      httpBaseUrl: status === "ready" ? httpBaseUrl : null,
-      bootstrapToken: status === "ready" ? bootstrapToken : null,
-      machine:
-        typeof entry.machine === "string" && MACHINE_KINDS.has(entry.machine)
-          ? (entry.machine as EnvironmentMachineKind)
-          : "desktop",
+      httpBaseUrl: ready ? httpBaseUrl : null,
+      bootstrapToken: ready ? bootstrapToken : null,
+      bootstrapExpiresAtMs: ready ? expiry : null,
+      machine: "desktop",
     });
   }
   return peers.toSorted((a, b) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id));
@@ -178,7 +174,7 @@ export interface PeerEnvironmentsSnapshot {
 export interface PeerPairingInput {
   readonly host: string;
   readonly pairingCode: string;
-  readonly expectedEnvironmentId?: string;
+  readonly expectedEnvironmentId: string;
 }
 
 export interface PeerEnvironmentSyncDeps {
@@ -190,7 +186,7 @@ export interface PeerEnvironmentSyncDeps {
 }
 
 export interface PeerEnvironmentSync {
-  readonly refresh: () => Promise<void>;
+  readonly refresh: (force?: boolean) => Promise<void>;
   readonly getSnapshot: () => PeerEnvironmentsSnapshot;
   readonly subscribe: (listener: () => void) => () => void;
 }
@@ -204,7 +200,7 @@ export const EMPTY_PEER_ENVIRONMENTS_SNAPSHOT: PeerEnvironmentsSnapshot = {
 export function createPeerEnvironmentSync(deps: PeerEnvironmentSyncDeps): PeerEnvironmentSync {
   let snapshot = EMPTY_PEER_ENVIRONMENTS_SNAPSHOT;
   let inFlight: Promise<void> | null = null;
-  const attemptedTokens = new Set<string>();
+  const attemptedTokens = new Map<string, number>();
   const listeners = new Set<() => void>();
 
   const publish = (next: PeerEnvironmentsSnapshot) => {
@@ -213,13 +209,20 @@ export function createPeerEnvironmentSync(deps: PeerEnvironmentSyncDeps): PeerEn
   };
 
   const pairPeer = async (peer: PeerEnvironment) => {
-    if (peer.httpBaseUrl === null || peer.bootstrapToken === null) return;
-    attemptedTokens.add(peer.bootstrapToken);
+    if (
+      peer.httpBaseUrl === null ||
+      peer.bootstrapToken === null ||
+      peer.environmentId === null ||
+      peer.bootstrapExpiresAtMs === null ||
+      attemptedTokens.has(peer.bootstrapToken)
+    )
+      return;
+    attemptedTokens.set(peer.bootstrapToken, peer.bootstrapExpiresAtMs);
     const environmentId = await deps
       .pair({
         host: peer.httpBaseUrl,
         pairingCode: peer.bootstrapToken,
-        ...(peer.environmentId !== null ? { expectedEnvironmentId: peer.environmentId } : {}),
+        expectedEnvironmentId: peer.environmentId,
       })
       .catch((cause: unknown) => {
         deps.onError?.(cause);
@@ -232,29 +235,41 @@ export function createPeerEnvironmentSync(deps: PeerEnvironmentSyncDeps): PeerEn
     publish({ ...snapshot, pairedEnvironmentIdByPeer: paired });
   };
 
-  const poll = async () => {
-    const read = deps.bridge.getPeerEnvironments;
+  const poll = async (force: boolean) => {
+    const read = (force && deps.bridge.refreshPeerEnvironments) || deps.bridge.getPeerEnvironments;
     if (typeof read !== "function") return;
-    let raw: unknown;
+    let raw: AtumWorkPeerEnvironmentsSnapshot;
     try {
       raw = await read();
     } catch (cause) {
       deps.onError?.(cause);
       return;
     }
-    const peers = normalizePeerEnvironments(raw);
+    const now = Date.now();
+    for (const [token, expiry] of attemptedTokens) {
+      if (expiry <= now) attemptedTokens.delete(token);
+    }
+    const peers = normalizePeerEnvironments(raw, now);
     publish({ ...snapshot, peers });
     const pending = peersToPair(peers, {
       connectedEnvironmentIds: deps.connectedEnvironmentIds(),
-      attemptedTokens,
+      attemptedTokens: new Set(attemptedTokens.keys()),
       pairedEnvironmentIdByPeer: snapshot.pairedEnvironmentIdByPeer,
     });
     await Promise.all(pending.map(pairPeer));
   };
 
+  let forcePending = false;
   return {
-    refresh: () => {
-      inFlight ??= poll().finally(() => {
+    refresh: (force = false) => {
+      forcePending ||= force;
+      inFlight ??= (async () => {
+        do {
+          const refreshHost = forcePending;
+          forcePending = false;
+          await poll(refreshHost);
+        } while (forcePending);
+      })().finally(() => {
         inFlight = null;
       });
       return inFlight;

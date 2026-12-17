@@ -66,7 +66,7 @@ function UnavailableMachineRow({
     row.status === "available" ? null : workMachinePickerCopy(STATUS_COPY[row.status], locale);
   return (
     <MenuRadioItem
-      value={row.key}
+      value={row.environmentId ?? row.key}
       disabled
       aria-label={status === null ? rowLabel(row, locale) : `${rowLabel(row, locale)}, ${status}`}
       data-work-machine-row={row.key}
@@ -75,7 +75,7 @@ function UnavailableMachineRow({
       <span className="flex w-full min-w-0 items-center gap-1.5">
         <EnvironmentMachineIcon kind={row.machine} className="size-3 shrink-0" aria-hidden="true" />
         <span className="min-w-0 flex-1 truncate">{rowLabel(row, locale)}</span>
-        {status === null ? null : <MenuItemDetail className="text-xs">{status}</MenuItemDetail>}
+        {status === null ? null : <MenuItemDetail>{status}</MenuItemDetail>}
       </span>
     </MenuRadioItem>
   );
@@ -137,7 +137,7 @@ export function WorkMachinePickerView({
           <MenuGroupLabel>{copy("runOn")}</MenuGroupLabel>
           <MenuRadioGroup
             value={model.active?.environmentId ?? ""}
-            onValueChange={(value: string) => {
+            onValueChange={(value) => {
               const row = selectable.find((candidate) => candidate.environmentId === value);
               if (row?.environmentId && !row.active && !model.locked) {
                 onEnvironmentChange?.(row.environmentId);
@@ -147,6 +147,7 @@ export function WorkMachinePickerView({
             {selectable.map((row) => (
               <MenuRadioItem
                 key={row.key}
+                closeOnClick
                 value={row.environmentId ?? row.key}
                 disabled={!row.selectable || (onEnvironmentChange === undefined && !row.active)}
                 data-work-machine-row={row.key}
@@ -286,7 +287,7 @@ export function PeerMachineStatus(props: {
 export function useWorkMachinePresence(
   environments: ReadonlyArray<EnvironmentOption>,
   activeEnvironmentId: EnvironmentId | null,
-): { readonly pickerVisible: boolean; readonly hasUnavailablePeers: boolean } {
+) {
   const peerState = usePeerEnvironments();
   const connectedEnvironmentIds = new Set<string>(useConnectedEnvironmentIds());
   const model = buildWorkMachinePickerModel({
@@ -297,8 +298,19 @@ export function useWorkMachinePresence(
     connectedEnvironmentIds,
     pairedEnvironmentIdByPeer: peerState.pairedEnvironmentIdByPeer,
   });
+  // A cached project can outlive its machine's connection. Keep it out of Code and shortcut targets too.
+  const unavailable = new Set(
+    model.rows.filter((row) => row.status !== "available").map((row) => row.environmentId),
+  );
   return {
+    environments:
+      unavailable.size === 0
+        ? environments
+        : environments.filter(
+            (env) =>
+              env.environmentId === activeEnvironmentId || !unavailable.has(env.environmentId),
+          ),
     pickerVisible: model.visible,
-    hasUnavailablePeers: model.rows.some((row) => row.status !== "available"),
+    hasUnavailablePeers: unavailable.size > 0,
   };
 }

@@ -1,3 +1,7 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Validate the tunnel client address before using it as a limiter key.
+import * as NodeNet from "node:net";
+import * as Clock from "effect/Clock";
+import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
@@ -7,6 +11,7 @@ import {
   DESKTOP_PEER_EXCHANGE_PATH,
   DESKTOP_PEER_LIMITS,
   isJsonContentType,
+  makeDesktopPeerLimiter,
   parseDesktopPeerExchangeRequest,
 } from "./protocol.ts";
 
@@ -54,22 +59,22 @@ const readBoundedJson = Effect.fn("desktopPeer.readBoundedJson")(function* (
   const maxBytes = DESKTOP_PEER_LIMITS.maxRequestBodyBytes;
   const declared = Number(request.headers["content-length"]);
   if (Number.isFinite(declared) && declared > maxBytes) return refuseBody("body_too_large");
+  let total = 0;
   const collected = yield* request.stream.pipe(
-    Stream.runFold(
-      () => ({ chunks: [] as Array<Uint8Array>, total: 0 }),
-      (acc, chunk) => {
-        if (acc.total > maxBytes) return acc;
-        acc.total += chunk.byteLength;
-        if (acc.total <= maxBytes) acc.chunks.push(chunk);
-        return acc;
+    Stream.takeUntil(
+      (chunk) => {
+        total += chunk.byteLength;
+        return total > maxBytes;
       },
+      { excludeLast: true },
     ),
+    Stream.runCollect,
     Effect.option,
   );
+  if (total > maxBytes) return refuseBody("body_too_large");
   if (collected._tag === "None") return refuseBody("invalid_request");
-  if (collected.value.total > maxBytes) return refuseBody("body_too_large");
   try {
-    const parsed: unknown = JSON.parse(Buffer.concat(collected.value.chunks).toString("utf8"));
+    const parsed: unknown = JSON.parse(Buffer.concat(collected.value).toString("utf8"));
     return { ok: true, parsed } satisfies BodyRead;
   } catch {
     return refuseBody("invalid_request");
@@ -77,12 +82,25 @@ const readBoundedJson = Effect.fn("desktopPeer.readBoundedJson")(function* (
 });
 
 /** `POST /api/atum/desktop-peer/exchange`: an approved assertion becomes a one-time credential. */
-export const makeDesktopPeerExchangeHandler = (deps: DesktopPeerExchangeDeps) =>
-  Effect.gen(function* () {
+export const makeDesktopPeerExchangeHandler = (deps: DesktopPeerExchangeDeps) => {
+  const admit = makeDesktopPeerLimiter();
+  return Effect.gen(function* () {
     if (!deps.enabled) return json(404, { error: "not_found" });
     const request = yield* HttpServerRequest.HttpServerRequest;
     if (request.method !== "POST") return json(400, { error: "invalid_request" });
     if (deps.connector === null) return json(503, { error: "unavailable" });
+    const remote = Option.getOrUndefined(request.remoteAddress);
+    const forwarded = request.headers["cf-connecting-ip"];
+    // Only the local tunnel forwards a client address. The global budget applies to every caller.
+    const address =
+      (remote === "127.0.0.1" || remote === "::1" || remote === "::ffff:127.0.0.1") &&
+      forwarded &&
+      NodeNet.isIP(forwarded) !== 0
+        ? forwarded
+        : (remote ?? "unknown");
+    if (!admit(address, yield* Clock.currentTimeMillis)) {
+      return json(429, { error: "rate_limited" });
+    }
     if (!isJsonContentType(request.headers["content-type"])) {
       return json(400, { error: "invalid_request" });
     }
@@ -117,6 +135,7 @@ export const makeDesktopPeerExchangeHandler = (deps: DesktopPeerExchangeDeps) =>
       ),
     ),
   );
+};
 
 export const makeDesktopPeerRoute = (deps: DesktopPeerExchangeDeps) =>
   HttpRouter.add("POST", DESKTOP_PEER_EXCHANGE_PATH, makeDesktopPeerExchangeHandler(deps));

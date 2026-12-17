@@ -49,18 +49,27 @@ export function buildWorkMachinePickerModel(input: {
 }): WorkMachinePickerModel {
   const locked = !input.canChangeEnvironment;
   const listed = new Set<string>(input.environments.map((env) => env.environmentId));
-  const environmentRows = input.environments.map((env): WorkMachineRow => {
-    const active = env.environmentId === input.activeEnvironmentId;
-    return {
-      key: `env:${env.environmentId}`,
-      environmentId: env.environmentId,
-      label: env.isPrimary ? null : env.label,
-      machine: env.machine,
-      status: "available",
-      selectable: !locked || active,
-      active,
-    };
-  });
+  const peersByEnvironment = new Map(
+    input.peers.map((peer) => [peerEnvironmentIdFor(peer, input.pairedEnvironmentIdByPeer), peer]),
+  );
+  const environmentRows = input.environments
+    .toSorted((a, b) => Number(b.isPrimary) - Number(a.isPrimary))
+    .map((env): WorkMachineRow => {
+      const active = env.environmentId === input.activeEnvironmentId;
+      const peer = peersByEnvironment.get(env.environmentId);
+      const status = peer
+        ? peerDisplayStatus(peer, input.connectedEnvironmentIds, input.pairedEnvironmentIdByPeer)
+        : "available";
+      return {
+        key: `env:${env.environmentId}`,
+        environmentId: env.environmentId,
+        label: env.isPrimary ? null : env.label,
+        machine: env.machine,
+        status,
+        selectable: status === "available" && (!locked || active),
+        active,
+      };
+    });
   const peerRows = input.peers.flatMap((peer): ReadonlyArray<WorkMachineRow> => {
     const environmentId = peerEnvironmentIdFor(peer, input.pairedEnvironmentIdByPeer);
     if (environmentId !== null && listed.has(environmentId)) return [];

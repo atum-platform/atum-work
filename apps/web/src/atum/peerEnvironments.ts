@@ -20,7 +20,7 @@ export * from "./peerEnvironments.logic";
 
 function readPeerBridge(): AtumWorkPeerBridge | null {
   if (import.meta.env.VITE_ATUM_WORK_BUILD !== "1" || typeof window === "undefined") return null;
-  const bridge = window.atumWork as unknown as AtumWorkPeerBridge | undefined;
+  const bridge = window.atumWork;
   return typeof bridge?.getPeerEnvironments === "function" ? bridge : null;
 }
 
@@ -49,16 +49,14 @@ export function usePeerEnvironments(): PeerEnvironmentsSnapshot {
 
 /** Asks the host again now, such as when the machine picker opens. */
 export function refreshPeerEnvironments(): void {
-  void activeSync?.refresh();
+  void activeSync?.refresh(true);
 }
 
 const pairWithNativeOnboarding = async (input: PeerPairingInput): Promise<string | null> => {
   const pairing = {
     host: input.host,
     pairingCode: input.pairingCode,
-    ...(input.expectedEnvironmentId !== undefined
-      ? { expectedEnvironmentId: EnvironmentId.make(input.expectedEnvironmentId) }
-      : {}),
+    expectedEnvironmentId: EnvironmentId.make(input.expectedEnvironmentId),
   };
   const result = await runAtomCommand(appAtomRegistry, connectPairing, pairing, {
     label: "atum:peer-environments:pair",
@@ -69,7 +67,7 @@ const pairWithNativeOnboarding = async (input: PeerPairingInput): Promise<string
 
 /**
  * Mounted once at the root of an Atum Work build. A no-op without the host's
- * `getPeerEnvironments`, so single-Mac and non-Atum builds never poll.
+ * `getPeerEnvironments`, so older hosts and non-Atum builds never poll.
  */
 export function AtumPeerEnvironmentSync() {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the host poll timer and window focus listener running while the app is mounted
@@ -88,10 +86,10 @@ export function AtumPeerEnvironmentSync() {
     const refresh = () => void sync.refresh();
     refresh();
     const interval = window.setInterval(refresh, PEER_ENVIRONMENTS_POLL_MS);
-    window.addEventListener("focus", refresh);
+    window.addEventListener("focus", refreshPeerEnvironments);
     return () => {
       window.clearInterval(interval);
-      window.removeEventListener("focus", refresh);
+      window.removeEventListener("focus", refreshPeerEnvironments);
       unsubscribe();
       if (activeSync === sync) activeSync = null;
       notifyActive();

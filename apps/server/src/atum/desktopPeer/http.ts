@@ -51,7 +51,7 @@ export const layer = Layer.unwrap(
     return makeDesktopPeerRoute({
       enabled: true,
       connector: makeDesktopPeerConnector({
-        connectorUrl: AtumConnectorConfig.toolsEndpoint ?? AtumConnectorConfig.endpoint,
+        connectorUrl: AtumConnectorConfig.endpoint,
         connectorToken: AtumConnectorConfig.token,
       }),
       environmentId: serverEnvironment.getEnvironmentId,

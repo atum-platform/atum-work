@@ -93,11 +93,27 @@ describe("buildWorkMachinePickerModel", () => {
     ]);
   });
 
+  it("disables a sleeping peer even when its project is cached", () => {
+    const peers = normalizePeerEnvironments([
+      { id: "mini", label: "Mini", reachable: false, environmentId: MINI, status: "sleeping" },
+    ]);
+    const model = buildWorkMachinePickerModel({ ...base, environments: [mini, thisMac], peers });
+    expect(model.rows.map((row) => [row.environmentId, row.status, row.selectable])).toEqual([
+      [LOCAL, "available", true],
+      [MINI, "sleeping", false],
+    ]);
+  });
+
   it("lists a paired peer once, as its environment, not again as a peer", () => {
     const peers = normalizePeerEnvironments([
       {
         id: "mini",
         label: "Mini",
+        status: "ready",
+        livenessState: "online",
+        environmentId: MINI,
+        wsBaseUrl: "wss://mini.tunnel.example",
+        bootstrapExpiresAtMs: 4_102_444_800_000,
         reachable: true,
         httpBaseUrl: "https://mini.tunnel.example",
         bootstrapToken: "t",
@@ -111,6 +127,7 @@ describe("buildWorkMachinePickerModel", () => {
       pairedEnvironmentIdByPeer: new Map([["mini", MINI]]),
     });
     expect(model.rows).toHaveLength(2);
+    expect(model.rows[1]?.selectable).toBe(true);
   });
 });
 

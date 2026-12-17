@@ -35,18 +35,24 @@ Code: `apps/server/src/atum/desktopPeer/` (`protocol.ts`, `connector.ts`, `excha
   - `ATUM_WORK_DESKTOP_PEER_ENABLED=1` in the server's environment;
   - not company mode (`CompanyMode.isCompanyMode` false);
   - no managed policy (`ManagedPolicy.document` undefined).
-- Connector: the same loopback connector the phone door asks,
-  `ATUM_WORK_TOOLS_CONNECTOR_URL ?? ATUM_WORK_CONNECTOR_URL` (must be `http://127.0.0.1:<port>`),
+- Connector: Desktop’s `ATUM_WORK_CONNECTOR_URL` (origin `http://127.0.0.1:<port>`, normally with path `/ask`),
   with the connector token Desktop already passes through `ATUM_WORK_CONNECTOR_FD`
   (`apps/server/src/mcp/toolkits/atum/config.ts`). `ATUM_WORK_CONNECTOR_TOKEN` is never read from
   the environment; the config module removes it at startup. Missing URL or token: `503`.
-- Request: `Content-Type: application/json`, body `{ "assertion": string }`, at most 8 KiB, the
-  assertion 1 to 8192 characters. Anything else: `400` (`invalid_request` or `body_too_large`).
+- Request: `Content-Type: application/json`, body `{ "assertion": string }`, at most 8 KiB including
+  the JSON envelope. Desktop’s compact serialization leaves 8,176 bytes for a nonempty JWT.
+  Invalid requests receive `400` (`invalid_request` or `body_too_large`).
+- Each server admits up to 12 requests per IP and 60 total in a rolling minute. The loopback
+  tunnel supplies `CF-Connecting-IP`. Other connections use their socket address. Excess requests
+  receive `429` (`rate_limited`) before body parsing or connector verification.
 - Verify call: `POST <connector origin>/desktop-peer/verify`,
   `Authorization: Bearer <connector token>`, body `{ assertion, environmentId }`, 5 s timeout.
   - `200 { ok: true, callerDeviceServiceId }` approves. `callerDeviceServiceId` must match
     `^[A-Za-z0-9._:@-]{1,256}$`.
-  - `403` answers `403`. Any other status, or `ok !== true`: `401`. Unreachable or timeout: `503`.
+  - Desktop refuses with `401 unauthorized`. Work returns `401 not_approved` for refusals and malformed
+    approvals, preserving an explicit `403`. A missing verifier (`404 unavailable`), connector 5xx,
+    timeout or transport error becomes `503 unavailable`. Desktop maps exchange 404/405 to
+    `needs_update` and other exchange errors to `unavailable`.
 - On approval the server mints a pairing link through `EnvironmentAuth.createPairingLink`:
   standard client scopes, 2 minute TTL, subject `atum-work-desktop-peer`, label
   `Atum Desktop peer <callerDeviceServiceId>`. `POST /oauth/token` accepts it once, like any
@@ -64,28 +70,19 @@ Code: `apps/server/src/atum/desktopPeer/` (`protocol.ts`, `connector.ts`, `excha
 Code: `apps/web/src/atum/peerEnvironments.logic.ts` (pure), `peerEnvironments.ts` (store and the
 `AtumPeerEnvironmentSync` root mount in `routes/__root.tsx`, Atum Work builds only).
 
-The host returns (sync or Promise) an array of:
+Both preload methods resolve to `{ revision: number, peers: WorkPeerEnvironmentEntry[] }`.
+The entry type mirrors Desktop’s `sidecar/peer-contract.ts` in
+[`peerEnvironments.logic.ts`](../../apps/web/src/atum/peerEnvironments.logic.ts).
 
-```ts
-{
-  id: string;                 // stable peer id (Desktop device service id)
-  label: string;              // e.g. "NM’s Mac mini"
-  reachable: boolean;
-  status?: "sleeping" | "offline" | "needs_update" | "connecting"; // why it is not ready
-  environmentId?: string | null;   // from the exchange response, when known
-  httpBaseUrl?: string | null;     // the peer's https tunnel origin
-  wsBaseUrl?: string | null;       // accepted, unused: native pairing derives it
-  bootstrapToken?: string;         // the exchange's one-time credential
-  machine?: "laptop" | "desktop" | "mac-mini" | "mac-studio" | "server" | "cloud" | "linux";
-}
-```
-
-- Ready means `reachable && https httpBaseUrl && bootstrapToken`. Plain `http` is accepted only on
-  loopback hosts (local testing). Malformed rows are dropped.
-- Polled at mount, every 15 s, on window focus, and when a machine picker opens.
-- Each credential is offered to native pairing once. A peer whose environment is already
-  connected is left alone, so a fresh credential every poll does not mint new sessions. Desktop
-  should still reuse one credential per peer until it expires.
+- On mount and every 15 seconds, read `getPeerEnvironments()`. Opening the picker or focusing the
+  window calls `refreshPeerEnvironments()` for fresh discovery and credentials, falling back to
+  the ordinary read on older hosts. A refresh queued during a read runs once the read finishes.
+- Only reachable, online or degraded `ready` entries with an environment ID, matching HTTP and
+  WebSocket origins, a token and a future `bootstrapExpiresAtMs` can pair. Native onboarding
+  verifies the expected environment ID before redemption and derives the WebSocket route.
+- The picker uses the locked Offline label for `unavailable`. Cached projects do not make a sleeping,
+  offline, outdated or connecting peer selectable. Connected environments keep their sessions.
+- Each one-time credential is attempted once during its lifetime.
 - Native pairing saves the peer as a normal environment. Its bearer credential lives in the
   `t3code:connection-runtime` IndexedDB store, which Desktop's credential clear already wipes.
 
@@ -131,8 +128,6 @@ Other app languages show English until locked. `workMachinePickerCopy.ts` holds 
 
 - A visible "Refresh" button needs a locked string; until then the picker refreshes when it opens
   (plus the 15 s poll and window focus).
-- The exchange route has no rate limit of its own; every call costs one loopback verify. Add one if
-  tunnel abuse shows up.
 - A peer that wakes from sleep with an expired session pairs again and leaves the old session to
   expire (30 days). Desktop can revoke stale peer sessions by subject `atum-work-desktop-peer`.
 - A peer Mac only offers a project that also exists there (T3's logical project grouping); Work

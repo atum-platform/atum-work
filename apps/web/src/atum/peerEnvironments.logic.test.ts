@@ -13,15 +13,24 @@ import {
 const READY: AtumWorkPeerEnvironmentEntry = {
   id: "mini",
   label: "NM’s Mac mini",
+  livenessState: "online",
+  status: "ready",
   reachable: true,
-  httpBaseUrl: "https://mini.tunnel.example/some/path",
+  httpBaseUrl: "https://mini.tunnel.example",
   wsBaseUrl: "wss://mini.tunnel.example",
   bootstrapToken: "one-time-1",
   environmentId: "env-mini",
-  machine: "mac-mini",
+  bootstrapExpiresAtMs: 4_102_444_800_000,
 };
 
 describe("normalizePeerEnvironments", () => {
+  it("reads Desktop snapshots and accepts the same peer array directly", () => {
+    expect(normalizePeerEnvironments({ revision: 12, peers: [READY] })).toEqual(
+      normalizePeerEnvironments([READY]),
+    );
+    expect(normalizePeerEnvironments({ revision: 12, peers: null })).toEqual([]);
+  });
+
   it("keeps a reachable peer with a tunnel and credential ready, at its origin", () => {
     expect(normalizePeerEnvironments([READY])).toEqual([
       {
@@ -31,7 +40,8 @@ describe("normalizePeerEnvironments", () => {
         environmentId: "env-mini",
         httpBaseUrl: "https://mini.tunnel.example",
         bootstrapToken: "one-time-1",
-        machine: "mac-mini",
+        machine: "desktop",
+        bootstrapExpiresAtMs: READY.bootstrapExpiresAtMs,
       },
     ]);
   });
@@ -63,9 +73,18 @@ describe("normalizePeerEnvironments", () => {
     expect(insecure?.status).toBe("connecting");
   });
 
-  it("falls back to a generic machine icon for an unknown kind", () => {
-    const [peer] = normalizePeerEnvironments([{ ...READY, machine: "toaster" as "laptop" }]);
-    expect(peer?.machine).toBe("desktop");
+  it("never pairs an expired, incomplete, unavailable or mismatched route", () => {
+    for (const patch of [
+      { bootstrapExpiresAtMs: 1 },
+      { bootstrapExpiresAtMs: undefined },
+      { environmentId: null },
+      { status: "unavailable", reachable: false },
+      { status: "sleeping" },
+      { wsBaseUrl: "wss://elsewhere.example" },
+    ]) {
+      const [peer] = normalizePeerEnvironments([{ ...READY, ...patch }]);
+      expect(peer?.bootstrapToken).toBeNull();
+    }
   });
 });
 
@@ -110,10 +129,16 @@ describe("peersToPair", () => {
 describe("createPeerEnvironmentSync", () => {
   it("pairs through native onboarding once per credential and remembers the environment", async () => {
     const pairings: Array<PeerPairingInput> = [];
-    let entries: ReadonlyArray<AtumWorkPeerEnvironmentEntry> = [{ ...READY, environmentId: null }];
+    let entries: ReadonlyArray<AtumWorkPeerEnvironmentEntry> = [READY];
     const connected = new Set<string>();
     const sync = createPeerEnvironmentSync({
-      bridge: { getPeerEnvironments: async () => entries },
+      bridge: {
+        getPeerEnvironments: async () => ({ revision: 1, peers: entries }),
+        refreshPeerEnvironments: async () => ({
+          revision: 1,
+          peers: [{ ...READY, bootstrapToken: "fresh" }],
+        }),
+      },
       pair: async (input) => {
         pairings.push(input);
         return "env-mini";
@@ -126,7 +151,13 @@ describe("createPeerEnvironmentSync", () => {
     });
 
     await sync.refresh();
-    expect(pairings).toEqual([{ host: "https://mini.tunnel.example", pairingCode: "one-time-1" }]);
+    expect(pairings).toEqual([
+      {
+        host: "https://mini.tunnel.example",
+        pairingCode: "one-time-1",
+        expectedEnvironmentId: "env-mini",
+      },
+    ]);
     expect(sync.getSnapshot().pairedEnvironmentIdByPeer.get("mini")).toBe("env-mini");
     expect(notified).toBeGreaterThan(0);
 
@@ -134,13 +165,40 @@ describe("createPeerEnvironmentSync", () => {
     expect(pairings).toHaveLength(1);
 
     connected.add("env-mini");
-    entries = [{ ...READY, environmentId: null, bootstrapToken: "one-time-2" }];
+    entries = [{ ...READY, bootstrapToken: "one-time-2" }];
     await sync.refresh();
     expect(pairings).toHaveLength(1);
 
     connected.clear();
     await sync.refresh();
-    expect(pairings.map((pairing) => pairing.pairingCode)).toEqual(["one-time-1", "one-time-2"]);
+    await sync.refresh(true);
+    expect(pairings.map((pairing) => pairing.pairingCode)).toEqual([
+      "one-time-1",
+      "one-time-2",
+      "fresh",
+    ]);
+  });
+
+  it("forces Desktop discovery on demand and falls back to a normal read on older hosts", async () => {
+    const calls: string[] = [];
+    const read = async () => {
+      calls.push("get");
+      return { revision: 1, peers: [] };
+    };
+    const force = async () => {
+      calls.push("refresh");
+      return { revision: 2, peers: [] };
+    };
+    const deps = { pair: async () => null, connectedEnvironmentIds: () => new Set<string>() };
+    const sync = createPeerEnvironmentSync({
+      ...deps,
+      bridge: { getPeerEnvironments: read, refreshPeerEnvironments: force },
+    });
+    await Promise.all([sync.refresh(), sync.refresh(true)]);
+    await createPeerEnvironmentSync({ ...deps, bridge: { getPeerEnvironments: read } }).refresh(
+      true,
+    );
+    expect(calls).toEqual(["get", "refresh", "get"]);
   });
 
   it("passes the expected environment and survives a host or pairing failure", async () => {
@@ -151,7 +209,7 @@ describe("createPeerEnvironmentSync", () => {
       bridge: {
         getPeerEnvironments: async () => {
           if (fail) throw new Error("host busy");
-          return [READY];
+          return { revision: 1, peers: [READY] };
         },
       },
       pair: async (input) => {

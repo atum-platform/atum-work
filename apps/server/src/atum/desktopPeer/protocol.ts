@@ -16,6 +16,9 @@ export const DESKTOP_PEER_LIMITS = {
   maxRequestBodyBytes: 8 * 1024,
   maxAssertionLength: 8 * 1024,
   maxCallerDeviceServiceIdLength: 256,
+  windowMs: 60_000,
+  requestsPerIp: 12,
+  requestsTotal: 60,
   connectorTimeoutMs: 5_000,
   /** The caller exchanges the credential right away; two minutes covers a slow tunnel. */
   bootstrapTtlMs: 2 * 60_000,
@@ -61,6 +64,7 @@ export function interpretDesktopPeerVerifyAnswer(
   body: unknown,
 ): DesktopPeerVerifyOutcome {
   if (status === 403) return { ok: false, status: 403 };
+  if (status === 404 || status >= 500) return { ok: false, status: 503 };
   if (status !== 200) return { ok: false, status: 401 };
   if (body === null || typeof body !== "object" || Array.isArray(body)) {
     return { ok: false, status: 401 };
@@ -77,4 +81,20 @@ export function interpretDesktopPeerVerifyAnswer(
     return { ok: false, status: 401 };
   }
   return { ok: true, callerDeviceServiceId };
+}
+
+/** Only admitted requests occupy slots, so distinct addresses cannot grow storage past the global cap. */
+export function makeDesktopPeerLimiter() {
+  const recent: Array<{ address: string; at: number }> = [];
+  return (address: string, now: number): boolean => {
+    const cutoff = now - DESKTOP_PEER_LIMITS.windowMs;
+    while (recent[0] && recent[0].at <= cutoff) recent.shift();
+    if (recent.length >= DESKTOP_PEER_LIMITS.requestsTotal) return false;
+    let count = 0;
+    for (const request of recent) {
+      if (request.address === address && ++count >= DESKTOP_PEER_LIMITS.requestsPerIp) return false;
+    }
+    recent.push({ address, at: now });
+    return true;
+  };
 }

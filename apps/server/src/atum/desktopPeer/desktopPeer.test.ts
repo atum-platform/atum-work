@@ -18,6 +18,8 @@ import { mintDesktopPeerBootstrap } from "./http.ts";
 import {
   DESKTOP_PEER_EXCHANGE_PATH,
   DESKTOP_PEER_PAIRING_SUBJECT,
+  DESKTOP_PEER_LIMITS,
+  makeDesktopPeerLimiter,
   interpretDesktopPeerVerifyAnswer,
   isDesktopPeerEnvEnabled,
 } from "./protocol.ts";
@@ -104,7 +106,7 @@ describe("desktop peer protocol", () => {
       interpretDesktopPeerVerifyAnswer(200, { ok: true, callerDeviceServiceId: "bad id\n" }),
     ).toEqual({ ok: false, status: 401 });
     expect(interpretDesktopPeerVerifyAnswer(403, { ok: true })).toEqual({ ok: false, status: 403 });
-    expect(interpretDesktopPeerVerifyAnswer(500, null)).toEqual({ ok: false, status: 401 });
+    expect(interpretDesktopPeerVerifyAnswer(500, null)).toEqual({ ok: false, status: 503 });
   });
 });
 
@@ -140,9 +142,10 @@ describe("desktop peer connector", () => {
       expect(outcome).toEqual({ ok: true, callerDeviceServiceId: "caller-air" });
       expect(seen[0]?.url).toBe("http://127.0.0.1:4123/desktop-peer/verify");
       expect(seen[0]?.init?.method).toBe("POST");
-      expect((seen[0]?.init?.headers as Record<string, string>).authorization).toBe(
-        "Bearer connector-token",
-      );
+      expect(seen[0]?.init?.headers).toEqual({
+        authorization: "Bearer connector-token",
+        "content-type": "application/json",
+      });
       expect(JSON.parse(String(seen[0]?.init?.body))).toEqual({
         assertion: "signed.jwt.value",
         environmentId: TARGET_ENVIRONMENT_ID,
@@ -193,6 +196,30 @@ describe("POST /api/atum/desktop-peer/exchange", () => {
     }),
   );
 
+  it("shares a bounded rolling budget across IPs and frees only expired slots", () => {
+    const admit = makeDesktopPeerLimiter();
+    const { requestsTotal, windowMs } = DESKTOP_PEER_LIMITS;
+    for (let i = 0; i < requestsTotal; i++) expect(admit(String(i), i)).toBe(true);
+    expect(admit("next", windowMs - 1)).toBe(false);
+    expect(admit("next", windowMs)).toBe(true);
+    expect(admit("another", windowMs)).toBe(false);
+  });
+
+  it.effect("rate limits before verification and never caches a refusal", () =>
+    Effect.gen(function* () {
+      const { connector, calls } = fakeConnector({ ok: false, status: 401 });
+      const post = yield* serve(deps({ connector }));
+      for (let i = 0; i < DESKTOP_PEER_LIMITS.requestsPerIp; i++) {
+        expect((yield* post(postJson('{"assertion":"a"}'))).status).toBe(401);
+      }
+      const response = yield* post(postJson('{"assertion":"a"}'));
+      expect(response.status).toBe(429);
+      expect(response.body).toEqual({ error: "rate_limited" });
+      expect(response.cacheControl).toBe("no-store");
+      expect(calls).toHaveLength(DESKTOP_PEER_LIMITS.requestsPerIp);
+    }),
+  );
+
   it.effect("answers 503 without a connector", () =>
     Effect.gen(function* () {
       const post = yield* serve(deps({ connector: null }));
@@ -222,6 +249,18 @@ describe("POST /api/atum/desktop-peer/exchange", () => {
         expect(oversized.cacheControl).toBe("no-store");
         expect(calls).toEqual([]);
       }),
+  );
+
+  it.effect("counts the JSON envelope and UTF-8 bytes against the 8 KiB cap", () =>
+    Effect.gen(function* () {
+      const { connector, calls } = fakeConnector({ ok: false, status: 401 });
+      const post = yield* serve(deps({ connector }));
+      const body = JSON.stringify({ assertion: "é".repeat(4_088) });
+      expect(Buffer.byteLength(body)).toBe(8_192);
+      expect((yield* post(postJson(body))).status).toBe(401);
+      expect((yield* post(postJson(body + " "))).body).toEqual({ error: "body_too_large" });
+      expect(calls).toHaveLength(1);
+    }),
   );
 
   it.effect("fails closed with 401, or 403 when the connector says 403, and mints nothing", () =>
