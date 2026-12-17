@@ -1,3 +1,4 @@
+import type { AtumWorkPeerBridge } from "../../atum/peerEnvironments.logic";
 import type { ChatFileAttachment, ChatImageAttachment, ModelSelection } from "@t3tools/contracts";
 
 const WORK_PROVIDER_INSTANCE_ID = "atum-managed";
@@ -31,7 +32,7 @@ export type WorkLearningResult =
   | { readonly status: "standalone" | "unavailable" | "running" };
 
 /** The owner view's preload delegates this read to desktop main. */
-export interface WorkSubmitAccessBridge {
+export interface WorkSubmitAccessBridge extends AtumWorkPeerBridge {
   readonly getConnectAssertion?: () => Promise<string>;
   reportStartupPhase?(phase: "ws-connected" | "providers-ready" | "threads-painted"): Promise<void>;
   reportSurfaceMode?(
