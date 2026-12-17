@@ -107,6 +107,9 @@
   "Check": {
     "name": "check"
   },
+  "CheckCheck": {
+    "name": "checks"
+  },
   "CheckCircle2": {
     "name": "check-circle"
   },
@@ -182,6 +185,9 @@
   "CloudDownload": {
     "name": "cloud-arrow-down"
   },
+  "CloudOff": {
+    "name": "cloud-slash"
+  },
   "CloudUpload": {
     "name": "cloud-arrow-up"
   },
@@ -253,6 +259,9 @@
   },
   "Film": {
     "name": "film-strip"
+  },
+  "FingerprintPattern": {
+    "name": "key"
   },
   "FlaskConical": {
     "name": "flask"
@@ -657,6 +666,9 @@
   "Square": {
     "name": "stop"
   },
+  "SquareArrowDownLeft": {
+    "name": "arrows-in-simple"
+  },
   "SquareArrowOutUpRight": {
     "name": "arrow-square-out"
   },
@@ -731,6 +743,9 @@
   },
   "UnfoldVertical": {
     "name": "arrows-out"
+  },
+  "Ungroup": {
+    "name": "link-break"
   },
   "Unlink": {
     "name": "link-break"

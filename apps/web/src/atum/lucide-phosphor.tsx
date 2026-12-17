@@ -357,6 +357,14 @@ export const Check = icon(
   false,
 );
 export const CheckIcon = Check;
+export const CheckCheck = icon(
+  "CheckCheck",
+  [
+    "M148.2,84.28l-89.6,88a6,6,0,0,1-8.4,0L11.8,134.57A6,6,0,1,1,20.2,126l34.2,33.58,85.4-83.87a6,6,0,1,1,8.4,8.56Zm96.08-8.48a6,6,0,0,0-8.48-.08l-85.4,83.87-20.23-19.87a6,6,0,1,0-8.41,8.56l24.44,24a6,6,0,0,0,8.4,0l89.6-88A6,6,0,0,0,244.28,75.8Z",
+  ],
+  false,
+);
+export const CheckCheckIcon = CheckCheck;
 export const CheckCircle2 = icon(
   "CheckCircle2",
   [
@@ -555,6 +563,14 @@ export const CloudDownload = icon(
   false,
 );
 export const CloudDownloadIcon = CloudDownload;
+export const CloudOff = icon(
+  "CloudOff",
+  [
+    "M52.44,36A6,6,0,0,0,43.56,44l40.18,44.2c-.45.87-.9,1.75-1.32,2.64A62,62,0,1,0,72,214h88a85.23,85.23,0,0,0,32.35-6.3L203.56,220a6,6,0,0,0,8.88-8.08ZM160,202H72a50,50,0,1,1,5.9-99.64A86.25,86.25,0,0,0,74,128a6,6,0,0,0,12,0,73.92,73.92,0,0,1,6.44-30.2l91.22,100.34A73.65,73.65,0,0,1,160,202Zm86-74a85.85,85.85,0,0,1-21.85,57.27,6,6,0,0,1-4.47,2,6,6,0,0,1-4.47-10,74,74,0,0,0-99-108.92,6,6,0,1,1-7.11-9.67A86,86,0,0,1,246,128Z",
+  ],
+  false,
+);
+export const CloudOffIcon = CloudOff;
 export const CloudUpload = icon(
   "CloudUpload",
   [
@@ -747,6 +763,14 @@ export const Film = icon(
   false,
 );
 export const FilmIcon = Film;
+export const FingerprintPattern = icon(
+  "FingerprintPattern",
+  [
+    "M215.15,40.85A78,78,0,0,0,86.2,121.31l-56.1,56.1a13.94,13.94,0,0,0-4.1,9.9V216a14,14,0,0,0,14,14H72a6,6,0,0,0,6-6V206H96a6,6,0,0,0,6-6V182h18a6,6,0,0,0,4.24-1.76l10.45-10.44A77.59,77.59,0,0,0,160,174h.1A78,78,0,0,0,215.15,40.85ZM226,98.16c-1.12,35.16-30.67,63.8-65.88,63.84a65.93,65.93,0,0,1-24.51-4.67,6,6,0,0,0-6.64,1.26L117.51,170H96a6,6,0,0,0-6,6v18H72a6,6,0,0,0-6,6v18H40a2,2,0,0,1-2-2V187.31a2,2,0,0,1,.58-1.41l58.83-58.83a6,6,0,0,0,1.26-6.64A65.61,65.61,0,0,1,94,95.92C94,60.71,122.68,31.16,157.83,30A66,66,0,0,1,226,98.16ZM190,76a10,10,0,1,1-10-10A10,10,0,0,1,190,76Z",
+  ],
+  false,
+);
+export const FingerprintPatternIcon = FingerprintPattern;
 export const FlaskConical = icon(
   "FlaskConical",
   [
@@ -1811,6 +1835,14 @@ export const Square = icon(
   false,
 );
 export const SquareIcon = Square;
+export const SquareArrowDownLeft = icon(
+  "SquareArrowDownLeft",
+  [
+    "M212.24,52.24,158.48,106H192a6,6,0,0,1,0,12H144a6,6,0,0,1-6-6V64a6,6,0,0,1,12,0V97.52l53.76-53.76a6,6,0,0,1,8.48,8.48ZM112,138H64a6,6,0,0,0,0,12H97.52L43.76,203.76a6,6,0,1,0,8.48,8.48L106,158.48V192a6,6,0,0,0,12,0V144A6,6,0,0,0,112,138Z",
+  ],
+  false,
+);
+export const SquareArrowDownLeftIcon = SquareArrowDownLeft;
 export const SquareArrowOutUpRight = icon(
   "SquareArrowOutUpRight",
   [
@@ -2011,6 +2043,14 @@ export const UnfoldVertical = icon(
   false,
 );
 export const UnfoldVerticalIcon = UnfoldVertical;
+export const Ungroup = icon(
+  "Ungroup",
+  [
+    "M200,56a34,34,0,0,0-48-.05L140.34,68.14a6,6,0,1,1-8.68-8.28l11.71-12.28.1-.11a46,46,0,0,1,65.06,65.06l-.11.1-12.28,11.71a6,6,0,1,1-8.28-8.68L200.09,104A34,34,0,0,0,200,56Zm-84.38,131.9L104,200.09A34,34,0,0,1,55.91,152l12.23-11.67a6,6,0,0,0-8.28-8.68L47.58,143.37l-.11.1a46,46,0,0,0,65.06,65.06l.1-.11,11.71-12.28a6,6,0,1,0-8.68-8.28ZM216,154H192a6,6,0,0,0,0,12h24a6,6,0,0,0,0-12ZM40,102H64a6,6,0,0,0,0-12H40a6,6,0,0,0,0,12Zm120,84a6,6,0,0,0-6,6v24a6,6,0,0,0,12,0V192A6,6,0,0,0,160,186ZM96,70a6,6,0,0,0,6-6V40a6,6,0,0,0-12,0V64A6,6,0,0,0,96,70Z",
+  ],
+  false,
+);
+export const UngroupIcon = Ungroup;
 export const Unlink = icon(
   "Unlink",
   [

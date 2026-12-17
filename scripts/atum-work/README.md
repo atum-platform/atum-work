@@ -21,6 +21,27 @@ node scripts/atum-work/code-mode-gate.mjs
 node scripts/atum-work/license-gate.mjs
 ```
 
+Upstream `v0.1.16` removed the per-package `typecheck` tasks. Type errors and the Effect rules now
+run through Oxlint, which only the `effect-tsgo` build provides, so a bare `vp lint` fails on the
+unknown `effecttsgo` plugin. The verification workflow runs:
+
+```sh
+vp exec effect-tsgo vp check --no-fmt --no-lint apps/server apps/web scripts   # types only
+vp exec effect-tsgo vp lint --report-unused-disable-directives <named files>
+```
+
+Suppress an Effect rule with `// oxlint-disable effecttsgo/<rule> -- reason`; the older
+`@effect-diagnostics` comments fail `t3code/require-suppression-reason`. Linting whole packages
+still reports fork-owned files that predate upstream's newer rules (mostly
+`t3code/no-mock-soup-in-tests`), so the workflow lints its named files only.
+
+Every upstream sync can add Lucide icons the Work build has no glyph for; the build then stops at
+startup with `unmapped Lucide icon <Name>`. Add each one to `apps/web/src/atum/atum-icon-map.json`
+using a glyph the Atum Kit ships, then run `node apps/web/scripts/build-atum-icons.mjs` and
+`vp fmt apps/web/src/atum/lucide-phosphor.tsx`. The `v0.1.16` sync mapped `CheckCheck`, `CloudOff`,
+`FingerprintPattern` (key), `SquareArrowDownLeft` (arrows-in) and `Ungroup` (link-break); the last
+three are nearest-fit stand-ins until the Kit carries closer glyphs.
+
 `fork-check.mjs` replaces the old linear-rebase `replay.sh` for our merge-based upstream cadence:
 it verifies the pinned upstream tag (`v0.1.16` in `scripts/atum-work/fork-surface.json`) is an
 ancestor of `HEAD`, enforces the `fork-surface.mjs` modified-upstream-file ratchet, checks provider

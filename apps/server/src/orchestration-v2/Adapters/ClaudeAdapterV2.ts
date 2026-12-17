@@ -3123,12 +3123,14 @@ export function makeClaudeQueryOptions(input: {
                     {
                       hooks: [
                         subagentInstructions(
-                          [
-                            ...(browserInstructions ? [CLAUDE_BROWSER_INSTRUCTIONS] : []),
-                            ...(deviceInstructions
-                              ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH]
-                              : []),
-                          ].join("\n\n"),
+                          present(
+                            [
+                              ...(browserInstructions ? [CLAUDE_BROWSER_INSTRUCTIONS] : []),
+                              ...(deviceInstructions
+                                ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH]
+                                : []),
+                            ].join("\n\n"),
+                          ),
                         ),
                       ],
                     },

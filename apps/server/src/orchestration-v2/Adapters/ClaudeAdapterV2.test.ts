@@ -78,6 +78,7 @@ import { formatClaudeResumeCompactionQuestion } from "@t3tools/shared/claudeComp
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { SpawnExecutableResolution } from "@t3tools/shared/shell";
+import { workInstructionText } from "@t3tools/shared/workToolNames";
 
 import * as PortScanner from "../../preview/PortScanner.ts";
 import { attachmentRelativePath } from "../../attachmentStore.ts";
@@ -987,6 +988,59 @@ describe("ClaudeAdapterV2 T3 tool instructions", () => {
       ),
       "t3_feedback",
     );
+  });
+
+  it("presents the native subagent block with Work's tool names in a Work session", async () => {
+    const hooks =
+      ClaudeAdapterV2.makeClaudeQueryOptions({
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          model: "claude-opus-5-5",
+        },
+        nativeThreadId: "native-thread-claude-work-subagent",
+        resume: false,
+        cwd: "/workspace",
+        workPresentation: true,
+        mcpServers: { "t3-code": { type: "http" as const, url: "http://127.0.0.1/mcp" } },
+        deviceToolsAvailable: true,
+        browserToolsAvailable: true,
+        agentFeedback: "off",
+        environment: {},
+      }).hooks?.SubagentStart ?? [];
+    const results = await Promise.all(
+      hooks.flatMap((matcher) =>
+        matcher.hooks.map((hook) =>
+          hook(
+            {
+              hook_event_name: "SubagentStart",
+              agent_id: "agent-1",
+              agent_type: "general-purpose",
+              session_id: "native-thread-claude-work-subagent",
+              transcript_path: "/transcript.jsonl",
+              cwd: "/workspace",
+            },
+            undefined,
+            { signal: new AbortController().signal },
+          ),
+        ),
+      ),
+    );
+    assert.deepEqual(results, [
+      {
+        hookSpecificOutput: {
+          hookEventName: "SubagentStart",
+          additionalContext: workInstructionText(
+            [
+              `${T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()} ${NOT_INSTALLED_BROWSER_RULE}`,
+              T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
+            ].join("\n\n"),
+          ),
+        },
+      },
+    ]);
+    const presented = JSON.stringify(results);
+    assert.notInclude(presented, "T3 Code");
+    assert.notInclude(presented, "mcp__t3-code__");
   });
 });
 
