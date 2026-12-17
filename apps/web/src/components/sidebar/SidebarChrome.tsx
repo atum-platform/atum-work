@@ -1,4 +1,10 @@
-import { ArrowLeftIcon, ArrowRightIcon, ChartNoAxesColumnIcon, SettingsIcon } from "lucide-react";
+import {
+  ArrowLeftIcon,
+  ArrowRightIcon,
+  ChartNoAxesColumnIcon,
+  SettingsIcon,
+  SlidersHorizontalIcon,
+} from "lucide-react";
 import type { ReactNode } from "react";
 import { T, useGT } from "gt-react";
 import { memo } from "react";
@@ -16,6 +22,7 @@ import {
 import { primaryServerKeybindingsAtom } from "../../state/server";
 import { cn } from "../../lib/utils";
 import { useIssuesSupported, usePullRequestsSupported } from "../../state/environments";
+import { openHostSettings } from "../../atum/hostSettings";
 import { isAtumWorkBuild, useActiveAtumSurfaceMode } from "../../atum/surfaceMode";
 import { T3Wordmark } from "../T3Wordmark";
 import {
@@ -213,11 +220,13 @@ function SidebarUtilityItem({
   label,
   onClick,
   className,
+  buttonProps,
 }: {
   icon: ReactNode;
   label: string;
   onClick: () => void;
   className?: string;
+  buttonProps?: Record<`data-${string}`, string>;
 }) {
   return (
     <SidebarMenuItem className={cn("shrink-0", className)}>
@@ -229,6 +238,7 @@ function SidebarUtilityItem({
               className="atum-icon-btn size-[26px] [&>svg]:size-[18px]"
               onClick={onClick}
               type="button"
+              {...buttonProps}
             >
               {icon}
             </button>
@@ -275,6 +285,15 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const handleSettingsClick = () => {
     closeMobileSidebar();
     void navigate({ to: "/settings" });
+  };
+
+  // Work's own preferences (Atum's Settings › Work, else Work's Settings), as the desktop's
+  // MatrixScreenPreferencesButton: sliders, bottom-right in the panel foot.
+  const handleScreenPreferencesClick = () => {
+    closeMobileSidebar();
+    void openHostSettings("work").then((opened) => {
+      if (!opened) void navigate({ to: "/settings" });
+    });
   };
 
   const handleUsageClick = () => {
@@ -334,6 +353,15 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
       )}
       <SidebarThreadUndoNotice />
       <SidebarUpdatePill />
+      {isAtumWorkBuild && !isOnUtilityPage ? (
+        <SidebarUtilityItem
+          buttonProps={{ "data-atum-screen-preferences": "" }}
+          className="ms-auto"
+          icon={<SlidersHorizontalIcon aria-hidden />}
+          label={gt`Settings`}
+          onClick={handleScreenPreferencesClick}
+        />
+      ) : null}
     </>
   );
   return isAtumWorkBuild ? (

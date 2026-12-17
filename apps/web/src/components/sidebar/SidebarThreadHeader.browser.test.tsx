@@ -35,7 +35,9 @@ function props(overrides: Partial<SidebarThreadHeaderProps> = {}): SidebarThread
 }
 
 describe("SidebarThreadHeader in Work mode", () => {
-  it("keeps project scope in Search and places preferences immediately before New", async () => {
+  // REQ-DESKTOP-SIDEBAR-CHROME-LAYOUT-01: Zone D's row is the search (its filter inside) and the plus,
+  // nothing else, as the desktop's MatrixPanelSearchRow; Work's preferences sit in the panel foot.
+  it("keeps project scope in Search and leaves only New beside it", async () => {
     await using screen = await render(
       <SidebarProvider>
         <SidebarThreadHeader {...props()} />
@@ -45,17 +47,20 @@ describe("SidebarThreadHeader in Work mode", () => {
 
     const search = screen.getByRole("combobox", { name: "Search threads" }).element();
     const filter = screen.getByRole("button", { name: "Projects" }).element();
-    const settings = screen.getByRole("button", { name: "Settings" }).element();
     const plus = screen.getByRole("button", { name: "New" }).element();
+    const field = search.closest("[data-atum-panel-search]");
 
     expect(search.compareDocumentPosition(filter) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(filter.closest("[data-atum-panel-search]")).toBeTruthy();
-    expect(
-      filter.compareDocumentPosition(settings) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    expect(settings.nextElementSibling).toBe(plus);
+    expect(filter.closest("[data-atum-panel-search]")).toBe(field);
+    expect(screen.getByRole("button", { name: "Settings" }).query()).toBeNull();
+    expect(document.querySelector("[data-atum-screen-preferences]")).toBeNull();
+    // The row holds exactly the field and the plus's group, and the plus is that group's only child.
+    const row = field!.parentElement!;
+    expect(row.children).toHaveLength(2);
+    expect(row.children[1]!.children).toHaveLength(1);
+    expect(plus.previousElementSibling).toBeNull();
     expect(plus.nextElementSibling).toBeNull();
-    expect(settings.getBoundingClientRect().right).toBeLessThanOrEqual(
+    expect(field!.getBoundingClientRect().right).toBeLessThanOrEqual(
       plus.getBoundingClientRect().left,
     );
   });

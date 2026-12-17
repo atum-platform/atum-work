@@ -164,8 +164,16 @@ it.each(["light", "dark"] as const)(
     expect(plus.style.borderRadius).toBe("8px");
     expect(list.rect.right - plus.rect.right).toBe(8);
     expect(plus.rect.left - search.rect.right).toBeGreaterThanOrEqual(6);
-    // The foot is the Kit's `.atum-panel-foot`: its gear a 26px shell icon button 8px in from the corner.
-    const gear = box(`${LIST} [data-atum-panel-foot] button[aria-label="Settings"]`);
+    // REQ-DESKTOP-SIDEBAR-CHROME-LAYOUT-01: the search row is the search and the plus alone; Work's
+    // preferences are the desktop's sliders, bottom-right in the Kit's `.atum-panel-foot`: a 26px shell
+    // icon button 8px in from the corner.
+    expect(
+      document.querySelector(`${LIST} [data-atum-panel-search] ~ * button[aria-label="Settings"]`),
+    ).toBeNull();
+    expect(document.querySelectorAll(`${LIST} [data-atum-screen-preferences]`)).toHaveLength(1);
+    const gear = box(
+      `${LIST} [data-atum-panel-foot] button[data-atum-screen-preferences][aria-label="Settings"]`,
+    );
     expect(gear.rect.width).toBe(26);
     expect(list.rect.right - gear.rect.right).toBe(8);
     expect(list.rect.bottom - gear.rect.bottom).toBe(8);

@@ -1,4 +1,3 @@
-import { useLocation, useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import {
   FolderPlusIcon,
@@ -6,7 +5,6 @@ import {
   HistoryIcon,
   PlusIcon,
   SearchIcon,
-  SlidersHorizontalIcon,
   SquarePenIcon,
   XIcon,
 } from "lucide-react";
@@ -18,13 +16,12 @@ import {
   type RefObject,
 } from "react";
 
-import { openHostSettings } from "~/atum/hostSettings";
 import { isAtumWorkBuild } from "~/atum/surfaceMode";
 import { runAtumBandCommand } from "~/atum/workCommands";
 import { useWorkLanguage } from "~/atum/workProjects";
 import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
-import { SidebarInput, SidebarMenuButton, useSidebar } from "../ui/sidebar";
+import { SidebarInput, SidebarMenuButton } from "../ui/sidebar";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import {
   Menu,
@@ -36,7 +33,6 @@ import {
   MenuShortcut,
 } from "../ui/menu";
 import { useSearchQueryHistoryStore } from "../../searchQueryHistoryStore";
-import { isSidebarUtilityPage } from "./mainAppLocation";
 
 export interface SidebarThreadHeaderProps {
   hasProjects: boolean;
@@ -159,7 +155,8 @@ export function SidebarThreadHeader({
         {isAtumWorkBuild && showProjectScope ? projectScope : null}
       </div>
       <div className={cn("flex shrink-0 items-center", isAtumWorkBuild && "gap-1.5")}>
-        {isAtumWorkBuild ? <WorkPreferences /> : showProjectScope ? projectScope : null}
+        {/* Work's search row is the search and its plus alone; its preferences sit in the panel foot. */}
+        {isAtumWorkBuild ? null : showProjectScope ? projectScope : null}
         {isAtumWorkBuild ? (
           <AtumNewMenu
             newThreadShortcutLabel={newThreadShortcutLabel}
@@ -191,27 +188,6 @@ export function SidebarThreadHeader({
         )}
       </div>
     </div>
-  );
-}
-
-function WorkPreferences() {
-  const gt = useGT();
-  const navigate = useNavigate();
-  const { isMobile, setOpenMobile } = useSidebar();
-  const isUtility = useLocation({ select: (location) => isSidebarUtilityPage(location.pathname) });
-  if (isUtility) return null;
-  return (
-    <SidebarHeaderIconButton
-      label={gt`Settings`}
-      onClick={() => {
-        if (isMobile) setOpenMobile(false);
-        void openHostSettings("work").then((opened) => {
-          if (!opened) void navigate({ to: "/settings" });
-        });
-      }}
-    >
-      <SlidersHorizontalIcon aria-hidden />
-    </SidebarHeaderIconButton>
   );
 }
 
