@@ -56,7 +56,7 @@ export const layer = Layer.unwrap(
       }),
       environmentId: serverEnvironment.getEnvironmentId,
       mintBootstrap: ({ callerDeviceServiceId }) =>
-        mintDesktopPeerBootstrap(auth, callerDeviceServiceId),
+        mintDesktopPeerBootstrap(auth, callerDeviceServiceId).pipe(Effect.option),
     });
   }),
 );

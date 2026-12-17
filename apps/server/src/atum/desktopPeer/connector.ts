@@ -1,5 +1,6 @@
 // @effect-diagnostics globalFetch:off -- Same loopback connector call shape as the phone door's admission client.
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 
 import { normalizeLoopbackConnectorOrigin } from "../phone/connectorClient.ts";
 import {
@@ -23,6 +24,15 @@ export interface DesktopPeerConnectorOptions {
   readonly timeoutMs?: number;
 }
 
+const encodeVerifyPayload = Schema.encodeSync(
+  Schema.fromJsonString(
+    Schema.Struct({
+      assertion: Schema.String,
+      environmentId: Schema.String,
+    }),
+  ),
+);
+
 /** Null when Desktop handed this server no loopback connector, so the route answers 503. */
 export function makeDesktopPeerConnector(
   options: DesktopPeerConnectorOptions,
@@ -45,7 +55,7 @@ export function makeDesktopPeerConnector(
               authorization: `Bearer ${bearer}`,
               "content-type": "application/json",
             },
-            body: JSON.stringify({ assertion, environmentId }),
+            body: encodeVerifyPayload({ assertion, environmentId }),
             signal: AbortSignal.timeout(timeoutMs),
           });
         } catch {

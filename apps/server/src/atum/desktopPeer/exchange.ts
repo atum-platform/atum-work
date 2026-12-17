@@ -1,8 +1,8 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Validate the tunnel client address before using it as a limiter key.
 import * as NodeNet from "node:net";
 import * as Clock from "effect/Clock";
 import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
@@ -20,8 +20,11 @@ const NO_STORE_HEADERS = {
   "x-content-type-options": "nosniff",
 } as const;
 
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+const decodeJsonOption = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+
 function json(status: number, body: unknown): HttpServerResponse.HttpServerResponse {
-  return HttpServerResponse.text(JSON.stringify(body), {
+  return HttpServerResponse.text(encodeJson(body), {
     status,
     contentType: "application/json",
     headers: NO_STORE_HEADERS,
@@ -41,7 +44,7 @@ export interface DesktopPeerExchangeDeps {
   readonly environmentId: Effect.Effect<string>;
   readonly mintBootstrap: (input: {
     readonly callerDeviceServiceId: string;
-  }) => Effect.Effect<DesktopPeerBootstrap, unknown>;
+  }) => Effect.Effect<Option.Option<DesktopPeerBootstrap>>;
 }
 
 type BodyRead =
@@ -73,12 +76,9 @@ const readBoundedJson = Effect.fn("desktopPeer.readBoundedJson")(function* (
   );
   if (total > maxBytes) return refuseBody("body_too_large");
   if (collected._tag === "None") return refuseBody("invalid_request");
-  try {
-    const parsed: unknown = JSON.parse(Buffer.concat(collected.value).toString("utf8"));
-    return { ok: true, parsed } satisfies BodyRead;
-  } catch {
-    return refuseBody("invalid_request");
-  }
+  const parsed = decodeJsonOption(Buffer.concat(collected.value).toString("utf8"));
+  if (Option.isNone(parsed)) return refuseBody("invalid_request");
+  return { ok: true, parsed: parsed.value } satisfies BodyRead;
 });
 
 /** `POST /api/atum/desktop-peer/exchange`: an approved assertion becomes a one-time credential. */
@@ -119,9 +119,9 @@ export const makeDesktopPeerExchangeHandler = (deps: DesktopPeerExchangeDeps) =>
         error: verdict.status === 503 ? "unavailable" : "not_approved",
       });
     }
-    const minted = yield* deps
-      .mintBootstrap({ callerDeviceServiceId: verdict.callerDeviceServiceId })
-      .pipe(Effect.option);
+    const minted = yield* deps.mintBootstrap({
+      callerDeviceServiceId: verdict.callerDeviceServiceId,
+    });
     if (minted._tag === "None") return json(503, { error: "unavailable" });
     return json(200, {
       bootstrapToken: minted.value.credential,

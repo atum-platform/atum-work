@@ -1,6 +1,7 @@
 import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
+import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { HttpRouter } from "effect/http";
@@ -44,7 +45,8 @@ function deps(overrides: Partial<DesktopPeerExchangeDeps> = {}): DesktopPeerExch
     enabled: true,
     connector: fakeConnector({ ok: true, callerDeviceServiceId: "caller-air" }).connector,
     environmentId: Effect.succeed(TARGET_ENVIRONMENT_ID),
-    mintBootstrap: () => Effect.succeed({ credential: "minted-one-time", expiresAtMs: 1_234 }),
+    mintBootstrap: () =>
+      Effect.succeed(Option.some({ credential: "minted-one-time", expiresAtMs: 1_234 })),
     ...overrides,
   };
 }
@@ -269,7 +271,7 @@ describe("POST /api/atum/desktop-peer/exchange", () => {
       const mintBootstrap = () =>
         Effect.sync(() => {
           minted += 1;
-          return { credential: "never", expiresAtMs: 0 };
+          return Option.some({ credential: "never", expiresAtMs: 0 });
         });
       const refused = yield* serve(
         deps({ connector: fakeConnector({ ok: false, status: 401 }).connector, mintBootstrap }),
@@ -301,7 +303,7 @@ describe("POST /api/atum/desktop-peer/exchange", () => {
           mintBootstrap: ({ callerDeviceServiceId }) =>
             Effect.sync(() => {
               callers.push(callerDeviceServiceId);
-              return { credential: "one-time-credential", expiresAtMs: 9_000 };
+              return Option.some({ credential: "one-time-credential", expiresAtMs: 9_000 });
             }),
         }),
       );
@@ -320,9 +322,7 @@ describe("POST /api/atum/desktop-peer/exchange", () => {
 
   it.effect("answers 503 when minting fails", () =>
     Effect.gen(function* () {
-      const post = yield* serve(
-        deps({ mintBootstrap: () => Effect.fail(new Error("managed policy refused")) }),
-      );
+      const post = yield* serve(deps({ mintBootstrap: () => Effect.succeed(Option.none()) }));
       const response = yield* post(postJson(JSON.stringify({ assertion: "a" })));
       expect(response.status).toBe(503);
       expect(response.body).not.toHaveProperty("bootstrapToken");
