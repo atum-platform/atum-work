@@ -506,9 +506,15 @@ interface AcpPromptOutcomeFailure {
   readonly resumeWith?: string;
 }
 
+export interface AcpPromptOutcomeOptions {
+  readonly retired?: boolean;
+  /** The turn's only assistant message, provided only when there were no tools. */
+  readonly standaloneAssistantText?: string | undefined;
+}
+
 type AcpPromptOutcomeCheck = (
   result: EffectAcpSchema.PromptResponse,
-  options?: { readonly retired?: boolean },
+  options?: AcpPromptOutcomeOptions,
 ) => Effect.Effect<AcpPromptOutcomeFailure | "completed" | undefined>;
 
 export interface AcpAdapterV2Flavor {
@@ -4272,12 +4278,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const settleAssistantPhase = Effect.fnUntraced(function* (
           context: ActiveAcpTurn,
           phase: OrchestrationV2AssistantMessageTurnItem["phase"],
+          status: "completed" | "failed" = "completed",
         ) {
           for (const item of context.pendingAssistantItems.values()) {
             yield* emitProviderEvent({
               type: "turn_item.updated",
               driver,
-              turnItem: { ...item, phase, updatedAt: yield* DateTime.now },
+              turnItem: { ...item, phase, status, updatedAt: yield* DateTime.now },
             });
           }
           context.pendingAssistantItems.clear();
@@ -4516,6 +4523,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
 
         const lastAssistantReply = (context: ActiveAcpTurn): ActiveTextSegment | null =>
           context.assistant.current ?? context.closingAssistantSegments.at(-1) ?? null;
+
+        const standaloneAssistantText = (context: ActiveAcpTurn) =>
+          context.assistant.nextSegment === 1 &&
+          context.tools.size === 0 &&
+          context.plans.size === 0 &&
+          context.subagents.size === 0
+            ? lastAssistantReply(context)?.text
+            : undefined;
 
         const closeTextStreams = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
           yield* closeTextStream(context, "user");
@@ -11044,6 +11059,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           yield* settleAssistantPhase(
             context,
             settledStatus === "completed" ? "final_answer" : undefined,
+            settledStatus === "failed" ? "failed" : "completed",
           );
           // Ingestion may stop at turn.terminal, before a delayed flush would run.
           yield* textEmissionPermit.withPermit(
@@ -11624,7 +11640,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               const recorded =
                 checkPromptOutcome === undefined
                   ? undefined
-                  : yield* checkPromptOutcome({ stopReason: "end_turn" }, { retired: true }).pipe(
+                  : yield* checkPromptOutcome(
+                      { stopReason: "end_turn" },
+                      { retired: true, standaloneAssistantText: standaloneAssistantText(context) },
+                    ).pipe(
                       Effect.timeout(PROMPT_OUTCOME_CHECK_TIMEOUT),
                       Effect.catchCause((cause) =>
                         Effect.logError("failed to check a silent ACP prompt's outcome", {
@@ -12063,7 +12082,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     result.stopReason === "error" ||
                     result.stopReason === "cancelled"
                       ? undefined
-                      : yield* settle.checkPromptOutcome(result);
+                      : yield* settle.checkPromptOutcome(result, {
+                          standaloneAssistantText: standaloneAssistantText(context),
+                        });
                   const hiddenFailure = outcome === "completed" ? undefined : outcome;
                   const resumeWith = hiddenFailure?.resumeWith;
                   if (
