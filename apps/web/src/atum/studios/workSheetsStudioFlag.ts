@@ -1,8 +1,5 @@
-/**
- * `work.sheetsStudio.betterOffice` (default off until BO-PROOF; on with localStorage "1" or
- * `VITE_WORK_SHEETS_STUDIO_BETTER_OFFICE=1`) and the per-file fallback counter (plan 6.2): a file
- * the studio refuses counts once and stays on the read-only viewer for the session.
- */
+import { readStorage, workStudioEnabled } from "./workStudioFlag";
+
 export const WORK_SHEETS_STUDIO_FLAG = "work.sheetsStudio.betterOffice";
 export const WORK_SHEETS_STUDIO_FALLBACK_COUNT_KEY = "work.sheetsStudio.fallbackCount";
 
@@ -10,23 +7,14 @@ let override: boolean | undefined;
 const refusedFiles = new Set<string>();
 let sessionFallbacks = 0;
 
-function readStorage(key: string): string | null {
-  try {
-    return globalThis.localStorage?.getItem(key) ?? null;
-  } catch {
-    return null;
-  }
-}
-
-function enabledValue(value: string | null | undefined): boolean {
-  return value === "1" || value?.toLowerCase() === "true";
-}
-
 export function isWorkSheetsStudioEnabled(): boolean {
-  if (override !== undefined) return override;
-  const stored = readStorage(WORK_SHEETS_STUDIO_FLAG);
-  if (stored !== null) return enabledValue(stored);
-  return enabledValue(import.meta.env.VITE_WORK_SHEETS_STUDIO_BETTER_OFFICE as string | undefined);
+  return (
+    override ??
+    workStudioEnabled(
+      WORK_SHEETS_STUDIO_FLAG,
+      import.meta.env.VITE_WORK_SHEETS_STUDIO_BETTER_OFFICE as string | undefined,
+    )
+  );
 }
 
 export function setWorkSheetsStudioFlagForTests(value: boolean | undefined): void {

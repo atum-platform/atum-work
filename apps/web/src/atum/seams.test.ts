@@ -15,7 +15,10 @@ import {
   threadViewStateSync,
   timelineRowRenderer,
 } from "./seams";
-import { setWorkSheetsStudioFlagForTests } from "./studios/workSheetsStudioFlag";
+import { isWorkDocsStudioEnabled } from "./studios/workDocsStudioFlag";
+import { isWorkSheetsStudioEnabled } from "./studios/workSheetsStudioFlag";
+import { isWorkSlidesStudioEnabled } from "./studios/workSlidesStudioFlag";
+import { isWorkDesignStudioEnabled } from "./design-studio/workDesignStudioFlag";
 
 const sampleRef = scopeThreadRef(EnvironmentId.make("env-1"), ThreadId.make("thread-1"));
 
@@ -32,11 +35,52 @@ const sampleDocxInput = {
   fallback: null,
 };
 
+describe("Work studio kill switches", () => {
+  it.each([
+    [
+      "work.docsStudio.betterOffice",
+      "VITE_WORK_DOCS_STUDIO_BETTER_OFFICE",
+      isWorkDocsStudioEnabled,
+    ],
+    [
+      "work.sheetsStudio.betterOffice",
+      "VITE_WORK_SHEETS_STUDIO_BETTER_OFFICE",
+      isWorkSheetsStudioEnabled,
+    ],
+    [
+      "work.slidesStudio.betterOffice",
+      "VITE_WORK_SLIDES_STUDIO_BETTER_OFFICE",
+      isWorkSlidesStudioEnabled,
+    ],
+    ["work.designStudio.htmlEdit", "VITE_WORK_DESIGN_STUDIO_HTML_EDIT", isWorkDesignStudioEnabled],
+  ] as const)("%s allows either opt-out to win", (key, env, enabled) => {
+    let stored: string | null = null;
+    vi.stubGlobal("localStorage", { getItem: (name: string) => (name === key ? stored : null) });
+    try {
+      vi.stubEnv(env, undefined);
+      expect(enabled()).toBe(true);
+      for (const off of ["0", "FaLsE"]) {
+        stored = off;
+        vi.stubEnv(env, "1");
+        expect(enabled()).toBe(false);
+        stored = "true";
+        vi.stubEnv(env, off);
+        expect(enabled()).toBe(false);
+      }
+      vi.stubEnv(env, "1");
+      expect(enabled()).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
 describe("atum seams (S-1) Code-mode identity defaults", () => {
   it("returns null from filePreviewRenderer in Code mode and renders editor in Work mode for .docx", () => {
     expect(filePreviewRenderer(sampleDocxInput, "code")).toBeNull();
     expect(
-      filePreviewRenderer({ ...sampleDocxInput, relativePath: "Deck.pptx" }, "work"),
+      filePreviewRenderer({ ...sampleDocxInput, relativePath: "Deck.ppt" }, "work"),
     ).toBeNull();
     expect(filePreviewRenderer({ ...sampleDocxInput, canEdit: false }, "work")).toBeNull();
     expect(filePreviewRenderer(sampleDocxInput, "work")).toMatchObject({
@@ -48,23 +92,15 @@ describe("atum seams (S-1) Code-mode identity defaults", () => {
 
   it("opens .xlsx in the Sheets studio only in Work mode with the flag on, never .csv or .tsv", () => {
     const workbook = { ...sampleDocxInput, relativePath: "Q4 Budget.xlsx" };
-    setWorkSheetsStudioFlagForTests(undefined);
-    try {
-      // Flag off (the default): the read-only viewer.
-      expect(filePreviewRenderer(workbook, "work")).toBeNull();
-      setWorkSheetsStudioFlagForTests(true);
-      expect(filePreviewRenderer(workbook, "code")).toBeNull();
-      expect(filePreviewRenderer({ ...workbook, canEdit: false }, "work")).toBeNull();
-      expect(filePreviewRenderer({ ...workbook, relativePath: "data.csv" }, "work")).toBeNull();
-      expect(filePreviewRenderer({ ...workbook, relativePath: "data.tsv" }, "work")).toBeNull();
-      expect(filePreviewRenderer(workbook, "work")).toMatchObject({
-        props: { children: { props: { threadRef: sampleRef, relativePath: "Q4 Budget.xlsx" } } },
-      });
-      expect(isEditableWorkXlsx("Budget.XLSX")).toBe(true);
-      expect(isEditableWorkXlsx("Budget.csv")).toBe(false);
-    } finally {
-      setWorkSheetsStudioFlagForTests(undefined);
-    }
+    expect(filePreviewRenderer(workbook, "code")).toBeNull();
+    expect(filePreviewRenderer({ ...workbook, canEdit: false }, "work")).toBeNull();
+    expect(filePreviewRenderer({ ...workbook, relativePath: "data.csv" }, "work")).toBeNull();
+    expect(filePreviewRenderer({ ...workbook, relativePath: "data.tsv" }, "work")).toBeNull();
+    expect(filePreviewRenderer(workbook, "work")).toMatchObject({
+      props: { children: { props: { threadRef: sampleRef, relativePath: "Q4 Budget.xlsx" } } },
+    });
+    expect(isEditableWorkXlsx("Budget.XLSX")).toBe(true);
+    expect(isEditableWorkXlsx("Budget.csv")).toBe(false);
   });
 
   it("keeps every right-panel surface visible in Code mode and hides code-only surfaces in Work mode", () => {

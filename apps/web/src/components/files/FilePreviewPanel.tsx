@@ -359,7 +359,9 @@ export function WorkspaceBrowserPreview(props: {
   const messages = useMessages();
   const isLocalFile = useAtomValue(clientHostEnvironmentAtom(props.environmentId));
   const pdf = isPdfPreviewFile(props.absolutePath);
+  const workMode = props.surfaceMode === "work";
   const resource = workspaceAssetResource({
+    workMode,
     kind: pdf ? "media-file" : "workspace-file",
     threadRef: props.threadRef,
     draft: props.draft,
@@ -406,7 +408,6 @@ export function WorkspaceBrowserPreview(props: {
     const timer = setTimeout(() => renewGrant(frame.url), frame.renewAt - Date.now());
     return () => clearTimeout(timer);
   }, [frame]);
-  const workMode = props.surfaceMode === "work";
   const slideRelativePath = props.relativePath ?? props.title;
   const savedFileView = useWorkFileViewStore((state) =>
     workMode

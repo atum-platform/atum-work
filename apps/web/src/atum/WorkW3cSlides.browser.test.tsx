@@ -18,7 +18,7 @@ import { answerWorkEditorRequest } from "./workPanelTransport";
 import {
   resetWorkSlidesStudioFallbacksForTests,
   setWorkSlidesCanvasEditingForTests,
-  setWorkSlidesStudioFlagForTests,
+  WORK_SLIDES_STUDIO_FLAG,
   workSlidesStudioFallbackCount,
 } from "./studios/workSlidesStudioFlag";
 
@@ -303,14 +303,10 @@ async function waitForSave(count: number) {
 }
 
 /** Each test's environment: the flags, a fresh file and journal, and the network guard. */
-async function studioSession(options?: {
-  readonly flag?: boolean | undefined;
-  readonly canvasEditing?: boolean;
-}) {
+async function studioSession(options?: { readonly canvasEditing?: boolean }) {
   await page.viewport(1280, 900);
   await commands.blockExternalNetwork();
-  setWorkSlidesStudioFlagForTests(options !== undefined && "flag" in options ? options.flag : true);
-  setWorkSlidesCanvasEditingForTests(options?.canvasEditing ?? false);
+  setWorkSlidesCanvasEditingForTests(options?.canvasEditing);
   resetWorkSlidesStudioFallbacksForTests();
   resetQueuedWorkUserEditsForTests();
   useWorkFileViewStore.getState().clearThreadFiles(threadRef);
@@ -326,7 +322,7 @@ async function studioSession(options?: {
   broker.editor = undefined;
   return {
     [Symbol.asyncDispose]: async () => {
-      setWorkSlidesStudioFlagForTests(undefined);
+      localStorage.removeItem(WORK_SLIDES_STUDIO_FLAG);
       setWorkSlidesCanvasEditingForTests(undefined);
       resetQueuedWorkUserEditsForTests();
       expect(
@@ -825,8 +821,9 @@ it("adds, duplicates and deletes slides with a confirmation when canvas editing 
   ]);
 });
 
-it("keeps the read-only presentation viewer when the flag is off (the default)", async () => {
-  await using _session = await studioSession({ flag: undefined });
+it("keeps the read-only presentation viewer when disabled in local storage", async () => {
+  await using _session = await studioSession();
+  localStorage.setItem(WORK_SLIDES_STUDIO_FLAG, "0");
   const rendered = filePreviewRenderer(
     {
       environmentId,

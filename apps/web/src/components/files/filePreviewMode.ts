@@ -99,11 +99,21 @@ export function workspaceAssetResource(input: {
   readonly kind: "workspace-file" | "media-file";
   readonly threadRef: ScopedThreadRef;
   readonly draft: boolean;
+  readonly workMode?: boolean;
   readonly workspaceRoot: string;
   readonly absolutePath: string;
 }): AssetResource {
   if (input.draft) {
-    return { _tag: "draft-workspace-file", cwd: input.workspaceRoot, path: input.absolutePath };
+    // Only relative draft pages receive the workspace grant for sibling assets and editing.
+    const relativePath =
+      input.workMode && input.kind === "workspace-file" && /\.html?$/iu.test(input.absolutePath)
+        ? workspaceRelativeFilePath(input.absolutePath, input.workspaceRoot)
+        : null;
+    return {
+      _tag: "draft-workspace-file",
+      cwd: input.workspaceRoot,
+      path: relativePath && !isHostPath(relativePath) ? relativePath : input.absolutePath,
+    };
   }
   const insideWorkspace =
     mediaFileReference(input.absolutePath, input.workspaceRoot).relativePath !== undefined;

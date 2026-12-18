@@ -1,8 +1,10 @@
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   fileExplorerPreference,
   workEditableOfficePath,
+  workspaceAssetResource,
 } from "../components/files/filePreviewMode";
 
 describe("file explorer preference", () => {
@@ -46,5 +48,35 @@ describe("Work document editing", () => {
 
   it("never sends bytes to a server that would write them as text", () => {
     expect(workEditableOfficePath({ ...editable, binaryFileWrites: false })).toBeNull();
+  });
+});
+
+describe("Work draft HTML grants", () => {
+  const input = {
+    kind: "workspace-file" as const,
+    threadRef: { environmentId: EnvironmentId.make("env"), threadId: ThreadId.make("draft") },
+    workMode: true,
+    draft: true,
+    workspaceRoot: "/repo",
+    absolutePath: "/repo/site/Spring Market.html",
+  };
+
+  it("requests a relative page preview only for HTML inside the draft workspace", () => {
+    expect(workspaceAssetResource(input)).toEqual({
+      _tag: "draft-workspace-file",
+      cwd: "/repo",
+      path: "site/Spring Market.html",
+    });
+    expect(workspaceAssetResource({ ...input, absolutePath: "/repo/R.HTM" })).toMatchObject({
+      path: "R.HTM",
+    });
+    for (const absolutePath of ["/repo/../other/R.html", "/repo2/R.html", "/repo/logo.svg"]) {
+      expect(workspaceAssetResource({ ...input, absolutePath })).toMatchObject({
+        path: absolutePath,
+      });
+    }
+    expect(workspaceAssetResource({ ...input, workMode: false })).toMatchObject({
+      path: input.absolutePath,
+    });
   });
 });

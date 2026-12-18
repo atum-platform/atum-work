@@ -374,9 +374,7 @@ describe("Docs studio flag and fallback counter", () => {
     vi.unstubAllEnvs();
   });
 
-  it("is off by default and on only when asked", () => {
-    expect(isWorkDocsStudioEnabled()).toBe(false);
-    vi.stubEnv("VITE_WORK_DOCS_STUDIO_BETTER_OFFICE", "1");
+  it("defaults on and respects an explicit opt-out", () => {
     expect(isWorkDocsStudioEnabled()).toBe(true);
     setWorkDocsStudioFlagForTests(false);
     expect(isWorkDocsStudioEnabled()).toBe(false);

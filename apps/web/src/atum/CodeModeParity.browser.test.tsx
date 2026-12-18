@@ -4,7 +4,7 @@ import { EnvironmentId, RunId, ThreadId, type ProjectReadFileResult } from "@t3t
 import { buildWorkHtmlDeckScaffold } from "@t3tools/shared/workDeckTemplate";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { act, render } from "../../test/render";
-import { useComposerDraftStore } from "~/composerDraftStore";
+import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { getWorkspaceFocusRequestVersion } from "~/lib/workspaceFocus";
 import { useRightPanelStore } from "~/rightPanelStore";
 import {
@@ -28,6 +28,7 @@ import {
 
 const mocks = vi.hoisted(() => ({
   refreshProjectFile: vi.fn(),
+  previewResource: vi.fn(),
   fileData: {
     relativePath: "notes/memo.md",
     contents: "# Draft v1\n",
@@ -233,7 +234,10 @@ vi.mock(import("~/state/environments"), async (original) => ({
 vi.mock(import("~/assets/assetUrls"), async (original) => ({
   ...(await original()),
   useAssetUrlRefresh: () => stableRefreshAssetUrl,
-  useAssetUrlState: () => mocks.assetUrlState as never,
+  useAssetUrlState: (_environmentId, resource) => {
+    mocks.previewResource(resource);
+    return mocks.assetUrlState as never;
+  },
 }));
 vi.mock(import("../components/files/ReadOnlySourcePreview"), () => ({
   default: ({ text }: { text: string }) => <pre data-testid="source-preview">{text}</pre>,
@@ -517,7 +521,7 @@ describe.runIf(import.meta.env.VITE_ATUM_WORK_BUILD === "1")(
           projectName="demo"
           relativePath="site/code-parity.html"
           threadRef={ref}
-          composerDraftTarget={ref}
+          composerDraftTarget={DraftId.make("draft-design")}
           keybindings={[] as never}
           availableEditors={[]}
           openInShortcutEnabled={false}
@@ -537,6 +541,7 @@ describe.runIf(import.meta.env.VITE_ATUM_WORK_BUILD === "1")(
         for (const mode of ["code", "work"] as const) {
           mocks.surfaceMode = mode;
           mocks.designStudioMounts = 0;
+          mocks.previewResource.mockClear();
           const screen = await render(panel());
           try {
             if (mode === "code") {
@@ -551,6 +556,11 @@ describe.runIf(import.meta.env.VITE_ATUM_WORK_BUILD === "1")(
               // The same panel in Work mode does reach the studio through the seam.
               await vi.waitFor(() => expect(mocks.designStudioMounts).toBe(1));
             }
+            expect(mocks.previewResource).toHaveBeenCalledWith({
+              _tag: "draft-workspace-file",
+              cwd: "/workspace",
+              path: mode === "work" ? "site/code-parity.html" : "/workspace/site/code-parity.html",
+            });
           } finally {
             await screen.unmount();
           }
@@ -639,7 +649,9 @@ describe.runIf(import.meta.env.VITE_ATUM_WORK_BUILD === "1")(
       }
     });
 
-    it("preserves W1a #64 slide restoration, persistence, and Ask about slide in Work mode", async () => {
+    it("preserves slide restoration and Ask about slide in the Work viewer with Slides disabled", async () => {
+      setWorkSlidesStudioFlagForTests(false);
+      using _flag = { [Symbol.dispose]: () => setWorkSlidesStudioFlagForTests(undefined) };
       mocks.surfaceMode = "work";
       mocks.slideScrollCalls.length = 0;
       mocks.presentationSlideCount = 4;

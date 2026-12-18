@@ -776,11 +776,9 @@ describe("Slides studio flag and seam", () => {
     resetWorkSlidesStudioFallbacksForTests();
   });
 
-  it("is off by default, counts a refused file once, and keeps level 2 off by default", () => {
-    expect(isWorkSlidesStudioEnabled()).toBe(false);
-    expect(isWorkSlidesCanvasEditingEnabled()).toBe(false);
-    setWorkSlidesStudioFlagForTests(true);
+  it("defaults to level 1, counts a refused file once, and keeps level 2 off", () => {
     expect(isWorkSlidesStudioEnabled()).toBe(true);
+    expect(isWorkSlidesCanvasEditingEnabled()).toBe(false);
     recordWorkSlidesStudioFallback("t\u0000Deck.pptx");
     recordWorkSlidesStudioFallback("t\u0000Deck.pptx");
     expect(hasWorkSlidesStudioRefused("t\u0000Deck.pptx")).toBe(true);
@@ -802,8 +800,9 @@ describe("Slides studio flag and seam", () => {
       revision: "r1",
       fallback: null,
     };
+    setWorkSlidesStudioFlagForTests(false);
     expect(filePreviewRenderer(input, "work")).toBeNull();
-    setWorkSlidesStudioFlagForTests(true);
+    setWorkSlidesStudioFlagForTests(undefined);
     expect(filePreviewRenderer(input, "code")).toBeNull();
     expect(filePreviewRenderer(input, "work")).not.toBeNull();
     expect(filePreviewRenderer({ ...input, canEdit: false }, "work")).toBeNull();
