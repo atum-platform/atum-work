@@ -4,6 +4,7 @@ import { EnvironmentId, ThreadId, type ProjectReadFileResult } from "@t3tools/co
 import { buildWorkHtmlDeckScaffold } from "@t3tools/shared/workDeckTemplate";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { act, render } from "../../../test/render";
+import { WORK_DOCS_STUDIO_FLAG } from "~/atum/studios/workDocsStudioFlag";
 import { useComposerDraftStore } from "~/composerDraftStore";
 import { getWorkspaceFocusRequestVersion, requestWorkspaceFocus } from "~/lib/workspaceFocus";
 import { buildSlideReviewComment } from "~/reviewCommentContext";
@@ -448,7 +449,9 @@ describe("Work viewer navigation and refresh on already-open files", () => {
     }
   });
 
-  it("keeps writable DOCX WorkDocxEditor mounted across refresh and forwards page and refreshRevision props", async () => {
+  it("keeps the fallback WorkDocxEditor mounted across refresh and forwards page and refreshRevision props", async () => {
+    localStorage.setItem(WORK_DOCS_STUDIO_FLAG, "false");
+    using _flag = { [Symbol.dispose]: () => localStorage.removeItem(WORK_DOCS_STUDIO_FLAG) };
     mocks.surfaceMode = "work";
     mocks.serverConfig = {
       environment: { capabilities: { binaryFileWrites: true } },

@@ -17,7 +17,7 @@ import {
 import { answerWorkEditorRequest } from "./workPanelTransport";
 import {
   resetWorkSheetsStudioFallbacksForTests,
-  setWorkSheetsStudioFlagForTests,
+  WORK_SHEETS_STUDIO_FLAG,
   workSheetsStudioFallbackCount,
 } from "./studios/workSheetsStudioFlag";
 
@@ -252,10 +252,9 @@ async function enter(value: string) {
 }
 
 /** Each test's environment: the flag, a fresh file and journal, and the network guard. */
-async function studioSession(options?: { readonly flag?: boolean | undefined }) {
+async function studioSession() {
   await page.viewport(1280, 900);
   await commands.blockExternalNetwork();
-  setWorkSheetsStudioFlagForTests(options === undefined ? true : options.flag);
   resetWorkSheetsStudioFallbacksForTests();
   resetQueuedWorkUserEditsForTests();
   useWorkFileViewStore.getState().clearThreadFiles(threadRef);
@@ -264,7 +263,7 @@ async function studioSession(options?: { readonly flag?: boolean | undefined }) 
   broker.editor = undefined;
   return {
     [Symbol.asyncDispose]: async () => {
-      setWorkSheetsStudioFlagForTests(undefined);
+      localStorage.removeItem(WORK_SHEETS_STUDIO_FLAG);
       resetQueuedWorkUserEditsForTests();
       expect(
         (await commands.externalNetworkRequests()).filter(
@@ -698,8 +697,9 @@ it("keeps a conflicting workbook draft and its live id across a tab switch", asy
   expect((await readCells("A1")).ranges[0]!.cells[0]![0]!.displayText).toBe("Mine");
 });
 
-it("keeps the read-only spreadsheet viewer when the flag is off (the default)", async () => {
-  await using _session = await studioSession({ flag: undefined });
+it("keeps the read-only spreadsheet viewer when disabled in local storage", async () => {
+  await using _session = await studioSession();
+  localStorage.setItem(WORK_SHEETS_STUDIO_FLAG, "0");
   const rendered = filePreviewRenderer(
     {
       environmentId,

@@ -33,14 +33,14 @@ const input = (relativePath: string) => ({
 afterEach(() => setWorkDesignStudioFlagForTests(undefined));
 
 describe("Work design studio flag and seam (plan 6.3 G-7, G-8)", () => {
-  it("defaults off, under its own key", () => {
+  it("defaults on and falls back to the page preview when disabled", () => {
     expect(WORK_DESIGN_STUDIO_FLAG).toBe("work.designStudio.htmlEdit");
-    expect(isWorkDesignStudioEnabled()).toBe(false);
+    expect(isWorkDesignStudioEnabled()).toBe(true);
+    setWorkDesignStudioFlagForTests(false);
     expect(filePreviewRenderer(input("Flyer.html"), "work")).toBeNull();
   });
 
   it("mounts only for .html/.htm in Work mode; Code mode and .svg return null with the flag on", () => {
-    setWorkDesignStudioFlagForTests(true);
     expect(filePreviewRenderer(input("Flyer.html"), "work")).not.toBeNull();
     expect(filePreviewRenderer(input("site/Flyer.HTM"), "work")).not.toBeNull();
     expect(filePreviewRenderer(input("Flyer.html"), "code")).toBeNull();

@@ -1,8 +1,5 @@
-/**
- * `work.slidesStudio.betterOffice` (off until BO-PROOF; localStorage "1" or
- * `VITE_WORK_SLIDES_STUDIO_BETTER_OFFICE=1`), its per-file fallback counter, and level 2
- * `work.slidesStudio.canvasEditing` (plan 6.3), off until its pointer and round-trip proofs pass.
- */
+import { readStorage, workStudioEnabled } from "./workStudioFlag";
+
 export const WORK_SLIDES_STUDIO_FLAG = "work.slidesStudio.betterOffice";
 export const WORK_SLIDES_STUDIO_FALLBACK_COUNT_KEY = "work.slidesStudio.fallbackCount";
 export const WORK_SLIDES_STUDIO_LEVEL2_FLAG = "work.slidesStudio.canvasEditing";
@@ -12,23 +9,18 @@ let level2Override: boolean | undefined;
 const refusedFiles = new Set<string>();
 let sessionFallbacks = 0;
 
-function readStorage(key: string): string | null {
-  try {
-    return globalThis.localStorage?.getItem(key) ?? null;
-  } catch {
-    return null;
-  }
-}
-
 function enabledValue(value: string | null | undefined): boolean {
   return value === "1" || value?.toLowerCase() === "true";
 }
 
 export function isWorkSlidesStudioEnabled(): boolean {
-  if (override !== undefined) return override;
-  const stored = readStorage(WORK_SLIDES_STUDIO_FLAG);
-  if (stored !== null) return enabledValue(stored);
-  return enabledValue(import.meta.env.VITE_WORK_SLIDES_STUDIO_BETTER_OFFICE as string | undefined);
+  return (
+    override ??
+    workStudioEnabled(
+      WORK_SLIDES_STUDIO_FLAG,
+      import.meta.env.VITE_WORK_SLIDES_STUDIO_BETTER_OFFICE as string | undefined,
+    )
+  );
 }
 
 export function setWorkSlidesStudioFlagForTests(value: boolean | undefined): void {

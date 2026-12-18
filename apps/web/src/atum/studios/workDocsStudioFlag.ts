@@ -1,8 +1,5 @@
-/**
- * `work.docsStudio.betterOffice` (default off until BO-PROOF; on with localStorage "1" or
- * `VITE_WORK_DOCS_STUDIO_BETTER_OFFICE=1`) and the per-file fallback counter the EigenPal removal
- * gate reads (plan 6.1): a refused file counts once and stays on the backup editor.
- */
+import { readStorage, workStudioEnabled } from "./workStudioFlag";
+
 export const WORK_DOCS_STUDIO_FLAG = "work.docsStudio.betterOffice";
 export const WORK_DOCS_STUDIO_FALLBACK_COUNT_KEY = "work.docsStudio.fallbackCount";
 
@@ -10,23 +7,14 @@ let override: boolean | undefined;
 const refusedFiles = new Set<string>();
 let sessionFallbacks = 0;
 
-function readStorage(key: string): string | null {
-  try {
-    return globalThis.localStorage?.getItem(key) ?? null;
-  } catch {
-    return null;
-  }
-}
-
-function enabledValue(value: string | null | undefined): boolean {
-  return value === "1" || value?.toLowerCase() === "true";
-}
-
 export function isWorkDocsStudioEnabled(): boolean {
-  if (override !== undefined) return override;
-  const stored = readStorage(WORK_DOCS_STUDIO_FLAG);
-  if (stored !== null) return enabledValue(stored);
-  return enabledValue(import.meta.env.VITE_WORK_DOCS_STUDIO_BETTER_OFFICE as string | undefined);
+  return (
+    override ??
+    workStudioEnabled(
+      WORK_DOCS_STUDIO_FLAG,
+      import.meta.env.VITE_WORK_DOCS_STUDIO_BETTER_OFFICE as string | undefined,
+    )
+  );
 }
 
 export function setWorkDocsStudioFlagForTests(value: boolean | undefined): void {

@@ -658,9 +658,7 @@ describe("Sheets live edits (plan 5.5, 6.2)", () => {
 });
 
 describe("Sheets studio flag and fallback counter", () => {
-  it("is off by default and on only when asked", () => {
-    expect(isWorkSheetsStudioEnabled()).toBe(false);
-    vi.stubEnv("VITE_WORK_SHEETS_STUDIO_BETTER_OFFICE", "1");
+  it("defaults on and respects an explicit opt-out", () => {
     expect(isWorkSheetsStudioEnabled()).toBe(true);
     setWorkSheetsStudioFlagForTests(false);
     expect(isWorkSheetsStudioEnabled()).toBe(false);

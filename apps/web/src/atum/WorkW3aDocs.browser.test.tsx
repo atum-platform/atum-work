@@ -18,7 +18,7 @@ import {
 import { answerWorkEditorRequest } from "./workPanelTransport";
 import {
   resetWorkDocsStudioFallbacksForTests,
-  setWorkDocsStudioFlagForTests,
+  WORK_DOCS_STUDIO_FLAG,
   workDocsStudioFallbackCount,
 } from "./studios/workDocsStudioFlag";
 
@@ -197,9 +197,8 @@ async function waitForSave(count: number) {
 }
 
 /** Each test's environment: the flag, a fresh file and journal, and the network guard. */
-async function studioSession(options?: { readonly flag?: boolean | undefined }) {
+async function studioSession() {
   await commands.blockExternalNetwork();
-  setWorkDocsStudioFlagForTests(options === undefined ? true : options.flag);
   resetWorkDocsStudioFallbacksForTests();
   resetQueuedWorkUserEditsForTests();
   useWorkFileViewStore.getState().clearThreadFiles(threadRef);
@@ -208,7 +207,7 @@ async function studioSession(options?: { readonly flag?: boolean | undefined }) 
   broker.editor = undefined;
   return {
     [Symbol.asyncDispose]: async () => {
-      setWorkDocsStudioFlagForTests(undefined);
+      localStorage.removeItem(WORK_DOCS_STUDIO_FLAG);
       resetQueuedWorkUserEditsForTests();
       expect(
         (await commands.externalNetworkRequests()).filter(
@@ -546,8 +545,9 @@ it("reopens a conflicted manual draft and keeps the newer disk bytes until a cho
   );
 });
 
-it("keeps the EigenPal editor when the flag is off (the default)", async () => {
-  await using _session = await studioSession({ flag: undefined });
+it("keeps the EigenPal editor when disabled in local storage", async () => {
+  await using _session = await studioSession();
+  localStorage.setItem(WORK_DOCS_STUDIO_FLAG, "0");
   await using screen = await mountStudio();
   await expect
     .poll(() => screen.container.querySelector("[data-work-docx-editor]"), { timeout: 15_000 })

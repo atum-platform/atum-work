@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { ThreadId } from "@t3tools/contracts";
+import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import { FILE_PREVIEW_SCROLL_SCRIPT } from "@t3tools/shared/htmlRender";
 import {
   OPEN_DESIGN_EDIT_BRIDGE_STYLE,
@@ -110,6 +111,11 @@ const setup = Effect.gen(function* () {
       resource: { _tag: "workspace-file", threadId: ThreadId.make("thread-design"), path: name },
       workspaceRoot,
     }).pipe(Effect.provide(shared));
+  const issueDraft = (name: string) =>
+    issueAssetUrl({
+      resource: { _tag: "draft-workspace-file", cwd: workspaceRoot, path: name },
+      workspaceRoot,
+    }).pipe(Effect.provide(shared));
   const { handler, dispose } = HttpRouter.toWebHandler(
     layerAssetRoute.pipe(Layer.provideMerge(Layer.succeedContext(shared))),
     { disableLogger: true },
@@ -119,7 +125,7 @@ const setup = Effect.gen(function* () {
     Effect.promise(() => handler(new Request(new URL(url, "http://localhost"), init)));
   const editUrl = (src: string, grant: string) =>
     `${src}?${WORK_DESIGN_RENDER_PARAM}=${WORK_DESIGN_FILE_EDIT_INTENT}&${WORK_DESIGN_GRANT_PARAM}=${encodeURIComponent(grant)}`;
-  return { shared, fs, path, workspaceRoot, issue, get, editUrl };
+  return { shared, fs, path, workspaceRoot, issue, issueDraft, get, editUrl };
 });
 
 const layerRun = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
@@ -218,6 +224,48 @@ describe("Work design file-edit rendering (plan 6.3 G-2 to G-5, G-8)", () => {
             new Uint8Array(yield* Effect.promise(() => fromPreview.arrayBuffer())),
           );
         }
+      }),
+    ),
+  );
+
+  it.effect("serves a draft page, its relative assets and its signed edit frame", () =>
+    run(
+      Effect.gen(function* () {
+        const { shared, issueDraft, get, editUrl } = yield* setup;
+        const { relativeUrl } = yield* issueDraft("Spring Market.html");
+        const preview = new URL(relativeUrl, "http://localhost");
+        expect((yield* get(relativeUrl)).status).toBe(200);
+        const minted = yield* mintWorkDesignEditGrant(relativeUrl).pipe(Effect.provide(shared));
+        if (!minted.ok) throw new Error(minted.refusal);
+        expect(atob(minted.contentsBase64)).toBe(FIXTURE_R);
+        const edit = new URL(editUrl(relativeUrl, minted.grant), preview);
+        const frame = yield* get(edit.href);
+        expect(frame.status).toBe(200);
+        expect(yield* Effect.promise(() => frame.text())).toContain("data-od-edit-bridge");
+        for (const base of [preview, edit]) {
+          for (const asset of ["style.css", "img/stall.png", "Logo.svg"]) {
+            expect((yield* get(new URL(asset, base).href)).status).toBe(200);
+          }
+        }
+        const error = yield* issueDraft("../outside.html").pipe(Effect.flip);
+        expect(error._tag).toBe("AssetWorkspacePathValidationError");
+      }),
+    ),
+  );
+
+  it.effect.skipIf(!symlinksSupported)("never grants draft edits through an escaping link", () =>
+    run(
+      Effect.gen(function* () {
+        const { shared, fs, path, workspaceRoot, issueDraft, get } = yield* setup;
+        const outside = yield* fs.makeTempDirectoryScoped();
+        yield* fs.writeFileString(path.join(outside, "page.html"), FIXTURE_R);
+        yield* fs.writeFileString(path.join(outside, "style.css"), "body{}");
+        yield* fs.symlink(outside, path.join(workspaceRoot, "linked"));
+        const { relativeUrl } = yield* issueDraft("linked/page.html");
+        const minted = yield* mintWorkDesignEditGrant(relativeUrl).pipe(Effect.provide(shared));
+        expect(minted).toEqual({ ok: false, refusal: "not_editable" });
+        const page = new URL(relativeUrl, "http://localhost");
+        expect((yield* get(new URL("style.css", page).href)).status).toBe(404);
       }),
     ),
   );

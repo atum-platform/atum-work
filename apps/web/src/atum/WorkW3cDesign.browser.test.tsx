@@ -24,7 +24,8 @@ import { render } from "../../test/render";
 
 import { sha256Hex } from "~/components/files/artifactFileSync";
 import { BrowserDocumentFrame } from "~/components/files/BrowserDocumentFrame";
-import { setWorkDesignStudioFlagForTests } from "./design-studio/workDesignStudioFlag";
+import { workspaceAssetResource } from "~/components/files/filePreviewMode";
+import { WORK_DESIGN_STUDIO_FLAG } from "./design-studio/workDesignStudioFlag";
 import { filePreviewRenderer } from "./seams";
 import { getWorkEditorReload } from "./workVersionHistory";
 import {
@@ -198,7 +199,7 @@ async function setFiles(page: string, html: string): Promise<void> {
   await serve();
 }
 
-function mount() {
+function mount(draft = false) {
   const container = document.createElement("div");
   container.style.cssText = "display:flex;flex-direction:column;width:1100px;height:760px";
   const src = previewSrc();
@@ -207,7 +208,14 @@ function mount() {
       {
         environmentId,
         threadRef,
-        resource: { _tag: "workspace-file", threadId, path: `/workspace/${disk.page}` },
+        resource: workspaceAssetResource({
+          kind: "workspace-file",
+          workMode: true,
+          threadRef,
+          draft,
+          workspaceRoot: "/workspace",
+          absolutePath: `/workspace/${disk.page}`,
+        }),
         cwd: "/workspace",
         relativePath: disk.page,
         revision: "r1",
@@ -256,12 +264,10 @@ async function setInspectorField(label: string, value: string) {
 /** Each test's environment: the flag, a fresh journal, the files, and the network guard. */
 async function designSession(pageName: string, html: string) {
   await commands.blockExternalNetwork();
-  setWorkDesignStudioFlagForTests(true);
   resetQueuedWorkUserEditsForTests();
   await setFiles(pageName, html);
   return {
     [Symbol.asyncDispose]: async () => {
-      setWorkDesignStudioFlagForTests(undefined);
       resetQueuedWorkUserEditsForTests();
       expect(await commands.externalNetworkRequests()).toEqual([]);
     },
@@ -288,11 +294,11 @@ async function nextOutcome(after: number, kind: string) {
   );
 }
 
-it("fixture R: preview runs page scripts, edit runs only the bridge, and relative assets load in both", async () => {
+it("fixture R in a fresh draft: preview runs page scripts, edit runs only the bridge, and relative assets load in both", async () => {
   await using _session = await designSession("Spring Market.html", fixtureR);
   const sha = await sha256Hex(disk.files.get(disk.page)!);
   {
-    await using _screen = await mount();
+    await using _screen = await mount(true);
     // Preview: upstream's frame, page scripts run, no bridge, the stylesheet and image load.
     await waitForFrame(PREVIEW_MATCH, "document.documentElement.dataset.pageScript ?? null", "ran");
     expect(
@@ -594,8 +600,7 @@ it("drops edits from a frame showing another revision, without writing", async (
 });
 
 it("leaves .svg and Code mode alone, and mounts nothing with the flag off", async () => {
-  setWorkDesignStudioFlagForTests(true);
-  using _flag = { [Symbol.dispose]: () => setWorkDesignStudioFlagForTests(undefined) };
+  using _flag = { [Symbol.dispose]: () => localStorage.removeItem(WORK_DESIGN_STUDIO_FLAG) };
   const input = {
     environmentId,
     threadRef,
@@ -611,6 +616,6 @@ it("leaves .svg and Code mode alone, and mounts nothing with the flag off", asyn
   const html = { ...input, relativePath: "Flyer.html" };
   expect(filePreviewRenderer(html, "code")).toBeNull();
   expect(filePreviewRenderer(html, "work")).not.toBeNull();
-  setWorkDesignStudioFlagForTests(false);
+  localStorage.setItem(WORK_DESIGN_STUDIO_FLAG, "false");
   expect(filePreviewRenderer(html, "work")).toBeNull();
 });
