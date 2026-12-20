@@ -1312,7 +1312,27 @@ describe("W2b-Core Work MCP & BetterOffice Suite", () => {
         for (const [, count] of closeCount.entries()) {
           expect(count).toBe(1);
         }
-        await pool.closeAll();
+        const same = ThreadId.make("concurrent");
+        const sessions = await Promise.all(
+          [1, 2].map(() => pool.useSession(same, "/ws", async (session) => session.id)),
+        );
+        expect(sessions[0]).toBe(sessions[1]);
+
+        const entered = Promise.withResolvers<void>();
+        const finish = Promise.withResolvers<void>();
+        const id = ThreadId.make("shutdown");
+        const use = pool.useSession(id, "/ws", async (session) => {
+          entered.resolve();
+          await finish.promise;
+          expect(closeCount.has(session.id)).toBe(false);
+        });
+        await entered.promise;
+        const shutdown = pool.closeAll();
+        await expect(pool.useSession(id, "/ws", async () => undefined)).rejects.toThrow("closed");
+        finish.resolve();
+        await Promise.all([use, shutdown]);
+        expect(closeCount.get(nextId)).toBe(1);
+        expect(pool.size()).toBe(0);
       }),
   );
 });

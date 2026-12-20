@@ -80,24 +80,14 @@ export function createOfficeSessionPool<S>(
   const idleTtlMs = options.idleTtlMs ?? IDLE_SESSION_TTL_MS;
   const now = options.now ?? (() => Date.now());
   const sessions = new Map<ThreadId, OfficeSessionEntry<S>>();
-  const busyCounts = new Map<ThreadId, number>();
-  let closed = false;
-
-  const isBusy = (id: ThreadId): boolean => (busyCounts.get(id) ?? 0) > 0;
-  const markBusy = (id: ThreadId): void => {
-    busyCounts.set(id, (busyCounts.get(id) ?? 0) + 1);
-  };
-  const unmarkBusy = (id: ThreadId): void => {
-    const next = (busyCounts.get(id) ?? 1) - 1;
-    if (next <= 0) busyCounts.delete(id);
-    else busyCounts.set(id, next);
-  };
+  const pending = new Map<ThreadId, Promise<void>>();
+  let shutdown: Promise<void> | undefined;
 
   const collectExpiredIdle = (): Array<S> => {
     const cutoff = now() - idleTtlMs;
     const toClose: Array<S> = [];
     for (const [id, entry] of sessions.entries()) {
-      if (isBusy(id)) continue;
+      if (pending.has(id)) continue;
       if (entry.lastUsedAt <= cutoff) {
         sessions.delete(id);
         toClose.push(entry.session);
@@ -108,7 +98,7 @@ export function createOfficeSessionPool<S>(
 
   const collectOverflowIdle = (): Array<S> => {
     const toClose: Array<S> = [];
-    const busySet = new Set(busyCounts.keys());
+    const busySet = new Set(pending.keys());
     while (sessions.size > maxSessions) {
       const id = oldestIdleOfficeThread(sessions, busySet);
       if (id === undefined) break;
@@ -131,7 +121,7 @@ export function createOfficeSessionPool<S>(
   };
 
   const getOrCreate = async (threadId: ThreadId, canonicalRoot: string): Promise<S> => {
-    if (closed) {
+    if (shutdown) {
       throw new Error("BetterOffice session pool is closed.");
     }
     const existing = sessions.get(threadId);
@@ -146,7 +136,7 @@ export function createOfficeSessionPool<S>(
       await options.closeSession(existing.session).catch(() => undefined);
     }
     const created = await options.createSession(canonicalRoot);
-    if (closed) {
+    if (shutdown) {
       await options.closeSession(created).catch(() => undefined);
       throw new Error("BetterOffice session pool is closed.");
     }
@@ -163,8 +153,12 @@ export function createOfficeSessionPool<S>(
     canonicalRoot: string,
     fn: (session: S) => Promise<A>,
   ): Promise<A> => {
-    markBusy(threadId);
+    if (shutdown) throw new Error("BetterOffice session pool is closed.");
+    const previous = pending.get(threadId);
+    const done = Promise.withResolvers<void>();
+    pending.set(threadId, done.promise);
     try {
+      if (previous) await previous;
       const session = await getOrCreate(threadId, canonicalRoot);
       return await fn(session);
     } finally {
@@ -174,18 +168,22 @@ export function createOfficeSessionPool<S>(
         sessions.delete(threadId);
         sessions.set(threadId, active);
       }
-      unmarkBusy(threadId);
-      // Never evict an in-flight call, even during concurrent session creation.
-      const toClose = [...collectExpiredIdle(), ...collectOverflowIdle()];
-      await closeBatch(toClose);
+      if (pending.get(threadId) === done.promise) pending.delete(threadId);
+      try {
+        await closeBatch([...collectExpiredIdle(), ...collectOverflowIdle()]);
+      } finally {
+        done.resolve();
+      }
     }
   };
 
-  const closeAll = async (): Promise<void> => {
-    closed = true;
-    const active = Array.from(sessions.values(), (entry) => entry.session);
-    sessions.clear();
-    await closeBatch(active);
+  const closeAll = (): Promise<void> => {
+    shutdown ??= Promise.all(pending.values()).then(async () => {
+      const active = Array.from(sessions.values(), (entry) => entry.session);
+      sessions.clear();
+      await closeBatch(active);
+    });
+    return shutdown;
   };
 
   return {
@@ -388,10 +386,20 @@ export const layerBetterOfficeToolkit = Layer.effectDiscard(
           root: canonicalRoot,
           renderer: runtime.renderDocxPage,
         });
-        const [clientTransport, serverTransport] = runtime.createLinkedInMemoryTransports();
-        const client = runtime.createClient({ name: "atum-work-office", version: "1.0.0" });
-        await Promise.all([officeServer.connect(serverTransport), client.connect(clientTransport)]);
-        return { server: officeServer, client };
+        let client: BetterOfficeMcpClientLike | undefined;
+        try {
+          const [clientTransport, serverTransport] = runtime.createLinkedInMemoryTransports();
+          client = runtime.createClient({ name: "atum-work-office", version: "1.0.0" });
+          await Promise.all([
+            officeServer.connect(serverTransport),
+            client.connect(clientTransport),
+          ]);
+          return { server: officeServer, client };
+        } catch (error) {
+          await client?.close().catch(() => undefined);
+          await officeServer.close().catch(() => undefined);
+          throw error;
+        }
       },
       closeSession: async (session) => {
         await session.client.close().catch(() => undefined);
@@ -401,6 +409,7 @@ export const layerBetterOfficeToolkit = Layer.effectDiscard(
 
     yield* Effect.forkScoped(
       Effect.promise(() => pool.evictIdle()).pipe(
+        Effect.uninterruptible,
         Effect.repeat(Schedule.spaced(Duration.millis(IDLE_SWEEP_INTERVAL_MS))),
       ),
     );

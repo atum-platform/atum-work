@@ -3,6 +3,7 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Private consent adapter state, never model arguments.
 import { toolsEndpoint, token as connectorToken } from "./config.ts";
 import * as Schema from "effect/Schema";
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeCrypto from "node:crypto";
 
@@ -87,29 +88,48 @@ export async function isAtumClient(path: string, clientId: string): Promise<bool
   }
 }
 
-async function privateJson(path: string): Promise<unknown> {
-  const stat = await NodeFSP.lstat(path);
-  if (!stat.isFile() || stat.isSymbolicLink() || (stat.mode & 0o077) !== 0 || stat.size > 1048576)
+function snapshotStamp(stat: NodeFS.BigIntStats): string {
+  if (!stat.isFile() || (stat.mode & 0o077n) !== 0n || stat.size > 1048576n)
     throw new Error("Invalid consent snapshot");
-  return JSON.parse(await NodeFSP.readFile(path, "utf8"));
+  return `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.size}:${stat.mode}`;
 }
+
+async function privateJson(path: string, expectedStamp?: string): Promise<unknown> {
+  const stamp = expectedStamp ?? snapshotStamp(await NodeFSP.lstat(path, { bigint: true }));
+  const handle = await NodeFSP.open(
+    path,
+    NodeFS.constants.O_RDONLY | (NodeFS.constants.O_NOFOLLOW ?? 0),
+  );
+  try {
+    if (snapshotStamp(await handle.stat({ bigint: true })) !== stamp)
+      throw new Error("Consent snapshot changed");
+    const bytes = await handle.readFile("utf8");
+    if (snapshotStamp(await NodeFSP.lstat(path, { bigint: true })) !== stamp)
+      throw new Error("Consent snapshot changed");
+    return JSON.parse(bytes);
+  } finally {
+    await handle.close();
+  }
+}
+
 export async function forwardGrant(
   path: string,
   clientId: string,
   now = Date.now(),
   force = false,
 ): Promise<ForwardGrant> {
-  const stat = await NodeFSP.lstat(path).catch((error) => {
-    cache.delete(path);
-    throw error;
-  });
-  const stamp = `${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}:${stat.mode}`;
+  const stamp = await NodeFSP.lstat(path, { bigint: true })
+    .then(snapshotStamp)
+    .catch((error) => {
+      cache.delete(path);
+      throw error;
+    });
+  // The host can revoke consent without rewriting the local snapshot.
+  const remote = Boolean(toolsEndpoint && connectorToken);
   const saved = cache.get(path);
   let rows: unknown;
-  let fromCache = false;
-  if (!force && saved && saved.stamp === stamp && saved.until > now) {
+  if (!remote && !force && saved && saved.stamp === stamp && saved.until > now) {
     rows = saved.rows;
-    fromCache = true;
     // Refresh LRU position on hit.
     cache.delete(path);
     cache.set(path, saved);
@@ -135,12 +155,11 @@ export async function forwardGrant(
         });
         if (!response.ok) throw new Error("Consent unavailable");
         rows = ((await response.json()) as { grants: unknown }).grants;
-      } else rows = await privateJson(path);
+      } else rows = await privateJson(path, stamp);
     } catch (error) {
       cache.delete(path);
       throw error;
     }
-    setCachedGrantRows(path, { until: now + FORWARD_GRANT_CACHE_TTL_MS, stamp, rows });
   }
   if (!Array.isArray(rows)) {
     cache.delete(path);
@@ -151,7 +170,7 @@ export async function forwardGrant(
   if (
     matches.length !== 1 ||
     !g ||
-    !g.enabled ||
+    g.enabled !== true ||
     !Number.isFinite(g.expiresAt) ||
     g.expiresAt <= now ||
     !g.binding ||
@@ -169,8 +188,11 @@ export async function forwardGrant(
         g.allowedAgents.length > MAX_ALLOWED_AGENTS ||
         !g.allowedAgents.every((v) => typeof v === "string" && CANONICAL_UUID_PATTERN.test(v))))
   ) {
-    if (fromCache) cache.delete(path);
+    cache.delete(path);
     throw new Error("Owner consent required");
+  }
+  if (!remote && rows !== saved?.rows) {
+    setCachedGrantRows(path, { until: now + FORWARD_GRANT_CACHE_TTL_MS, stamp, rows });
   }
   return g;
 }

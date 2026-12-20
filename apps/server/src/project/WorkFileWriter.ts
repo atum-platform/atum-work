@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Atomic file writes, fsync, O_NOFOLLOW reads, CoW history clones, and crash recovery.
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -26,6 +27,7 @@ import {
   assistantMutations,
   CanonicalFileLockRegistry,
   verifiedHistoryDirectory,
+  fsyncDirectory,
   historyDirectoryForFile,
   isValidSha256Hex,
   isWorkTempFileName,
@@ -198,7 +200,7 @@ export class WorkFileFaultError extends Schema.TaggedError<WorkFileFaultError>()
 ) {}
 
 export interface WorkFileWriterFaultHooks {
-  readonly afterTempWrittenBeforePrepared?:
+  readonly afterPreparedBeforeTempWrite?:
     | ((ctx: {
         readonly requestId: string;
         readonly tempFilePath: string;
@@ -501,6 +503,7 @@ export const makeWorkFileWriter = Effect.fn("WorkFileWriter.make")(function* (
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       }
     }
+    await fsyncDirectory(historyDir);
     // Enforce 20-entry ring buffer per file.
     const names = (await NodeFSP.readdir(historyDir))
       .filter((name) => parseHistoryEntryFileName(name) !== null)
@@ -579,7 +582,7 @@ export const makeWorkFileWriter = Effect.fn("WorkFileWriter.make")(function* (
       )
       .pipe(Effect.orDie);
 
-    // 2. Legacy upgrade recovery: resolve any pre-existing `prepared` rows and `work_file_write_temps`.
+    // 2. Recover staged writes using their exact registered paths, including legacy rows.
     const preparedRows = yield* sql<WriteLogRow>`
       SELECT
         thread_id, request_id, kind, path, base_sha256, result_sha256,
@@ -593,19 +596,6 @@ export const makeWorkFileWriter = Effect.fn("WorkFileWriter.make")(function* (
     for (const root of recoverOptions?.knownWorkspaceRoots ?? []) {
       dirsToSweep.add(root);
     }
-    const threadRoots = yield* sql<{ readonly root: string | null }>`
-      SELECT DISTINCT COALESCE(
-        CASE WHEN json_valid(t.payload_json) THEN NULLIF(json_extract(t.payload_json, '$.worktreePath'), '') END,
-        p.workspace_root
-      ) AS root
-      FROM orchestration_v2_projection_threads t
-      LEFT JOIN projection_projects p ON p.project_id = t.project_id
-      WHERE t.deleted_at IS NULL
-    `.pipe(Effect.orElseSucceed(() => []));
-    for (const row of threadRoots) {
-      if (row.root) dirsToSweep.add(row.root);
-    }
-
     const tracked = yield* sql<{
       thread_id: string;
       request_id: string;
@@ -710,6 +700,7 @@ export const makeWorkFileWriter = Effect.fn("WorkFileWriter.make")(function* (
                 })
                 .pipe(Effect.orDie);
             }
+            yield* Effect.promise(() => fsyncDirectory(parentDir));
             yield* sql
               .withTransaction(
                 Effect.gen(function* () {
@@ -752,7 +743,7 @@ export const makeWorkFileWriter = Effect.fn("WorkFileWriter.make")(function* (
       );
     }
 
-    // 3. Sweep unrecorded orphan temp files in known workspace roots and active thread workspaces.
+    // 3. Sweep unrecorded orphan temp files in explicitly supplied recovery roots only.
     const visitedDirs = new Set<string>();
     for (const dir of dirsToSweep) {
       removedOrphanTemps += yield* sweepOrphanTempFilesInDir(
@@ -1026,63 +1017,99 @@ export const makeWorkFileWriter = Effect.fn("WorkFileWriter.make")(function* (
           }
         }
 
-        // C3 Step 2: Write new bytes to an exclusive temp file in the SAME directory and fsync it
-        // before atomic publish (POSIX atomic write; single WAL-mode write_log insert after rename).
+        // Reserve the request and its exact staging path together before writing any bytes.
+        // The file lock alone cannot serialize the same request against two different paths.
         const parentDir = NodePath.dirname(target.realTargetPath);
-        const tempFileName = tempFileNameForRequestId(`${input.threadId}\0${input.requestId}`);
+        // Use a fresh name so a crash before registration cannot block retries on an empty file.
+        const tempFileName = tempFileNameForRequestId(NodeCrypto.randomUUID());
         const tempFilePath = NodePath.join(parentDir, tempFileName);
         const resultSha256 = sha256Hex(input.contents);
         const targetMode = current.exists ? current.mode : 0o644;
 
         let owned = false;
+        let prepared = false;
         let published = false;
         return yield* Effect.gen(function* () {
-          yield* Effect.tryPromise({
-            try: async () => {
-              await NodeFSP.mkdir(parentDir, { recursive: true });
-              const flags =
-                NodeFS.constants.O_WRONLY |
-                NodeFS.constants.O_CREAT |
-                NodeFS.constants.O_EXCL |
-                (NodeFS.constants.O_NOFOLLOW ?? 0);
-              const handle = await NodeFSP.open(tempFilePath, flags, targetMode);
-              owned = true;
-              try {
-                await handle.writeFile(input.contents);
-                if (current.exists) await handle.chmod(current.mode);
-                await handle.sync();
-              } finally {
-                await handle.close();
-              }
-            },
-            catch: (cause) =>
-              new WorkFileIoError({
-                relativePath: target.canonicalRelativePath,
-                operation: "write-temp",
-                message: `Failed to write temporary file for '${target.canonicalRelativePath}': ${String(cause)}`,
-                cause,
-              }),
-          });
-
-          if (hooks?.afterTempWrittenBeforePrepared !== undefined) {
-            yield* hooks
-              .afterTempWrittenBeforePrepared({ requestId: input.requestId, tempFilePath })
-              .pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new WorkFileIoError({
-                      relativePath: target.canonicalRelativePath,
-                      operation: "fault-after-temp",
-                      message: String(cause),
-                      cause,
-                    }),
-                ),
-              );
-          }
-
           const liveIdsJson = encodeLiveRequestIdsJson(input.liveRequestIds);
           const writeNowMs = yield* readNowMs();
           const timestamp = formatIsoFromEpochMs(writeNowMs);
+          const tempError = (cause: unknown) =>
+            new WorkFileIoError({
+              relativePath: target.canonicalRelativePath,
+              operation: "write-temp",
+              message: "Could not stage the Work file.",
+              cause,
+            });
+          yield* Effect.acquireUseRelease(
+            Effect.tryPromise({
+              try: async () => {
+                await NodeFSP.mkdir(parentDir, { recursive: true });
+                const flags =
+                  NodeFS.constants.O_WRONLY |
+                  NodeFS.constants.O_CREAT |
+                  NodeFS.constants.O_EXCL |
+                  (NodeFS.constants.O_NOFOLLOW ?? 0);
+                const handle = await NodeFSP.open(tempFilePath, flags, targetMode);
+                owned = true;
+                return handle;
+              },
+              catch: tempError,
+            }),
+            (handle) =>
+              Effect.gen(function* () {
+                // Recovery infers publication from a missing temp file. Persist its name first.
+                yield* Effect.tryPromise({
+                  try: () => fsyncDirectory(parentDir),
+                  catch: tempError,
+                });
+                yield* sql
+                  .withTransaction(
+                    Effect.gen(function* () {
+                      yield* sql`
+                INSERT INTO work_file_write_log (
+                  thread_id, request_id, kind, path, base_sha256, result_sha256,
+                  temp_file_name, expected_version, writer, state, live_request_ids,
+                  window_id, editor_instance_id, at
+                ) VALUES (
+                  ${input.threadId}, ${input.requestId}, 'write', ${target.canonicalRelativePath},
+                  ${input.baseSha256}, ${resultSha256}, ${tempFileName}, NULL,
+                  ${input.writer}, 'prepared', ${liveIdsJson}, NULL, NULL, ${timestamp}
+                )
+              `;
+                      yield* sql`
+                  INSERT INTO work_file_write_temps (thread_id, request_id, workspace_root, temp_path, reconciles)
+                  VALUES (${input.threadId}, ${input.requestId}, ${target.realWorkspaceRoot}, ${tempFilePath}, ${reconcilingRequestId ?? null})
+                `;
+                    }),
+                  )
+                  .pipe(Effect.mapError(tempError));
+                prepared = true;
+                if (hooks?.afterPreparedBeforeTempWrite !== undefined) {
+                  yield* hooks
+                    .afterPreparedBeforeTempWrite({ requestId: input.requestId, tempFilePath })
+                    .pipe(
+                      Effect.mapError(
+                        (cause) =>
+                          new WorkFileIoError({
+                            relativePath: target.canonicalRelativePath,
+                            operation: "fault-before-temp-write",
+                            message: String(cause),
+                            cause,
+                          }),
+                      ),
+                    );
+                }
+                yield* Effect.tryPromise({
+                  try: async () => {
+                    await handle.writeFile(input.contents);
+                    if (current.exists) await handle.chmod(current.mode);
+                    await handle.sync();
+                  },
+                  catch: tempError,
+                });
+              }),
+            (handle) => Effect.promise(() => handle.close()),
+          );
 
           if (hooks?.afterPreparedBeforeHistory !== undefined) {
             yield* hooks
@@ -1195,21 +1222,17 @@ export const makeWorkFileWriter = Effect.fn("WorkFileWriter.make")(function* (
               );
           }
 
-          // C3 Step 5: Single WAL-mode `work_file_write_log` insert (and lift reconciled live hold if supplied).
+          // Commit only after publication is durable. A failed commit leaves the intent for recovery.
+          yield* Effect.tryPromise({ try: () => fsyncDirectory(parentDir), catch: tempError });
           yield* sql
             .withTransaction(
               Effect.gen(function* () {
                 yield* sql`
-                INSERT INTO work_file_write_log (
-                  thread_id, request_id, kind, path, base_sha256, result_sha256,
-                  temp_file_name, expected_version, writer, state, live_request_ids,
-                  window_id, editor_instance_id, at
-                ) VALUES (
-                  ${input.threadId}, ${input.requestId}, 'write', ${target.canonicalRelativePath},
-                  ${input.baseSha256}, ${resultSha256}, ${tempFileName}, NULL,
-                  ${input.writer}, 'committed', ${liveIdsJson}, NULL, NULL, ${timestamp}
-                )
+                UPDATE work_file_write_log SET state = 'committed'
+                WHERE thread_id = ${input.threadId} AND request_id = ${input.requestId}
+                  AND kind = 'write' AND state = 'prepared'
               `;
+                yield* sql`DELETE FROM work_file_write_temps WHERE thread_id = ${input.threadId} AND request_id = ${input.requestId}`;
                 if (reconcilingRequestId !== undefined) {
                   yield* sql`
                   UPDATE work_file_write_log
@@ -1264,8 +1287,18 @@ export const makeWorkFileWriter = Effect.fn("WorkFileWriter.make")(function* (
                 (error._tag === "WorkFileIoError" && error.operation.startsWith("fault-"))
               )
                 return;
+              if (prepared) {
+                yield* sql`DELETE FROM work_file_write_log
+                  WHERE thread_id = ${input.threadId} AND request_id = ${input.requestId}
+                    AND state = 'prepared' AND kind = 'write'`.pipe(Effect.orDie);
+              }
               if (owned) {
-                yield* Effect.promise(() => NodeFSP.unlink(tempFilePath).catch(() => undefined));
+                yield* Effect.promise(() => NodeFSP.unlink(tempFilePath));
+              }
+              if (prepared) {
+                yield* sql`DELETE FROM work_file_write_temps WHERE thread_id = ${input.threadId} AND request_id = ${input.requestId}`.pipe(
+                  Effect.orDie,
+                );
               }
             }),
           ),

@@ -58,6 +58,16 @@ NodeTest.test(
       await save([g, g]);
       await NodeAssert.rejects(forwardGrant(file, g.clientId));
       await save([g]);
+      await save([{ ...g, enabled: "false" }]);
+      await NodeAssert.rejects(forwardGrant(file, g.clientId));
+      await save([g]);
+      await forwardGrant(file, g.clientId);
+      await NodeFSP.rename(file, file + ".backup");
+      await NodeFSP.symlink(file + ".backup", file);
+      await NodeAssert.rejects(forwardGrant(file, g.clientId));
+      NodeAssert.equal(forwardGrantCacheSize(), 0);
+      await NodeFSP.unlink(file);
+      await NodeFSP.rename(file + ".backup", file);
       await NodeFSP.chmod(file, 0o644);
       await NodeAssert.rejects(forwardGrant(file, g.clientId));
     } finally {
