@@ -12,6 +12,7 @@ import {
   RuntimeRequestId,
   ThreadId,
   type CompanyWorkActor,
+  type OrchestrationV2AppThread,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
   type OrchestrationV2RuntimeRequest,
@@ -304,6 +305,46 @@ function toPhoneViewRevision(view: CompanyWorkViewRevision): PhoneViewRevision {
   };
 }
 
+export interface RefCountedKeyLock {
+  readonly withLock: <A, E, R>(
+    key: string,
+    effect: Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E, R>;
+  readonly activeKeyCount: () => number;
+}
+
+/**
+ * Per-key mutual-exclusion lock with ref-counted eviction: entries are removed only once
+ * `waiters === 0` after release so in-flight locks are never cleared while keeping memory bounded.
+ */
+export function makeRefCountedKeyLock(): RefCountedKeyLock {
+  const entries = new Map<string, { readonly sem: Semaphore.Semaphore; waiters: number }>();
+  const withLock = <A, E, R>(key: string, effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        let entry = entries.get(key);
+        if (entry === undefined) {
+          entry = { sem: Semaphore.makeUnsafe(1), waiters: 0 };
+          entries.set(key, entry);
+        }
+        entry.waiters += 1;
+        return entry;
+      }),
+      (entry) => entry.sem.withPermits(1)(effect),
+      (entry) =>
+        Effect.sync(() => {
+          entry.waiters -= 1;
+          if (entry.waiters === 0 && entries.get(key) === entry) {
+            entries.delete(key);
+          }
+        }),
+    );
+  return {
+    withLock,
+    activeKeyCount: () => entries.size,
+  };
+}
+
 export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorService")(function* (
   deps: CompanyDoorServiceDeps,
 ): Effect.fn.Return<CompanyDoorServiceShape, never, Scope.Scope> {
@@ -323,18 +364,10 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
   });
 
   // Per-action-key serialization semaphore for idempotency & recovery.
-  const keySemaphores = new Map<string, Semaphore.Semaphore>();
-  const getKeySemaphore = (key: string): Semaphore.Semaphore => {
-    let sem = keySemaphores.get(key);
-    if (sem === undefined) {
-      sem = Semaphore.makeUnsafe(1);
-      if (keySemaphores.size > 4_096) keySemaphores.clear();
-      keySemaphores.set(key, sem);
-    }
-    return sem;
-  };
+  // Ref-counted eviction removes idle entries immediately after release without ever clearing active locks.
+  const keyLock = makeRefCountedKeyLock();
   const withKeyLock = <A>(key: string, effect: Effect.Effect<A>): Effect.Effect<A> =>
-    getKeySemaphore(key).withPermits(1)(effect);
+    keyLock.withLock(key, effect);
 
   const currentRev = (): number => {
     const clockRev = deps.orchestrator.visibilityClock?.listStamp() ?? 0;
@@ -370,13 +403,41 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
   const listEligibleCompanyThreadIds = Effect.fn("companyDoor.listEligibleCompanyThreadIds")(
     function* (admitted: AdmittedCompanyRequest) {
       const settingsGen = yield* currentSettingsGen;
-      const activeEntries = yield* deps.projectionStore
-        .listActiveThreads(deps.active.boundProjectId ?? undefined)
-        .pipe(Effect.orElseSucceed(() => []));
       const eligibleIds: Array<ThreadId> = [];
+      const eligibleThreads: Array<{
+        readonly thread: OrchestrationV2AppThread;
+        readonly projectName: string;
+      }> = [];
       const visRows: Array<CanonicalVisibilityRowInput> = [];
 
+      // Company Mode binds a single project (`boundProjectId`). Resolve and validate it once up front
+      // so we never repeat `projectStore.get(...)` per thread (and short-circuit immediately if invalid).
+      const projectCache = new Map<
+        ProjectId,
+        { readonly ok: boolean; readonly projectName: string | null }
+      >();
+      const boundProjectId = deps.active.boundProjectId;
+      if (boundProjectId !== null) {
+        const boundProj = yield* isBoundProjectAllowed(boundProjectId);
+        if (!boundProj.ok) {
+          const view: CompanyWorkViewRevision = {
+            processEpoch,
+            settingsGen,
+            scopeGen: Math.max(admitted.answer.scope, deps.connector.currentScope()),
+            chainDigest: computeVisibilityRowsHash(visRows),
+            rev: currentRev(),
+          };
+          return { eligibleIds, eligibleThreads, view };
+        }
+        projectCache.set(boundProjectId, boundProj);
+      }
+
+      const activeEntries = yield* deps.projectionStore
+        .listActiveThreads(boundProjectId ?? undefined)
+        .pipe(Effect.orElseSucceed(() => []));
+
       for (const entry of activeEntries) {
+        if (boundProjectId !== null && entry.projectId !== boundProjectId) continue;
         const thread = yield* deps.projectionStore
           .findThread(entry.id)
           .pipe(Effect.orElseSucceed(() => null));
@@ -384,9 +445,17 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
         if (thread.archivedAt !== null || thread.deletedAt !== null) continue;
         if (!companyBindingMatches(thread.companyBinding, deps.active)) continue;
         if (thread.hidden === true || thread.workflowRun !== undefined) continue;
-        const proj = yield* isBoundProjectAllowed(thread.projectId);
+        const cachedProj = projectCache.get(thread.projectId);
+        const proj = cachedProj ?? (yield* isBoundProjectAllowed(thread.projectId));
+        if (cachedProj === undefined) {
+          projectCache.set(thread.projectId, proj);
+        }
         if (!proj.ok) continue;
         eligibleIds.push(thread.id);
+        eligibleThreads.push({
+          thread,
+          projectName: proj.projectName ?? String(thread.projectId),
+        });
         visRows.push({
           threadId: String(thread.id),
           projectId: thread.projectId,
@@ -414,7 +483,7 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
         chainDigest: computeVisibilityRowsHash(visRows),
         rev: currentRev(),
       };
-      return { eligibleIds, view };
+      return { eligibleIds, eligibleThreads, view };
     },
   );
 
@@ -523,6 +592,7 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
   const buildRowForThread = Effect.fn("companyDoor.buildRowForThread")(function* (
     threadId: ThreadId,
     projectName: string,
+    preloadedThread?: OrchestrationV2AppThread,
   ): Effect.fn.Return<WireCompanyRow | null> {
     const selectSummaries = deps.orchestrator.selectPhoneRowSummaries;
     if (selectSummaries !== undefined) {
@@ -532,9 +602,9 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
         return projectCompanyRow({ summary, projectName });
       }
     }
-    const thread = yield* deps.projectionStore
-      .findThread(threadId)
-      .pipe(Effect.orElseSucceed(() => null));
+    const thread =
+      preloadedThread ??
+      (yield* deps.projectionStore.findThread(threadId).pipe(Effect.orElseSucceed(() => null)));
     if (thread === null) return null;
     const records = yield* deps.projectionStore
       .getThreadRecords(threadId, ["runs", "runtimeRequests", "turnItems"])
@@ -768,10 +838,23 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
       }
 
       const rows: Array<WireCompanyRow> = [];
-      for (const threadId of initial.eligibleIds) {
-        const threadCheck = yield* checkCompanyThreadEligibility(threadId, admitted);
-        if (!threadCheck.ok) continue;
-        const row = yield* buildRowForThread(threadId, threadCheck.projectName);
+      const selectSummaries = deps.orchestrator.selectPhoneRowSummaries;
+      const summariesById = new Map<ThreadId, PhoneRowSummary>();
+      if (selectSummaries !== undefined && initial.eligibleIds.length > 0) {
+        const summaries = yield* selectSummaries(initial.eligibleIds).pipe(
+          Effect.orElseSucceed(() => []),
+        );
+        for (const summary of summaries) {
+          summariesById.set(summary.id, summary);
+        }
+      }
+      for (const { thread, projectName } of initial.eligibleThreads) {
+        const batchedSummary = summariesById.get(thread.id);
+        if (batchedSummary !== undefined) {
+          rows.push(projectCompanyRow({ summary: batchedSummary, projectName }));
+          continue;
+        }
+        const row = yield* buildRowForThread(thread.id, projectName, thread);
         if (row !== null) rows.push(row);
       }
 

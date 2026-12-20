@@ -40,7 +40,9 @@ import {
   COMPANY_MANAGED_INSTANCE_ID,
 } from "@t3tools/provider-acp/server/adapter";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
@@ -61,6 +63,7 @@ import {
 } from "./companyDoorHttp.ts";
 import {
   makeCompanyDoorService,
+  makeRefCountedKeyLock,
   type CompanyDoorServiceDeps,
   type CompanyTurnDiffProvider,
 } from "./companyDoorService.ts";
@@ -2607,4 +2610,256 @@ describe("W1b Deliverable 3 — Frozen spec/company-work/v1 vector conformance (
       ).toBe(true);
     }
   });
+
+  it.effect(
+    "makeRefCountedKeyLock preserves strict mutual exclusion across >4,096 distinct keys and evicts idle entries immediately",
+    () =>
+      Effect.gen(function* () {
+        const keyLock = makeRefCountedKeyLock();
+        const enteredFirst = yield* Deferred.make<void>();
+        const releaseFirst = yield* Deferred.make<void>();
+        let concurrentOverlap = 0;
+        let inFlightHot = 0;
+        const order: Array<string> = [];
+
+        const first = yield* keyLock
+          .withLock(
+            "hot-action-key",
+            Effect.gen(function* () {
+              inFlightHot += 1;
+              if (inFlightHot > 1) concurrentOverlap += 1;
+              order.push("first-start");
+              yield* Deferred.succeed(enteredFirst, undefined);
+              yield* Deferred.await(releaseFirst);
+              order.push("first-end");
+              inFlightHot -= 1;
+            }),
+          )
+          .pipe(Effect.forkChild);
+
+        yield* Deferred.await(enteredFirst);
+        expect(keyLock.activeKeyCount()).toBe(1);
+
+        // Churn >4,096 unrelated keys while `hot-action-key` is still held.
+        // Previously `if (keySemaphores.size > 4_096) keySemaphores.clear()` wiped the in-flight lock!
+        for (let i = 0; i < 4_200; i += 1) {
+          yield* keyLock.withLock(`other-key-${i}`, Effect.void);
+        }
+        // Only the still-held key remains in the map (idle keys were evicted on release).
+        expect(keyLock.activeKeyCount()).toBe(1);
+
+        const second = yield* keyLock
+          .withLock(
+            "hot-action-key",
+            Effect.sync(() => {
+              inFlightHot += 1;
+              if (inFlightHot > 1) concurrentOverlap += 1;
+              order.push("second-start");
+              order.push("second-end");
+              inFlightHot -= 1;
+            }),
+          )
+          .pipe(Effect.forkChild);
+
+        // Yield several times so `second` would overlap if the lock had been cleared.
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+        expect(order).toEqual(["first-start"]);
+
+        yield* Deferred.succeed(releaseFirst, undefined);
+        yield* Fiber.join(first);
+        yield* Fiber.join(second);
+
+        expect(concurrentOverlap).toBe(0);
+        expect(order).toEqual(["first-start", "first-end", "second-start", "second-end"]);
+        expect(keyLock.activeKeyCount()).toBe(0);
+
+        // Failing effects must still release and evict their key entry.
+        const failed = yield* keyLock
+          .withLock("failing-key", Effect.fail("boom"))
+          .pipe(Effect.flip);
+        expect(failed).toBe("boom");
+        expect(keyLock.activeKeyCount()).toBe(0);
+      }),
+  );
+
+  it.effect(
+    "listEligibleCompanyThreadIds and listThreads resolve boundProjectId once without per-thread projectStore.get N+1 queries",
+    () =>
+      Effect.gen(function* () {
+        const workspaceRoot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "cw-w1e-nplus1-"));
+        try {
+          const threads = new Map<string, OrchestrationV2AppThread>();
+          const binding = {
+            companyId: COMPANY_ID,
+            designation: DESIGNATION_ID,
+            homeId: HOME_ID,
+          };
+          for (let i = 0; i < 12; i += 1) {
+            const id = ThreadId.make(`thr_company_batch_${i}`);
+            threads.set(String(id), {
+              id,
+              projectId: BOUND_PROJECT_ID,
+              title: `Company thread ${i}`,
+              branch: null,
+              archivedAt: null,
+              deletedAt: null,
+              hidden: false,
+              workflowRun: undefined,
+              companyBinding: binding,
+              createdAt: DateTime.makeUnsafe(NOW_MS - 1_000 * (i + 1)),
+              updatedAt: DateTime.makeUnsafe(NOW_MS - 100 * i),
+            } as unknown as OrchestrationV2AppThread);
+          }
+
+          let projectGetCalls = 0;
+          let findThreadCalls = 0;
+          let summaryBatchCalls = 0;
+          const summaryBatchSizes: Array<number> = [];
+
+          const active: CompanyModeActive = {
+            companyId: COMPANY_ID,
+            designation: { id: DESIGNATION_ID, epoch: 2 },
+            homeId: HOME_ID,
+            binding,
+            boundProjectId: BOUND_PROJECT_ID,
+            workspaceRoot,
+            trustedLaunch: {} as CompanyModeActive["trustedLaunch"],
+            profileDigest: computeCompanyProfileDigest(VALID_COMPANY_PROFILE),
+            effectivePolicyDocument: VALID_COMPANY_PROFILE,
+            mountDoor: false,
+            connectorUrl: undefined,
+            connectorToken: undefined,
+          };
+          const platformKey = makeTestEd25519KeyPair();
+          const clientKey = makeTestP256KeyPair();
+          const envKey = makeTestEd25519KeyPair();
+
+          const service = yield* makeCompanyDoorService({
+            active,
+            connector: {
+              admit: () => Effect.die("unused"),
+              redeem: () => Effect.die("unused"),
+              settleTicket: () => Effect.succeed(true),
+              scopeLongPoll: (() =>
+                Effect.die(
+                  "unused",
+                )) as unknown as CompanyDoorServiceDeps["connector"]["scopeLongPoll"],
+              currentScope: () => 1,
+              invalidateCache: () => undefined,
+            },
+            companyStore: yield* makeCompanyDoorStore.pipe(Effect.provide(Sqlite.layerMemory)),
+            threadManagement: {} as CompanyDoorServiceDeps["threadManagement"],
+            orchestrator: {
+              selectPhoneRowSummaries: (ids: ReadonlyArray<ThreadId>) =>
+                Effect.sync(() => {
+                  summaryBatchCalls += 1;
+                  summaryBatchSizes.push(ids.length);
+                  return ids.map((id) => ({
+                    id,
+                    projectId: BOUND_PROJECT_ID,
+                    title: threads.get(String(id))?.title ?? String(id),
+                    branch: null,
+                    state: "idle" as const,
+                    itemCount: 0,
+                    updatedAt: "2026-12-14T00:00:00.000Z",
+                    pending: null,
+                    pendingCount: 0,
+                  }));
+                }),
+            } as unknown as CompanyDoorServiceDeps["orchestrator"],
+            projectionStore: {
+              listActiveThreads: () =>
+                Effect.succeed(
+                  [...threads.values()].map((t) => ({
+                    id: t.id,
+                    projectId: t.projectId,
+                    title: t.title,
+                    updatedAt: t.updatedAt,
+                  })),
+                ),
+              findThread: (id: ThreadId) =>
+                Effect.sync(() => {
+                  findThreadCalls += 1;
+                  return threads.get(String(id)) ?? null;
+                }),
+            } as unknown as CompanyDoorServiceDeps["projectionStore"],
+            projectStore: {
+              get: (projectId: ProjectId) =>
+                Effect.sync(() => {
+                  projectGetCalls += 1;
+                  if (projectId === BOUND_PROJECT_ID) {
+                    return Option.some({
+                      projectId: BOUND_PROJECT_ID,
+                      title: "atum-platform",
+                      workspaceRoot,
+                    });
+                  }
+                  return Option.none();
+                }),
+            } as unknown as CompanyDoorServiceDeps["projectStore"],
+            commandReceipts: {} as CompanyDoorServiceDeps["commandReceipts"],
+            eventSink: {} as CompanyDoorServiceDeps["eventSink"],
+            applicationEvents: {} as CompanyDoorServiceDeps["applicationEvents"],
+            serverSettings: {} as CompanyDoorServiceDeps["serverSettings"],
+            sql: yield* SqlClient.SqlClient.pipe(Effect.provide(Sqlite.layerMemory)),
+            serverEnvironment: {
+              getEnvironmentId: Effect.succeed(EnvironmentId.make(ENV_ID)),
+            } as unknown as CompanyDoorServiceDeps["serverEnvironment"],
+            environmentSigningKey: {
+              publicKey: envKey.pem,
+              signDigest: (digest: Uint8Array) => Effect.succeed(envKey.signDigest(digest)),
+            } as unknown as CompanyDoorServiceDeps["environmentSigningKey"],
+            now: () => NOW_MS,
+          });
+
+          const assertionJwt = makeReadAssertionJwt(platformKey, clientKey);
+          const assertion = extractUnverifiedCompanyReadAssertion(assertionJwt)!;
+          const admitted = {
+            assertion,
+            answer: {
+              admitted: true as const,
+              sub: ALICE_REF,
+              company: COMPANY_ID,
+              designation: { id: DESIGNATION_ID, epoch: 2, agen: 5 },
+              env: ENV_ID,
+              authority: "reply" as const,
+              client: {
+                kind: "desktop" as const,
+                id: DESKTOP_CLIENT_ID,
+                epoch: 4,
+                jkt: clientKey.jkt,
+              },
+              exp: NOW_SEC + 50,
+              scope: 1,
+            },
+          };
+
+          const statusRes = yield* service.getStatus(admitted);
+          expect(statusRes.status).toBe(200);
+          // 12 threads -> projectStore.get called ONCE (not 12 times!).
+          expect(projectGetCalls).toBe(1);
+          expect(findThreadCalls).toBe(12);
+
+          projectGetCalls = 0;
+          findThreadCalls = 0;
+          const listRes = yield* service.listThreads({
+            admitted,
+            group: "recent",
+            cursor: null,
+          });
+          expect(listRes.status).toBe(200);
+          expect((listRes.body as { threads: unknown[] }).threads).toHaveLength(12);
+          // 1 initial + 1 recheck = 2 projectStore.get calls total (previously 36!).
+          expect(projectGetCalls).toBe(2);
+          // 12 initial + 12 recheck = 24 findThread calls total (no per-thread eligibility re-check!).
+          expect(findThreadCalls).toBe(24);
+          // Single batched selectPhoneRowSummaries call for all 12 threads (previously 12 separate calls!).
+          expect(summaryBatchCalls).toBe(1);
+          expect(summaryBatchSizes).toEqual([12]);
+        } finally {
+          NodeFS.rmSync(workspaceRoot, { recursive: true, force: true });
+        }
+      }).pipe(Effect.scoped),
+  );
 });

@@ -24,7 +24,8 @@ import * as Queue from "effect/Queue";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import { McpSchema, McpServer } from "effect/ai";
-import { describe, expect } from "vite-plus/test";
+import * as workBetterOffice from "@t3tools/shared/workBetterOffice";
+import { describe, expect, vi } from "vite-plus/test";
 
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../../../persistence/Sqlite.ts";
@@ -42,7 +43,15 @@ import * as McpHttpServer from "../../McpHttpServer.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
 import { WorkToolView } from "../../WorkToolView.ts";
-import { layerBetterOfficeToolkit, oldestIdleOfficeThread } from "./betterOfficeMcp.ts";
+import {
+  BETTER_OFFICE_STATIC_TOOL_CATALOG,
+  createOfficeSessionPool,
+  IDLE_SESSION_TTL_MS,
+  layerBetterOfficeToolkit,
+  loadBetterOfficeToolCatalog,
+  MAX_ACTIVE_SESSIONS,
+  oldestIdleOfficeThread,
+} from "./betterOfficeMcp.ts";
 import * as WorkHandlers from "./handlers.ts";
 import { WorkToolkit } from "./tools.ts";
 
@@ -1196,6 +1205,114 @@ describe("W2b-Core Work MCP & BetterOffice Suite", () => {
         } finally {
           yield* Effect.promise(() => NodeFSP.rm(workspace, { recursive: true, force: true }));
         }
+      }),
+  );
+
+  it.live(
+    "BETTER_OFFICE_STATIC_TOOL_CATALOG matches live createOfficeMcpServer().listTools() with zero drift and layerBetterOfficeToolkit boots without loading @betteroffice/agents",
+    () =>
+      Effect.gen(function* () {
+        // 1. Layer startup registers all 39 BetterOffice tools WITHOUT invoking loadBetterOfficeMcpRuntime().
+        const workspace = yield* Effect.promise(() =>
+          NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "w2b-bo-coldstart-")),
+        );
+        const runtimeSpy = vi.spyOn(workBetterOffice, "loadBetterOfficeMcpRuntime");
+        try {
+          const registeredNames = yield* Effect.gen(function* () {
+            const server = yield* McpServer.McpServer;
+            return server.tools
+              .map(({ tool }) => tool.name)
+              .filter((name) => /^(office|docx|xlsx|pptx)_/u.test(name));
+          }).pipe(
+            Effect.provide(makeW2bHarness({ workspaceRoot: workspace, includeBetterOffice: true })),
+          );
+          expect(registeredNames).toHaveLength(39);
+          expect(runtimeSpy).not.toHaveBeenCalled();
+        } finally {
+          runtimeSpy.mockRestore();
+          yield* Effect.promise(() => NodeFSP.rm(workspace, { recursive: true, force: true }));
+        }
+
+        // 2. Static catalog matches live createOfficeMcpServer().listTools() byte-for-byte.
+        const liveCatalog = yield* Effect.promise(() => loadBetterOfficeToolCatalog());
+        expect(BETTER_OFFICE_STATIC_TOOL_CATALOG).toEqual(liveCatalog);
+      }),
+  );
+
+  it.live(
+    "OfficeSessionPool enforces MAX_ACTIVE_SESSIONS=12 LRU cap, 5-minute idle TTL eviction, and race-free concurrent cleanup",
+    () =>
+      Effect.promise(async () => {
+        expect(MAX_ACTIVE_SESSIONS).toBe(12);
+        expect(IDLE_SESSION_TTL_MS).toBe(5 * 60 * 1000);
+
+        let clockMs = 1_000_000;
+        let nextId = 0;
+        const closedIds: Array<number> = [];
+        const closeCount = new Map<number, number>();
+        const pool = createOfficeSessionPool<{ readonly id: number; readonly root: string }>({
+          maxSessions: MAX_ACTIVE_SESSIONS,
+          idleTtlMs: IDLE_SESSION_TTL_MS,
+          now: () => clockMs,
+          createSession: async (root) => ({ id: ++nextId, root }),
+          closeSession: async (session) => {
+            await Promise.resolve();
+            await Promise.resolve();
+            closedIds.push(session.id);
+            closeCount.set(session.id, (closeCount.get(session.id) ?? 0) + 1);
+          },
+        });
+
+        // 1. Fill to MAX_ACTIVE_SESSIONS + 2 -> 2 oldest idle sessions evicted, capped at 12.
+        for (let i = 1; i <= MAX_ACTIVE_SESSIONS + 2; i += 1) {
+          clockMs += 10;
+          await pool.useSession(ThreadId.make(`t-${i}`), `/ws/${i}`, async () => undefined);
+        }
+        expect(pool.size()).toBe(MAX_ACTIVE_SESSIONS);
+        expect(pool.has(ThreadId.make("t-1"))).toBe(false);
+        expect(pool.has(ThreadId.make("t-2"))).toBe(false);
+        expect(pool.has(ThreadId.make("t-3"))).toBe(true);
+        expect(closedIds).toEqual([1, 2]);
+
+        // 2. Touch t-3 so it becomes MRU, then add t-15 -> t-4 (not t-3) is evicted.
+        clockMs += 10;
+        await pool.useSession(ThreadId.make("t-3"), "/ws/3", async () => undefined);
+        clockMs += 10;
+        await pool.useSession(ThreadId.make("t-15"), "/ws/15", async () => undefined);
+        expect(pool.has(ThreadId.make("t-3"))).toBe(true);
+        expect(pool.has(ThreadId.make("t-4"))).toBe(false);
+        expect(pool.size()).toBe(MAX_ACTIVE_SESSIONS);
+
+        // 3. Busy session is never evicted by concurrent idle sweeps even past idle TTL.
+        const releaseBusy = Promise.withResolvers<void>();
+        const enteredBusy = Promise.withResolvers<void>();
+        const busyCall = pool.useSession(ThreadId.make("t-3"), "/ws/3", async () => {
+          enteredBusy.resolve();
+          await releaseBusy.promise;
+        });
+        await enteredBusy.promise;
+
+        clockMs += IDLE_SESSION_TTL_MS + 1;
+        // Run concurrent sweeps to verify no double-close race and busy session stays alive.
+        const [evictedA, evictedB] = await Promise.all([pool.evictIdle(), pool.evictIdle()]);
+        expect(evictedA + evictedB).toBe(MAX_ACTIVE_SESSIONS - 1);
+        expect(pool.has(ThreadId.make("t-3"))).toBe(true);
+        expect(pool.size()).toBe(1);
+
+        releaseBusy.resolve();
+        await busyCall;
+        expect(pool.has(ThreadId.make("t-3"))).toBe(true);
+
+        // Advance past idle TTL again -> now idle t-3 is cleanly evicted.
+        clockMs += IDLE_SESSION_TTL_MS + 1;
+        expect(await pool.evictIdle()).toBe(1);
+        expect(pool.size()).toBe(0);
+
+        // Every closed session was closed exactly once (zero double-close races).
+        for (const [, count] of closeCount.entries()) {
+          expect(count).toBe(1);
+        }
+        await pool.closeAll();
       }),
   );
 });

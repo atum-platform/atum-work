@@ -366,23 +366,13 @@ export class CanonicalFileLockRegistry {
 }
 
 /**
- * Executes a SQLite write-log mutation with full synchronous durability (`PRAGMA synchronous = FULL`)
- * around the transaction and restores `NORMAL` afterwards, serialized so concurrent write-log commits
- * never toggle the pragma under each other.
+ * Executes a SQLite write-log mutation inside a normal WAL-mode transaction without toggling
+ * connection-level `PRAGMA synchronous` on the shared SQLite pool.
  */
-const durableSqlGate = Semaphore.makeUnsafe(1);
-
 export const withFullSyncTransaction = <A, E, R>(
   sql: SqlClient.SqlClient,
   effect: Effect.Effect<A, E, R>,
-): Effect.Effect<A, E | import("effect/sql/SqlError").SqlError, R> =>
-  durableSqlGate.withPermits(1)(
-    Effect.acquireUseRelease(
-      sql`PRAGMA synchronous = FULL`,
-      () => sql.withTransaction(effect),
-      () => sql`PRAGMA synchronous = NORMAL`.pipe(Effect.ignore),
-    ),
-  );
+): Effect.Effect<A, E | import("effect/sql/SqlError").SqlError, R> => sql.withTransaction(effect);
 
 // A live dispatch and a file-backed assistant mutation must agree on the hold
 // before either touches the editor or the file. Autosaves never take this gate.

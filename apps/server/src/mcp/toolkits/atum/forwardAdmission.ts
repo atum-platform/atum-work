@@ -24,11 +24,35 @@ export interface ForwardGrant {
 
 const CANONICAL_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MAX_ALLOWED_AGENTS = 256;
+export const FORWARD_GRANT_CACHE_TTL_MS = 20_000;
+export const FORWARD_GRANT_CACHE_MAX_ENTRIES = 64;
 export const forwardGrantsFile = process.env.ATUM_WORK_FORWARD_GRANTS_FILE;
 delete process.env.ATUM_WORK_FORWARD_GRANTS_FILE;
 export const localMacId = process.env.ATUM_WORK_MAC_ID;
 delete process.env.ATUM_WORK_MAC_ID;
 const cache = new Map<string, { until: number; stamp: string; rows: unknown }>();
+
+export function invalidateForwardGrantCache(path?: string): void {
+  if (path === undefined) cache.clear();
+  else cache.delete(path);
+}
+
+export function forwardGrantCacheSize(): number {
+  return cache.size;
+}
+
+function setCachedGrantRows(
+  path: string,
+  entry: { until: number; stamp: string; rows: unknown },
+): void {
+  cache.delete(path);
+  cache.set(path, entry);
+  while (cache.size > FORWARD_GRANT_CACHE_MAX_ENTRIES) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey === undefined) break;
+    cache.delete(oldestKey);
+  }
+}
 
 /** Membership comes from the host snapshot, including disabled clients. Never probe S2 for unrelated clients. */
 export async function isAtumClient(path: string, clientId: string): Promise<boolean> {
@@ -75,36 +99,53 @@ export async function forwardGrant(
   now = Date.now(),
   force = false,
 ): Promise<ForwardGrant> {
-  const stat = await NodeFSP.stat(path);
-  const stamp = `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`;
+  const stat = await NodeFSP.lstat(path).catch((error) => {
+    cache.delete(path);
+    throw error;
+  });
+  const stamp = `${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}:${stat.mode}`;
   const saved = cache.get(path);
   let rows: unknown;
-  if (!force && saved && saved.stamp === stamp && saved.until > now) rows = saved.rows;
-  else {
-    if (toolsEndpoint && connectorToken) {
-      const url = new URL(toolsEndpoint);
-      if (
-        url.protocol !== "http:" ||
-        url.hostname !== "127.0.0.1" ||
-        url.pathname !== "/ask" ||
-        url.username ||
-        url.password ||
-        url.search ||
-        url.hash
-      )
-        throw new Error("Invalid private connector");
-      url.pathname = "/native-consent";
-      const response = await globalThis.fetch(url, {
-        redirect: "error",
-        headers: { authorization: `Bearer ${connectorToken}` },
-        signal: AbortSignal.timeout(10000),
-      });
-      if (!response.ok) throw new Error("Consent unavailable");
-      rows = ((await response.json()) as { grants: unknown }).grants;
-    } else rows = await privateJson(path);
-    cache.set(path, { until: now + 1000, stamp, rows });
+  let fromCache = false;
+  if (!force && saved && saved.stamp === stamp && saved.until > now) {
+    rows = saved.rows;
+    fromCache = true;
+    // Refresh LRU position on hit.
+    cache.delete(path);
+    cache.set(path, saved);
+  } else {
+    try {
+      if (toolsEndpoint && connectorToken) {
+        const url = new URL(toolsEndpoint);
+        if (
+          url.protocol !== "http:" ||
+          url.hostname !== "127.0.0.1" ||
+          url.pathname !== "/ask" ||
+          url.username ||
+          url.password ||
+          url.search ||
+          url.hash
+        )
+          throw new Error("Invalid private connector");
+        url.pathname = "/native-consent";
+        const response = await globalThis.fetch(url, {
+          redirect: "error",
+          headers: { authorization: `Bearer ${connectorToken}` },
+          signal: AbortSignal.timeout(10000),
+        });
+        if (!response.ok) throw new Error("Consent unavailable");
+        rows = ((await response.json()) as { grants: unknown }).grants;
+      } else rows = await privateJson(path);
+    } catch (error) {
+      cache.delete(path);
+      throw error;
+    }
+    setCachedGrantRows(path, { until: now + FORWARD_GRANT_CACHE_TTL_MS, stamp, rows });
   }
-  if (!Array.isArray(rows)) throw new Error("Consent unavailable");
+  if (!Array.isArray(rows)) {
+    cache.delete(path);
+    throw new Error("Consent unavailable");
+  }
   const matches = rows.filter((g: ForwardGrant) => g.clientId === clientId);
   const g = matches[0] as ForwardGrant | undefined;
   if (
@@ -127,8 +168,10 @@ export async function forwardGrant(
       (!Array.isArray(g.allowedAgents) ||
         g.allowedAgents.length > MAX_ALLOWED_AGENTS ||
         !g.allowedAgents.every((v) => typeof v === "string" && CANONICAL_UUID_PATTERN.test(v))))
-  )
+  ) {
+    if (fromCache) cache.delete(path);
     throw new Error("Owner consent required");
+  }
   return g;
 }
 const digest = (token: string) => NodeCrypto.createHash("sha256").update(token).digest("hex");
@@ -140,8 +183,10 @@ export async function admitForwardSession(
 ): Promise<ForwardGrant> {
   const saved = JSON.parse(metadata) as ForwardGrant;
   const fresh = await forwardGrant(path, saved.clientId, Date.now(), force);
-  if (consentFingerprint(saved) !== consentFingerprint(fresh))
+  if (consentFingerprint(saved) !== consentFingerprint(fresh)) {
+    cache.delete(path);
     throw new Error("Consent changed; reapprove");
+  }
   return fresh;
 }
 

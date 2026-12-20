@@ -8,6 +8,10 @@ import {
   admitForwardSession,
   consentFingerprint,
   isAtumClient,
+  FORWARD_GRANT_CACHE_TTL_MS,
+  FORWARD_GRANT_CACHE_MAX_ENTRIES,
+  forwardGrantCacheSize,
+  invalidateForwardGrantCache,
 } from "./forwardAdmission.ts";
 
 NodeTest.test(
@@ -136,6 +140,60 @@ NodeTest.test(
         await NodeAssert.rejects(admitForwardSession(file, saved, true), /Owner consent required/);
       }
     } finally {
+      await NodeFSP.rm(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+NodeTest.test(
+  "forwardGrant cache uses bounded LRU capacity, longer TTL, and immediate file-stat revocation",
+  async () => {
+    const dir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "atum-forward-cache-"));
+    const base = {
+      clientId: "cached-client",
+      binding: { owner: "o", agent: "a", generation: "1", mac: "mac", consent_revision: 1 },
+      actor: "o",
+      audience: "owner_dm",
+      expiresAt: 9999999999999,
+      enabled: true,
+    };
+    try {
+      invalidateForwardGrantCache();
+      NodeAssert.equal(FORWARD_GRANT_CACHE_TTL_MS >= 15_000, true);
+      NodeAssert.equal(FORWARD_GRANT_CACHE_TTL_MS <= 30_000, true);
+
+      // Fill beyond FORWARD_GRANT_CACHE_MAX_ENTRIES distinct paths -> map remains strictly bounded.
+      const totalFiles = FORWARD_GRANT_CACHE_MAX_ENTRIES + 12;
+      const fixedNow = 1_700_000_000_000;
+      for (let i = 0; i < totalFiles; i += 1) {
+        const p = NodePath.join(dir, `grants-${i}.json`);
+        await NodeFSP.writeFile(p, JSON.stringify([{ ...base, clientId: `client-${i}` }]), {
+          mode: 0o600,
+        });
+        const grant = await forwardGrant(p, `client-${i}`, fixedNow);
+        NodeAssert.equal(grant.clientId, `client-${i}`);
+        NodeAssert.equal(forwardGrantCacheSize() <= FORWARD_GRANT_CACHE_MAX_ENTRIES, true);
+      }
+      NodeAssert.equal(forwardGrantCacheSize(), FORWARD_GRANT_CACHE_MAX_ENTRIES);
+
+      // Immediate revocation via file write still invalidates within the TTL window.
+      const target = NodePath.join(dir, `grants-${totalFiles - 1}.json`);
+      const withinTtl = fixedNow + 5_000;
+      NodeAssert.equal(
+        (await forwardGrant(target, `client-${totalFiles - 1}`, withinTtl)).enabled,
+        true,
+      );
+      await NodeFSP.writeFile(
+        target,
+        JSON.stringify([{ ...base, clientId: `client-${totalFiles - 1}`, enabled: false }]),
+        { mode: 0o600 },
+      );
+      await NodeAssert.rejects(
+        forwardGrant(target, `client-${totalFiles - 1}`, withinTtl),
+        /Owner consent required/,
+      );
+    } finally {
+      invalidateForwardGrantCache();
       await NodeFSP.rm(dir, { recursive: true, force: true });
     }
   },

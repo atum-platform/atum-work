@@ -65,6 +65,7 @@ import {
 } from "../atum/phone/ownerSessionRegistry.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import { getActiveCompanyMode } from "../atum/company/companyMode.ts";
+import { DESKTOP_PEER_PAIRING_SUBJECT } from "../atum/desktopPeer/protocol.ts";
 import {
   isCompanyDisallowedRemoteSubject,
   isCompanyLocalLoopbackHttpRequest,
@@ -1327,12 +1328,14 @@ export const make = Effect.gen(function* () {
               if (grantedScopes.length === 0) {
                 return yield* new ServerAuthScopeNotGrantedError({});
               }
-              // Only plain pairing links renew. T3 Connect, CLI, desktop and peer sessions keep
-              // their own lifetimes, so unlinking Connect or rotating a credential still cuts off.
+              // Pairing links and Atum Desktop peer exchanges renew on a 30-day sliding window when
+              // bound to a DPoP key. T3 Connect, CLI, desktop and other peer sessions keep their
+              // own lifetimes, so unlinking Connect or rotating a credential still cuts off.
               const renewable =
                 input?.proofKeyThumbprint !== undefined &&
                 grant.method === "one-time-token" &&
-                grant.subject === PAIRING_LINK_SUBJECT;
+                (grant.subject === PAIRING_LINK_SUBJECT ||
+                  grant.subject === DESKTOP_PEER_PAIRING_SUBJECT);
               if (renewable && input?.consumeProof !== undefined) {
                 yield* input.consumeProof;
               }
