@@ -3,7 +3,7 @@ import { subscribe, type WsRpcProtocolClient } from "@t3tools/client-runtime/rpc
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
-import type { DocxFileSync } from "../components/files/docxFileSync";
+import type { ArtifactFileSync } from "../components/files/artifactFileSync";
 import {
   createEnvironmentRpcCommand,
   createEnvironmentSubscriptionAtomFamily,
@@ -87,7 +87,10 @@ export function attachLiveWorkThreadViewStateSync(
 }
 
 type BrokerRequest = Exclude<WorkPanelBrokerServerEvent, { kind: "connected" }>;
-type Editor = Pick<DocxFileSync, "dirty" | "editorInstanceId" | "flush" | "lookupLiveRequest"> & {
+type Editor = Pick<
+  ArtifactFileSync,
+  "dirty" | "editorInstanceId" | "flush" | "lookupLiveRequest"
+> & {
   /** Reported so the server can refuse a live edit for an older version before dispatching it. */
   readonly editorVersion?: number | undefined;
   /** Present on studio editors that apply live edits in place (plan 5.5). */

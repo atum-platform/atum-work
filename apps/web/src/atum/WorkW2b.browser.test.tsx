@@ -10,7 +10,7 @@ import { userEvent } from "vite-plus/test/browser";
 import fixtureUrl from "../../test/fixtures/docx/python-docx-report.docx?url";
 import { render } from "../../test/render";
 
-import { sha256Hex } from "~/components/files/docxFileSync";
+import { sha256Hex } from "~/components/files/artifactFileSync";
 import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelStore";
 import {
   applyWorkPanelOpenRequest,
@@ -63,7 +63,10 @@ vi.mock(import("~/state/use-atom-command"), async (original) => ({
         bytes,
         expectedSha256: request.input.expectedSha256,
       });
-      return AsyncResult.success({ relativePath: request.input.relativePath });
+      return AsyncResult.success({
+        relativePath: request.input.relativePath,
+        resultSha256: await sha256Hex(bytes),
+      });
     }) as never,
 }));
 
@@ -72,7 +75,7 @@ vi.mock(import("~/hooks/useTheme"), async (original) => ({
   useTheme: () => ({ resolvedTheme: "light" }) as never,
 }));
 
-const { default: WorkDocxEditor } = await import("~/components/files/WorkDocxEditor");
+const { default: WorkDocsStudio } = await import("./studios/WorkDocsStudio");
 
 const environmentId = EnvironmentId.make("environment-w2b-browser");
 const threadId = ThreadId.make("thread-w2b-browser-1");
@@ -106,7 +109,7 @@ function LivePanelDocxHost(props: {
           .map((surface) => surface.relativePath)
           .join(",")}
       </div>
-      <WorkDocxEditor
+      <WorkDocsStudio
         key={mountKey}
         environmentId={environmentId}
         threadRef={threadRef}
@@ -184,9 +187,16 @@ function resetWorkBrowserStores(): void {
 }
 
 describe("W2b browser behavior: activate:false, highlight flash, and live dirty atomic starter rename", () => {
-  it("opens background tab with activate:false without stealing active tab focus, and flashes highlight in WorkDocxEditor", async () => {
+  it("opens background tab with activate:false without stealing active tab focus, and flashes highlight in WorkDocsStudio", async () => {
     resetWorkBrowserStores();
-    disk.bytes = new Uint8Array(await (await fetch(fixtureUrl)).arrayBuffer());
+    // Keep the target on the second page so navigation has an observable result on canvas.
+    const zip = await JSZip.loadAsync(await (await fetch(fixtureUrl)).arrayBuffer());
+    const xml = await zip.file("word/document.xml")!.async("string");
+    zip.file(
+      "word/document.xml",
+      xml.replace("</w:p>", '</w:p><w:p><w:r><w:br w:type="page"/></w:r></w:p>'),
+    );
+    disk.bytes = new Uint8Array(await zip.generateAsync({ type: "arraybuffer" }));
     disk.writes = [];
 
     applyWorkPanelOpenRequest(threadRef, {
@@ -216,7 +226,23 @@ describe("W2b browser behavior: activate:false, highlight flash, and live dirty 
       .element(screen.getByTestId("open-tab-paths"))
       .toHaveTextContent("Quarterly Brief.docx,Q4 Forecast.xlsx");
 
-    // Deliver a highlight target on the active DOCX -> scrolls to and flashes the matching element.
+    const targetVisible = () => {
+      const editor = screen.container
+        .querySelector("[data-work-docs-studio]")
+        ?.getBoundingClientRect();
+      const target = Array.from(screen.container.querySelectorAll(".layout-run-text"))
+        .find((node) => node.textContent === "Bold claim.")
+        ?.getBoundingClientRect();
+      return !!(
+        editor &&
+        target &&
+        target.height > 0 &&
+        target.top >= editor.top &&
+        target.bottom <= editor.bottom
+      );
+    };
+    expect(targetVisible()).toBe(false);
+    // BetterOffice draws the flash on canvas. Verify it reveals the requested text.
     applyWorkPanelOpenRequest(threadRef, {
       requestId: "req-highlight-doc",
       threadId,
@@ -224,11 +250,7 @@ describe("W2b browser behavior: activate:false, highlight flash, and live dirty 
       highlight: { kind: "text", text: "Bold claim." },
     });
 
-    await vi.waitFor(() => {
-      const flashed = screen.container.querySelector('[data-work-highlight-flash="true"]');
-      expect(flashed).not.toBeNull();
-      expect(flashed?.textContent).toContain("Bold claim.");
-    });
+    await expect.poll(targetVisible).toBe(true);
   });
 
   it("delivers atum-work-highlight message into HTML deck frames and flashes the target element", async () => {
@@ -246,7 +268,7 @@ describe("W2b browser behavior: activate:false, highlight flash, and live dirty 
     });
   });
 
-  it("preserves every unsaved keystroke and keeps WorkDocxEditor mounted across atomic starter rename, then autosaves to <Title>.docx", async () => {
+  it("preserves every unsaved keystroke and keeps WorkDocsStudio mounted across atomic starter rename, then autosaves to <Title>.docx", async () => {
     resetWorkBrowserStores();
     disk.bytes = new Uint8Array(await (await fetch(fixtureUrl)).arrayBuffer());
     disk.writes = [];
@@ -262,11 +284,11 @@ describe("W2b browser behavior: activate:false, highlight flash, and live dirty 
     const heading = screen.getByText("Quarterly Report").first();
     await expect.element(heading).toBeVisible();
 
-    const editorRootBefore = screen.container.querySelector("[data-work-docx-editor]");
+    const editorRootBefore = screen.container.querySelector("[data-work-docs-studio]");
     expect(editorRootBefore).not.toBeNull();
 
     // User types into the open starter Document.docx (buffer is now dirty, unsaved).
-    await userEvent.click(heading);
+    await userEvent.click(heading, { force: true });
     await userEvent.keyboard("{End} live-edit");
     await expect.element(screen.getByText(/Quarterly Report live-edit/).first()).toBeVisible();
     expect(disk.writes).toHaveLength(0);
@@ -287,7 +309,7 @@ describe("W2b browser behavior: activate:false, highlight flash, and live dirty 
     await expect
       .element(screen.getByTestId("open-tab-paths"))
       .toHaveTextContent("Q4 Operating Plan.docx");
-    const editorRootAfter = screen.container.querySelector("[data-work-docx-editor]");
+    const editorRootAfter = screen.container.querySelector("[data-work-docs-studio]");
     expect(editorRootAfter).toBe(editorRootBefore);
     await expect.element(screen.getByText(/Quarterly Report live-edit/).first()).toBeVisible();
 

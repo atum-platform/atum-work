@@ -52,7 +52,6 @@ import {
   type CompanyStartGateDecision,
   type CompanyStartGateRequest,
 } from "./companyStartGate.ts";
-import { makePhoneOwnerSessionRegistry } from "../phone/ownerSessionRegistry.ts";
 
 const VALID_COMPANY_PROFILE: ManagedPolicyDocument = {
   schemaVersion: 1,
@@ -858,11 +857,6 @@ describe("W1a Deliverables 4, 5, 6 — Orchestrator company mode end-to-end", ()
           expect(
             projAfterLoser!.runtimeRequests.find((r) => r.id === reqId)?.companyResolver,
           ).toEqual({ ticket: "tkt_resolver_win" });
-
-          const ownerRegistry = makePhoneOwnerSessionRegistry();
-          yield* ownerRegistry.register({ sessionId: "owner-session-1" });
-          expect(yield* ownerRegistry.isRegistered("owner-session-1")).toBe(true);
-          expect(yield* ownerRegistry.isRegistered("other-session-2")).toBe(false);
         }).pipe(Effect.provide(layer));
       }).pipe(Effect.scoped),
   );

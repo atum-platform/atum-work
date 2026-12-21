@@ -141,7 +141,7 @@ vi.mock(import("~/atum/surfaceMode"), async (original) => ({
   useActiveAtumSurfaceMode: () => mocks.surfaceMode,
 }));
 
-vi.mock(import("./WorkDocxEditor"), () => ({
+vi.mock(import("~/atum/studios/WorkDocsStudio"), () => ({
   default: (props: {
     readonly refreshRevision?: number | undefined;
     readonly targetPage?: number | undefined;
@@ -158,7 +158,7 @@ vi.mock(import("./WorkDocxEditor"), () => ({
         mocks.docxUnmounts += 1;
       };
     }, []);
-    return <div data-testid="mock-work-docx-editor" />;
+    return <div data-testid="mock-work-docs-studio" />;
   },
 }));
 
@@ -212,7 +212,7 @@ vi.mock(import("./ReadOnlySourcePreview"), () => ({
 import FilePreviewPanel from "./FilePreviewPanel";
 import Presentation from "./office/Presentation";
 import Spreadsheet from "./office/Spreadsheet";
-import "./WorkDocxEditor";
+import "~/atum/studios/WorkDocsStudio";
 
 const envId = EnvironmentId.make("env-nav-test");
 
@@ -449,8 +449,8 @@ describe("Work viewer navigation and refresh on already-open files", () => {
     }
   });
 
-  it("keeps the fallback WorkDocxEditor mounted across refresh and forwards page and refreshRevision props", async () => {
-    localStorage.setItem(WORK_DOCS_STUDIO_FLAG, "false");
+  it("keeps WorkDocsStudio mounted across refresh and forwards page and refreshRevision props", async () => {
+    localStorage.setItem(WORK_DOCS_STUDIO_FLAG, "true");
     using _flag = { [Symbol.dispose]: () => localStorage.removeItem(WORK_DOCS_STUDIO_FLAG) };
     mocks.surfaceMode = "work";
     mocks.serverConfig = {

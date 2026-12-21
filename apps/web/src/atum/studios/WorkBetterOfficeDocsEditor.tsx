@@ -1,7 +1,7 @@
 /**
  * Docs studio editor: BetterOffice's Word editor (Apache-2.0, unmodified) wired to ArtifactFileSync
  * (5.4), selection-settle and typed journal entries (5.2), and bound live edits (5.5). An error the
- * engine cannot recover from hands the file to the backup editor through `onRefused`.
+ * engine cannot recover from hands the file to the read-only viewer through `onRefused`.
  */
 import "@betteroffice/docx-react/styles.css";
 import {
@@ -17,7 +17,13 @@ import {
   type DocxPluginEvent,
 } from "@betteroffice/docx-react";
 import { configureFontCdn } from "@betteroffice/fonts";
-import type { WorkPanelBrokerLiveEditRequest } from "@t3tools/contracts";
+import type {
+  AssetResource,
+  EnvironmentId,
+  ScopedThreadRef,
+  WorkPanelBrokerLiveEditRequest,
+  WorkPanelHighlightTarget,
+} from "@t3tools/contracts";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -61,7 +67,6 @@ import {
 } from "~/components/files/artifactFileSync";
 import { wordFonts } from "~/components/files/office/fonts";
 import { OFFICE_PREVIEW_MAX_BYTES } from "~/components/files/officePreviewProtocol";
-import type { WorkDocxEditorProps } from "~/components/files/WorkDocxEditor";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { useTheme } from "~/hooks/useTheme";
 import { cn, isMacPlatform } from "~/lib/utils";
@@ -107,8 +112,26 @@ const LIVE_UNDO_HINT_MS = 6_000;
 const MODE_TO_VIEW = { editing: "edit", suggesting: "suggest", viewing: "view" } as const;
 const VIEW_TO_MODE = { edit: "editing", suggest: "suggesting", view: "viewing" } as const;
 
+export interface WorkDocxEditorProps {
+  readonly environmentId: EnvironmentId;
+  readonly threadRef?: ScopedThreadRef | undefined;
+  readonly resource: AssetResource;
+  readonly cwd: string;
+  readonly relativePath: string;
+  /** Moves when the file changes on disk, including after our own saves. */
+  readonly revision: string | null;
+  /** Increments when an explicit refresh is requested (e.g. work_open_file refresh: true). */
+  readonly refreshRevision?: number | undefined;
+  readonly initialPage?: number | undefined;
+  readonly targetPage?: number | undefined;
+  readonly highlight?: WorkPanelHighlightTarget | undefined;
+  readonly navigationRequestId?: number | undefined;
+  /** The read-only viewer, shown when the editor cannot open this file. */
+  readonly fallback: ReactNode;
+}
+
 export interface WorkBetterOfficeDocsEditorProps extends WorkDocxEditorProps {
-  /** The editor could not open or keep this file; the studio hands it to the backup editor. */
+  /** The editor could not open or keep this file; the studio falls back to the read-only viewer. */
   readonly onRefused: (reason: string) => void;
 }
 
@@ -710,6 +733,9 @@ export default function WorkBetterOfficeDocsEditor(props: WorkBetterOfficeDocsEd
   useEffect(() => {
     if (initial.status !== "ready") return;
     let registration: ReturnType<typeof attachWorkEditor> | undefined;
+    // Restore can arrive while the worker is still opening an external replacement.
+    // Overlapping loads reject the first promise and incorrectly mark the file refused.
+    let reload = Promise.resolve();
     const sync = new ArtifactFileSync(
       {
         serialize: async () => {
@@ -733,21 +759,25 @@ export default function WorkBetterOfficeDocsEditor(props: WorkBetterOfficeDocsEd
           reloadingRef.current = true;
           selectionRef.current = null;
           liveDepthRef.current += 1;
-          void editor
-            .loadDocumentBuffer(bytes)
+          const pending = reload
             .then(async () => {
-              baselineRef.current = await readSnapshot(editor);
+              await editor.loadDocumentBuffer(bytes);
+              baselineRef.current = await readSnapshot(apiRef.current ?? editor);
               manualDirtyRef.current = false;
               formatChangesRef.current = [];
               carriedEntriesRef.current = [];
             })
-            .catch(() => refuse("reload"))
+            .catch(() => {
+              if (reload === pending) refuse("reload");
+            })
             .finally(() => {
-              reloadingRef.current = false;
               liveDepthRef.current -= 1;
+              if (reload !== pending) return;
+              reloadingRef.current = false;
               versionsDuringLiveRef.current = [];
               setDirty(syncRef.current?.dirty ?? false);
             });
+          reload = pending;
         },
         write,
         readDisk,
@@ -810,6 +840,7 @@ export default function WorkBetterOfficeDocsEditor(props: WorkBetterOfficeDocsEd
       const editor = apiRef.current;
       const close = async (): Promise<DocsDraft | null> => {
         if (!editor) return initial.draft ?? null;
+        await reload;
         await editor.flushPendingInput().catch(() => undefined);
         const result = await sync.flushForClose();
         if (result.status === "clean") return null;
@@ -1314,9 +1345,11 @@ export default function WorkBetterOfficeDocsEditor(props: WorkBetterOfficeDocsEd
             apiRef.current = ready;
             setApi(ready);
             setTrackedCommands(trackCommands(ready.commands, recordFormat));
-            void readSnapshot(ready).then((snapshot) => {
-              baselineRef.current ??= snapshot;
-            });
+            void readSnapshot(ready)
+              .then((snapshot) => {
+                baselineRef.current ??= snapshot;
+              })
+              .catch(() => undefined);
             void refreshReview().catch(() => undefined);
           }}
           onError={(_error, info) => {

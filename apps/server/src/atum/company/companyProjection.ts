@@ -8,22 +8,12 @@ import type {
   OrchestrationV2Run,
   OrchestrationV2RuntimeRequest,
   OrchestrationV2TurnItem,
+  ProjectId,
   RuntimeRequestId,
+  ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
-import {
-  isEligibleAssistantMessage,
-  mapNativeApprovalDecision,
-  projectPhoneRow,
-  type WirePhoneDiff,
-  type WirePhoneRequestDecision,
-  type WirePhoneRequestDelivery,
-  type WirePhoneRow,
-  type WirePhoneWorkKind,
-  type WirePhoneWorkStatus,
-} from "../phone/projection.ts";
-import type { PhoneRowSummary } from "../phone/visibilityEligibility.ts";
 import {
   COMPANY_WORK_LIMITS,
   type CompanyWorkAuthority,
@@ -32,7 +22,78 @@ import {
 } from "./companyProtocol.ts";
 import type { CompanyRequestResolverRow } from "./companyStore.ts";
 
-export type WireCompanyRow = WirePhoneRow;
+export interface WireCompanyDiff {
+  readonly files: number;
+  readonly additions: number;
+  readonly deletions: number;
+}
+
+export interface WireCompanyPendingSummary {
+  readonly id: string;
+  readonly kind: "approval" | "question";
+  readonly createdAt: string;
+}
+
+export interface WireCompanyRow {
+  readonly id: string;
+  readonly title: string;
+  readonly project: string;
+  readonly branch: string | null;
+  readonly state: "needs_you" | "running" | "failed" | "idle";
+  readonly steps: number;
+  readonly elapsedMs: number;
+  readonly updatedAt: string;
+  readonly diff: WireCompanyDiff | null;
+  readonly pending: WireCompanyPendingSummary | null;
+  readonly pendingCount: number;
+}
+
+export interface CompanyRowSummary {
+  readonly id: ThreadId;
+  readonly title: string;
+  readonly projectId: ProjectId;
+  readonly branch: string | null;
+  readonly state: "needs_you" | "running" | "failed" | "idle";
+  readonly itemCount: number;
+  readonly updatedAt: string;
+  readonly pending: {
+    readonly id: RuntimeRequestId;
+    readonly kind: "approval" | "question";
+    readonly createdAt: string;
+  } | null;
+  readonly pendingCount: number;
+}
+
+export type WireCompanyWorkKind =
+  | "command"
+  | "file_change"
+  | "file_read"
+  | "search"
+  | "tool"
+  | "plan"
+  | "subagent"
+  | "other";
+
+export type WireCompanyWorkStatus = "running" | "done" | "failed";
+export type WireCompanyRequestDecision = "allow_once" | "deny" | "other" | null;
+export type WireCompanyRequestDelivery = "pending" | "delivered" | "failed" | "unknown" | null;
+
+export function mapNativeApprovalDecision(
+  decision: OrchestrationV2RuntimeRequest["decision"],
+): WireCompanyRequestDecision {
+  if (decision === undefined) return null;
+  if (decision === "accept") return "allow_once";
+  if (decision === "decline") return "deny";
+  return "other";
+}
+
+function isEligibleAssistantMessage(message: OrchestrationV2ConversationMessage): boolean {
+  return (
+    message.role === "assistant" &&
+    message.createdBy === "agent" &&
+    message.creationSource === "provider"
+  );
+}
 
 export interface WireCompanyActorStamp {
   readonly ref: string | null;
@@ -78,8 +139,8 @@ export interface WireCompanyWorkItem {
   readonly id: string;
   readonly at: string;
   readonly type: "work";
-  readonly kind: WirePhoneWorkKind;
-  readonly status: WirePhoneWorkStatus;
+  readonly kind: WireCompanyWorkKind;
+  readonly status: WireCompanyWorkStatus;
 }
 
 export type WireCompanyRequestItem =
@@ -128,9 +189,9 @@ export type WireCompanyRequestItem =
       readonly type: "request";
       readonly kind: "approval" | "question";
       readonly status: "resolved" | "expired" | "cancelled";
-      readonly decision: WirePhoneRequestDecision;
+      readonly decision: WireCompanyRequestDecision;
       readonly resolver: WireCompanyResolver | null;
-      readonly delivery: WirePhoneRequestDelivery;
+      readonly delivery: WireCompanyRequestDelivery;
       readonly remote: {
         readonly allow: false;
         readonly deny: false;
@@ -201,12 +262,41 @@ export function resolveCompanyRequestResolver(input: {
 
 /** Strict allowlist Row serializer matching `spec/company-work/v1` `row` schema. */
 export function projectCompanyRow(input: {
-  readonly summary: PhoneRowSummary;
+  readonly summary: CompanyRowSummary;
   readonly projectName: string;
   readonly elapsedMs?: number;
-  readonly diff?: WirePhoneDiff | null;
+  readonly diff?: WireCompanyDiff | null;
 }): WireCompanyRow {
-  const row = projectPhoneRow(input);
+  const { summary, projectName } = input;
+  const diff =
+    input.diff === null || input.diff === undefined
+      ? null
+      : {
+          files: input.diff.files,
+          additions: input.diff.additions,
+          deletions: input.diff.deletions,
+        };
+  const pending: WireCompanyPendingSummary | null =
+    summary.pending === null
+      ? null
+      : {
+          id: String(summary.pending.id),
+          kind: summary.pending.kind,
+          createdAt: summary.pending.createdAt,
+        };
+  const row: WireCompanyRow = {
+    id: String(summary.id),
+    title: summary.title,
+    project: projectName,
+    branch: summary.branch,
+    state: summary.state,
+    steps: summary.itemCount,
+    elapsedMs: Math.max(0, Math.floor(input.elapsedMs ?? 0)),
+    updatedAt: summary.updatedAt,
+    diff,
+    pending,
+    pendingCount: summary.pendingCount,
+  };
   // Enforce the exact `row` union invariant: `needs_you` has non-null `pending` & `pendingCount >= 1`;
   // other states have `pending: null` & `pendingCount: 0`.
   if (row.state === "needs_you" && (row.pending === null || row.pendingCount < 1)) {
@@ -227,13 +317,13 @@ export function projectCompanyRow(input: {
   return row;
 }
 
-function mapWorkStatus(status: OrchestrationV2TurnItem["status"]): WirePhoneWorkStatus {
+function mapWorkStatus(status: OrchestrationV2TurnItem["status"]): WireCompanyWorkStatus {
   if (status === "pending" || status === "running" || status === "waiting") return "running";
   if (status === "failed" || status === "cancelled" || status === "interrupted") return "failed";
   return "done";
 }
 
-function mapWorkKind(item: OrchestrationV2TurnItem): WirePhoneWorkKind {
+function mapWorkKind(item: OrchestrationV2TurnItem): WireCompanyWorkKind {
   switch (item.type) {
     case "command_execution":
       return "command";
@@ -284,7 +374,7 @@ export interface ProjectCompanyTurnItemContext {
   readonly resolversByRequestId: ReadonlyMap<RuntimeRequestId, CompanyRequestResolverRow>;
   readonly deliveryByRequestId: ReadonlyMap<
     RuntimeRequestId,
-    Exclude<WirePhoneRequestDelivery, null>
+    Exclude<WireCompanyRequestDelivery, null>
   >;
   readonly erasedMembers: ReadonlySet<string> | null;
   readonly callerAuthority: CompanyWorkAuthority;
@@ -406,10 +496,10 @@ export function projectTurnItemForCompany(
       recordedResolver: ctx.resolversByRequestId.get(turnItem.requestId),
       erasedMembers: ctx.erasedMembers,
     });
-    const delivery: WirePhoneRequestDelivery = resolved
+    const delivery: WireCompanyRequestDelivery = resolved
       ? (ctx.deliveryByRequestId.get(turnItem.requestId) ?? "unknown")
       : null;
-    const decision: WirePhoneRequestDecision = resolved
+    const decision: WireCompanyRequestDecision = resolved
       ? mapNativeApprovalDecision(req?.decision)
       : null;
     return {
@@ -464,7 +554,7 @@ export function projectTurnItemForCompany(
       recordedResolver: ctx.resolversByRequestId.get(turnItem.requestId),
       erasedMembers: ctx.erasedMembers,
     });
-    const delivery: WirePhoneRequestDelivery = resolved
+    const delivery: WireCompanyRequestDelivery = resolved
       ? (ctx.deliveryByRequestId.get(turnItem.requestId) ?? "unknown")
       : null;
     return {

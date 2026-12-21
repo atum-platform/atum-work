@@ -8,12 +8,6 @@ import {
   revertCodexThreadFromKnownTurns,
 } from "../../provider/CodexThreadRevert.ts";
 import { historyResponseItems } from "@t3tools/provider-core/server/handoffBudget";
-import {
-  attachPhoneApprovalEvidence,
-  attachPhoneQuestionSupport,
-  buildCodexLegacyCommandEvidence,
-  buildCodexModernCommandEvidence,
-} from "../../atum/phone/approvalEvidence.ts";
 import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
 import { repeatsAttachmentPrompt } from "./promptSuggestion.ts";
 import {
@@ -2379,12 +2373,10 @@ function redactCodexProtocolValue(value: unknown): unknown {
       return "[REDACTED]";
     }
     const trimmed = value.trim();
-    if (
-      !(
-        (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
-        (trimmed.startsWith("[") && trimmed.endsWith("]"))
-      )
-    ) {
+    if (!(
+      (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+      (trimmed.startsWith("[") && trimmed.endsWith("]"))
+    )) {
       return value;
     }
     try {
@@ -6113,9 +6105,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             questions,
             ...(input.responseMode === undefined ? {} : { responseMode: input.responseMode }),
           };
-          if (input.responseMode !== "message") {
-            attachPhoneQuestionSupport(turnItem, true);
-          }
           return { node, request, turnItem, nativeQuestionIds };
         });
 
@@ -7334,10 +7323,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               prompt: codexCommandApprovalPrompt(payload) ?? null,
               reason: payload.reason,
             });
-            attachPhoneApprovalEvidence(
-              artifacts.turnItem,
-              buildCodexModernCommandEvidence(artifacts.request.id, payload),
-            );
             const decision = yield* Deferred.make<ProviderApprovalDecision, never>();
             yield* Ref.update(pendingRuntimeRequests, (current) => {
               const updated = new Map(current);
@@ -7746,10 +7731,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 }) ?? null,
               reason: payload.reason,
             });
-            attachPhoneApprovalEvidence(
-              artifacts.turnItem,
-              buildCodexLegacyCommandEvidence(artifacts.request.id, payload),
-            );
             const decision = yield* Deferred.make<ProviderApprovalDecision, never>();
             yield* Ref.update(pendingRuntimeRequests, (current) => {
               const updated = new Map(current);

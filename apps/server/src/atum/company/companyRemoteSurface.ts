@@ -11,6 +11,7 @@ import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
 import { MCP_HTTP_PATH, WORK_AGENT_MCP_PATH } from "../../httpCors.ts";
 import { requestUrl } from "../../requestUrl.ts";
+import { DESKTOP_PEER_PAIRING_SUBJECT } from "../desktopPeer/protocol.ts";
 import { CompanyMode, isCompanyDoorMounted } from "./companyMode.ts";
 
 export const COMPANY_DOOR_PATH_PREFIX = "/atum/company/v1/";
@@ -18,7 +19,11 @@ export const COMPANY_LOOPBACK_IDENTITY_PATH = "/atum/company/v1/identity";
 export const COMPANY_LOOPBACK_LOCAL_PREFIX = "/atum/company/v1/local/";
 export const PHONE_DOOR_PATH_PREFIX = "/atum/phone/v1/";
 
-const REMOTE_SESSION_SUBJECTS: ReadonlySet<string> = new Set(["one-time-token", "cloud-connect"]);
+const REMOTE_SESSION_SUBJECTS: ReadonlySet<string> = new Set([
+  "one-time-token",
+  "cloud-connect",
+  DESKTOP_PEER_PAIRING_SUBJECT,
+]);
 
 const REMOTE_SUBJECT_PREFIXES = ["mcp-approval:", "peer-link:"] as const;
 

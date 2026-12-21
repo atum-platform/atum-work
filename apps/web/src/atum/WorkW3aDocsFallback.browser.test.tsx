@@ -98,32 +98,32 @@ async function studioSession(error: "fatal" | "recoverable" = "fatal") {
   };
 }
 
-it("opens a file the studio refuses in the backup Word editor, not the viewer", async () => {
+it("falls back to the read-only viewer when the studio refuses a file and counts once per file", async () => {
   await using _session = await studioSession();
   {
     await using screen = await mount("Plan.docx");
     await expect
-      .poll(() => screen.container.querySelector("[data-work-docx-editor]"), { timeout: 15_000 })
+      .poll(() => screen.container.querySelector("[data-work-docs-read-only-fallback]"), {
+        timeout: 15_000,
+      })
       .not.toBeNull();
-    // Editable in the backup editor, with the calm notice and no vendor names.
-    await expect.element(screen.getByText("Quarterly Report").first()).toBeVisible();
-    const notice = screen.container.querySelector("[data-work-docs-backup-notice]");
-    expect(notice?.textContent).toContain("Opened in the backup Word editor");
-    expect(notice?.textContent).toContain("Backup editor");
-    expect(notice?.textContent).toContain(
-      "Tracked-change review isn’t available in the backup editor.",
+    expect(screen.container.textContent).toContain("Read-only viewer");
+    expect(screen.container.textContent).toContain("Opened in read-only view");
+    expect(screen.container.textContent).toContain(
+      "Plan.docx couldn’t be opened for direct editing.",
     );
-    expect(notice?.textContent).not.toMatch(/BetterOffice|EigenPal|docx-react/u);
-    expect(screen.container.textContent).not.toContain("Read-only viewer");
-    expect(screen.container.querySelector("[data-work-docs-read-only-fallback]")).toBeNull();
+    expect(screen.container.textContent).not.toMatch(/BetterOffice|EigenPal|docx-react/u);
     expect(workDocsStudioFallbackCount()).toBe(1);
     expect(harness.mounts).toBe(1);
+    expect(harness.writes).toBe(0);
   }
 
-  // Reopening the same file goes straight to the backup editor and counts nothing new.
+  // Reopening the same file goes straight to the read-only viewer and counts nothing new.
   await using again = await mount("Plan.docx");
   await expect
-    .poll(() => again.container.querySelector("[data-work-docx-editor]"), { timeout: 15_000 })
+    .poll(() => again.container.querySelector("[data-work-docs-read-only-fallback]"), {
+      timeout: 15_000,
+    })
     .not.toBeNull();
   expect(harness.mounts).toBe(1);
   expect(workDocsStudioFallbackCount()).toBe(1);
@@ -136,24 +136,6 @@ it("keeps the studio through an error the engine recovers from", async () => {
     .poll(() => screen.container.querySelector("[data-stub-studio-engine]"), { timeout: 15_000 })
     .not.toBeNull();
   expect(screen.container.querySelector("[data-work-docs-studio]")).not.toBeNull();
-  expect(screen.container.querySelector("[data-work-docx-editor]")).toBeNull();
+  expect(screen.container.querySelector("[data-work-docs-read-only-fallback]")).toBeNull();
   expect(workDocsStudioFallbackCount()).toBe(0);
-});
-
-it("falls back to the read-only viewer only when neither editor can open the file", async () => {
-  await using _session = await studioSession();
-  harness.bytes = new TextEncoder().encode("not a word document");
-  await using screen = await mount("Broken.docx");
-  await expect
-    .poll(() => screen.container.querySelector("[data-work-docs-read-only-fallback]"), {
-      timeout: 15_000,
-    })
-    .not.toBeNull();
-  expect(screen.container.textContent).toContain("Read-only viewer");
-  expect(screen.container.textContent).toContain("Opened in read-only view");
-  expect(screen.container.textContent).toContain(
-    "Broken.docx couldn’t be opened for direct editing.",
-  );
-  expect(workDocsStudioFallbackCount()).toBe(1);
-  expect(harness.writes).toBe(0);
 });

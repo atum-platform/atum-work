@@ -59,10 +59,6 @@ import { verifyRequestDpopProof } from "./dpop.ts";
 import { DESKTOP_RENDERER_ORIGINS } from "../httpCors.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedLimits from "../policy/managedLimits.ts";
-import {
-  notifyOtherOwnerSessionsRevoked,
-  notifyOwnerSessionRevoked,
-} from "../atum/phone/ownerSessionRegistry.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import { getActiveCompanyMode } from "../atum/company/companyMode.ts";
 import { DESKTOP_PEER_PAIRING_SUBJECT } from "../atum/desktopPeer/protocol.ts";
@@ -89,6 +85,15 @@ const DESKTOP_BOOTSTRAP_LOOPBACK_SCOPES: ReadonlyArray<AuthEnvironmentScope> = [
   AuthRelayReadScope,
   AuthAccessReadScope,
 ];
+
+// Company sockets represent the local host. A loopback address alone cannot establish
+// that provenance for a paired device, a CLI-issued token or an unfamiliar subject.
+export const isCompanyHostSessionSubject = (subject: string): boolean =>
+  subject === "desktop-bootstrap" ||
+  subject === DESKTOP_BOOTSTRAP_LOOPBACK_SUBJECT ||
+  subject === INTERNAL_ADMINISTRATIVE_BOOTSTRAP_SUBJECT ||
+  subject === "reusable-dev-token" ||
+  subject === "reusable-dev-token-child";
 
 export interface IssuedPairingLink {
   readonly id: string;
@@ -1596,14 +1601,12 @@ export const make = Effect.gen(function* () {
 
   const revokeSession: EnvironmentAuth["Service"]["revokeSession"] = (sessionId) =>
     sessions.revoke(sessionId).pipe(
-      Effect.tap(() => Effect.sync(() => notifyOwnerSessionRevoked(sessionId))),
       Effect.mapError((cause) => new ServerAuthSessionRevocationError({ cause })),
       Effect.withSpan("EnvironmentAuth.revokeSession"),
     );
 
   const revokeOtherSessionsExcept = (sessionId: AuthSessionId) =>
     sessions.revokeAllExcept(sessionId).pipe(
-      Effect.tap(() => Effect.sync(() => notifyOtherOwnerSessionsRevoked(sessionId))),
       Effect.mapError((cause) => new ServerAuthOtherSessionsRevocationError({ cause })),
       Effect.withSpan("EnvironmentAuth.revokeOtherSessionsExcept"),
     );
@@ -1786,7 +1789,7 @@ export const make = Effect.gen(function* () {
           const session = yield* sessions
             .verifyWebSocketToken(websocketTicket)
             .pipe(mapSessionVerificationErrors, Effect.flatMap(rejectMcpClientAudience));
-          if (companyModeActive !== null && isCompanyDisallowedRemoteSubject(session.subject)) {
+          if (companyModeActive !== null && !isCompanyHostSessionSubject(session.subject)) {
             return yield* new ServerAuthInvalidCredentialError({
               diagnostic: "Remote client WebSocket sessions are not accepted in company mode.",
             });
@@ -1830,7 +1833,13 @@ export const make = Effect.gen(function* () {
         }
       }
 
-      return yield* authenticateRequest(request, { allowLoopbackBootstrap: use === "rpc" });
+      const session = yield* authenticateRequest(request, { allowLoopbackBootstrap: use === "rpc" });
+      if (companyModeActive !== null && !isCompanyHostSessionSubject(session.subject)) {
+        return yield* new ServerAuthInvalidCredentialError({
+          diagnostic: "Remote client WebSocket sessions are not accepted in company mode.",
+        });
+      }
+      return session;
     });
 
   /** The expiry of a verified peer link session, moved out when this use finds it a step short. */

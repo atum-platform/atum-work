@@ -229,8 +229,8 @@ it("opens a Vietnamese and CJK document offline, types, formats and saves a clea
     .element(screen.getByText("売上は全地域で増加", { exact: false }).first())
     .toBeVisible();
   await expect.poll(() => broker.editor?.liveEdit !== undefined).toBe(true);
-  // Mounted through the Work seam as the studio, not the backup editor or the viewer.
-  expect(screen.container.querySelector("[data-work-docx-editor]")).toBeNull();
+  // Mounted through the Work seam as the studio, not the read-only viewer.
+  expect(screen.container.querySelector("[data-work-docs-read-only-fallback]")).toBeNull();
   expect(screen.container.textContent).not.toContain("Read-only viewer");
   expect(workDocsStudioFallbackCount()).toBe(0);
 
@@ -545,19 +545,21 @@ it("reopens a conflicted manual draft and keeps the newer disk bytes until a cho
   );
 });
 
-it("keeps the EigenPal editor when disabled in local storage", async () => {
+it("falls back to upstream viewer when disabled in local storage", async () => {
   await using _session = await studioSession();
   localStorage.setItem(WORK_DOCS_STUDIO_FLAG, "0");
-  await using screen = await mountStudio();
-  await expect
-    .poll(() => screen.container.querySelector("[data-work-docx-editor]"), { timeout: 15_000 })
-    .not.toBeNull();
-  expect(screen.container.querySelector("[data-work-docs-studio]")).toBeNull();
-  expect(screen.container.querySelector("[data-work-docs-backup-notice]")).toBeNull();
-  const heading = screen.getByText("Quarterly Report").first();
-  await expect.element(heading).toBeVisible();
-  await userEvent.click(heading);
-  await userEvent.keyboard("{End} kept");
-  await expect.poll(() => disk.writes.length, { timeout: 15_000 }).toBeGreaterThanOrEqual(1);
-  expect(await documentXml(disk.bytes)).toContain("kept");
+  expect(
+    filePreviewRenderer(
+      {
+        environmentId,
+        threadRef,
+        resource: { _tag: "media-file", threadId, path: `/workspace/${RELATIVE_PATH}` },
+        cwd: "/workspace",
+        relativePath: RELATIVE_PATH,
+        revision: "r1",
+        fallback: <p>Read-only viewer</p>,
+      },
+      "work",
+    ),
+  ).toBeNull();
 });
