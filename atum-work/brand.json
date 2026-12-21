@@ -74,6 +74,72 @@
       "count": 1
     },
     {
+      "file": "src/atum/i18n/translations/de.json",
+      "from": " T3 Code",
+      "to": " Atum",
+      "count": 1
+    },
+    {
+      "file": "src/atum/i18n/translations/en.json",
+      "from": " T3 Code",
+      "to": " Atum",
+      "count": 1
+    },
+    {
+      "file": "src/atum/i18n/translations/es.json",
+      "from": " T3 Code",
+      "to": " Atum",
+      "count": 1
+    },
+    {
+      "file": "src/atum/i18n/translations/fr.json",
+      "from": " T3 Code",
+      "to": " Atum",
+      "count": 1
+    },
+    {
+      "file": "src/atum/i18n/translations/ja.json",
+      "from": " T3 Code",
+      "to": " Atum",
+      "count": 1
+    },
+    {
+      "file": "src/atum/i18n/translations/ko.json",
+      "from": " T3 Code",
+      "to": " Atum",
+      "count": 1
+    },
+    {
+      "file": "src/atum/i18n/translations/pl.json",
+      "from": " T3 Code",
+      "to": " Atum",
+      "count": 1
+    },
+    {
+      "file": "src/atum/i18n/translations/pt-BR.json",
+      "from": " T3 Code",
+      "to": " Atum",
+      "count": 1
+    },
+    {
+      "file": "src/atum/i18n/translations/ru.json",
+      "from": " T3 Code",
+      "to": " Atum",
+      "count": 1
+    },
+    {
+      "file": "src/atum/i18n/translations/sv.json",
+      "from": " T3 Code",
+      "to": " Atum",
+      "count": 1
+    },
+    {
+      "file": "src/atum/i18n/translations/zh.json",
+      "from": " T3 Code",
+      "to": " Atum",
+      "count": 1
+    },
+    {
       "file": "src/atum/shellKit.ts",
       "from": " T3 ",
       "to": " Atum ",
