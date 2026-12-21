@@ -36,6 +36,7 @@ import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Stream from "effect/Stream";
 
+import { DESKTOP_PEER_PAIRING_SUBJECT } from "../desktopPeer/protocol.ts";
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
 import * as PairingGrantStore from "../../auth/PairingGrantStore.ts";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
@@ -227,6 +228,34 @@ describe("W1a Deliverable 3 — EnvironmentAuth company-mode remote surface isol
               makeBearerRequest(seeded.desktopLoopbackToken, { host: "127.0.0.1:14773" }),
             );
             expect(desktopOk.subject).toBe("reusable-dev-token-child");
+
+            const upgrade = (token: string, ticket?: string) =>
+              auth.authenticateWebSocketUpgrade(
+                {
+                  ...makeBearerRequest(token, { host: "127.0.0.1:14773" }),
+                  method: "GET",
+                  url: ticket ? `/ws?wsTicket=${ticket}` : "/ws",
+                } as Parameters<typeof auth.authenticateWebSocketUpgrade>[0],
+                "rpc",
+              );
+            expect((yield* upgrade(seeded.desktopLoopbackToken)).subject).toBe(desktopOk.subject);
+            const desktopTicket = yield* auth.issueWebSocketTicket(desktopOk, { use: "rpc" });
+            expect((yield* upgrade("", Redacted.value(desktopTicket.ticket))).subject).toBe(
+              desktopOk.subject,
+            );
+            expect((yield* Effect.exit(upgrade("")))._tag).toBe("Failure");
+            for (const subject of ["unknown-client", DESKTOP_PEER_PAIRING_SUBJECT]) {
+              const session = yield* auth.issueSession({ subject });
+              const ticket = yield* auth.issueWebSocketTicket(session, { use: "rpc" });
+              expect((yield* Effect.flip(upgrade(session.token)))._tag).toBe(
+                "ServerAuthInvalidCredentialError",
+              );
+              expect(
+                (yield* Effect.flip(
+                  upgrade(seeded.desktopLoopbackToken, Redacted.value(ticket.ticket)),
+                ))._tag,
+              ).toBe("ServerAuthInvalidCredentialError");
+            }
 
             const desktopRendererOk = yield* auth.authenticateHttpRequest(
               makeBearerRequest(seeded.desktopLoopbackToken, {

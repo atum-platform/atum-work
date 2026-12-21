@@ -243,7 +243,6 @@ import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
 import { getActiveCompanyMode } from "./atum/company/companyMode.ts";
-import { isCompanyDisallowedRemoteSubject } from "./atum/company/companyRemoteSurface.ts";
 import { userFacingDispatchErrorMessage } from "./orchestration-v2/UserFacingErrors.ts";
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
@@ -2901,7 +2900,7 @@ export const layerWsRpc = (
                       companyModeActive !== null && command.type === "runtime-request.respond"
                         ? {
                             ...command,
-                            companyResolver: !isCompanyDisallowedRemoteSubject(
+                            companyResolver: EnvironmentAuth.isCompanyHostSessionSubject(
                               currentSession.subject,
                             )
                               ? ({ via: "host_local" } as const)

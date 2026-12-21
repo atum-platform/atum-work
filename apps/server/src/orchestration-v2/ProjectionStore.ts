@@ -1595,6 +1595,46 @@ const shellIndexLineage = (row: {
 
 const encodeIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 
+export const selectShellItemCounts = (
+  sql: SqlClient.SqlClient,
+  threadIds: ReadonlyArray<ThreadId>,
+) =>
+  sql<ShellItemCountRow>`
+    -- Only the thread's hidden runs are visited, so settled history costs nothing here.
+    SELECT totals.thread_id,
+      totals.item_count - COALESCE((
+        SELECT SUM(CASE WHEN r.status = 'rolled_back' THEN counts.item_count ELSE (
+          SELECT COUNT(*)
+          FROM orchestration_v2_projection_turn_items held
+          INDEXED BY orchestration_v2_projection_turn_items_queued_input_idx
+          WHERE held.run_id = counts.run_key
+            AND held.type = 'user_message'
+            AND json_valid(held.payload_json)
+            AND json_extract(held.payload_json, '$.inputIntent') = 'queued_turn'
+            -- A started run delivered its queued input; only held rows load the run's payload.
+            AND NOT EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_runs AS started
+              WHERE started.run_id = held.run_id
+                AND started.status <> 'queued'
+                AND json_extract(started.payload_json, '$.startedAt') IS NOT NULL
+            )
+        ) END)
+        FROM orchestration_v2_projection_runs r
+          INDEXED BY orchestration_v2_projection_runs_hidden_items_idx
+        JOIN orchestration_v2_projection_turn_item_counts counts
+          ON counts.thread_id = r.thread_id AND counts.run_key = r.run_id
+        WHERE r.thread_id = totals.thread_id
+          AND r.status IN ('rolled_back', 'queued', 'cancelled')
+      ), 0) AS item_count,
+      COALESCE((
+        SELECT runless.item_count
+        FROM orchestration_v2_projection_turn_item_counts runless
+        WHERE runless.thread_id = totals.thread_id AND runless.run_key = ''
+      ), 0) AS runless_item_count
+    FROM orchestration_v2_projection_thread_item_counts totals
+    WHERE totals.thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))
+  `;
+
 // Empty filters still scan SQLite rows; short-circuit them, including turnItemTypes: [].
 const matchesNothing = (...filters: ReadonlyArray<ReadonlyArray<unknown> | undefined>) =>
   filters.some((values) => values?.length === 0);
@@ -11004,43 +11044,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         WHERE per_run.run_key <> '' AND per_run.thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))
       `;
 
-    const selectShellItemCounts = (threadIds: ReadonlyArray<ThreadId>) =>
-      sql<ShellItemCountRow>`
-        -- Only the thread's hidden runs are visited, so settled history costs nothing here.
-        SELECT totals.thread_id,
-          totals.item_count - COALESCE((
-            SELECT SUM(CASE WHEN r.status = 'rolled_back' THEN counts.item_count ELSE (
-              SELECT COUNT(*)
-              FROM orchestration_v2_projection_turn_items held
-              INDEXED BY orchestration_v2_projection_turn_items_queued_input_idx
-              WHERE held.run_id = counts.run_key
-                AND held.type = 'user_message'
-                AND json_valid(held.payload_json)
-                AND json_extract(held.payload_json, '$.inputIntent') = 'queued_turn'
-                -- A started run delivered its queued input; only held rows load the run's payload.
-                AND NOT EXISTS (
-                  SELECT 1 FROM orchestration_v2_projection_runs AS started
-                  WHERE started.run_id = held.run_id
-                    AND started.status <> 'queued'
-                    AND json_extract(started.payload_json, '$.startedAt') IS NOT NULL
-                )
-            ) END)
-            FROM orchestration_v2_projection_runs r
-              INDEXED BY orchestration_v2_projection_runs_hidden_items_idx
-            JOIN orchestration_v2_projection_turn_item_counts counts
-              ON counts.thread_id = r.thread_id AND counts.run_key = r.run_id
-            WHERE r.thread_id = totals.thread_id
-              AND r.status IN ('rolled_back', 'queued', 'cancelled')
-          ), 0) AS item_count,
-          COALESCE((
-            SELECT runless.item_count
-            FROM orchestration_v2_projection_turn_item_counts runless
-            WHERE runless.thread_id = totals.thread_id AND runless.run_key = ''
-          ), 0) AS runless_item_count
-        FROM orchestration_v2_projection_thread_item_counts totals
-        WHERE totals.thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))
-      `;
-
     const selectShellProviderThreadRows = (threadIds?: ReadonlyArray<ThreadId>) =>
       threadIds === undefined
         ? sql<PayloadRow & { readonly thread_id: string }>`
@@ -11757,7 +11760,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       ] = yield* Effect.all([
         readForThreadIds(selectShellRunRows, forkSourceIds),
         readForThreadIds(selectShellRunItemCounts, forkSourceIds),
-        readForThreadIds(selectShellItemCounts),
+        readForThreadIds((ids) => selectShellItemCounts(sql, ids)),
         sql<{ readonly snapshot_sequence: number | null }>`
         SELECT MAX(sequence) AS snapshot_sequence
         FROM orchestration_events
@@ -12411,7 +12414,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               forkSourceIds.length === 0
                 ? Effect.succeed([] as ReadonlyArray<ShellRunItemCountRow>)
                 : selectShellRunItemCounts(forkSourceIds),
-              selectShellItemCounts(threadIds),
+              selectShellItemCounts(sql, threadIds),
               selectShellProviderThreadRows(threadIds),
               selectShellPendingTurnItemRows(
                 threadIds,

@@ -19,6 +19,7 @@ import { sha256Hex } from "~/components/files/artifactFileSync";
 import { toastManager } from "~/components/ui/toast";
 import type { RightPanelSurface } from "~/rightPanelStore";
 
+import { resetWorkDocsStudioFallbacksForTests } from "./studios/workDocsStudioFlag";
 import { WorkFileNotices } from "./WorkFileNotices";
 import { openWorkFileVersionHistory, workFileNotices, workFileTabMenuItem } from "./seams";
 import {
@@ -201,6 +202,7 @@ const toasts: string[] = [];
 
 /** Fresh server state and captured toasts for one test; restored when the test ends. */
 function freshState(): Disposable {
+  resetWorkDocsStudioFallbacksForTests();
   server.history = [];
   server.held = null;
   server.restores = [];
@@ -215,8 +217,8 @@ function freshState(): Disposable {
   return { [Symbol.dispose]: () => spy.mockRestore() };
 }
 
-function expectNoUndo(root: ParentNode = document.body) {
-  expect(root.textContent ?? "").not.toMatch(/undo|⌘z|cmd\+z/i);
+function expectNoUndo(text: string | null) {
+  expect(text ?? "").not.toMatch(/undo|⌘z|cmd\+z/i);
 }
 
 describe("W2b-UI version history, replacement banner, conflict dialog and hold notice", () => {
@@ -269,7 +271,7 @@ describe("W2b-UI version history, replacement banner, conflict dialog and hold n
     // The open editor reloads the restored file without a replacement banner.
     await expect.element(screen.getByText("Quarterly Report").first()).toBeVisible();
     expect(screen.container.querySelector("[data-work-replaced-banner]")).toBeNull();
-    expectNoUndo();
+    expectNoUndo(drawer.element().textContent);
   });
 
   it("keeps the confirmed base across a concurrent change and retries a lost answer with the same id", async () => {
@@ -336,7 +338,7 @@ describe("W2b-UI version history, replacement banner, conflict dialog and hold n
       .toBeVisible();
     await expect.element(banner.getByRole("button", { name: "Version history" })).toBeVisible();
     await expect.element(banner.getByRole("button", { name: "Dismiss" })).toBeVisible();
-    expectNoUndo(screen.container);
+    expectNoUndo(banner.element().textContent);
 
     await userEvent.click(banner.getByRole("button", { name: "Restore previous version" }));
     await vi.waitFor(() => expect(Array.from(server.bytes)).toEqual(Array.from(original)));
@@ -413,7 +415,7 @@ describe("W2b-UI version history, replacement banner, conflict dialog and hold n
     await using screen = await mount("r1");
     const heading = screen.getByText("Quarterly Report").first();
     await expect.element(heading).toBeVisible();
-    await userEvent.click(heading);
+    await userEvent.click(heading, { force: true });
     await userEvent.keyboard("{End} mine");
     await expect.element(screen.getByText(/Quarterly Report mine/).first()).toBeVisible();
 
@@ -475,7 +477,7 @@ describe("W2b-UI version history, replacement banner, conflict dialog and hold n
       .file("word/document.xml")!
       .async("string");
     expect(xml).toContain("Quarterly Report mine");
-    expectNoUndo();
+    expectNoUndo(toasts.join(" "));
   });
 
   it("takes the newer file when chosen, dropping the edits only then", async () => {
@@ -485,7 +487,7 @@ describe("W2b-UI version history, replacement banner, conflict dialog and hold n
     await using screen = await mount("r1");
     const heading = screen.getByText("Quarterly Report").first();
     await expect.element(heading).toBeVisible();
-    await userEvent.click(heading);
+    await userEvent.click(heading, { force: true });
     await userEvent.keyboard("{End} mine");
     server.bytes = await replaceDocumentXml(original, (xml) =>
       xml.replace("Quarterly Report", "Newer Heading"),

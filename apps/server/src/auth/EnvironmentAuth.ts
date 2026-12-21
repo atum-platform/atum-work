@@ -86,6 +86,15 @@ const DESKTOP_BOOTSTRAP_LOOPBACK_SCOPES: ReadonlyArray<AuthEnvironmentScope> = [
   AuthAccessReadScope,
 ];
 
+// Company sockets represent the local host. A loopback address alone cannot establish
+// that provenance for a paired device, a CLI-issued token or an unfamiliar subject.
+export const isCompanyHostSessionSubject = (subject: string): boolean =>
+  subject === "desktop-bootstrap" ||
+  subject === DESKTOP_BOOTSTRAP_LOOPBACK_SUBJECT ||
+  subject === INTERNAL_ADMINISTRATIVE_BOOTSTRAP_SUBJECT ||
+  subject === "reusable-dev-token" ||
+  subject === "reusable-dev-token-child";
+
 export interface IssuedPairingLink {
   readonly id: string;
   readonly credential: string;
@@ -1780,7 +1789,7 @@ export const make = Effect.gen(function* () {
           const session = yield* sessions
             .verifyWebSocketToken(websocketTicket)
             .pipe(mapSessionVerificationErrors, Effect.flatMap(rejectMcpClientAudience));
-          if (companyModeActive !== null && isCompanyDisallowedRemoteSubject(session.subject)) {
+          if (companyModeActive !== null && !isCompanyHostSessionSubject(session.subject)) {
             return yield* new ServerAuthInvalidCredentialError({
               diagnostic: "Remote client WebSocket sessions are not accepted in company mode.",
             });
@@ -1824,7 +1833,13 @@ export const make = Effect.gen(function* () {
         }
       }
 
-      return yield* authenticateRequest(request, { allowLoopbackBootstrap: use === "rpc" });
+      const session = yield* authenticateRequest(request, { allowLoopbackBootstrap: use === "rpc" });
+      if (companyModeActive !== null && !isCompanyHostSessionSubject(session.subject)) {
+        return yield* new ServerAuthInvalidCredentialError({
+          diagnostic: "Remote client WebSocket sessions are not accepted in company mode.",
+        });
+      }
+      return session;
     });
 
   /** The expiry of a verified peer link session, moved out when this use finds it a step short. */
