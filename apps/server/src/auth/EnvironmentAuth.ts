@@ -59,10 +59,6 @@ import { verifyRequestDpopProof } from "./dpop.ts";
 import { DESKTOP_RENDERER_ORIGINS } from "../httpCors.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedLimits from "../policy/managedLimits.ts";
-import {
-  notifyOtherOwnerSessionsRevoked,
-  notifyOwnerSessionRevoked,
-} from "../atum/phone/ownerSessionRegistry.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import { getActiveCompanyMode } from "../atum/company/companyMode.ts";
 import { DESKTOP_PEER_PAIRING_SUBJECT } from "../atum/desktopPeer/protocol.ts";
@@ -1596,14 +1592,12 @@ export const make = Effect.gen(function* () {
 
   const revokeSession: EnvironmentAuth["Service"]["revokeSession"] = (sessionId) =>
     sessions.revoke(sessionId).pipe(
-      Effect.tap(() => Effect.sync(() => notifyOwnerSessionRevoked(sessionId))),
       Effect.mapError((cause) => new ServerAuthSessionRevocationError({ cause })),
       Effect.withSpan("EnvironmentAuth.revokeSession"),
     );
 
   const revokeOtherSessionsExcept = (sessionId: AuthSessionId) =>
     sessions.revokeAllExcept(sessionId).pipe(
-      Effect.tap(() => Effect.sync(() => notifyOtherOwnerSessionsRevoked(sessionId))),
       Effect.mapError((cause) => new ServerAuthOtherSessionsRevocationError({ cause })),
       Effect.withSpan("EnvironmentAuth.revokeOtherSessionsExcept"),
     );

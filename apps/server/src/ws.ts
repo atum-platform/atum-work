@@ -54,15 +54,6 @@ import * as Stream from "effect/Stream";
 import { rpcInitialItems } from "./rpcInitialItems.ts";
 import { subscribeChatGptHandoff } from "./provider/CodexChatGptHandoff.ts";
 import {
-  evaluateGateInitial,
-  evaluateGateMatch,
-  gateThreadStream,
-  PhoneStreamGateError,
-  type PhoneReadGate,
-} from "./atum/phone/invalidationHub.ts";
-import { readOptionalServiceField } from "./atum/phone/visibilityAuthority.ts";
-import type { PhoneViewRevision } from "./atum/phone/viewRevision.ts";
-import {
   AcpRegistryOperationError,
   CommandId,
   authScopeResponse,
@@ -251,8 +242,8 @@ import { dedupeSnapshotBodies } from "@t3tools/shared/orchestrationV2DedupedBodi
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
-import { PhoneOwnerSessionRegistry } from "./atum/phone/ownerSessionRegistry.ts";
 import { getActiveCompanyMode } from "./atum/company/companyMode.ts";
+import { isCompanyDisallowedRemoteSubject } from "./atum/company/companyRemoteSurface.ts";
 import { userFacingDispatchErrorMessage } from "./orchestration-v2/UserFacingErrors.ts";
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
@@ -1444,14 +1435,13 @@ export interface SubscribeOrchestrationV2ThreadInput {
   readonly acceptPrunedOffWindowMessages?: boolean;
 }
 
-const subscribeOrchestrationV2ThreadImpl = Effect.fn("ws.orchestrationV2.subscribeThread")(
-  function* (input: SubscribeOrchestrationV2ThreadInput & { readonly gate?: PhoneReadGate }) {
+export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subscribeThread")(
+  function* (input: SubscribeOrchestrationV2ThreadInput) {
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
     const workPanelService = yield* Effect.serviceOption(WorkPanelService.WorkPanelService);
     const workFileWriter = yield* Effect.serviceOption(WorkFileWriter.WorkFileWriter);
     const projectsService = yield* Effect.serviceOption(ProjectService.ProjectService);
     const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
-    const gate = input.gate;
     const dedupeBodies = input.acceptDedupedBodies === true;
     const textDeltas = input.acceptTextDeltas === true;
     const compactItemBodies = input.acceptCompactItemBodies === true;
@@ -1460,7 +1450,7 @@ const subscribeOrchestrationV2ThreadImpl = Effect.fn("ws.orchestrationV2.subscri
     const withWorkPanelEvents = <E, R>(
       stream: Stream.Stream<OrchestrationV2ThreadStreamItem, E, R>,
     ): Stream.Stream<OrchestrationV2ThreadStreamItem, E, R> =>
-      Option.isNone(workPanelService) || gate !== undefined
+      Option.isNone(workPanelService)
         ? stream
         : Stream.merge(
             stream,
@@ -1508,9 +1498,6 @@ const subscribeOrchestrationV2ThreadImpl = Effect.fn("ws.orchestrationV2.subscri
     yield* Effect.annotateCurrentSpan({
       "orchestration_v2.thread_id": input.threadId,
     });
-    // Gate point 1: BEFORE ensureLegacyTranscript, replay, or snapshot (§6.3).
-    const activeView: PhoneViewRevision | undefined =
-      gate === undefined ? undefined : yield* evaluateGateInitial(gate);
 
     yield* threadManagement.ensureLegacyTranscript(input.threadId).pipe(
       Effect.mapError(
@@ -1546,10 +1533,7 @@ const subscribeOrchestrationV2ThreadImpl = Effect.fn("ws.orchestrationV2.subscri
       afterSequence: number,
       throughSequence: number,
     ) {
-      if (gate !== undefined && activeView !== undefined) {
-        yield* evaluateGateMatch(gate, activeView, "prepare");
-      }
-      const items = yield* applicationEvents
+      return yield* applicationEvents
         .readAgentEvents({
           threadId: input.threadId,
           afterSequence,
@@ -1575,14 +1559,10 @@ const subscribeOrchestrationV2ThreadImpl = Effect.fn("ws.orchestrationV2.subscri
               }),
           ),
         );
-      if (gate !== undefined && activeView !== undefined) {
-        yield* evaluateGateMatch(gate, activeView, "prepare");
-      }
-      return items;
     });
 
     // Pre-W2 titled Work sessions rename any remaining default starter file on first open after W2 (§4.3 item 1).
-    if (gate === undefined && Option.isSome(workFileWriter) && Option.isSome(serverSettings)) {
+    if (Option.isSome(workFileWriter) && Option.isSome(serverSettings)) {
       yield* Effect.gen(function* () {
         const shell = yield* threadManagement.getThreadShell(input.threadId);
         if (shell === null || shell.deletedAt !== null || isUntitledThreadTitle(shell.title))
@@ -1608,10 +1588,9 @@ const subscribeOrchestrationV2ThreadImpl = Effect.fn("ws.orchestrationV2.subscri
       }).pipe(Effect.ignore);
     }
 
-    const initialWorkPanelState =
-      Option.isSome(workPanelService) && gate === undefined
-        ? yield* workPanelService.value.getState(input.threadId)
-        : undefined;
+    const initialWorkPanelState = Option.isSome(workPanelService)
+      ? yield* workPanelService.value.getState(input.threadId)
+      : undefined;
 
     // The marker shares the initial chunk, so RPC sends it without waiting for an Ack.
     const initialThenLive = (
@@ -1628,21 +1607,14 @@ const subscribeOrchestrationV2ThreadImpl = Effect.fn("ws.orchestrationV2.subscri
                 state: initialWorkPanelState,
               },
             ];
-      const base = rpcInitialItems(
+      return rpcInitialItems(
         input.requestCompletionMarker === true
           ? [...initialItems, { kind: "synchronized" as const }]
           : initialItems,
       ).pipe(Stream.concat(eventStreamFrom(liveAfterSequence)), withLiveDedupe);
-      return gate !== undefined && activeView !== undefined
-        ? gateThreadStream(base, gate, activeView)
-        : base;
     };
 
     const snapshotThenLive = Effect.fn("ws.orchestrationV2.threadSnapshotThenLive")(function* () {
-      if (gate !== undefined && activeView !== undefined) {
-        // Gate point 2: BEFORE getThreadSnapshotWindow / getThreadSnapshot (§6.3).
-        yield* evaluateGateMatch(gate, activeView, "prepare");
-      }
       const useBoundedSnapshot = shouldUseBoundedThreadSnapshot(input);
       const snapshot = yield* (
         useBoundedSnapshot
@@ -1688,10 +1660,6 @@ const subscribeOrchestrationV2ThreadImpl = Effect.fn("ws.orchestrationV2.subscri
               projection: dedupeBodies ? dedupeSnapshotBodies(projection) : projection,
             };
           })();
-      if (gate !== undefined && activeView !== undefined) {
-        // Gate point 3: AGAIN BEFORE rpcInitialItems (§6.3).
-        yield* evaluateGateMatch(gate, activeView, "prepare");
-      }
       return initialThenLive([snapshotItem], snapshotSequence);
     });
 
@@ -1749,46 +1717,18 @@ const subscribeOrchestrationV2ThreadImpl = Effect.fn("ws.orchestrationV2.subscri
         return yield* snapshotThenLive();
       }
       if (stats.hasCreateEvent) {
-        if (gate !== undefined) {
-          // Replace full getThreadShell probe with narrow metadata select when gated (§6.3).
-          const selectVisRows = readOptionalServiceField(
-            threadManagement,
-            "selectThreadVisibilityRows",
-          );
-          if (selectVisRows === undefined) {
-            return yield* new PhoneStreamGateError({
-              code: "visibility_unavailable",
-              message: "Visibility narrow select is unavailable.",
-            });
-          }
-          const rows = yield* selectVisRows([input.threadId]).pipe(
-            Effect.mapError(
-              (cause) =>
-                new OrchestrationV2GetThreadProjectionError({
-                  threadId: input.threadId,
-                  message: `Failed to locate recreated orchestration V2 thread ${input.threadId}`,
-                  cause,
-                }),
-            ),
-          );
-          const row = rows.get(input.threadId);
-          if (row !== undefined && row.deletedAt === null) {
-            return yield* snapshotThenLive();
-          }
-        } else {
-          const shell = yield* threadManagement.getThreadShell(input.threadId).pipe(
-            Effect.mapError(
-              (cause) =>
-                new OrchestrationV2GetThreadProjectionError({
-                  threadId: input.threadId,
-                  message: `Failed to locate recreated orchestration V2 thread ${input.threadId}`,
-                  cause,
-                }),
-            ),
-          );
-          // Retained creation events may describe deleted threads; replace replay only if a snapshot exists.
-          if (shell !== null) return yield* snapshotThenLive();
-        }
+        const shell = yield* threadManagement.getThreadShell(input.threadId).pipe(
+          Effect.mapError(
+            (cause) =>
+              new OrchestrationV2GetThreadProjectionError({
+                threadId: input.threadId,
+                message: `Failed to locate recreated orchestration V2 thread ${input.threadId}`,
+                cause,
+              }),
+          ),
+        );
+        // Retained creation events may describe deleted threads; replace replay only if a snapshot exists.
+        if (shell !== null) return yield* snapshotThenLive();
       }
       const replayed = yield* loadReplayThrough(input.afterSequence, highWater);
       // Pruning publishes its boundary before deleting, so a pass during the read shows up here.
@@ -1822,45 +1762,12 @@ const subscribeOrchestrationV2ThreadImpl = Effect.fn("ws.orchestrationV2.subscri
       if (plan.mode === "snapshot") {
         return yield* snapshotThenLive();
       }
-      if (gate !== undefined && activeView !== undefined) {
-        yield* evaluateGateMatch(gate, activeView, "prepare");
-      }
       return initialThenLive(replay, highWater);
     }
 
     return yield* snapshotThenLive();
   },
 );
-
-export function subscribeOrchestrationV2Thread(
-  input: SubscribeOrchestrationV2ThreadInput & { readonly gate: PhoneReadGate },
-): Effect.Effect<
-  Stream.Stream<
-    OrchestrationV2ThreadStreamItem,
-    OrchestrationV2GetThreadProjectionError | PhoneStreamGateError
-  >,
-  OrchestrationV2GetThreadProjectionError | PhoneStreamGateError,
-  ThreadManagementService.ThreadManagementService | OrchestrationEventStore.OrchestrationEventStore
->;
-export function subscribeOrchestrationV2Thread(
-  input: SubscribeOrchestrationV2ThreadInput,
-): Effect.Effect<
-  Stream.Stream<OrchestrationV2ThreadStreamItem, OrchestrationV2GetThreadProjectionError>,
-  OrchestrationV2GetThreadProjectionError,
-  ThreadManagementService.ThreadManagementService | OrchestrationEventStore.OrchestrationEventStore
->;
-export function subscribeOrchestrationV2Thread(
-  input: SubscribeOrchestrationV2ThreadInput & { readonly gate?: PhoneReadGate },
-): Effect.Effect<
-  Stream.Stream<
-    OrchestrationV2ThreadStreamItem,
-    OrchestrationV2GetThreadProjectionError | PhoneStreamGateError
-  >,
-  OrchestrationV2GetThreadProjectionError | PhoneStreamGateError,
-  ThreadManagementService.ThreadManagementService | OrchestrationEventStore.OrchestrationEventStore
-> {
-  return subscribeOrchestrationV2ThreadImpl(input);
-}
 
 const SHELL_EVENT_BATCH_SIZE = 512;
 
@@ -2227,39 +2134,7 @@ export const layerWsRpc = (
   Layer.effectContext(
     Effect.gen(function* () {
       const currentSessionId = currentSession.sessionId;
-      const phoneOwnerSessionRegistry = yield* Effect.serviceOption(PhoneOwnerSessionRegistry);
       const companyModeActive = yield* getActiveCompanyMode;
-      const stampOwnerViewIntake = (
-        messages: ReadonlyArray<{ readonly threadId: string; readonly messageId: string }>,
-      ) =>
-        Option.isNone(phoneOwnerSessionRegistry) || messages.length === 0
-          ? Effect.void
-          : phoneOwnerSessionRegistry.value.isRegistered(currentSessionId).pipe(
-              Effect.flatMap((registered) => {
-                if (!registered) return Effect.void;
-                return DateTime.now.pipe(
-                  Effect.flatMap((now) => {
-                    const recordedAt = DateTime.formatIso(now);
-                    return Effect.forEach(
-                      messages,
-                      ({ threadId, messageId }) =>
-                        sql`
-                          INSERT OR IGNORE INTO atum_phone_owner_intake (
-                            thread_id, message_id, intake, recorded_at
-                          ) VALUES (
-                            ${threadId},
-                            ${messageId},
-                            'owner_view',
-                            ${recordedAt}
-                          )
-                        `,
-                      { discard: true },
-                    );
-                  }),
-                );
-              }),
-              Effect.ignore,
-            );
       const threadMcp = yield* Effect.serviceOption(ThreadMcpServers);
       const sql = yield* SqlClient.SqlClient;
       const threadManagement = yield* ThreadManagementService.ThreadManagementService;
@@ -3022,104 +2897,73 @@ export const layerWsRpc = (
               startup
                 .enqueueCommand(
                   Effect.suspend(() => {
-                    const resolveCommandToDispatch: Effect.Effect<OrchestrationV2Command> =
+                    const commandToDispatch: OrchestrationV2Command =
                       companyModeActive !== null && command.type === "runtime-request.respond"
-                        ? (Option.isSome(phoneOwnerSessionRegistry)
-                            ? phoneOwnerSessionRegistry.value.isRegistered(currentSessionId)
-                            : Effect.succeed(false)
-                          ).pipe(
-                            Effect.map((isOwnerView): OrchestrationV2Command => ({
-                              ...command,
-                              companyResolver: isOwnerView
-                                ? ({ via: "host_local" } as const)
-                                : ({ via: "unknown" } as const),
-                            })),
+                        ? {
+                            ...command,
+                            companyResolver: !isCompanyDisallowedRemoteSubject(
+                              currentSession.subject,
+                            )
+                              ? ({ via: "host_local" } as const)
+                              : ({ via: "unknown" } as const),
+                          }
+                        : command;
+                    const dispatch = (
+                      commandToDispatch.type === "prepared-run.retry"
+                        ? threadLaunch.retryPreparation(commandToDispatch)
+                        : ThreadMessageIntake.dispatchCommand(
+                            ThreadManagementService.withCreationProvenance(commandToDispatch, {
+                              createdBy: "user",
+                              creationSource:
+                                ("creationSource" in commandToDispatch
+                                  ? commandToDispatch.creationSource
+                                  : undefined) ?? "web",
+                            }),
+                            {
+                              managesProviders:
+                                currentSession.scopes.includes(AuthProvidersManageScope),
+                            },
                           )
-                        : Effect.succeed(command);
-                    return resolveCommandToDispatch.pipe(
-                      Effect.flatMap((commandToDispatch) => {
-                        const dispatch = (
-                          commandToDispatch.type === "prepared-run.retry"
-                            ? threadLaunch.retryPreparation(commandToDispatch)
-                            : ThreadMessageIntake.dispatchCommand(
-                                ThreadManagementService.withCreationProvenance(commandToDispatch, {
-                                  createdBy: "user",
-                                  creationSource:
-                                    ("creationSource" in commandToDispatch
-                                      ? commandToDispatch.creationSource
-                                      : undefined) ?? "web",
-                                }),
-                                {
-                                  managesProviders:
-                                    currentSession.scopes.includes(AuthProvidersManageScope),
-                                },
-                              )
-                        ).pipe(Effect.provide(intakeContext));
-                        if (commandToDispatch.type === "thread.delete") {
-                          return dispatch.pipe(
-                            Effect.tap(() =>
-                              Effect.all(
-                                [
-                                  Option.isSome(workPanelService)
-                                    ? workPanelService.value.deleteThread(
-                                        commandToDispatch.threadId,
-                                      )
-                                    : Effect.void,
-                                  Option.isSome(workFileWriter)
-                                    ? workFileWriter.value.deleteThreadLog(
-                                        commandToDispatch.threadId,
-                                      )
-                                    : Effect.void,
-                                ],
-                                { discard: true },
-                              ),
-                            ),
-                          );
-                        }
-                        if (
-                          commandToDispatch.type !== "message.dispatch" ||
-                          Option.isNone(threadMcp)
-                        )
-                          return dispatch;
-                        return threadMcp.value.aroundStandalone(
-                          commandToDispatch.threadId,
-                          dispatch,
-                          threadManagement.getThreadShell(commandToDispatch.threadId).pipe(
-                            Effect.flatMap((shell) =>
-                              shell?.activeRunId
-                                ? Effect.fail(
-                                    new OrchestrationV2DispatchCommandError({
-                                      commandId: commandToDispatch.commandId,
-                                      commandType: commandToDispatch.type,
-                                      message: "Wait for the active Work run to finish.",
-                                    }),
-                                  )
+                    ).pipe(Effect.provide(intakeContext));
+                    if (commandToDispatch.type === "thread.delete") {
+                      return dispatch.pipe(
+                        Effect.tap(() =>
+                          Effect.all(
+                            [
+                              Option.isSome(workPanelService)
+                                ? workPanelService.value.deleteThread(commandToDispatch.threadId)
                                 : Effect.void,
-                            ),
+                              Option.isSome(workFileWriter)
+                                ? workFileWriter.value.deleteThreadLog(commandToDispatch.threadId)
+                                : Effect.void,
+                            ],
+                            { discard: true },
                           ),
-                        );
-                      }),
+                        ),
+                      );
+                    }
+                    if (commandToDispatch.type !== "message.dispatch" || Option.isNone(threadMcp))
+                      return dispatch;
+                    return threadMcp.value.aroundStandalone(
+                      commandToDispatch.threadId,
+                      dispatch,
+                      threadManagement.getThreadShell(commandToDispatch.threadId).pipe(
+                        Effect.flatMap((shell) =>
+                          shell?.activeRunId
+                            ? Effect.fail(
+                                new OrchestrationV2DispatchCommandError({
+                                  commandId: commandToDispatch.commandId,
+                                  commandType: commandToDispatch.type,
+                                  message: "Wait for the active Work run to finish.",
+                                }),
+                              )
+                            : Effect.void,
+                        ),
+                      ),
                     );
                   }),
                 )
                 .pipe(
-                  Effect.tap((result) =>
-                    command.type === "message.dispatch"
-                      ? stampOwnerViewIntake(
-                          result.storedEvents.flatMap(({ event }) =>
-                            event.type === "message.updated" &&
-                            event.payload.createdBy === "user" &&
-                            event.payload.notification === undefined &&
-                            event.payload.scheduledTaskId === undefined &&
-                            event.payload.senderThreadId === undefined &&
-                            event.payload.linkedSender === undefined &&
-                            event.payload.delegatedCompletion === undefined
-                              ? [{ threadId: event.payload.threadId, messageId: event.payload.id }]
-                              : [],
-                          ),
-                        )
-                      : Effect.void,
-                  ),
                   Effect.tap((result) =>
                     result.replayed ? Effect.void : recordClientCommandAnalytics(command),
                   ),
@@ -3458,24 +3302,6 @@ export const layerWsRpc = (
                   ),
                 )
                 .pipe(
-                  Effect.tap((result) =>
-                    input.initialMessage === undefined
-                      ? Effect.void
-                      : stampOwnerViewIntake(
-                          result.projection.messages.flatMap((message) =>
-                            message.createdBy === "user" &&
-                            message.notification === undefined &&
-                            message.scheduledTaskId === undefined &&
-                            message.senderThreadId === undefined &&
-                            message.linkedSender === undefined &&
-                            message.delegatedCompletion === undefined &&
-                            (input.initialMessage?.messageId === undefined ||
-                              message.id === input.initialMessage.messageId)
-                              ? [{ threadId: message.threadId, messageId: message.id }]
-                              : [],
-                          ),
-                        ),
-                  ),
                   // A resumed launch is a retry of one already counted.
                   Effect.tap((result) =>
                     result.resumed

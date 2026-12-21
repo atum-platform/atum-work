@@ -2750,24 +2750,23 @@ describe("W1b Deliverable 3 — Frozen spec/company-work/v1 vector conformance (
             },
             companyStore: yield* makeCompanyDoorStore.pipe(Effect.provide(Sqlite.layerMemory)),
             threadManagement: {} as CompanyDoorServiceDeps["threadManagement"],
-            orchestrator: {
-              selectPhoneRowSummaries: (ids: ReadonlyArray<ThreadId>) =>
-                Effect.sync(() => {
-                  summaryBatchCalls += 1;
-                  summaryBatchSizes.push(ids.length);
-                  return ids.map((id) => ({
-                    id,
-                    projectId: BOUND_PROJECT_ID,
-                    title: threads.get(String(id))?.title ?? String(id),
-                    branch: null,
-                    state: "idle" as const,
-                    itemCount: 0,
-                    updatedAt: "2026-12-14T00:00:00.000Z",
-                    pending: null,
-                    pendingCount: 0,
-                  }));
-                }),
-            } as unknown as CompanyDoorServiceDeps["orchestrator"],
+            orchestrator: {} as unknown as CompanyDoorServiceDeps["orchestrator"],
+            selectCompanyRowSummaries: (ids: ReadonlyArray<ThreadId>) =>
+              Effect.sync(() => {
+                summaryBatchCalls += 1;
+                summaryBatchSizes.push(ids.length);
+                return ids.map((id) => ({
+                  id,
+                  projectId: BOUND_PROJECT_ID,
+                  title: threads.get(String(id))?.title ?? String(id),
+                  branch: null,
+                  state: "idle" as const,
+                  itemCount: 0,
+                  updatedAt: "2026-12-14T00:00:00.000Z",
+                  pending: null,
+                  pendingCount: 0,
+                }));
+              }),
             projectionStore: {
               listActiveThreads: () =>
                 Effect.succeed(
@@ -2854,7 +2853,7 @@ describe("W1b Deliverable 3 — Frozen spec/company-work/v1 vector conformance (
           expect(projectGetCalls).toBe(2);
           // 12 initial + 12 recheck = 24 findThread calls total (no per-thread eligibility re-check!).
           expect(findThreadCalls).toBe(24);
-          // Single batched selectPhoneRowSummaries call for all 12 threads (previously 12 separate calls!).
+          // Single batched selectCompanyRowSummaries call for all 12 threads (previously 12 separate calls!).
           expect(summaryBatchCalls).toBe(1);
           expect(summaryBatchSizes).toEqual([12]);
         } finally {

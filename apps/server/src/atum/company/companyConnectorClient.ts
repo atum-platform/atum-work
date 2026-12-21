@@ -8,8 +8,8 @@
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 
-import { normalizeLoopbackConnectorOrigin } from "../phone/connectorClient.ts";
-import type { DesktopScopeLongPoll } from "../phone/invalidationHub.ts";
+import { normalizeLoopbackConnectorOrigin } from "../loopbackOrigin.ts";
+import type { DesktopScopeLongPoll } from "./companyInvalidationHub.ts";
 import {
   COMPANY_WORK_DOOR_REFUSAL_STATUS,
   COMPANY_WORK_LIMITS,

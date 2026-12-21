@@ -108,10 +108,7 @@ import * as ProjectSettingsOverrideSweep from "./provider/ProjectSettingsOverrid
 import * as TerminalManager from "./terminal/Manager.ts";
 import * as McpHttpServer from "./mcp/McpHttpServer.ts";
 import * as AtumAdmission from "./mcp/toolkits/atum/admission.ts";
-import * as PhoneDoorHttp from "./atum/phone/http.ts";
 import * as DesktopPeerHttp from "./atum/desktopPeer/http.ts";
-import * as PhoneOwnerSessionRegistry from "./atum/phone/ownerSessionRegistry.ts";
-import * as PhoneDoorStore from "./atum/phone/phoneStore.ts";
 import * as CompanyMode from "./atum/company/companyMode.ts";
 import * as CompanyProfile from "./atum/company/companyProfile.ts";
 import * as CompanyDoorHttp from "./atum/company/companyDoorHttp.ts";
@@ -1056,25 +1053,6 @@ const layerMakeRoutes = Layer.mergeAll(
     Effect.gen(function* () {
       const companyMode = yield* CompanyMode.CompanyMode;
       if (companyMode.isCompanyMode) return Layer.empty;
-      return PhoneDoorHttp.layer.pipe(
-        Layer.provide(
-          Layer.mergeAll(
-            PhoneDoorStore.layer,
-            ProjectionStoreV2.layer,
-            ProjectStore.layer,
-            RuntimeLayer.layerEventSink,
-            CommandReceiptStore.layerFromApplicationReceipts.pipe(
-              Layer.provide(RuntimeLayer.layerEventInfrastructure),
-            ),
-          ),
-        ),
-      );
-    }),
-  ),
-  Layer.unwrap(
-    Effect.gen(function* () {
-      const companyMode = yield* CompanyMode.CompanyMode;
-      if (companyMode.isCompanyMode) return Layer.empty;
       return McpHttpServer.layer.pipe(
         Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
         Layer.provide(McpOAuth.layerMcpClientAuthenticator),
@@ -1146,7 +1124,6 @@ const layerMakeRoutes = Layer.mergeAll(
     ),
   ),
   Layer.provide(layerServerSettings),
-  Layer.provide(PhoneOwnerSessionRegistry.layer),
   Layer.provide(PreviewAutomationBroker.layer),
   Layer.provide(ServerSelfUpdate.layer.pipe(Layer.provide(layerDesktopAppUpdate))),
   Layer.provide(ProviderMaintenanceRunner.layer),

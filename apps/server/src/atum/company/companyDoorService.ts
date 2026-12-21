@@ -42,15 +42,12 @@ import * as ThreadManagementService from "../../orchestration-v2/ThreadManagemen
 import { buildBoundedThreadProjection } from "../../orchestration-v2/threadHistoryPaging.ts";
 import * as OrchestrationEventStore from "../../persistence/OrchestrationEventStore.ts";
 import * as ServerSettings from "../../serverSettings.ts";
-import { makePhoneInvalidationHub, type PhoneInvalidationHub } from "../phone/invalidationHub.ts";
-import { ownerIntakeLookupKey } from "../phone/phoneStore.ts";
-import { mapNativeApprovalDecision, type WirePhoneRequestDelivery } from "../phone/projection.ts";
 import {
-  computeVisibilityRowsHash,
-  type CanonicalVisibilityRowInput,
-  type PhoneViewRevision,
-} from "../phone/viewRevision.ts";
-import type { PhoneRowSummary } from "../phone/visibilityEligibility.ts";
+  computeCompanyVisibilityRowsHash,
+  makeCompanyInvalidationHub,
+  type CanonicalCompanyVisibilityRowInput,
+  type CompanyInvalidationHub,
+} from "./companyInvalidationHub.ts";
 import type {
   AdmittedCompanyRequest,
   CompanyConnectorClient,
@@ -60,13 +57,16 @@ import type { CompanyModeActive } from "./companyMode.ts";
 import { companyBindingMatches, isPathInsideCompanyRoot } from "./companyProjectGuard.ts";
 import {
   formatUtcRfc3339,
+  mapNativeApprovalDecision,
   parseUnifiedDiffFiles,
   projectCompanyRow,
   projectCompanyQueuedReply,
   projectTurnItemForCompany,
   resolveCompanyRequestResolver,
+  type CompanyRowSummary,
   type WireCompanyEvent,
   type WireCompanyItem,
+  type WireCompanyRequestDelivery,
   type WireCompanyRow,
 } from "./companyProjection.ts";
 import {
@@ -127,10 +127,14 @@ export interface CompanyDoorServiceDeps {
   readonly turnDiffProvider?: CompanyTurnDiffProvider;
   readonly cursorSigner?: CompanyCursorSigner;
   readonly now?: () => number;
+  /** Optional batched row-summary loader (defaults to a single batched SQL read over `sql`). */
+  readonly selectCompanyRowSummaries?: (
+    eligibleIds: ReadonlyArray<ThreadId>,
+  ) => Effect.Effect<ReadonlyArray<CompanyRowSummary>>;
 }
 
 export interface CompanyDoorServiceShape {
-  readonly hub: PhoneInvalidationHub;
+  readonly hub: CompanyInvalidationHub;
   readonly admit: (input: {
     readonly assertion: string;
   }) => ReturnType<CompanyConnectorClient["admit"]>;
@@ -295,14 +299,8 @@ function deriveDenyOutcomeFromEvents(
   };
 }
 
-function toPhoneViewRevision(view: CompanyWorkViewRevision): PhoneViewRevision {
-  return {
-    epoch: view.processEpoch,
-    settings: view.settingsGen,
-    scope: view.scopeGen,
-    rev: view.rev,
-    vis: view.chainDigest,
-  };
+function sourceMessageKey(sourceThreadId: string, messageId: string): string {
+  return `${sourceThreadId}\u0000${messageId}`;
 }
 
 export interface RefCountedKeyLock {
@@ -353,15 +351,9 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
   const cursorSigner = deps.cursorSigner ?? makeCompanyCursorSigner();
   let erasureRev = 0;
 
-  const hub = yield* makePhoneInvalidationHub({
-    ...(deps.serverSettings.visibilityAuthorityChanges !== undefined
-      ? { visibilityAuthorityChanges: deps.serverSettings.visibilityAuthorityChanges }
-      : {}),
-    ...(deps.orchestrator.visibilityClock !== undefined
-      ? { visibilityClock: deps.orchestrator.visibilityClock }
-      : {}),
-    ...(deps.active.mountDoor ? { desktopScopeLongPoll: deps.connector.scopeLongPoll } : {}),
-  });
+  const hub = yield* makeCompanyInvalidationHub(
+    deps.active.mountDoor ? { desktopScopeLongPoll: deps.connector.scopeLongPoll } : {},
+  );
 
   // Per-action-key serialization semaphore for idempotency & recovery.
   // Ref-counted eviction removes idle entries immediately after release without ever clearing active locks.
@@ -369,18 +361,9 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
   const withKeyLock = <A>(key: string, effect: Effect.Effect<A>): Effect.Effect<A> =>
     keyLock.withLock(key, effect);
 
-  const currentRev = (): number => {
-    const clockRev = deps.orchestrator.visibilityClock?.listStamp() ?? 0;
-    return clockRev + erasureRev;
-  };
+  const currentRev = (): number => erasureRev;
 
-  const currentSettingsGen = Effect.gen(function* () {
-    if (deps.serverSettings.visibilityAuthority === undefined) return 0;
-    const authority = yield* deps.serverSettings.visibilityAuthority.pipe(
-      Effect.orElseSucceed(() => ({ state: "unavailable" as const })),
-    );
-    return authority.state === "verified" ? authority.generation : 0;
-  });
+  const currentSettingsGen = Effect.succeed(0);
 
   const isBoundProjectAllowed = Effect.fn("companyDoor.isBoundProjectAllowed")(function* (
     projectId: ProjectId,
@@ -408,7 +391,7 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
         readonly thread: OrchestrationV2AppThread;
         readonly projectName: string;
       }> = [];
-      const visRows: Array<CanonicalVisibilityRowInput> = [];
+      const visRows: Array<CanonicalCompanyVisibilityRowInput> = [];
 
       // Company Mode binds a single project (`boundProjectId`). Resolve and validate it once up front
       // so we never repeat `projectStore.get(...)` per thread (and short-circuit immediately if invalid).
@@ -424,7 +407,7 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
             processEpoch,
             settingsGen,
             scopeGen: Math.max(admitted.answer.scope, deps.connector.currentScope()),
-            chainDigest: computeVisibilityRowsHash(visRows),
+            chainDigest: computeCompanyVisibilityRowsHash(visRows),
             rev: currentRev(),
           };
           return { eligibleIds, eligibleThreads, view };
@@ -480,7 +463,7 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
         processEpoch,
         settingsGen,
         scopeGen: Math.max(admitted.answer.scope, deps.connector.currentScope()),
-        chainDigest: computeVisibilityRowsHash(visRows),
+        chainDigest: computeCompanyVisibilityRowsHash(visRows),
         rev: currentRev(),
       };
       return { eligibleIds, eligibleThreads, view };
@@ -507,7 +490,7 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
       if (!proj.ok) {
         return { ok: false as const, reason: "not_available" as const };
       }
-      const chainDigest = computeVisibilityRowsHash([
+      const chainDigest = computeCompanyVisibilityRowsHash([
         {
           threadId: String(thread.id),
           projectId: thread.projectId,
@@ -547,7 +530,7 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
     threadId: ThreadId,
     requestIds: ReadonlyArray<RuntimeRequestId>,
   ) {
-    const result = new Map<RuntimeRequestId, Exclude<WirePhoneRequestDelivery, null>>();
+    const result = new Map<RuntimeRequestId, Exclude<WireCompanyRequestDelivery, null>>();
     if (requestIds.length === 0) return result;
 
     const failureItemIds = requestIds.map(
@@ -594,14 +577,6 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
     projectName: string,
     preloadedThread?: OrchestrationV2AppThread,
   ): Effect.fn.Return<WireCompanyRow | null> {
-    const selectSummaries = deps.orchestrator.selectPhoneRowSummaries;
-    if (selectSummaries !== undefined) {
-      const summaries = yield* selectSummaries([threadId]).pipe(Effect.orElseSucceed(() => []));
-      const summary = summaries[0];
-      if (summary !== undefined) {
-        return projectCompanyRow({ summary, projectName });
-      }
-    }
     const thread =
       preloadedThread ??
       (yield* deps.projectionStore.findThread(threadId).pipe(Effect.orElseSucceed(() => null)));
@@ -615,7 +590,7 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
       (run) => ThreadManagementService.isActiveRun(run) || run.status === "queued",
     );
     const latestRun = records?.runs.at(-1);
-    const state: PhoneRowSummary["state"] =
+    const state: CompanyRowSummary["state"] =
       firstPending !== undefined
         ? "needs_you"
         : hasRunning
@@ -623,7 +598,7 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
           : latestRun?.status === "failed"
             ? "failed"
             : "idle";
-    const summary: PhoneRowSummary = {
+    const summary: CompanyRowSummary = {
       id: thread.id,
       projectId: thread.projectId,
       title: thread.title,
@@ -675,7 +650,7 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
       const messagesBySourceKey = new Map<string, OrchestrationV2ConversationMessage>();
       for (const entry of input.messages) {
         messagesBySourceKey.set(
-          ownerIntakeLookupKey(entry.sourceThreadId, entry.message.id),
+          sourceMessageKey(entry.sourceThreadId, entry.message.id),
           entry.message,
         );
       }
@@ -837,16 +812,125 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
         offset = verified.payload.offset;
       }
 
-      const rows: Array<WireCompanyRow> = [];
-      const selectSummaries = deps.orchestrator.selectPhoneRowSummaries;
-      const summariesById = new Map<ThreadId, PhoneRowSummary>();
-      if (selectSummaries !== undefined && initial.eligibleIds.length > 0) {
-        const summaries = yield* selectSummaries(initial.eligibleIds).pipe(
-          Effect.orElseSucceed(() => []),
-        );
-        for (const summary of summaries) {
-          summariesById.set(summary.id, summary);
+      const selectBatchedSummaries = (
+        eligibleIds: ReadonlyArray<ThreadId>,
+      ): Effect.Effect<ReadonlyArray<CompanyRowSummary>> => {
+        if (eligibleIds.length === 0) return Effect.succeed([]);
+        if (deps.selectCompanyRowSummaries !== undefined) {
+          return deps.selectCompanyRowSummaries(eligibleIds).pipe(Effect.orElseSucceed(() => []));
         }
+        const encodedIds = JSON.stringify(eligibleIds);
+        return Effect.all([
+          deps.sql<{
+            readonly thread_id: string;
+            readonly status: string;
+            readonly ordinal: number;
+          }>`
+            SELECT thread_id, status, ordinal
+            FROM orchestration_v2_projection_runs
+            WHERE thread_id IN (SELECT value FROM json_each(${encodedIds}))
+              AND status <> 'rolled_back'
+            ORDER BY thread_id ASC, ordinal DESC
+          `,
+          deps.sql<{ readonly thread_id: string; readonly item_count: number }>`
+            SELECT thread_id, COUNT(*) AS item_count
+            FROM orchestration_v2_projection_turn_items
+            WHERE thread_id IN (SELECT value FROM json_each(${encodedIds}))
+            GROUP BY thread_id
+          `,
+          deps.sql<{
+            readonly runtime_request_id: string;
+            readonly thread_id: string;
+            readonly kind: string;
+            readonly created_at: string;
+            readonly blocking: number;
+          }>`
+            SELECT
+              runtime_request_id,
+              thread_id,
+              kind,
+              created_at,
+              CASE WHEN json_extract(payload_json, '$.responseCapability.type') IS NOT 'message' THEN 1 ELSE 0 END AS blocking
+            FROM orchestration_v2_projection_runtime_requests
+            WHERE thread_id IN (SELECT value FROM json_each(${encodedIds}))
+              AND status = 'pending'
+            ORDER BY created_at ASC, runtime_request_id ASC
+          `,
+        ]).pipe(
+          Effect.map(([runRows, itemCountRows, requestRows]) => {
+            const activeRunByThread = new Set<string>();
+            const latestRunStatusByThread = new Map<string, string>();
+            for (const run of runRows) {
+              if (!latestRunStatusByThread.has(run.thread_id)) {
+                latestRunStatusByThread.set(run.thread_id, run.status);
+              }
+              if (
+                run.status === "preparing" ||
+                run.status === "starting" ||
+                run.status === "running" ||
+                run.status === "waiting" ||
+                run.status === "queued"
+              ) {
+                activeRunByThread.add(run.thread_id);
+              }
+            }
+            const itemCountByThread = new Map<string, number>();
+            for (const countRow of itemCountRows) {
+              itemCountByThread.set(countRow.thread_id, Number(countRow.item_count));
+            }
+            const pendingByThread = new Map<
+              string,
+              Array<{
+                readonly id: RuntimeRequestId;
+                readonly kind: "approval" | "question";
+                readonly createdAt: string;
+              }>
+            >();
+            for (const req of requestRows) {
+              if (req.blocking !== 1) continue;
+              let list = pendingByThread.get(req.thread_id);
+              if (list === undefined) {
+                list = [];
+                pendingByThread.set(req.thread_id, list);
+              }
+              list.push({
+                id: RuntimeRequestId.make(req.runtime_request_id),
+                kind: req.kind === "user_input" ? "question" : "approval",
+                createdAt: req.created_at,
+              });
+            }
+            return initial.eligibleThreads.map(({ thread }): CompanyRowSummary => {
+              const pending = pendingByThread.get(String(thread.id)) ?? [];
+              const firstPending = pending[0];
+              const state: CompanyRowSummary["state"] =
+                firstPending !== undefined
+                  ? "needs_you"
+                  : activeRunByThread.has(String(thread.id))
+                    ? "running"
+                    : latestRunStatusByThread.get(String(thread.id)) === "failed"
+                      ? "failed"
+                      : "idle";
+              return {
+                id: thread.id,
+                projectId: thread.projectId,
+                title: thread.title,
+                branch: thread.branch,
+                state,
+                itemCount: itemCountByThread.get(String(thread.id)) ?? 0,
+                updatedAt: formatUtcRfc3339(thread.updatedAt),
+                pending: firstPending ?? null,
+                pendingCount: pending.length,
+              };
+            });
+          }),
+          Effect.orElseSucceed(() => [] as ReadonlyArray<CompanyRowSummary>),
+        );
+      };
+
+      const rows: Array<WireCompanyRow> = [];
+      const summariesById = new Map<ThreadId, CompanyRowSummary>();
+      for (const summary of yield* selectBatchedSummaries(initial.eligibleIds)) {
+        summariesById.set(summary.id, summary);
       }
       for (const { thread, projectName } of initial.eligibleThreads) {
         const batchedSummary = summariesById.get(thread.id);
@@ -1352,11 +1436,11 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
     }
 
     const waitOutcome = yield* hub.waitUntilInvalidatedOrResult({
-      initialView: toPhoneViewRevision(initial.view),
+      initialView: initial.view,
       check: checkCompanyThreadEligibility(typedThreadId, admitted).pipe(
         Effect.map((res) =>
           res.ok
-            ? { ok: true as const, view: toPhoneViewRevision(res.view) }
+            ? { ok: true as const, view: res.view }
             : { ok: false as const, reason: "not-eligible" as const },
         ),
       ),

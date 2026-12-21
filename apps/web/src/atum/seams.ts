@@ -27,7 +27,6 @@ import {
   isWorkDesignStudioEnabled,
 } from "./design-studio/workDesignStudioFlag";
 
-const LazyWorkDocxEditor = lazy(() => import("../components/files/WorkDocxEditor"));
 const LazyWorkDocsStudio = lazy(() => import("./studios/WorkDocsStudio"));
 const LazyWorkSheetsStudio = lazy(() => import("./studios/WorkSheetsStudio"));
 const LazyWorkDesignStudio = lazy(() => import("./design-studio/WorkDesignStudio"));
@@ -105,8 +104,8 @@ export function isEditableWorkPptx(relativePath: string): boolean {
 
 /**
  * S-1 file preview seam: an Atum studio in Work mode, else `null` (upstream's viewer; always in
- * Code mode). `.docx`: Docs studio or EigenPal. `.xlsx`, `.pptx` and `.html`: their studios only
- * with their flags (`work.sheetsStudio.betterOffice`, `.slidesStudio.…`, `designStudio.htmlEdit`).
+ * Code mode). `.docx`, `.xlsx`, `.pptx` and `.html`: their studios only with their flags
+ * (`work.docsStudio.betterOffice`, `.sheetsStudio.…`, `.slidesStudio.…`, `designStudio.htmlEdit`).
  */
 export function filePreviewRenderer(
   file: FilePreviewSeamInput,
@@ -155,7 +154,7 @@ export function filePreviewRenderer(
       ? !isWorkSlidesStudioEnabled()
       : sheets
         ? !isWorkSheetsStudioEnabled()
-        : !isEditableWorkDocx(file.relativePath)
+        : !isEditableWorkDocx(file.relativePath) || !isWorkDocsStudioEnabled()
   )
     return null;
   const editorProps = {
@@ -199,12 +198,10 @@ export function filePreviewRenderer(
   return createElement(
     Suspense,
     { fallback: file.loadingFallback ?? null },
-    isWorkDocsStudioEnabled()
-      ? createElement(LazyWorkDocsStudio, {
-          ...editorProps,
-          loadingFallback: file.loadingFallback,
-        })
-      : createElement(LazyWorkDocxEditor, editorProps),
+    createElement(LazyWorkDocsStudio, {
+      ...editorProps,
+      loadingFallback: file.loadingFallback,
+    }),
   );
 }
 

@@ -17,7 +17,13 @@ import {
   type DocxPluginEvent,
 } from "@betteroffice/docx-react";
 import { configureFontCdn } from "@betteroffice/fonts";
-import type { WorkPanelBrokerLiveEditRequest } from "@t3tools/contracts";
+import type {
+  AssetResource,
+  EnvironmentId,
+  ScopedThreadRef,
+  WorkPanelBrokerLiveEditRequest,
+  WorkPanelHighlightTarget,
+} from "@t3tools/contracts";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -61,7 +67,6 @@ import {
 } from "~/components/files/artifactFileSync";
 import { wordFonts } from "~/components/files/office/fonts";
 import { OFFICE_PREVIEW_MAX_BYTES } from "~/components/files/officePreviewProtocol";
-import type { WorkDocxEditorProps } from "~/components/files/WorkDocxEditor";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { useTheme } from "~/hooks/useTheme";
 import { cn, isMacPlatform } from "~/lib/utils";
@@ -107,8 +112,26 @@ const LIVE_UNDO_HINT_MS = 6_000;
 const MODE_TO_VIEW = { editing: "edit", suggesting: "suggest", viewing: "view" } as const;
 const VIEW_TO_MODE = { edit: "editing", suggest: "suggesting", view: "viewing" } as const;
 
+export interface WorkDocxEditorProps {
+  readonly environmentId: EnvironmentId;
+  readonly threadRef?: ScopedThreadRef | undefined;
+  readonly resource: AssetResource;
+  readonly cwd: string;
+  readonly relativePath: string;
+  /** Moves when the file changes on disk, including after our own saves. */
+  readonly revision: string | null;
+  /** Increments when an explicit refresh is requested (e.g. work_open_file refresh: true). */
+  readonly refreshRevision?: number | undefined;
+  readonly initialPage?: number | undefined;
+  readonly targetPage?: number | undefined;
+  readonly highlight?: WorkPanelHighlightTarget | undefined;
+  readonly navigationRequestId?: number | undefined;
+  /** The read-only viewer, shown when the editor cannot open this file. */
+  readonly fallback: ReactNode;
+}
+
 export interface WorkBetterOfficeDocsEditorProps extends WorkDocxEditorProps {
-  /** The editor could not open or keep this file; the studio hands it to the backup editor. */
+  /** The editor could not open or keep this file; the studio falls back to the read-only viewer. */
   readonly onRefused: (reason: string) => void;
 }
 

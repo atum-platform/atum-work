@@ -2,7 +2,7 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
-import { normalizeLoopbackConnectorOrigin } from "../phone/connectorClient.ts";
+import { normalizeLoopbackConnectorOrigin } from "../loopbackOrigin.ts";
 import {
   DESKTOP_PEER_CONNECTOR_VERIFY_PATH,
   DESKTOP_PEER_LIMITS,

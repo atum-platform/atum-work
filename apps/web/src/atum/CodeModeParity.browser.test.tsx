@@ -148,15 +148,6 @@ vi.mock(import("~/atum/surfaceMode"), async (original) => ({
   useActiveAtumSurfaceMode: () => mocks.surfaceMode,
 }));
 
-vi.mock(import("../components/files/WorkDocxEditor"), () => ({
-  default: () => {
-    useEffect(() => {
-      mocks.docxMounts += 1;
-    }, []);
-    return <div data-testid="mock-work-docx-editor" />;
-  },
-}));
-
 vi.mock(import("./studios/WorkDocsStudio"), () => ({
   default: () => {
     useEffect(() => {
@@ -426,10 +417,6 @@ describe.runIf(import.meta.env.VITE_ATUM_WORK_BUILD === "1")(
             docxScreen.container.querySelector('[data-testid="mock-readonly-office-docx"]'),
           ).not.toBeNull();
         });
-        expect(
-          docxScreen.container.querySelector('[data-testid="mock-work-docx-editor"]'),
-        ).toBeNull();
-        expect(mocks.docxMounts).toBe(0);
         expect(
           docxScreen.container.querySelector('[data-testid="mock-work-docs-studio"]'),
         ).toBeNull();

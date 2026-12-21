@@ -18,7 +18,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import { normalizeLoopbackConnectorOrigin } from "../phone/connectorClient.ts";
+import { normalizeLoopbackConnectorOrigin } from "../loopbackOrigin.ts";
 import { CompanyMode, type CompanyModeActive } from "./companyMode.ts";
 
 export const COMPANY_QUEUE_MAX_PER_THREAD = 8;

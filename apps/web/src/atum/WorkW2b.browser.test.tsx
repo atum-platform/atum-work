@@ -10,7 +10,7 @@ import { userEvent } from "vite-plus/test/browser";
 import fixtureUrl from "../../test/fixtures/docx/python-docx-report.docx?url";
 import { render } from "../../test/render";
 
-import { sha256Hex } from "~/components/files/docxFileSync";
+import { sha256Hex } from "~/components/files/artifactFileSync";
 import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelStore";
 import {
   applyWorkPanelOpenRequest,
@@ -72,7 +72,7 @@ vi.mock(import("~/hooks/useTheme"), async (original) => ({
   useTheme: () => ({ resolvedTheme: "light" }) as never,
 }));
 
-const { default: WorkDocxEditor } = await import("~/components/files/WorkDocxEditor");
+const { default: WorkDocsStudio } = await import("./studios/WorkDocsStudio");
 
 const environmentId = EnvironmentId.make("environment-w2b-browser");
 const threadId = ThreadId.make("thread-w2b-browser-1");
@@ -106,7 +106,7 @@ function LivePanelDocxHost(props: {
           .map((surface) => surface.relativePath)
           .join(",")}
       </div>
-      <WorkDocxEditor
+      <WorkDocsStudio
         key={mountKey}
         environmentId={environmentId}
         threadRef={threadRef}
@@ -184,7 +184,7 @@ function resetWorkBrowserStores(): void {
 }
 
 describe("W2b browser behavior: activate:false, highlight flash, and live dirty atomic starter rename", () => {
-  it("opens background tab with activate:false without stealing active tab focus, and flashes highlight in WorkDocxEditor", async () => {
+  it("opens background tab with activate:false without stealing active tab focus, and flashes highlight in WorkDocsStudio", async () => {
     resetWorkBrowserStores();
     disk.bytes = new Uint8Array(await (await fetch(fixtureUrl)).arrayBuffer());
     disk.writes = [];
@@ -246,7 +246,7 @@ describe("W2b browser behavior: activate:false, highlight flash, and live dirty 
     });
   });
 
-  it("preserves every unsaved keystroke and keeps WorkDocxEditor mounted across atomic starter rename, then autosaves to <Title>.docx", async () => {
+  it("preserves every unsaved keystroke and keeps WorkDocsStudio mounted across atomic starter rename, then autosaves to <Title>.docx", async () => {
     resetWorkBrowserStores();
     disk.bytes = new Uint8Array(await (await fetch(fixtureUrl)).arrayBuffer());
     disk.writes = [];
@@ -262,7 +262,7 @@ describe("W2b browser behavior: activate:false, highlight flash, and live dirty 
     const heading = screen.getByText("Quarterly Report").first();
     await expect.element(heading).toBeVisible();
 
-    const editorRootBefore = screen.container.querySelector("[data-work-docx-editor]");
+    const editorRootBefore = screen.container.querySelector("[data-work-docs-studio]");
     expect(editorRootBefore).not.toBeNull();
 
     // User types into the open starter Document.docx (buffer is now dirty, unsaved).
@@ -287,7 +287,7 @@ describe("W2b browser behavior: activate:false, highlight flash, and live dirty 
     await expect
       .element(screen.getByTestId("open-tab-paths"))
       .toHaveTextContent("Q4 Operating Plan.docx");
-    const editorRootAfter = screen.container.querySelector("[data-work-docx-editor]");
+    const editorRootAfter = screen.container.querySelector("[data-work-docs-studio]");
     expect(editorRootAfter).toBe(editorRootBefore);
     await expect.element(screen.getByText(/Quarterly Report live-edit/).first()).toBeVisible();
 

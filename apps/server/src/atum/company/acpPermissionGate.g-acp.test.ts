@@ -51,9 +51,6 @@ import {
   makeTurnInput,
 } from "../../orchestration-v2/Adapters/AcpAdapterV2.testkit.ts";
 import * as ServerSettings from "../../serverSettings.ts";
-import { readPhoneTurnItemMetadata } from "../phone/approvalEvidence.ts";
-import { projectTurnItemForPhone } from "../phone/projection.ts";
-import { isQuestionAnswerableOnPhone } from "../phone/questionSupport.ts";
 
 const decodeAcpRegistryAdapterSettings = Schema.decodeUnknownEffect(
   AcpRegistryAdapterV2Driver.configSchema,
@@ -304,26 +301,9 @@ const openManagedAcpReplaySession = Effect.fn("openManagedAcpReplaySession")(fun
   } as const;
 });
 
-function projectForPersonalPhone(
-  turnItem: OrchestrationV2TurnItem,
-  runtimeRequest: OrchestrationV2RuntimeRequest,
-) {
-  return projectTurnItemForPhone(turnItem, {
-    sourceThreadId: String(turnItem.threadId),
-    messagesBySourceKey: new Map(),
-    ownerIntakeBySourceKey: new Map(),
-    runtimeRequestsById: new Map([[runtimeRequest.id, runtimeRequest]]),
-    evidenceByRequestId: new Map(),
-    questionSupportByRequestId: new Map(),
-    resolvedByThisPhoneRequestIds: new Set(),
-    deliveryByRequestId: new Map(),
-    granted: { reply: true, decide: true },
-  });
-}
-
 describe("Phase 2 W1c · Gate G-ACP: Managed ACP permission trace, immutable evidence & company-only mark", () => {
   it.effect(
-    "replays managed ACP session/request_permission with golden bytes, changed-evidence refusal, one-time replay refusal, and Personal RD-7 isolation",
+    "replays managed ACP session/request_permission with golden bytes, changed-evidence refusal, and one-time replay refusal",
     () =>
       Effect.gen(function* () {
         const command = "git status --short";
@@ -379,24 +359,7 @@ describe("Phase 2 W1c · Gate G-ACP: Managed ACP permission trace, immutable evi
         );
         assert.equal(display.evidence!.sha256, expectedSha256);
 
-        // 4. Personal RD-7 remains 100% untouched (never reads company mark; stays review_on_mac).
-        assert.isUndefined(readPhoneTurnItemMetadata(turnItem));
-        const personalProjected = projectForPersonalPhone(turnItem, runtimeRequest);
-        assert.isFalse(personalProjected.omitted);
-        assert.isNotNull(personalProjected.item);
-        if (personalProjected.item?.type === "request") {
-          assert.isNull(personalProjected.item.evidence);
-          assert.deepEqual(personalProjected.item.remote, {
-            allow: false,
-            deny: true,
-            answer: false,
-            reason: "review_on_mac",
-          });
-        } else {
-          assert.fail("expected request projection");
-        }
-
-        // 5. Changed-evidence refusal on LIVE adapter: mutated command digest refuses cleanly
+        // 4. Changed-evidence refusal on LIVE adapter: mutated command digest refuses cleanly
         //    WITHOUT silently cancelling or approving!
         const mutatedEvidence = buildCanonicalCompanyAcpCommandEvidence({
           request: runtimeRequest.id,
@@ -993,9 +956,8 @@ describe("Phase 2 W1c · Gate G-ACP: Managed ACP permission trace, immutable evi
         assert.equal(runtimeRequest.kind, "user_input");
         assert.equal(turnItem.type, "user_input_request");
 
-        // Never marked for company AllowOnce AND never marked phone-answerable (RD-7 §6.9).
+        // Never marked for company AllowOnce.
         assert.isUndefined(readCompanyAcpApprovalMark(turnItem));
-        assert.isUndefined(readPhoneTurnItemMetadata(turnItem));
         assert.deepEqual(
           evaluateCompanyAcpCommandAllowOnce({
             mark: readCompanyAcpApprovalMark(turnItem),
@@ -1004,24 +966,6 @@ describe("Phase 2 W1c · Gate G-ACP: Managed ACP permission trace, immutable evi
           }),
           { eligible: false, reason: "mark_absent" },
         );
-        assert.isFalse(
-          isQuestionAnswerableOnPhone({
-            markedPhoneAnswerable: false,
-            runtimeRequest,
-            turnItem,
-          }),
-        );
-        const personalProjected = projectForPersonalPhone(turnItem, runtimeRequest);
-        if (personalProjected.item?.type === "request") {
-          assert.deepEqual(personalProjected.item.remote, {
-            allow: false,
-            deny: false,
-            answer: false,
-            reason: "review_on_mac",
-          });
-        } else {
-          assert.fail("expected question request projection");
-        }
 
         // Attempting a company evidence-guarded response on an ACP form is refused cleanly
         // BEFORE settling pending.answers (so parseElicitationForm NEVER turns it into { action: "cancel" }!).

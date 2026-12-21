@@ -111,7 +111,7 @@ vi.mock(import("~/hooks/useTheme"), async (original) => ({
   useTheme: () => ({ resolvedTheme: "light" }) as never,
 }));
 
-const { default: WorkDocxEditor } = await import("~/components/files/WorkDocxEditor");
+const { default: WorkDocsStudio } = await import("./studios/WorkDocsStudio");
 
 const environmentId = EnvironmentId.make("environment-w2b-ui");
 const threadId = ThreadId.make("thread-w2b-ui");
@@ -176,7 +176,7 @@ function Harness(props: { readonly revision: string; readonly withEditor: boolea
           editorBacked={props.withEditor}
         />
         {props.withEditor ? (
-          <WorkDocxEditor
+          <WorkDocsStudio
             environmentId={environmentId}
             threadRef={threadRef}
             resource={{ _tag: "media-file", threadId, path: `/workspace/${relativePath}` }}
@@ -310,7 +310,7 @@ describe("W2b-UI version history, replacement banner, conflict dialog and hold n
     } finally {
       spy.mockRestore();
     }
-    expect(screen.container.querySelector("[data-work-docx-editor]")).toBeNull();
+    expect(screen.container.querySelector("[data-work-docs-studio]")).toBeNull();
   });
 
   it("shows Restore previous version (never Undo) after an assistant replacement and restores it", async () => {
