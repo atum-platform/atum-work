@@ -1,6 +1,7 @@
 import * as NodeZlib from "node:zlib";
 
 import { atumIconAlias, atumIconsPlugin } from "./vite/atumIcons.mjs";
+import { atumI18nPlugin } from "./vite/atumI18n.mjs";
 import { vite as gtCompiler } from "@generaltranslation/compiler";
 import react from "@vitejs/plugin-react";
 import { tanstackRouter } from "@tanstack/router-plugin/vite";
@@ -610,6 +611,7 @@ export default defineConfig(({ command, mode }) => {
     assetsInclude: ["**/*.wasm"],
     plugins: [
       process.env.VITE_ATUM_WORK_BUILD === "1" ? atumIconsPlugin() : undefined,
+      process.env.VITE_ATUM_WORK_BUILD === "1" ? atumI18nPlugin() : undefined,
       bootstrapTitlePlugin(),
       devCompressionPlugin(),
       desktopFrontendPlugin(),
