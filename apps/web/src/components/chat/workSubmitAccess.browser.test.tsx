@@ -30,12 +30,6 @@ vi.mock(
   },
 );
 
-// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Predates the rule; silences latency tracking the fake environment does not serve.
-vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
-  ...(await original()),
-  trackRpcRequestSent: () => {},
-}));
-
 // Use the upstream fixture's ready provider. The unit suite verifies the production instance filter.
 // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Predates the rule; points the access check at the fixture's provider.
 vi.mock(import("./workSubmitAccess"), async (original) => {

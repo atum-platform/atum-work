@@ -7,7 +7,7 @@ import type {
   RuntimeRequestId,
 } from "@t3tools/contracts";
 import type * as EffectAcpSchema from "effect-acp/compat";
-import type { ProviderAdapterV2RuntimeRequestResponseInput } from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderAdapterRuntimeRequestResponseInput as ProviderAdapterV2RuntimeRequestResponseInput } from "@t3tools/provider-core/server/ProviderAdapter";
 
 /**
  * Managed ACP instance ID permitted to emit company-only command approval marks

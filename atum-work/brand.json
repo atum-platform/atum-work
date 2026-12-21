@@ -57,6 +57,12 @@
     },
     {
       "file": "index.html",
+      "from": " T3 Code",
+      "to": " Atum",
+      "count": 1
+    },
+    {
+      "file": "index.html",
       "from": "\"T3 Code",
       "to": "\"Atum",
       "count": 1
@@ -411,6 +417,12 @@
     },
     {
       "file": "src/components/chat/TimelineAssistantRows.tsx",
+      "from": " T3 Code",
+      "to": " Atum",
+      "count": 1
+    },
+    {
+      "file": "src/components/chat/TimelineAssistantRows.tsx",
       "from": ">T3 Code",
       "to": ">Atum",
       "count": 2
@@ -425,6 +437,12 @@
       "file": "src/components/chat/TimelineUserMessageRow.tsx",
       "from": " T3 Code",
       "to": " Atum",
+      "count": 1
+    },
+    {
+      "file": "src/components/chat/TimelineUserMessageRow.tsx",
+      "from": "\"T3 Code",
+      "to": "\"Atum",
       "count": 1
     },
     {
@@ -869,7 +887,7 @@
       "file": "src/components/settings/CliCommandSettingsRow.tsx",
       "from": " T3 Code",
       "to": " Atum",
-      "count": 2
+      "count": 3
     },
     {
       "file": "src/components/settings/CodexSetupSection.tsx",
@@ -1253,7 +1271,13 @@
       "file": "src/components/settings/ToolsSettingsPanel.tsx",
       "from": " T3 Code",
       "to": " Atum",
-      "count": 15
+      "count": 16
+    },
+    {
+      "file": "src/components/settings/ToolsSettingsPanel.tsx",
+      "from": ">T3 Code",
+      "to": ">Atum",
+      "count": 1
     },
     {
       "file": "src/components/settings/ToolsSettingsPanel.tsx",
@@ -1266,12 +1290,6 @@
       "from": " T3 Code",
       "to": " Atum",
       "count": 1
-    },
-    {
-      "file": "src/components/settings/environmentsMap.logic.ts",
-      "from": " T3 Connect",
-      "to": " Connect",
-      "count": 3
     },
     {
       "file": "src/components/settings/mcpServerForm.logic.ts",
@@ -1289,7 +1307,7 @@
       "file": "src/components/settings/scopedSettings.ts",
       "from": " T3 Code",
       "to": " Atum",
-      "count": 1
+      "count": 2
     },
     {
       "file": "src/components/settings/settingsSearch.ts",
@@ -1340,7 +1358,7 @@
       "count": 1
     },
     {
-      "file": "src/components/sidebar/SidebarHostPressureWarning.tsx",
+      "file": "src/components/sidebar/SidebarUpdatePill.tsx",
       "from": " T3 Code",
       "to": " Atum",
       "count": 1
@@ -1709,7 +1727,7 @@
       "file": "../../packages/client-runtime/src/contractLabels.ts",
       "from": " T3 Code",
       "to": " Atum",
-      "count": 3
+      "count": 4
     },
     {
       "file": "../../packages/client-runtime/src/contractLabels.ts",
@@ -1718,10 +1736,22 @@
       "count": 1
     },
     {
+      "file": "../../packages/client-runtime/src/environmentsMap.ts",
+      "from": " T3 Connect",
+      "to": " Connect",
+      "count": 3
+    },
+    {
       "file": "../../packages/client-runtime/src/errors/network.ts",
       "from": " T3 Connect",
       "to": " Connect",
       "count": 1
+    },
+    {
+      "file": "../../packages/client-runtime/src/hostPressureDismissals.ts",
+      "from": " T3 Code",
+      "to": " Atum",
+      "count": 3
     },
     {
       "file": "../../packages/client-runtime/src/linkRequest.ts",
@@ -1856,6 +1886,12 @@
       "count": 3
     },
     {
+      "file": "../../packages/client-runtime/src/state/sharedSettings.ts",
+      "from": "\"T3 Code",
+      "to": "\"Atum",
+      "count": 1
+    },
+    {
       "file": "../../packages/client-runtime/src/state/threadRequests.ts",
       "from": " T3 Code",
       "to": " Atum",
@@ -1872,6 +1908,12 @@
       "from": " T3 Code",
       "to": " Atum",
       "count": 1
+    },
+    {
+      "file": "../../packages/client-runtime/src/t3ToolSummary.ts",
+      "from": " T3 ",
+      "to": " Atum ",
+      "count": 8
     },
     {
       "file": "../../packages/client-runtime/src/userMessage.ts",
@@ -1901,7 +1943,13 @@
       "file": "../../packages/client-runtime/src/work-log/t3ToolSentences.ts",
       "from": " T3 ",
       "to": " Atum ",
-      "count": 1
+      "count": 13
+    },
+    {
+      "file": "../../packages/client-runtime/src/work-log/t3ToolSentences.ts",
+      "from": "\\nT3 ",
+      "to": "\\nAtum ",
+      "count": 2
     },
     {
       "file": "../../packages/client-runtime/src/work-log/threadFeed.ts",
@@ -1982,6 +2030,12 @@
       "count": 1
     },
     {
+      "file": "../../packages/shared/src/fileTreeIcons.ts",
+      "from": " T3 Code",
+      "to": " Atum",
+      "count": 1
+    },
+    {
       "file": "../../packages/shared/src/hostRequest.ts",
       "from": " T3 Connect",
       "to": " Connect",
@@ -2057,7 +2111,7 @@
       "file": "../../packages/shared/src/t3McpToolPresentation.ts",
       "from": " T3 thread",
       "to": " thread",
-      "count": 5
+      "count": 6
     },
     {
       "file": "../../packages/shared/src/t3McpToolPresentation.ts",
@@ -2069,7 +2123,13 @@
       "file": "../../packages/shared/src/t3McpToolPresentation.ts",
       "from": " T3 ",
       "to": " Atum ",
-      "count": 1
+      "count": 2
+    },
+    {
+      "file": "../../packages/shared/src/t3McpToolPresentation.ts",
+      "from": "\"T3 ",
+      "to": "\"Atum ",
+      "count": 2
     },
     {
       "file": "../../packages/shared/src/t3McpToolPresentationCopy.ts",

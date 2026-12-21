@@ -34,13 +34,13 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "../../orchestration-v2/ProviderSessionManager.ts";
-import * as ProviderReplayHarness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import {
   type CompanyModeActive,
@@ -153,12 +153,12 @@ function makeFakeAdapter(instanceId: ProviderInstanceId, driver: ProviderDriverK
   return {
     instanceId,
     driver,
-    getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+    getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
     openSession: ({
       providerSessionId,
       runtimePolicy,
-    }: Parameters<ProviderAdapter.ProviderAdapterV2["Service"]["openSession"]>[0]) =>
+    }: Parameters<ProviderAdapter.ProviderAdapter["Service"]["openSession"]>[0]) =>
       Effect.succeed({
         instanceId,
         driver,
@@ -170,7 +170,7 @@ function makeFakeAdapter(instanceId: ProviderInstanceId, driver: ProviderDriverK
           status: "ready",
           cwd: runtimePolicy.cwd,
           model: "managed-default",
-          capabilities: CodexProviderCapabilitiesV2,
+          capabilities: CodexProviderCapabilities,
           createdAt: DateTime.makeUnsafe("2026-12-14T00:00:00.000Z"),
           updatedAt: DateTime.makeUnsafe("2026-12-14T00:00:00.000Z"),
           lastError: null,
@@ -186,7 +186,7 @@ function makeFakeAdapter(instanceId: ProviderInstanceId, driver: ProviderDriverK
         respondToRequest: () => Effect.void,
         close: () => Effect.void,
       } as never),
-  } as unknown as ProviderAdapter.ProviderAdapterV2["Service"];
+  } as unknown as ProviderAdapter.ProviderAdapter["Service"];
 }
 
 function buildHarnessLayer(options: {
@@ -803,7 +803,7 @@ describe("W1a Deliverables 4, 5, 6 — Orchestrator company mode end-to-end", ()
               status: "waiting",
               cwd: companyRoot,
               model: modelSelection.model,
-              capabilities: CodexProviderCapabilitiesV2,
+              capabilities: CodexProviderCapabilities,
               extensionStatuses: [],
               createdAt: now,
               updatedAt: now,
@@ -1086,7 +1086,7 @@ describe("W1a Deliverable 7 — Zero regression outside company mode (Personal W
               status: "waiting",
               cwd: repo2,
               model: modelSelection.model,
-              capabilities: CodexProviderCapabilitiesV2,
+              capabilities: CodexProviderCapabilities,
               extensionStatuses: [],
               createdAt: now,
               updatedAt: now,

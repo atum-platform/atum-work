@@ -52,12 +52,13 @@ function renderSidebar(path = "/environment-one/thread-one") {
         searchQuery=""
         onSearchQueryChange={() => {}}
         onSearchKeyDown={() => {}}
+        onSearchFocus={() => {}}
         isSearching={false}
         searchResultCount={0}
         activeSearchResultIndex={0}
         onClearSearch={() => {}}
       />
-      <SidebarChromeFooter />
+      <SidebarChromeFooter isElectron={false} />
     </SidebarProvider>,
     { router: path },
   );

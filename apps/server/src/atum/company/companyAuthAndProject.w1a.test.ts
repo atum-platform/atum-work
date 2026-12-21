@@ -42,6 +42,7 @@ import * as PairingGrantStore from "../../auth/PairingGrantStore.ts";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as SessionStore from "../../auth/SessionStore.ts";
 import * as ServerConfig from "../../config.ts";
+import * as AgentSourceControlEnvironment from "../../sourceControl/AgentSourceControlEnvironment.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
@@ -59,10 +60,8 @@ import {
   computeCompanyProfileDigest,
   layerActive as layerCompanyModeActive,
 } from "./companyMode.ts";
-import {
-  isPathInsideCompanyRoot,
-  wrapProjectServiceForCompanyMode,
-} from "./companyProjectGuard.ts";
+import { isPathInsideCompanyRoot } from "./companyProjectGuard.ts";
+import { wrapProjectServiceForCompanyMode } from "./companyProjectServiceWrapper.ts";
 import { makeDesktopCompanyStartGate } from "./companyStartGate.ts";
 
 const VALID_COMPANY_PROFILE: ManagedPolicyDocument = {
@@ -485,14 +484,14 @@ describe("W1a Deliverables 2, 4, 6, 7 — Project guard, RuntimePolicy, AdapterR
         const fakeAdapter = (
           id: string,
           driver: string,
-        ): ProviderAdapter.ProviderAdapterV2["Service"] =>
+        ): ProviderAdapter.ProviderAdapter["Service"] =>
           ({
             instanceId: ProviderInstanceId.make(id),
             driver: ProviderDriverKind.make(driver),
             getCapabilities: () => Effect.die("unused"),
             planSelectionTransition: () => Effect.die("unused"),
             openSession: () => Effect.die("unused"),
-          }) as unknown as ProviderAdapter.ProviderAdapterV2["Service"];
+          }) as unknown as ProviderAdapter.ProviderAdapter["Service"];
 
         const adapters = [
           fakeAdapter("codex", "codex"),
@@ -593,6 +592,7 @@ describe("W1a Deliverables 2, 4, 6, 7 — Project guard, RuntimePolicy, AdapterR
               forThread: () => Effect.succeed({ folders: [], extraRoots: [] }),
             }),
           ),
+          Layer.provide(AgentSourceControlEnvironment.layer),
           Layer.provide(
             Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
               getInstance: () =>

@@ -18,6 +18,7 @@ import * as Configuration from "../Config.ts";
 import * as Api from "../http/Api.ts";
 import * as CloudMintSigner from "./CloudMintSigner.ts";
 import * as RelayTokens from "./RelayTokens.ts";
+import * as IdentityProvider from "./IdentityProvider.ts";
 import * as Dpop from "./DpopProofs.ts";
 import * as Db from "../db.ts";
 
@@ -90,6 +91,7 @@ it.live("native HTTP token exchange enforces Atum identity and DPoP replay", () 
       managedEndpointNamespace: undefined,
     });
     const services = Layer.mergeAll(
+      IdentityProvider.layerClerk,
       RelayTokens.layer.pipe(Layer.provide(CloudMintSigner.layer)),
       Dpop.layer.pipe(Layer.provide(Layer.succeed(Db.RelayDb, db))),
     ).pipe(Layer.provideMerge(config), Layer.provideMerge(PlatformNodeCrypto.layer));

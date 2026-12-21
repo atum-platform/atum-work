@@ -5,9 +5,11 @@ import {
   type ChatAttachment,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { isSvgAttachment } from "@t3tools/shared/image";
 
+import { attachmentStoragePaths, extractedTextPath } from "../attachmentPaths.ts";
 import {
   parseThreadSegmentFromAttachmentId,
   PENDING_ATTACHMENT_THREAD_SEGMENT,
@@ -47,14 +49,8 @@ export const releaseClaimedAttachments = Effect.fn("AttachmentClaims.releaseClai
     if (claimedPaths.length === 0) return;
     const fileSystem = yield* FileSystem.FileSystem;
     yield* Effect.forEach(
-      claimedPaths,
-      (path) =>
-        fileSystem
-          .remove(path)
-          .pipe(
-            Effect.ignore,
-            Effect.andThen(fileSystem.remove(`${path}.txt`, { force: true }).pipe(Effect.ignore)),
-          ),
+      claimedPaths.flatMap(attachmentStoragePaths),
+      (path) => fileSystem.remove(path, { force: true }).pipe(Effect.ignore),
       {
         concurrency: 1,
         discard: true,
@@ -84,7 +80,7 @@ export const claimPendingAttachments = Effect.fn("AttachmentClaims.claimPendingA
     const serverConfig = yield* ServerConfig.ServerConfig;
     const fileSystem = yield* FileSystem.FileSystem;
     const claimedPaths: string[] = [];
-    const documents = yield* DocumentText.DocumentText;
+    const documents = yield* Effect.serviceOption(DocumentText.DocumentText);
     const attachments = yield* Effect.forEach(
       input.attachments,
       (attachment) =>
@@ -149,18 +145,19 @@ export const claimPendingAttachments = Effect.fn("AttachmentClaims.claimPendingA
             Effect.andThen(Effect.sync(() => claimedPaths.push(claim.finalPath))),
             Effect.uninterruptible,
           );
-          const sidecar = `${claim.currentPath}.txt`;
+          const sidecar = extractedTextPath(claim.currentPath);
           if (yield* fileSystem.exists(sidecar).pipe(Effect.orElseSucceed(() => false))) {
-            yield* fileSystem.copyFile(sidecar, `${claim.finalPath}.txt`).pipe(
-              Effect.andThen(Effect.sync(() => claimedPaths.push(`${claim.finalPath}.txt`))),
+            const finalSidecar = extractedTextPath(claim.finalPath);
+            yield* fileSystem.copyFile(sidecar, finalSidecar).pipe(
+              Effect.andThen(Effect.sync(() => claimedPaths.push(finalSidecar))),
               Effect.onError(() =>
-                fileSystem.remove(`${claim.finalPath}.txt`, { force: true }).pipe(Effect.ignore),
+                fileSystem.remove(finalSidecar, { force: true }).pipe(Effect.ignore),
               ),
               Effect.uninterruptible,
               Effect.ignore,
             );
-          } else {
-            const extracted = yield* documents.ensure(claim.finalPath);
+          } else if (Option.isSome(documents)) {
+            const extracted = yield* documents.value.ensure(claim.finalPath);
             if (extracted) claimedPaths.push(extracted);
           }
           return normalized;

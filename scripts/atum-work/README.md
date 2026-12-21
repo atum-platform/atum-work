@@ -1,7 +1,7 @@
 # Atum Work standalone runtime
 
 The fork merges upstream stable tags so the release commit and the Work branch both remain
-ancestors. The current base is T3 Code `v0.1.16` (`64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff`).
+ancestors. The current base is T3 Code `v0.1.17` (`7d83e0cad934e53da313b1e4e410695d9706669d`).
 The archive workflow supplies this tag to `build.mjs` independently of the Work runtime version.
 Electron is pinned to `44.12.2` in the desktop package and the workspace lockfile.
 
@@ -11,10 +11,20 @@ keeps its managed provider isolation, relay wait and error handling, and desktop
 Docs, Sheets, Slides and Design studios remain opt-in. Preserve the `0.5.0` font overrides
 when validating BetterOffice pruning in the staged CLI archive.
 
+The preview panel reads binary write support directly from the selected environment's config.
+The enabled-environment catalog can be empty while a draft already has its own config. Verify
+the HTML editor in Work and the unchanged preview in Code with the browser parity gate.
+
+For Atum Connect, the relay stack, Hyperdrive and metrics share one database selection. External
+Postgres is the default. Only an explicit `RELAY_DATABASE_PROVIDER=planetscale` selects PlanetScale.
+External and trial origins use the five-connection limit in the Atum Connect runbook. Trial mode
+skips analytics sampling and returns 404 for mobile telemetry. The relay trial and loopback tests
+cover provider selection and identity exchange without provisioning resources.
+
 ## Verify fork hygiene before or after an upstream merge
 
 ```sh
-git fetch --no-tags https://github.com/pingdotgg/t3code refs/tags/v0.1.16:refs/tags/v0.1.16
+git fetch --no-tags https://github.com/pingdotgg/t3code refs/tags/v0.1.17:refs/tags/v0.1.17
 node scripts/atum-work/fork-check.mjs --brand-map atum-work/brand.json
 node scripts/atum-work/fork-surface.mjs --check
 node scripts/atum-work/code-mode-gate.mjs
@@ -43,7 +53,7 @@ using a glyph the Atum Kit ships, then run `node apps/web/scripts/build-atum-ico
 three are nearest-fit stand-ins until the Kit carries closer glyphs.
 
 `fork-check.mjs` replaces the old linear-rebase `replay.sh` for our merge-based upstream cadence:
-it verifies the pinned upstream tag (`v0.1.16` in `scripts/atum-work/fork-surface.json`) is an
+it verifies the pinned upstream tag (`v0.1.17` in `scripts/atum-work/fork-surface.json`) is an
 ancestor of `HEAD`, enforces the `fork-surface.mjs` modified-upstream-file ratchet, checks provider
 identity anchors and `git diff --check`, and optionally prints an informational merge-tree conflict
 count when `--next-tag <ref>` is passed.

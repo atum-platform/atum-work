@@ -40,10 +40,13 @@ import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderEventIngestor from "../orchestration-v2/ProviderEventIngestor.ts";
 import * as RunExecutionService from "../orchestration-v2/RunExecutionService.ts";
+import * as DelegateLaunches from "../orchestration-v2/DelegateLaunches.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
+import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
 import * as TurnItemPositionStore from "../orchestration-v2/TurnItemPositionStore.ts";
 import { layerFromPath } from "../persistence/Sqlite.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
+import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as WorkFileWriter from "./WorkFileWriter.ts";
 import * as WorkPanelService from "./WorkPanelService.ts";
@@ -229,13 +232,17 @@ describe("Work typed userEdits journal, overflow collapse, and RunExecutionServi
                   writeIfRunCurrent: () => Effect.succeed({ committed: true, storedEvents: [] }),
                 }),
                 IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layer)),
-                ThreadCommandExecutor.layer,
+                ThreadCommandExecutor.layer.pipe(Layer.provide(ProviderInstanceRegistry.layerEmpty)),
                 Layer.mock(ProviderEventIngestor.ProviderEventIngestorV2)({
                   ingestNormalized: () => Effect.succeed([]),
                 }),
                 ServerSettings.layerTest(),
+                NodeServices.layer,
+                DelegateLaunches.layer,
+                ThreadViewers.layer,
               ),
             ),
+            Layer.provide(ProviderInstanceRegistry.layerEmpty),
           ),
         );
 
@@ -278,7 +285,7 @@ describe("Work typed userEdits journal, overflow collapse, and RunExecutionServi
             const makeRunInput = (
               ordinal: number,
               startTurn: (
-                input: ProviderAdapter.ProviderAdapterV2TurnInput,
+                input: ProviderAdapter.ProviderAdapterTurnInput,
               ) => Effect.Effect<void, ProviderAdapter.ProviderAdapterTurnStartError>,
               shouldStartProviderTurn?: () => Effect.Effect<boolean>,
             ) => ({
@@ -297,7 +304,7 @@ describe("Work typed userEdits journal, overflow collapse, and RunExecutionServi
                 driver,
                 events: Stream.empty,
                 startTurn,
-              } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime,
+              } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime,
               run: {
                 id: RunId.make(`run-${ordinal}`),
                 threadId,

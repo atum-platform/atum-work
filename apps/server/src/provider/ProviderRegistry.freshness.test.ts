@@ -13,6 +13,7 @@ import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import { makeManualOnlyProviderMaintenanceCapabilities } from "@t3tools/provider-core/server/maintenanceResolver";
 
 import * as ServerConfig from "../config.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as ModelManifest from "./ModelManifest.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderInstanceRegistryMutator from "./ProviderInstanceRegistryMutator.ts";
@@ -151,6 +152,7 @@ describe("ProviderRegistry boot freshness", () => {
             }),
           ),
           Layer.provide(Layer.succeed(ServerConfig.ServerConfig, config)),
+          Layer.provide(ServerSettings.layerTest()),
           Layer.provideMerge(NodeServices.layer),
         );
 

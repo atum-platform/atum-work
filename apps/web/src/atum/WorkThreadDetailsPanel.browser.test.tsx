@@ -69,6 +69,7 @@ vi.mock(import("../state/environments"), async (importOriginal) => ({
   usePrimaryEnvironmentId: (() => null) as never,
   useEnvironment: (() => null) as never,
   useEnvironmentProviders: (() => state.providers) as never,
+  useEnvironmentProvidersIgnoringCheckedAt: (() => state.providers) as never,
 }));
 
 vi.mock(import("../state/peerLinks"), () => ({
@@ -241,7 +242,6 @@ function Panel({
         usage={{
           providerInstanceId: codexProviderId,
           model: "gpt-5.4",
-          providers: testProviders,
           sources: [],
           contextWindow: null,
         }}

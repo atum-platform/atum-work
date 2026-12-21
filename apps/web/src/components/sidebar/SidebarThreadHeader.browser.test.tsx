@@ -26,6 +26,7 @@ function props(overrides: Partial<SidebarThreadHeaderProps> = {}): SidebarThread
     searchQuery: "",
     onSearchQueryChange: () => {},
     onSearchKeyDown: () => {},
+    onSearchFocus: () => {},
     isSearching: false,
     searchResultCount: 0,
     activeSearchResultIndex: 0,

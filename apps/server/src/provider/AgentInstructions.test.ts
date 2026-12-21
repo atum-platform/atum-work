@@ -11,7 +11,7 @@ import {
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import { buildCodexAdditionalContext } from "./CodexDeveloperInstructions.ts";
-import { makeClaudeQueryOptions } from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import { makeClaudeQueryOptions } from "../orchestration-v2/Adapters/ClaudeAdapter.ts";
 
 const decodeSettingsPatch = Schema.decodeSync(ServerSettingsPatch);
 const decodeAgentInstructions = Schema.decodeUnknownSync(AgentInstructions);

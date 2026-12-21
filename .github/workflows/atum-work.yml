@@ -51,7 +51,7 @@ jobs:
         run: node apps/web/node_modules/playwright/cli.js install --with-deps --only-shell chromium
       - name: Check fork ancestry, surface ratchet, and Code-mode parity
         run: |
-          git fetch --no-tags https://github.com/pingdotgg/t3code refs/tags/v0.1.16:refs/tags/v0.1.16
+          git fetch --no-tags https://github.com/pingdotgg/t3code refs/tags/v0.1.17:refs/tags/v0.1.17
           node --test scripts/atum-work/fork-surface.test.mjs scripts/atum-work/fork-check.test.mjs scripts/atum-work/code-mode-gate.test.mjs
           node scripts/atum-work/fork-check.mjs --brand-map atum-work/brand.json
           node scripts/atum-work/code-mode-gate.mjs
