@@ -2,7 +2,7 @@ import { createMemoryHistory } from "@tanstack/react-router";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import { expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { commands, page } from "vite-plus/test/browser";
 
 import { AppRoot } from "~/AppRoot";
 import "~/components/ChatView";
@@ -31,16 +31,16 @@ vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (i
   return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
 });
 
-// The Atum Work build: the `panels` sidebar (stubbed per test below) and the open chat in Work mode.
+const surface = vi.hoisted(() => ({ mode: "work" as "work" | "code" }));
 vi.mock(import("~/atum/surfaceMode"), async (original) => {
   const actual = await original();
   return {
     ...actual,
     isAtumWorkBuild: true,
-    useActiveAtumSurfaceMode: () => "work" as const,
+    useActiveAtumSurfaceMode: () => surface.mode,
     useAtumSurfaceModeController: (...args) => ({
       ...actual.useAtumSurfaceModeController(...args),
-      mode: "work" as const,
+      mode: surface.mode,
     }),
   };
 });
@@ -56,6 +56,37 @@ const MAIN = "[data-atum-panel-split] > [data-chat-column]";
 const PANEL = '[data-atum-panel-split] > [data-preview-panel-mode="inline"]';
 const PANEL_CARD = `${PANEL} [data-preview-panel-card]`;
 
+it("keeps the pet chunk and host reads out of Code mode in the Work build", async () => {
+  await commands.blockExternalNetwork();
+  surface.mode = "code";
+  const getPet = vi.fn(async () => null);
+  vi.stubGlobal("atumWork", { getPet });
+  await using _cleanup = {
+    [Symbol.asyncDispose]: async () => {
+      surface.mode = "work";
+      vi.unstubAllGlobals();
+    },
+  };
+  using _environment = installFakeEnvironment([threadWithHistory("panels-code", 2)]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/panels-code`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await expect
+    .poll(() => document.querySelector("[data-chat-composer-form]"), { timeout: 15_000 })
+    .not.toBeNull();
+  expect(document.querySelector("[data-pet-stage-root], [data-pet-perch]")).toBeNull();
+  expect(
+    (await commands.localNetworkRequests()).filter((url) => url.includes("/atum/WorkPet.tsx")),
+  ).toEqual([]);
+  expect(getPet).not.toHaveBeenCalled();
+});
+
 // REQ-UNIFIED-PANEL-LAYOUT-01: Work follows Chats' standard panels. Every card is rounded 14px on all
 // four corners, and the frame shows through an 8px gutter between the list, the thread and the right panel.
 it.each(["light", "dark"] as const)(
@@ -66,6 +97,9 @@ it.each(["light", "dark"] as const)(
     await using _viewport = {
       [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
     };
+    const getPet = vi.fn(async () => null);
+    vi.stubGlobal("atumWork", { getPet });
+    await using _bridge = { [Symbol.asyncDispose]: async () => void vi.unstubAllGlobals() };
     vi.stubEnv("VITE_ATUM_WORK_BUILD", "1");
     await using _env = { [Symbol.asyncDispose]: async () => void vi.unstubAllEnvs() };
     const style = document.createElement("style");
@@ -99,6 +133,7 @@ it.each(["light", "dark"] as const)(
     await expect.poll(() => document.querySelector(MAIN) !== null, { timeout: 15_000 }).toBe(true);
     // REQ-WORK-PET-NATIVE-STAGE-01: as in Chats (shell-frame's main split), the pet's stage is the
     // whole thread + right-panel split, never the list, and the composer card is her perch.
+    await expect.poll(() => getPet.mock.calls.length, { timeout: 15_000 }).toBeGreaterThan(0);
     const petStage = document.querySelector<HTMLElement>('[data-pet-stage-root="work"]');
     expect(petStage?.hasAttribute("data-atum-panel-split")).toBe(true);
     expect(petStage?.closest("[data-app-sidebar]")).toBeNull();

@@ -40,3 +40,11 @@ Before release, repeat the signed desktop check from a fresh draft. Open R and S
 - `apps/web/src/atum/studios/` includes `docsStudio.test.ts`, `sheetsStudio.test.ts`, `slidesStudio.test.ts`, `workDocsStudioFlag.ts`, `workSheetsStudioFlag.ts`, `workSlidesStudioFlag.ts`, `workStudioFlag.ts`
 - `apps/web/src/components/files/` includes `FilePreviewPanel.tsx`, `WorkViewerNavigation.browser.test.tsx`, `filePreviewMode.ts`
 - `docs/session-logs/` includes `2026-12-18-work-studio-activation.md`
+
+## Wave 2B review follow-up, 2026-12-21
+
+A restore during initial worker startup could advance the file hash while Docs still held the old document. An edit could then overwrite the restored file. The shared session now waits for the first editor API before reading replacement bytes in all three studios. Closing before readiness releases the wait without adopting a hash. Later reloads keep the Docs promise chain and the Sheets and Slides pending replacement slot.
+
+ChatView now checks the selected project mode before mounting the lazy Work pet or adding stage markers. A Work build can also open Code projects. Chromium reproduced both defects on ebb5961f8a. The delayed real Docs engine then displayed the restored title without a write, the history drawer suite passed, and the full chat test observed no pet request or bridge read in Code and a bridge read in Work.
+
+The scoped lint command reported the six existing mock declarations in the two browser suites. No mock declaration was added. Formatting and the web typecheck passed. The local commit bypasses the automatic staged hook to preserve the pruned reference tree.

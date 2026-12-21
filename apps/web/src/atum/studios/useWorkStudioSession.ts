@@ -153,6 +153,7 @@ export function useWorkStudioSession<TEditor, TJournalEntry = WorkStudioQueuedJo
   const [liveUndoHint, setLiveUndoHint] = useState(false);
 
   const apiRef = useRef<TEditor | null>(null);
+  const [firstReady] = useState(() => Promise.withResolvers<boolean>());
   const syncRef = useRef<ArtifactFileSync | null>(null);
   const registrationRef = useRef<ReturnType<typeof attachWorkEditor> | null>(null);
   const reloadRegistrationRef = useRef<(() => void) | null>(null);
@@ -435,7 +436,12 @@ export function useWorkStudioSession<TEditor, TJournalEntry = WorkStudioQueuedJo
           mode.onApplyBytes(bytes.slice());
         },
         write,
-        readDisk,
+        // History can request a restore while the initial worker is still opening. Once
+        // sync adopts a hash, the editor must be able to accept the corresponding bytes.
+        readDisk: async () => {
+          if (!(await firstReady.promise)) throw new Error("Studio closed before opening.");
+          return readDisk();
+        },
         onStateChange: (next) => {
           if (
             recoveryRef.current !== null &&
@@ -492,6 +498,7 @@ export function useWorkStudioSession<TEditor, TJournalEntry = WorkStudioQueuedJo
     }
     return () => {
       closingRef.current = true;
+      firstReady.resolve(false);
       queuedReloadBytesRef.current = null;
       propReloadDoneRef.current?.();
       propReloadDoneRef.current = null;
@@ -523,7 +530,7 @@ export function useWorkStudioSession<TEditor, TJournalEntry = WorkStudioQueuedJo
       });
     };
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The ports read the latest props through refs.
-  }, [initial]);
+  }, [initial, firstReady]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Re-binds the broker and restore registrations in place when an atomic starter rename changes relativePath without reloading bytes.
   useEffect(() => {
@@ -705,6 +712,7 @@ export function useWorkStudioSession<TEditor, TJournalEntry = WorkStudioQueuedJo
     getApi: () => apiRef.current,
     setReadyApi: (ready: TEditor | null) => {
       apiRef.current = ready;
+      if (ready !== null) firstReady.resolve(true);
       setApi(ready);
     },
     clearApiIfCurrent: (ready: TEditor) => {
