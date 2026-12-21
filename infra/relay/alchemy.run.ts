@@ -7,7 +7,6 @@ import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Drizzle from "@alchemy.run/drizzle";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Config from "effect/Config";
 import * as Redacted from "effect/Redacted";
 import * as Planetscale from "@alchemy.run/planetscale";
 
@@ -37,8 +36,7 @@ export default Alchemy.Stack(
   },
   Effect.gen(function* () {
     const { stage } = yield* Alchemy.Stack;
-    const backend = yield* Config.String("RELAY_DATABASE_PROVIDER").pipe(Config.withDefault("external"));
-    const db = backend === "planetscale" ? yield* RelayDb.PlanetscaleDatabase : undefined;
+    const db = yield* RelayDb.selectedPlanetscaleDatabase;
     const hyperdrive = yield* RelayDb.RelayHyperdrive;
     const managedEndpointZone = yield* ManagedEndpointZone.pipe(Effect.orDie);
     const relayApiZone = yield* RelayApiZone.pipe(Effect.orDie);
@@ -69,13 +67,6 @@ export default Alchemy.Stack(
         clientTracingUrl: observability.traces.otelTracesEndpoint,
         clientTracingDataset: observability.traces.name,
         clientTracingToken: Output.map(observability.clientIngestToken.token, Redacted.value),
-        tokenDigest: Output.map(
-          Output.all(
-            Output.map(observability.mobileIngestToken.token, Redacted.value),
-            Output.map(observability.clientIngestToken.token, Redacted.value),
-          ),
-          tokenDigest,
-        ),
       });
     }
 

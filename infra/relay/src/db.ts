@@ -77,43 +77,34 @@ export const PlanetscaleDatabase = Effect.gen(function* () {
   return { branch, database, runtimeRole };
 });
 
-export const RelayHyperdrive = Effect.gen(function* () {
-  const { stage } = yield* Alchemy.Stack;
+// Metrics and stack outputs must respect the same provider selection as Hyperdrive.
+export const selectedPlanetscaleDatabase = Effect.gen(function* () {
   const backend = yield* Config.String("RELAY_DATABASE_PROVIDER").pipe(
     Config.withDefault("external"),
   );
+  return backend === "planetscale" ? yield* PlanetscaleDatabase : undefined;
+});
+
+export const RelayHyperdrive = Effect.gen(function* () {
+  const { stage } = yield* Alchemy.Stack;
+  const database = yield* selectedPlanetscaleDatabase;
   const trial = yield* Config.Boolean("ATUM_CONNECT_TRIAL").pipe(Config.withDefault(false));
-  const origin =
-    backend === "planetscale"
-      ? (() => {
-          return PlanetscaleDatabase.pipe(
-            Effect.map(({ runtimeRole }) =>
-              // Through PgBouncer: direct connections cap Hyperdrive at Postgres's max_connections (100).
-              // PlanetScale routes `user|bouncer` on port 6432 to that dedicated bouncer.
-              relayDatabaseMode(stage) === "shared-database"
-                ? Output.map(runtimeRole.pooledOrigin, (pooled) => ({
-                    ...pooled,
-                    user: `${pooled.user}|${RELAY_DEDICATED_PGBOUNCER}`,
-                  }))
-                : runtimeRole.pooledOrigin,
-            ),
-          );
-        })()
-      : Effect.succeed(
-          externalPostgresOrigin(
-            Redacted.value(yield* Config.Redacted("RELAY_ORIGIN_DATABASE_URL")),
-            yield* Config.String("RELAY_POSTGRES_VPC_SERVICE_ID").pipe(Config.withDefault("")),
-          ),
-        );
+  const origin = database
+    ? database.runtimeRole.origin
+    : externalPostgresOrigin(
+        Redacted.value(yield* Config.Redacted("RELAY_ORIGIN_DATABASE_URL")),
+        yield* Config.String("RELAY_POSTGRES_VPC_SERVICE_ID").pipe(Config.withDefault("")),
+      );
   return yield* Cloudflare.Hyperdrive.Connection("RelayHyperdrive", {
     // Hyperdrive pools connections itself, so a PgBouncer in front of Postgres only adds work.
     // Hyperdrive opens every connection the limit allows, and Postgres burns more CPU per query
     // as backends grow: 150 cost ~10 points of CPU on PS-320. Hyperdrive splits the limit across
     // its regional pools, and at 80 the busiest pool (16) queued clients at peak on PS-640.
-    origin: runtimeRole.origin,
+    origin,
     caching: {
       disabled: true,
     },
-    originConnectionLimit: relayDatabaseMode(stage) === "shared-database" ? 120 : 40,
+    originConnectionLimit:
+      !database || trial ? 5 : relayDatabaseMode(stage) === "shared-database" ? 120 : 40,
   });
 });

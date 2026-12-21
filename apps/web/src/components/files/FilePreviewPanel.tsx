@@ -76,7 +76,6 @@ import {
 import { isBrowserPreviewFile, openFileInPreview } from "~/browser/openFileInPreview";
 import { useAssetUrlRefresh, useAssetUrlState } from "~/assets/assetUrls";
 import { clientHostEnvironmentAtom } from "~/state/clientHostEnvironment";
-import { useServerConfigs } from "~/state/entities";
 import { OpenInPicker } from "~/components/chat/OpenInPicker";
 import { fileManagerActionForPath } from "~/components/chat/OpenInPicker.logic";
 import { MediaVideoPlayer } from "~/components/media/MediaVideoPlayer";
@@ -1799,7 +1798,10 @@ function FilePreviewPanelContent({
   const fileAccess = useFilesystemReadAccess(environmentId, m);
   const { canReadFiles } = fileAccess;
   const canWriteFiles = useEnvironmentScope(environmentId, AuthFilesystemWriteScope);
-  const serverConfig = useServerConfigs().get(environmentId);
+  const binaryFileWrites = useAtomValue(
+    serverEnvironment.configValueAtom(environmentId),
+    (config) => config?.environment.capabilities.binaryFileWrites === true,
+  );
   const file = useProjectFileQuery(
     environmentId,
     cwd,
@@ -1896,7 +1898,7 @@ function FilePreviewPanelContent({
     previewPath,
     hostFile: isHostFile,
     canWriteFiles,
-    binaryFileWrites: serverConfig?.environment.capabilities.binaryFileWrites === true,
+    binaryFileWrites,
     sheetsStudio: isWorkSheetsStudioEnabled(),
     slidesStudio: isWorkSlidesStudioEnabled(),
     designStudio: isWorkDesignStudioEnabled(),

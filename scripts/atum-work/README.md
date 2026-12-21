@@ -11,6 +11,16 @@ keeps its managed provider isolation, relay wait and error handling, and desktop
 Docs, Sheets, Slides and Design studios remain opt-in. Preserve the `0.5.0` font overrides
 when validating BetterOffice pruning in the staged CLI archive.
 
+The preview panel reads binary write support directly from the selected environment's config.
+The enabled-environment catalog can be empty while a draft already has its own config. Verify
+the HTML editor in Work and the unchanged preview in Code with the browser parity gate.
+
+For Atum Connect, the relay stack, Hyperdrive and metrics share one database selection. External
+Postgres is the default. Only an explicit `RELAY_DATABASE_PROVIDER=planetscale` selects PlanetScale.
+External and trial origins use the five-connection limit in the Atum Connect runbook. Trial mode
+skips analytics sampling and returns 404 for mobile telemetry. The relay trial and loopback tests
+cover provider selection and identity exchange without provisioning resources.
+
 ## Verify fork hygiene before or after an upstream merge
 
 ```sh

@@ -12,6 +12,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as HttpMiddleware from "effect/http/HttpMiddleware";
 
 import * as AccountEmails from "./accounts/AccountEmails.ts";
@@ -159,16 +160,17 @@ export const layer = Api.make(
     });
 
     const managedEndpointTunnelBinding = yield* ManagedTunnelBinding.ManagedTunnel();
-    const analyticsAccountId = yield* observability.analyticsToken.accountId;
-    const analyticsTokenValue = yield* observability.analyticsToken.value;
+    const analyticsAccountId = observability ? yield* observability.analyticsToken.accountId : null;
+    const analyticsTokenValue = observability ? yield* observability.analyticsToken.value : null;
     const hyperdriveId = yield* relayHyperdrive.hyperdriveId;
-    const { database: planetscaleDatabase, branch: planetscaleBranch } =
-      yield* RelayDb.PlanetscaleDatabase;
-    const planetscaleOrganization = yield* planetscaleDatabase.organization;
-    const planetscaleDatabaseName = yield* planetscaleDatabase.name;
-    const planetscaleBranchName = planetscaleBranch
-      ? yield* planetscaleBranch.name
-      : yield* planetscaleDatabase.defaultBranch;
+    const metricsDatabase = observability ? yield* RelayDb.selectedPlanetscaleDatabase : undefined;
+    const planetscaleMetrics = metricsDatabase
+      ? {
+          organization: yield* metricsDatabase.database.organization,
+          database: yield* metricsDatabase.database.name,
+          branch: yield* (metricsDatabase.branch?.name ?? metricsDatabase.database.defaultBranch),
+        }
+      : undefined;
     // A read-only service token; stages without one skip the CPU reading.
     const planetscaleMetricsTokenId = yield* Config.option(
       Config.String("PLANETSCALE_METRICS_TOKEN_ID"),
@@ -497,7 +499,9 @@ export const layer = Api.make(
               ),
             ),
           )
-        : null;
+        : Layer.succeed(MobileTelemetry.MobileTelemetry, {
+            handle: () => Effect.succeed(HttpServerResponse.empty({ status: 404 })),
+          });
 
     const layerApp = RelayRuntime.layerRelayHttpApp.pipe(
       Layer.provide(
@@ -571,12 +575,15 @@ export const layer = Api.make(
           RelayRuntime.runRelayCronPrune,
           RelayRuntime.runRelayCronAccountDeletions,
           Effect.gen(function* () {
+            if (!analyticsAccountId || !analyticsTokenValue) return;
             const planetscale =
-              Option.isSome(planetscaleMetricsTokenId) && Option.isSome(planetscaleMetricsToken)
+              planetscaleMetrics &&
+              Option.isSome(planetscaleMetricsTokenId) &&
+              Option.isSome(planetscaleMetricsToken)
                 ? {
-                    organization: yield* planetscaleOrganization,
-                    database: yield* planetscaleDatabaseName,
-                    branch: yield* planetscaleBranchName,
+                    organization: yield* planetscaleMetrics.organization,
+                    database: yield* planetscaleMetrics.database,
+                    branch: yield* planetscaleMetrics.branch,
                     tokenId: planetscaleMetricsTokenId.value,
                     token: planetscaleMetricsToken.value,
                   }
