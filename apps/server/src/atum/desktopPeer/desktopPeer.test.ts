@@ -1,14 +1,18 @@
 import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as TestClock from "effect/testing/TestClock";
 import { HttpRouter } from "effect/http";
 import { describe } from "vite-plus/test";
 
+import { makeDpopKey } from "../../auth/dpop.testkit.ts";
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
+import * as SessionStore from "../../auth/SessionStore.ts";
 import * as ServerConfig from "../../config.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
@@ -364,6 +368,79 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
           .pipe(Effect.flip);
         expect(EnvironmentAuth.isServerAuthCredentialError(reused)).toBe(true);
       }).pipe(Effect.provide(layerEnvironmentAuth)),
+    );
+
+    it.effect(
+      "grants a 30-day renewable DPoP session that renews in place and remains revocable",
+      () =>
+        Effect.gen(function* () {
+          const auth = yield* EnvironmentAuth.EnvironmentAuth;
+          const sessions = yield* SessionStore.SessionStore;
+          const admin = yield* auth.issueSession({ label: "Owner" });
+          const thumbprint = makeDpopKey().thumbprint;
+          const otherThumbprint = makeDpopKey().thumbprint;
+          const metadata = { deviceType: "mobile" as const, ipAddress: "203.0.113.9" };
+
+          const minted = yield* mintDesktopPeerBootstrap(auth, "caller-iphone");
+          const exchanged = yield* auth.exchangeBootstrapCredentialForAccessToken(
+            minted.credential,
+            undefined,
+            metadata,
+            { proofKeyThumbprint: thumbprint },
+          );
+          expect(exchanged.token_type).toBe("DPoP");
+          expect(exchanged.expires_in).toBe(60 * 60);
+
+          const verifiedInitial = yield* sessions.verify(exchanged.access_token);
+          expect(verifiedInitial.subject).toBe(DESKTOP_PEER_PAIRING_SUBJECT);
+          const pairedAt = (yield* DateTime.now).epochMilliseconds;
+
+          const sessionExpiry = (sessionId: string) =>
+            auth
+              .listClientSessions(admin.sessionId)
+              .pipe(
+                Effect.map(
+                  (list) =>
+                    list.find((entry) => entry.sessionId === sessionId)?.expiresAt
+                      .epochMilliseconds,
+                ),
+              );
+
+          expect(yield* sessionExpiry(verifiedInitial.sessionId)).toBe(
+            pairedAt + 30 * 24 * 60 * 60 * 1000,
+          );
+
+          yield* TestClock.adjust("20 days");
+          const renewed = yield* auth.renewAccessToken(
+            exchanged.access_token,
+            thumbprint,
+            Effect.void,
+          );
+          expect(renewed.token_type).toBe("DPoP");
+          const verifiedRenewed = yield* sessions.verify(renewed.access_token);
+          expect(verifiedRenewed.sessionId).toBe(verifiedInitial.sessionId);
+          expect(yield* sessionExpiry(verifiedInitial.sessionId)).toBe(
+            pairedAt + 50 * 24 * 60 * 60 * 1000,
+          );
+
+          // Wrong proof key is refused.
+          const wrongKey = yield* auth
+            .renewAccessToken(renewed.access_token, otherThumbprint, Effect.void)
+            .pipe(Effect.flip);
+          expect(wrongKey._tag).toBe("ServerAuthInvalidCredentialError");
+
+          // Individual session revocation immediately cuts off renewal.
+          expect(yield* auth.revokeClientSession(admin.sessionId, verifiedInitial.sessionId)).toBe(
+            true,
+          );
+          const revoked = yield* auth
+            .renewAccessToken(renewed.access_token, thumbprint, Effect.void)
+            .pipe(Effect.flip);
+          expect(revoked).toMatchObject({
+            _tag: "ServerAuthInvalidCredentialError",
+            credentialFailureReason: "session_revoked",
+          });
+        }).pipe(Effect.provide(layerEnvironmentAuth)),
     );
   },
 );

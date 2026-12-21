@@ -85,7 +85,9 @@ describe("WorkFileWriter (§5.4 Write & Recovery Contract C1-C7)", () => {
                 sql,
                 sql<{ synchronous: number }>`PRAGMA synchronous`,
               );
-              assert.strictEqual(levels[0]?.synchronous, 2);
+              // WAL-mode transactions keep connection-level PRAGMA synchronous = NORMAL (1)
+              // instead of toggling FULL (2) on the shared SQLite pool.
+              assert.strictEqual(levels[0]?.synchronous, 1);
               let race: "file" | "symlink" | "none" = "file";
               const writer = yield* makeWorkFileWriter({
                 sql,
@@ -151,7 +153,7 @@ describe("WorkFileWriter (§5.4 Write & Recovery Contract C1-C7)", () => {
   );
 
   it.effect(
-    "recovers an unprepared orphan and an exclusively published create without injected roots",
+    "recovers exact staged paths and legacy creates without sweeping unrelated workspace files",
     () =>
       Effect.gen(function* () {
         const fx = makeWorkspaceFixture();
@@ -170,10 +172,11 @@ describe("WorkFileWriter (§5.4 Write & Recovery Contract C1-C7)", () => {
             fx.dbPath,
             Effect.gen(function* () {
               const sql = yield* SqlClient.SqlClient;
+              yield* seedThreadRow(threadId, fx.workspaceRoot);
               const writer = yield* makeWorkFileWriter({
                 sql,
                 hooks: {
-                  afterTempWrittenBeforePrepared: () =>
+                  afterPreparedBeforeTempWrite: () =>
                     Effect.fail(new WorkFileFaultError({ message: "crash" })),
                 },
               });
@@ -181,27 +184,42 @@ describe("WorkFileWriter (§5.4 Write & Recovery Contract C1-C7)", () => {
               assert.lengthOf(NodeFS.readdirSync(NodePath.join(fx.workspaceRoot, "dir")), 1);
             }),
           );
+          const unrelated = NodePath.join(fx.workspaceRoot, ".atum-tmp-unrelated.tmp");
+          NodeFS.writeFileSync(unrelated, "not owned by this writer");
           yield* withDb(
             fx.dbPath,
             Effect.gen(function* () {
               const sql = yield* SqlClient.SqlClient;
-              const writer = yield* makeWorkFileWriter({
-                sql,
-                hooks: {
-                  afterPreparedBeforeHistory: ({ tempFilePath }) =>
-                    Effect.gen(function* () {
-                      NodeFS.linkSync(
-                        tempFilePath,
-                        NodePath.join(fx.workspaceRoot, input.relativePath),
-                      );
-                      return yield* new WorkFileFaultError({
-                        message: "crash after exclusive publication",
-                      });
-                    }),
-                },
-              });
+              yield* makeWorkFileWriter({ sql });
+              assert.strictEqual(
+                NodeFS.readFileSync(unrelated, "utf8"),
+                "not owned by this writer",
+              );
               assert.lengthOf(NodeFS.readdirSync(NodePath.join(fx.workspaceRoot, "dir")), 0);
-              yield* Effect.exit(writer.write(input));
+
+              const realRoot = NodeFS.realpathSync(fx.workspaceRoot);
+              const dirPath = NodePath.join(realRoot, "dir");
+              const tempName = ".atum-tmp-legacy-create.tmp";
+              const tempPath = NodePath.join(dirPath, tempName);
+              const targetPath = NodePath.join(realRoot, input.relativePath);
+              NodeFS.writeFileSync(tempPath, input.contents);
+              NodeFS.linkSync(tempPath, targetPath);
+              const sha = sha256Hex(input.contents);
+              yield* sql`
+                INSERT INTO work_file_write_temps (thread_id, request_id, workspace_root, temp_path, reconciles)
+                VALUES (${threadId}, ${input.requestId}, ${realRoot}, ${tempPath}, NULL)
+              `;
+              yield* sql`
+                INSERT INTO work_file_write_log (
+                  thread_id, request_id, kind, path, base_sha256, result_sha256,
+                  temp_file_name, expected_version, writer, state, live_request_ids,
+                  window_id, editor_instance_id, at
+                ) VALUES (
+                  ${threadId}, ${input.requestId}, 'write', ${input.relativePath},
+                  NULL, ${sha}, ${tempName}, NULL, 'user', 'prepared', NULL,
+                  NULL, NULL, '2026-12-13T12:00:00.000Z'
+                )
+              `;
             }),
           );
           yield* withDb(
@@ -465,33 +483,78 @@ describe("WorkFileWriter (§5.4 Write & Recovery Contract C1-C7)", () => {
   );
 
   it.effect(
-    "C3/C6 Interrupted writes: all 4 crash points + crash between deleting prepared row and unlinking temp file (Rev 4)",
+    "reserves the request across different directories before either file is published",
+    () =>
+      Effect.gen(function* () {
+        const fx = makeWorkspaceFixture();
+        try {
+          yield* withDb(
+            fx.dbPath,
+            Effect.gen(function* () {
+              const sql = yield* SqlClient.SqlClient;
+              const input = {
+                threadId: ThreadId.make("request-race"),
+                workspaceRoot: fx.workspaceRoot,
+                baseSha256: null,
+                contents: enc("one save"),
+                writer: "user" as const,
+                requestId: "same-request",
+              };
+              const competing = yield* makeWorkFileWriter({ sql });
+              const writer = yield* makeWorkFileWriter({
+                sql,
+                hooks: {
+                  afterHistoryBeforeRename: () =>
+                    Effect.gen(function* () {
+                      const other = yield* Effect.result(
+                        competing.write({ ...input, relativePath: "b/file.docx" }),
+                      );
+                      assert.strictEqual(other._tag, "Failure");
+                    }),
+                },
+              });
+              assert.strictEqual(
+                (yield* writer.write({ ...input, relativePath: "a/file.docx" })).status,
+                "committed",
+              );
+              assert.isFalse(NodeFS.existsSync(NodePath.join(fx.workspaceRoot, "b/file.docx")));
+              assert.lengthOf(yield* sql`SELECT * FROM work_file_write_temps`, 0);
+            }),
+          );
+        } finally {
+          fx.cleanup();
+        }
+      }),
+  );
+
+  it.effect(
+    "C3/C6 Interrupted writes: all 4 crash points + legacy prepared-row recovery ordering",
     () =>
       Effect.gen(function* () {
         const crashPoints: ReadonlyArray<{
           readonly label: string;
           readonly hookKey: keyof WorkFileWriterFaultHooks;
-          readonly expectCommittedAfterRecovery: boolean;
+          readonly outcomeAfterRecovery: "rollback_and_replay_commits" | "committed_and_replays";
         }> = [
           {
-            label: "(i) after temp written & prepared committed",
+            label: "(i) after temp written, before history",
             hookKey: "afterPreparedBeforeHistory",
-            expectCommittedAfterRecovery: false,
+            outcomeAfterRecovery: "rollback_and_replay_commits",
           },
           {
             label: "(ii) after history clone, before rename",
             hookKey: "afterHistoryBeforeRename",
-            expectCommittedAfterRecovery: false,
+            outcomeAfterRecovery: "rollback_and_replay_commits",
           },
           {
-            label: "(iii) after rename, before committed update",
+            label: "(iii) after rename, before commit",
             hookKey: "afterRenameBeforeCommitted",
-            expectCommittedAfterRecovery: true,
+            outcomeAfterRecovery: "committed_and_replays",
           },
           {
             label: "(iv) after committed, before returning answer",
             hookKey: "afterCommittedBeforeReturn",
-            expectCommittedAfterRecovery: true,
+            outcomeAfterRecovery: "committed_and_replays",
           },
         ];
 
@@ -556,7 +619,7 @@ describe("WorkFileWriter (§5.4 Write & Recovery Contract C1-C7)", () => {
                 );
                 assert.deepStrictEqual(leftoverTemps, []);
 
-                if (!scenario.expectCommittedAfterRecovery) {
+                if (scenario.outcomeAfterRecovery === "rollback_and_replay_commits") {
                   // (i) & (ii): target still H0, no DB record remains, resend applies once cleanly!
                   assert.strictEqual(NodeFS.readFileSync(filePath, "utf8"), "H0-original");
                   const rowsBeforeReplay =
@@ -618,8 +681,9 @@ describe("WorkFileWriter (§5.4 Write & Recovery Contract C1-C7)", () => {
           }
         }
 
-        // Rev 4 REQUIRED TEST: Interrupt recovery BETWEEN deleting `prepared` row and unlinking temp file,
-        // verify delete ALWAYS precedes unlink, restart, and verify orphan temp is cleaned & replay applies once!
+        // Legacy upgrade recovery: Interrupt recovery BETWEEN deleting a pre-existing `prepared`
+        // row and unlinking its temp file, verify delete ALWAYS precedes unlink, restart, and
+        // verify orphan temp is cleaned & replay applies once!
         const fxRev4 = makeWorkspaceFixture();
         const threadRev4 = ThreadId.make("thread-rev4-recovery-order");
         try {
@@ -630,30 +694,31 @@ describe("WorkFileWriter (§5.4 Write & Recovery Contract C1-C7)", () => {
           const filePath = NodePath.join(fxRev4.workspaceRoot, "Memo.docx");
           NodeFS.writeFileSync(filePath, h0Bytes);
 
-          // Step 1: Crash after `prepared` row commits (temp file exists on disk).
+          // Step 1: Seed a legacy `prepared` row + temp file on disk.
           yield* withDb(
             fxRev4.dbPath,
             Effect.gen(function* () {
               const sql = yield* SqlClient.SqlClient;
               yield* seedThreadRow(threadRev4, fxRev4.workspaceRoot);
-              const writer = yield* makeWorkFileWriter({
-                sql,
-                hooks: {
-                  afterPreparedBeforeHistory: () =>
-                    Effect.fail(new WorkFileFaultError({ message: "crash after prepared" })),
-                },
-              });
-              yield* Effect.exit(
-                writer.write({
-                  threadId: threadRev4,
-                  workspaceRoot: fxRev4.workspaceRoot,
-                  relativePath: "Memo.docx",
-                  baseSha256: h0,
-                  contents: h1Bytes,
-                  writer: "user",
-                  requestId: "req-rev4",
-                }),
-              );
+              const realRoot = NodeFS.realpathSync(fxRev4.workspaceRoot);
+              const tempName = ".atum-tmp-legacy-rev4.tmp";
+              const tempPath = NodePath.join(realRoot, tempName);
+              NodeFS.writeFileSync(tempPath, h1Bytes);
+              yield* sql`
+                INSERT INTO work_file_write_temps (thread_id, request_id, workspace_root, temp_path, reconciles)
+                VALUES (${threadRev4}, 'req-rev4', ${realRoot}, ${tempPath}, NULL)
+              `;
+              yield* sql`
+                INSERT INTO work_file_write_log (
+                  thread_id, request_id, kind, path, base_sha256, result_sha256,
+                  temp_file_name, expected_version, writer, state, live_request_ids,
+                  window_id, editor_instance_id, at
+                ) VALUES (
+                  ${threadRev4}, 'req-rev4', 'write', 'Memo.docx',
+                  ${h0}, ${h1}, ${tempName}, NULL, 'user', 'prepared', NULL,
+                  NULL, NULL, '2026-12-13T12:00:00.000Z'
+                )
+              `;
             }),
           );
 

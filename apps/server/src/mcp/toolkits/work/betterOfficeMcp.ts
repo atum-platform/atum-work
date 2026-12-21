@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Resolves canonical thread workspace roots for BetterOffice MCP scoping.
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off -- Resolves canonical thread workspace roots and tracks idle session timestamps for BetterOffice MCP scoping.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -13,15 +13,22 @@ import {
 // oxlint-disable-next-line t3code/no-raw-mcp-registration -- Dynamic BetterOffice catalogue registers only through McpHttpServer's Work layer with admitBetterOfficeWorkCaller + hiddenOutsideWorkThreads.
 import { McpSchema, McpServer } from "effect/ai";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schedule from "effect/Schedule";
 
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import betterOfficeCatalogJson from "./betterOfficeCatalog.json" with { type: "json" };
 
-const MAX_ACTIVE_SESSIONS = 64;
+export const BETTER_OFFICE_STATIC_TOOL_CATALOG: ReadonlyArray<BetterOfficeToolDescriptor> =
+  betterOfficeCatalogJson as ReadonlyArray<BetterOfficeToolDescriptor>;
+export const MAX_ACTIVE_SESSIONS = 12;
+export const IDLE_SESSION_TTL_MS = 5 * 60 * 1000;
+const IDLE_SWEEP_INTERVAL_MS = 60 * 1000;
 
 /** The session map is ordered by last use. A busy entry must retain its native handles. */
 export function oldestIdleOfficeThread(
@@ -32,6 +39,160 @@ export function oldestIdleOfficeThread(
     if (!busy.has(id)) return id;
   }
   return undefined;
+}
+
+export interface OfficeSessionEntry<S> {
+  readonly canonicalRoot: string;
+  readonly session: S;
+  lastUsedAt: number;
+}
+
+export interface OfficeSessionPoolOptions<S> {
+  readonly maxSessions?: number;
+  readonly idleTtlMs?: number;
+  readonly now?: () => number;
+  readonly createSession: (canonicalRoot: string) => Promise<S>;
+  readonly closeSession: (session: S) => Promise<void>;
+}
+
+export interface OfficeSessionPool<S> {
+  readonly useSession: <A>(
+    threadId: ThreadId,
+    canonicalRoot: string,
+    fn: (session: S) => Promise<A>,
+  ) => Promise<A>;
+  readonly evictIdle: () => Promise<number>;
+  readonly closeAll: () => Promise<void>;
+  readonly size: () => number;
+  readonly has: (threadId: ThreadId) => boolean;
+}
+
+/**
+ * Race-free per-thread BetterOffice session pool with bounded LRU capacity (`MAX_ACTIVE_SESSIONS`)
+ * and idle TTL eviction (`IDLE_SESSION_TTL_MS`). Entries are removed synchronously from the map
+ * before asynchronous close so concurrent sweeps or evictions never double-close or drop an
+ * in-flight session.
+ */
+export function createOfficeSessionPool<S>(
+  options: OfficeSessionPoolOptions<S>,
+): OfficeSessionPool<S> {
+  const maxSessions = options.maxSessions ?? MAX_ACTIVE_SESSIONS;
+  const idleTtlMs = options.idleTtlMs ?? IDLE_SESSION_TTL_MS;
+  const now = options.now ?? (() => Date.now());
+  const sessions = new Map<ThreadId, OfficeSessionEntry<S>>();
+  const pending = new Map<ThreadId, Promise<void>>();
+  let shutdown: Promise<void> | undefined;
+
+  const collectExpiredIdle = (): Array<S> => {
+    const cutoff = now() - idleTtlMs;
+    const toClose: Array<S> = [];
+    for (const [id, entry] of sessions.entries()) {
+      if (pending.has(id)) continue;
+      if (entry.lastUsedAt <= cutoff) {
+        sessions.delete(id);
+        toClose.push(entry.session);
+      }
+    }
+    return toClose;
+  };
+
+  const collectOverflowIdle = (): Array<S> => {
+    const toClose: Array<S> = [];
+    const busySet = new Set(pending.keys());
+    while (sessions.size > maxSessions) {
+      const id = oldestIdleOfficeThread(sessions, busySet);
+      if (id === undefined) break;
+      const entry = sessions.get(id)!;
+      sessions.delete(id);
+      toClose.push(entry.session);
+    }
+    return toClose;
+  };
+
+  const closeBatch = async (batch: ReadonlyArray<S>): Promise<void> => {
+    if (batch.length === 0) return;
+    await Promise.all(batch.map((session) => options.closeSession(session).catch(() => undefined)));
+  };
+
+  const evictIdle = async (): Promise<number> => {
+    const expired = collectExpiredIdle();
+    await closeBatch(expired);
+    return expired.length;
+  };
+
+  const getOrCreate = async (threadId: ThreadId, canonicalRoot: string): Promise<S> => {
+    if (shutdown) {
+      throw new Error("BetterOffice session pool is closed.");
+    }
+    const existing = sessions.get(threadId);
+    if (existing !== undefined) {
+      if (existing.canonicalRoot === canonicalRoot) {
+        existing.lastUsedAt = now();
+        sessions.delete(threadId);
+        sessions.set(threadId, existing);
+        return existing.session;
+      }
+      sessions.delete(threadId);
+      await options.closeSession(existing.session).catch(() => undefined);
+    }
+    const created = await options.createSession(canonicalRoot);
+    if (shutdown) {
+      await options.closeSession(created).catch(() => undefined);
+      throw new Error("BetterOffice session pool is closed.");
+    }
+    sessions.set(threadId, {
+      canonicalRoot,
+      session: created,
+      lastUsedAt: now(),
+    });
+    return created;
+  };
+
+  const useSession = async <A>(
+    threadId: ThreadId,
+    canonicalRoot: string,
+    fn: (session: S) => Promise<A>,
+  ): Promise<A> => {
+    if (shutdown) throw new Error("BetterOffice session pool is closed.");
+    const previous = pending.get(threadId);
+    const done = Promise.withResolvers<void>();
+    pending.set(threadId, done.promise);
+    try {
+      if (previous) await previous;
+      const session = await getOrCreate(threadId, canonicalRoot);
+      return await fn(session);
+    } finally {
+      const active = sessions.get(threadId);
+      if (active !== undefined) {
+        active.lastUsedAt = now();
+        sessions.delete(threadId);
+        sessions.set(threadId, active);
+      }
+      if (pending.get(threadId) === done.promise) pending.delete(threadId);
+      try {
+        await closeBatch([...collectExpiredIdle(), ...collectOverflowIdle()]);
+      } finally {
+        done.resolve();
+      }
+    }
+  };
+
+  const closeAll = (): Promise<void> => {
+    shutdown ??= Promise.all(pending.values()).then(async () => {
+      const active = Array.from(sessions.values(), (entry) => entry.session);
+      sessions.clear();
+      await closeBatch(active);
+    });
+    return shutdown;
+  };
+
+  return {
+    useSession,
+    evictIdle,
+    closeAll,
+    size: () => sessions.size,
+    has: (threadId) => sessions.has(threadId),
+  };
 }
 
 /**
@@ -102,7 +263,6 @@ export async function loadBetterOfficeToolCatalog(): Promise<
 }
 
 interface ThreadOfficeSession {
-  readonly canonicalRoot: string;
   readonly server: BetterOfficeMcpServerLike;
   readonly client: BetterOfficeMcpClientLike;
 }
@@ -205,71 +365,56 @@ function failureResult(failure: OrchestratorMcpFailure): McpSchema.CallToolResul
 }
 
 /**
- * Registers the unmodified BetterOffice MCP tool catalogue in-process on Work's MCP server.
- * Every tool is hidden outside Work threads (`hiddenOutsideWorkThreads`), admitted through the
- * fork's Work MCP guard, and executed against a per-thread `createOfficeMcpServer` instance
- * strictly rooted at that thread's canonical session workspace folder.
+ * Registers the static BetterOffice MCP tool catalogue with zero startup WASM boot, gating every
+ * tool behind `hiddenOutsideWorkThreads` and lazily spawning per-thread office servers on first call.
  */
 export const layerBetterOfficeToolkit = Layer.effectDiscard(
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
     const threads = yield* ThreadManagementService.ThreadManagementService;
     const projects = yield* ProjectService.ProjectService;
-    const catalog = yield* Effect.tryPromise({
-      try: () => loadBetterOfficeToolCatalog(),
-      catch: (error) => (error instanceof Error ? error.message : String(error)),
-    }).pipe(
-      Effect.catch((message) =>
-        Effect.logWarning("BetterOffice MCP runtime unavailable; skipping registration", {
-          error: message,
-        }).pipe(Effect.as([] as ReadonlyArray<BetterOfficeToolDescriptor>)),
-      ),
-    );
+    const catalog = BETTER_OFFICE_STATIC_TOOL_CATALOG;
     if (catalog.length === 0) return;
 
     const lock = yield* KeyedLock.make<ThreadId>();
-    const sessions = new Map<ThreadId, ThreadOfficeSession>();
-    const busy = new Set<ThreadId>();
-
-    const closeSession = async (session: ThreadOfficeSession) => {
-      await session.client.close().catch(() => undefined);
-      await session.server.close().catch(() => undefined);
-    };
-
-    const getOrCreateSession = async (
-      threadId: ThreadId,
-      canonicalRoot: string,
-    ): Promise<ThreadOfficeSession> => {
-      const existing = sessions.get(threadId);
-      if (existing !== undefined) {
-        if (existing.canonicalRoot === canonicalRoot) {
-          sessions.delete(threadId);
-          sessions.set(threadId, existing);
-          return existing;
+    const pool = createOfficeSessionPool<ThreadOfficeSession>({
+      maxSessions: MAX_ACTIVE_SESSIONS,
+      idleTtlMs: IDLE_SESSION_TTL_MS,
+      createSession: async (canonicalRoot) => {
+        const runtime = loadBetterOfficeMcpRuntime();
+        const officeServer = await runtime.createOfficeMcpServer({
+          root: canonicalRoot,
+          renderer: runtime.renderDocxPage,
+        });
+        let client: BetterOfficeMcpClientLike | undefined;
+        try {
+          const [clientTransport, serverTransport] = runtime.createLinkedInMemoryTransports();
+          client = runtime.createClient({ name: "atum-work-office", version: "1.0.0" });
+          await Promise.all([
+            officeServer.connect(serverTransport),
+            client.connect(clientTransport),
+          ]);
+          return { server: officeServer, client };
+        } catch (error) {
+          await client?.close().catch(() => undefined);
+          await officeServer.close().catch(() => undefined);
+          throw error;
         }
-        sessions.delete(threadId);
-        await closeSession(existing);
-      }
-      const runtime = loadBetterOfficeMcpRuntime();
-      const officeServer = await runtime.createOfficeMcpServer({
-        root: canonicalRoot,
-        renderer: runtime.renderDocxPage,
-      });
-      const [clientTransport, serverTransport] = runtime.createLinkedInMemoryTransports();
-      const client = runtime.createClient({ name: "atum-work-office", version: "1.0.0" });
-      await Promise.all([officeServer.connect(serverTransport), client.connect(clientTransport)]);
-      const created: ThreadOfficeSession = { canonicalRoot, server: officeServer, client };
-      sessions.set(threadId, created);
-      return created;
-    };
+      },
+      closeSession: async (session) => {
+        await session.client.close().catch(() => undefined);
+        await session.server.close().catch(() => undefined);
+      },
+    });
 
-    yield* Effect.addFinalizer(() =>
-      Effect.promise(async () => {
-        const active = Array.from(sessions.values());
-        sessions.clear();
-        await Promise.all(active.map(closeSession));
-      }),
+    yield* Effect.forkScoped(
+      Effect.promise(() => pool.evictIdle()).pipe(
+        Effect.uninterruptible,
+        Effect.repeat(Schedule.spaced(Duration.millis(IDLE_SWEEP_INTERVAL_MS))),
+      ),
     );
+
+    yield* Effect.addFinalizer(() => Effect.promise(() => pool.closeAll()));
 
     const annotations = Context.make(
       McpSchema.EnabledWhen,
@@ -320,27 +465,14 @@ export const layerBetterOfficeToolkit = Layer.effectDiscard(
                 lock.withLock(
                   threadId,
                   Effect.tryPromise({
-                    try: async () => {
-                      busy.add(threadId);
-                      try {
-                        const session = await getOrCreateSession(threadId, canonicalRoot);
+                    try: () =>
+                      pool.useSession(threadId, canonicalRoot, async (session) => {
                         const response = await session.client.callTool({
                           name: descriptor.name,
                           arguments: args,
                         });
                         return toMcpCallToolResult(response);
-                      } finally {
-                        busy.delete(threadId);
-                        // Never evict an in-flight call, even during concurrent session creation.
-                        while (sessions.size > MAX_ACTIVE_SESSIONS) {
-                          const id = oldestIdleOfficeThread(sessions, busy);
-                          if (id === undefined) break;
-                          const session = sessions.get(id)!;
-                          sessions.delete(id);
-                          await closeSession(session);
-                        }
-                      }
-                    },
+                      }),
                     catch: (error) =>
                       new OrchestratorMcpFailure({
                         code: "orchestration_error",
