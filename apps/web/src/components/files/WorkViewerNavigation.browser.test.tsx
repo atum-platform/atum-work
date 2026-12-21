@@ -73,6 +73,7 @@ vi.mock(import("./office/worker-rpc"), async (original) => ({
             chartWidth: 0,
             chartHeight: 0,
             merges: [],
+            hidden: { rows: [], columns: [] },
           },
         };
       }
@@ -93,6 +94,7 @@ vi.mock(import("./office/worker-rpc"), async (original) => ({
           chartWidth: 0,
           chartHeight: 0,
           merges: [],
+          hidden: { rows: [], columns: [] },
         };
       }
       if (method === "frame") {
