@@ -19,7 +19,7 @@ import { sha256Hex } from "~/components/files/artifactFileSync";
 import { toastManager } from "~/components/ui/toast";
 import type { RightPanelSurface } from "~/rightPanelStore";
 
-import { resetWorkDocsStudioFallbacksForTests } from "./studios/workDocsStudioFlag";
+import { resetWorkDocsStudioFallbacksForTests } from "./studios/workStudioFlag";
 import { WorkFileNotices } from "./WorkFileNotices";
 import { openWorkFileVersionHistory, workFileNotices, workFileTabMenuItem } from "./seams";
 import {

@@ -26,7 +26,6 @@ import {
   WorkMachinePicker,
   useWorkMachinePresence,
 } from "../atum/WorkMachinePicker";
-import { WorkPet } from "../atum/WorkPet";
 import { useAutoswitchCoversLimit } from "./chat/ComposerAutoswitch";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
 import {
@@ -187,14 +186,20 @@ import { resolveTerminalSessionLabel } from "@t3tools/shared/terminalLabelsCopy"
 import { useAtomValue } from "@effect/atom-react";
 import {
   type CSSProperties,
+  lazy,
   type MouseEvent as ReactMouseEvent,
   type SetStateAction,
+  Suspense,
   use,
   useEffect,
   useLayoutEffect,
   useRef,
   useState,
 } from "react";
+
+const LazyWorkPet = lazy(() =>
+  import("../atum/WorkPet").then((module) => ({ default: module.WorkPet })),
+);
 import { BackgroundThreadContext } from "./chat/backgroundThread";
 import { WorkspaceMutationIdContext } from "./chat/ChatMarkdownMedia";
 import { useLocation, useNavigate } from "@tanstack/react-router";
@@ -4502,7 +4507,11 @@ export default function ChatView(props: ChatViewProps) {
                   >
                     <ChildThreadApprovals threadRef={activeThreadRef} />
                     <div className="relative">
-                      {workPetStage ? <WorkPet openThreadRef={activeThreadRef} /> : null}
+                      {workPetStage ? (
+                        <Suspense fallback={null}>
+                          <LazyWorkPet openThreadRef={activeThreadRef} />
+                        </Suspense>
+                      ) : null}
                       <ComposerSurface.Shell
                         contextRow={showComposerContextStrip || showWorkMachinePicker}
                       >

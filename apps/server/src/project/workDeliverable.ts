@@ -1,9 +1,8 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Inspect the run-local file with a no-follow descriptor.
+// oxlint-disable effecttsgo/node-builtin-import -- Inspect the run-local file with a no-follow descriptor.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
-import * as NodeZlib from "node:zlib";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import type {
   ActivePanelContext,
@@ -14,12 +13,8 @@ import type {
   WorkUserEditSummary,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
-import * as Schema from "effect/Schema";
-import { SaxesParser } from "saxes";
-import * as Yauzl from "yauzl";
+import { parseOoxmlXmlNS, scanOoxmlZipBuffer, validateOoxmlXmlWellFormed } from "../ooxml.ts";
 import { resolveRelativePathWithinWorkspaceRoot } from "../workspace/WorkspacePaths.ts";
-import { openZipArchive } from "../zipArchive.ts";
-import { analyseHtmlDeliverableIfDeck } from "./deckLayoutQa.ts";
 import { validateWorkDocx, WORK_DOCX_MAX_BYTES } from "./workDocx.ts";
 import { extractDocumentTitleFromBytes, humanizeDeliverableBasename } from "./workDocumentTitle.ts";
 import { workDesignSkillPath } from "./workStarter.ts";
@@ -44,10 +39,6 @@ const WORK_OFFICE_MAX_TOTAL_UNCOMPRESSED_BYTES = 64 * 1024 * 1024;
 const WORK_OFFICE_MAX_ENTRY_UNCOMPRESSED_BYTES = 32 * 1024 * 1024;
 const WORK_OFFICE_MAX_XML_PART_BYTES = 8 * 1024 * 1024;
 const WORK_OFFICE_MAX_PRINTER_SETTINGS_BYTES = 256 * 1024;
-const WORK_OFFICE_CHUNK_BYTES = 64 * 1024;
-const ZIP_LOCAL_FILE_HEADER_SIGNATURE = 0x04034b50;
-// Bit 0: encrypted, Bit 5: compressed patched data, Bit 6: strong encryption (matches Desktop).
-const ZIP_DISALLOWED_FLAG_BITS = 0x61;
 const MAX_TRACKED_RUN_DELIVERABLES = 512;
 const MAX_SETTLED_ARTIFACT_IDS = 1_024;
 const folderName = (artifactId: string) => `.work-output-${artifactId}`;
@@ -623,10 +614,6 @@ export function resolveWorkspaceFileSafe(
   };
 }
 
-class InvalidOfficeZip extends Schema.TaggedError<InvalidOfficeZip>()("InvalidOfficeZip", {
-  message: Schema.String,
-}) {}
-
 const OOXML_CONTENT_TYPES_NS = "http://schemas.openxmlformats.org/package/2006/content-types";
 const OOXML_RELS_NS = "http://schemas.openxmlformats.org/package/2006/relationships";
 const OOXML_OFFICE_DOCUMENT_REL_TYPE =
@@ -724,32 +711,6 @@ function resolveStagedDeliverableFileName(
   return filenames[format];
 }
 
-function isUnsafeZipEntryPath(name: string): boolean {
-  if (
-    name.length === 0 ||
-    name.startsWith("/") ||
-    name.includes("\\") ||
-    name.includes("\0") ||
-    /[\u0000-\u001f\u007f]/u.test(name) ||
-    /^[a-zA-Z]:/u.test(name)
-  ) {
-    return true;
-  }
-  const withoutTrailingSlash = name.endsWith("/") ? name.slice(0, -1) : name;
-  if (withoutTrailingSlash.length === 0) return true;
-  const segments = withoutTrailingSlash.split("/");
-  return segments.some((segment) => segment.length === 0 || segment === "." || segment === "..");
-}
-
-function isUnixSymlinkZipEntry(entry: {
-  readonly versionMadeBy: number;
-  readonly externalFileAttributes: number;
-}): boolean {
-  const hostOs = entry.versionMadeBy >>> 8;
-  const unixMode = (entry.externalFileAttributes >>> 16) & 0o170000;
-  return hostOs === 3 && unixMode === 0o120000;
-}
-
 function relsOwnerDirectory(relsEntryName: string): string {
   if (relsEntryName.toLowerCase() === "_rels/.rels") return "";
   const match = /^(.*)\/_rels\/[^/]+\.rels$/iu.exec(relsEntryName);
@@ -785,308 +746,12 @@ function resolveSafeInternalRelsTarget(relsEntryName: string, target: string): s
   return normalized;
 }
 
-function validateXmlWellFormed(bytes: Buffer, requireRootLocal?: string): string | undefined {
-  let rootLocal: string | undefined;
-  try {
-    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    if (text.includes("\0")) {
-      return "XML contains NUL bytes.";
-    }
-    if (/<!(?:DOCTYPE|ENTITY)\b/iu.test(text)) {
-      return "XML DTD and entity declarations are not allowed.";
-    }
-    const parser = new SaxesParser({ xmlns: true });
-    parser.on("doctype", () => {
-      throw new Error("XML DTD declarations are not allowed.");
-    });
-    parser.on("opentag", (tag) => {
-      if (rootLocal === undefined) {
-        rootLocal = tag.local;
-      }
-    });
-    parser.write(text).close();
-  } catch (error) {
-    return error instanceof Error ? error.message : "Malformed XML.";
-  }
-  if (requireRootLocal !== undefined && rootLocal !== requireRootLocal) {
-    return `Expected root element <${requireRootLocal}>, found <${rootLocal ?? "none"}>.`;
-  }
-  return undefined;
-}
-
-function checkZipExtraFieldNoNul(extra: Buffer): string | undefined {
-  let pos = 0;
-  const end = extra.length;
-  while (pos + 4 <= end) {
-    const headerId = extra.readUInt16LE(pos);
-    const dataLen = extra.readUInt16LE(pos + 2);
-    pos += 4;
-    if (pos + dataLen > end) {
-      return "Malformed ZIP extra field length.";
-    }
-    if (headerId === 0x7075) {
-      if (dataLen < 5) {
-        return "Malformed Info-ZIP Unicode Path extra field.";
-      }
-      const unicodeName = extra.subarray(pos + 5, pos + dataLen);
-      if (unicodeName.includes(0) || unicodeName.includes(0x5c)) {
-        return "Unsafe characters in Info-ZIP Unicode Path extra field.";
-      }
-    }
-    pos += dataLen;
-  }
-  return undefined;
-}
-
-function decodeZipRawFileName(rawName: Buffer, flags: number): string | undefined {
-  if (rawName.includes(0) || rawName.includes(0x5c)) {
-    return undefined;
-  }
-  if ((flags & 0x800) !== 0) {
-    try {
-      return new TextDecoder("utf-8", { fatal: true }).decode(rawName);
-    } catch {
-      return undefined;
-    }
-  }
-  return Yauzl.getFileNameLowLevel(0, rawName, [], true);
-}
-
-function inspectRawZipEntryHeader(
-  bytes: Buffer,
-  entry: Yauzl.Entry,
-):
-  | { readonly ok: true; readonly payloadOffset: number }
-  | { readonly ok: false; readonly reason: string } {
-  const name = entry.fileName;
-  if ((entry.generalPurposeBitFlag & ZIP_DISALLOWED_FLAG_BITS) !== 0) {
-    return {
-      ok: false,
-      reason: `Encrypted or patched archive entry is not permitted: ${name}`,
-    };
-  }
-  if (entry.compressionMethod !== 0 && entry.compressionMethod !== 8) {
-    return {
-      ok: false,
-      reason: `Unsupported archive compression method (${entry.compressionMethod}) for ${name}.`,
-    };
-  }
-  if (
-    !Number.isSafeInteger(entry.relativeOffsetOfLocalHeader) ||
-    entry.relativeOffsetOfLocalHeader < 0 ||
-    !Number.isSafeInteger(entry.compressedSize) ||
-    entry.compressedSize < 0 ||
-    !Number.isSafeInteger(entry.uncompressedSize) ||
-    entry.uncompressedSize < 0
-  ) {
-    return {
-      ok: false,
-      reason: `Invalid archive entry size or header offset metadata for ${name}.`,
-    };
-  }
-  const centralName = decodeZipRawFileName(entry.fileNameRaw, entry.generalPurposeBitFlag);
-  if (centralName === undefined || centralName !== name) {
-    return {
-      ok: false,
-      reason: `Archive central directory filename mismatch or unsafe bytes for ${name}.`,
-    };
-  }
-  const centralExtraError = checkZipExtraFieldNoNul(entry.extraFieldRaw);
-  if (centralExtraError !== undefined) {
-    return {
-      ok: false,
-      reason: `Invalid central directory extra field for ${name}: ${centralExtraError}`,
-    };
-  }
-  const offset = entry.relativeOffsetOfLocalHeader;
-  if (offset + 30 > bytes.length) {
-    return { ok: false, reason: `Truncated local file header for ${name}.` };
-  }
-  const signature = bytes.readUInt32LE(offset);
-  if (signature !== ZIP_LOCAL_FILE_HEADER_SIGNATURE) {
-    return { ok: false, reason: `Invalid local file header signature for ${name}.` };
-  }
-  const localFlags = bytes.readUInt16LE(offset + 6);
-  if ((localFlags & ZIP_DISALLOWED_FLAG_BITS) !== 0) {
-    return {
-      ok: false,
-      reason: `Encrypted or patched local file header is not permitted: ${name}`,
-    };
-  }
-  const localMethod = bytes.readUInt16LE(offset + 8);
-  if (localMethod !== entry.compressionMethod) {
-    return {
-      ok: false,
-      reason: `Local file header compression method (${localMethod}) does not match central directory (${entry.compressionMethod}) for ${name}.`,
-    };
-  }
-  const localFileNameLength = bytes.readUInt16LE(offset + 26);
-  const localExtraFieldLength = bytes.readUInt16LE(offset + 28);
-  const fileNameStart = offset + 30;
-  const extraStart = fileNameStart + localFileNameLength;
-  const payloadOffset = extraStart + localExtraFieldLength;
-  if (payloadOffset > bytes.length || payloadOffset + entry.compressedSize > bytes.length) {
-    return { ok: false, reason: `Archive entry payload overflows archive bounds for ${name}.` };
-  }
-  const rawLocalName = bytes.subarray(fileNameStart, extraStart);
-  const decodedLocalName = decodeZipRawFileName(rawLocalName, localFlags);
-  if (decodedLocalName === undefined || decodedLocalName !== name) {
-    return {
-      ok: false,
-      reason: `Local file header filename mismatch or unsafe bytes for ${name}.`,
-    };
-  }
-  const localExtra = bytes.subarray(extraStart, payloadOffset);
-  const localExtraError = checkZipExtraFieldNoNul(localExtra);
-  if (localExtraError !== undefined) {
-    return {
-      ok: false,
-      reason: `Invalid local file header extra field for ${name}: ${localExtraError}`,
-    };
-  }
-  return { ok: true, payloadOffset };
-}
-
-async function readBoundedZipEntryPayload(
-  bytes: Buffer,
-  entry: Yauzl.Entry,
-  payloadOffset: number,
-  maxBytes: number,
-  collect: boolean,
-): Promise<{
-  readonly bytes: Buffer | undefined;
-  readonly entryBytes: number;
-  readonly crc: number;
-}> {
-  const name = entry.fileName;
-  if (maxBytes < 0 || entry.uncompressedSize > maxBytes) {
-    throw new Error(`Expanded archive entry ${name} exceeds uncompressed safety limit.`);
-  }
-  const compressedSlice = bytes.subarray(payloadOffset, payloadOffset + entry.compressedSize);
-  if (compressedSlice.length !== entry.compressedSize) {
-    throw new Error(`Archive entry ${name} compressed payload is truncated.`);
-  }
-  if (entry.compressionMethod === 0) {
-    if (entry.compressedSize !== entry.uncompressedSize) {
-      throw new Error(
-        `Stored archive entry ${name} has mismatched compressed and uncompressed sizes.`,
-      );
-    }
-    const crc = NodeZlib.crc32(compressedSlice);
-    return {
-      bytes: collect ? compressedSlice : undefined,
-      entryBytes: compressedSlice.length,
-      crc,
-    };
-  }
-
-  return await new Promise((resolve, reject) => {
-    const inflater = NodeZlib.createInflateRaw({ chunkSize: WORK_OFFICE_CHUNK_BYTES });
-    const chunks: Buffer[] = [];
-    let entryBytes = 0;
-    let crc = 0;
-    let settled = false;
-
-    const fail = (error: Error) => {
-      if (settled) return;
-      settled = true;
-      inflater.destroy();
-      reject(error);
-    };
-
-    inflater.on("data", (rawChunk: Buffer | Uint8Array | string) => {
-      if (settled) return;
-      const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
-      entryBytes += chunk.length;
-      if (entryBytes > maxBytes || entryBytes > entry.uncompressedSize) {
-        fail(new Error(`Expanded archive entry ${name} exceeds uncompressed safety limit.`));
-        return;
-      }
-      crc = NodeZlib.crc32(chunk, crc);
-      if (collect) {
-        chunks.push(chunk);
-      }
-    });
-
-    inflater.on("error", (cause) => {
-      fail(
-        cause instanceof Error && cause.message
-          ? cause
-          : new Error(`Could not decompress archive entry ${name}.`),
-      );
-    });
-
-    inflater.on("end", () => {
-      if (settled) return;
-      if (inflater.bytesWritten !== entry.compressedSize) {
-        fail(
-          new Error(
-            `Archive entry ${name} did not consume its entire compressed payload (${inflater.bytesWritten} of ${entry.compressedSize} bytes consumed).`,
-          ),
-        );
-        return;
-      }
-      if (entryBytes !== entry.uncompressedSize) {
-        fail(new Error(`Archive entry ${name} decompressed size mismatch.`));
-        return;
-      }
-      settled = true;
-      resolve({
-        bytes: collect ? Buffer.concat(chunks, entryBytes) : undefined,
-        entryBytes,
-        crc,
-      });
-    });
-
-    void (async () => {
-      try {
-        for (
-          let offset = 0;
-          offset < compressedSlice.length && !settled && !inflater.destroyed;
-          offset += WORK_OFFICE_CHUNK_BYTES
-        ) {
-          const slice = compressedSlice.subarray(
-            offset,
-            Math.min(compressedSlice.length, offset + WORK_OFFICE_CHUNK_BYTES),
-          );
-          if (!inflater.write(slice)) {
-            await new Promise<void>((resumeWrite) => {
-              const done = () => {
-                inflater.off("drain", done);
-                inflater.off("close", done);
-                inflater.off("end", done);
-                inflater.off("error", done);
-                resumeWrite();
-              };
-              inflater.once("drain", done);
-              inflater.once("close", done);
-              inflater.once("end", done);
-              inflater.once("error", done);
-            });
-          }
-        }
-        if (!settled && !inflater.destroyed) {
-          inflater.end();
-        }
-      } catch (cause) {
-        fail(
-          cause instanceof Error && cause.message
-            ? cause
-            : new Error(`Could not read archive entry ${name}.`),
-        );
-      }
-    })();
-  });
-}
-
 function validateOpenXmlPart(
   name: string,
   bytes: Buffer,
   kind: "pptx" | "xlsx",
   contentTypes: OpenXmlContentTypes,
 ): string | undefined {
-  let rootLocal: string | undefined;
-  let rootUri: string | undefined;
   let hasMainContentType = false;
   const rootOfficeDocTargets: string[] = [];
   const mainPartName = kind === "pptx" ? "ppt/presentation.xml" : "xl/workbook.xml";
@@ -1094,25 +759,8 @@ function validateOpenXmlPart(
   const expectedPrinterContentType = expectedPrinterSettingsContentType(kind);
   const isRels = name.toLowerCase().endsWith(".rels");
   const isRootRels = name === "_rels/.rels";
-  try {
-    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    if (text.includes("\0")) {
-      return "XML contains NUL bytes.";
-    }
-    if (/<!(?:DOCTYPE|ENTITY)\b/iu.test(text)) {
-      return "XML DTD and entity declarations are not allowed.";
-    }
-    const parser = new SaxesParser({ xmlns: true });
-    let depth = 0;
-    parser.on("doctype", () => {
-      throw new Error("XML DTD declarations are not allowed.");
-    });
-    parser.on("opentag", (tag) => {
-      depth += 1;
-      if (rootLocal === undefined) {
-        rootLocal = tag.local;
-        rootUri = tag.uri;
-      }
+  const parsed = parseOoxmlXmlNS(bytes, {
+    onOpenTag: (tag, depth) => {
       if (name === "[Content_Types].xml") {
         if (depth === 1) {
           if (tag.uri !== OOXML_CONTENT_TYPES_NS || tag.local !== "Types") {
@@ -1220,14 +868,10 @@ function validateOpenXmlPart(
       ) {
         throw new Error("Disallowed external pivot cache data source <cacheSource>.");
       }
-    });
-    parser.on("closetag", () => {
-      depth -= 1;
-    });
-    parser.write(text).close();
-  } catch (error) {
-    return error instanceof Error ? error.message : "Malformed XML.";
-  }
+    },
+  });
+  if (!parsed.ok) return parsed.reason;
+  const { rootLocal, rootUri } = parsed;
   if (name === "[Content_Types].xml" && !hasMainContentType) {
     return `Missing main part content type override for /${mainPartName}.`;
   }
@@ -1265,207 +909,95 @@ const validateOpenXmlArchive = Effect.fn("Work.validateOpenXmlArchive")(function
   kind: "pptx" | "xlsx",
 ) {
   const findings: WorkDeliverableValidationFinding[] = [];
-  const makeError = (detail: string) => new InvalidOfficeZip({ message: detail });
-  const result = yield* Effect.scoped(
-    Effect.gen(function* () {
-      const archive = yield* openZipArchive(bytes, (detail) => makeError(detail));
-      if (archive.entryCount > WORK_OFFICE_MAX_ZIP_ENTRIES) {
-        findings.push({
-          severity: "error",
-          message: `Archive has ${archive.entryCount} entries, exceeding the ${WORK_OFFICE_MAX_ZIP_ENTRIES} entry limit.`,
-        });
-        return false;
-      }
-      const names = new Set<string>();
-      const printerSettingsEntries: string[] = [];
-      const contentTypes: OpenXmlContentTypes = {
-        defaultBinContentType: undefined,
-        overrideContentTypes: new Map(),
-      };
-      let entryCount = 0;
-      let totalDeclaredBytes = 0;
-      let totalActualBytes = 0;
-      let hasContentTypes = false;
-      let hasRootRels = false;
-      let hasMainPart = false;
-      let contentPartCount = 0;
-      const mainPartName = kind === "pptx" ? "ppt/presentation.xml" : "xl/workbook.xml";
-      const contentPartPattern =
-        kind === "pptx" ? /^ppt\/slides\/slide\d+\.xml$/u : /^xl\/worksheets\/sheet\d+\.xml$/u;
+  const printerSettingsEntries: string[] = [];
+  const contentTypes: OpenXmlContentTypes = {
+    defaultBinContentType: undefined,
+    overrideContentTypes: new Map(),
+  };
+  let hasContentTypes = false;
+  let hasRootRels = false;
+  let hasMainPart = false;
+  let contentPartCount = 0;
+  const mainPartName = kind === "pptx" ? "ppt/presentation.xml" : "xl/workbook.xml";
+  const contentPartPattern =
+    kind === "pptx" ? /^ppt\/slides\/slide\d+\.xml$/u : /^xl\/worksheets\/sheet\d+\.xml$/u;
+  const isXmlOrRels = (name: string) => {
+    const lower = name.toLowerCase();
+    return lower.endsWith(".xml") || lower.endsWith(".rels");
+  };
 
-      for (let entry = yield* archive.next; entry !== null; entry = yield* archive.next) {
-        entryCount += 1;
-        if (entryCount > WORK_OFFICE_MAX_ZIP_ENTRIES) {
-          findings.push({
-            severity: "error",
-            message: `Archive exceeds the ${WORK_OFFICE_MAX_ZIP_ENTRIES} entry limit.`,
-          });
-          return false;
+  const scanned = yield* Effect.promise(() =>
+    scanOoxmlZipBuffer(bytes, {
+      maxEntries: WORK_OFFICE_MAX_ZIP_ENTRIES,
+      maxTotalUncompressedBytes: WORK_OFFICE_MAX_TOTAL_UNCOMPRESSED_BYTES,
+      maxEntryBytes: (name) => {
+        if (name.toLowerCase().endsWith(".bin") && isAllowedPrinterSettingsPart(name, kind)) {
+          return WORK_OFFICE_MAX_PRINTER_SETTINGS_BYTES;
         }
-        const name = entry.fileName;
-        if (isUnsafeZipEntryPath(name)) {
-          findings.push({ severity: "error", message: `Unsafe archive entry path: ${name}` });
-          return false;
-        }
-        if (isUnixSymlinkZipEntry(entry)) {
-          findings.push({
-            severity: "error",
-            message: `Symbolic link archive entry is not permitted: ${name}`,
-          });
-          return false;
-        }
-        const lowerName = name.toLowerCase();
-        if (names.has(lowerName)) {
-          findings.push({ severity: "error", message: `Duplicate archive entry: ${name}` });
-          return false;
-        }
-        names.add(lowerName);
-        const inspectedHeader = inspectRawZipEntryHeader(bytes, entry);
-        if (!inspectedHeader.ok) {
-          findings.push({ severity: "error", message: inspectedHeader.reason });
-          return false;
-        }
-        if (name.endsWith("/") && (entry.compressedSize !== 0 || entry.uncompressedSize !== 0)) {
-          findings.push({
-            severity: "error",
-            message: `Directory archive entry must not contain file data: ${name}`,
-          });
-          return false;
-        }
-        if (entry.compressionMethod === 0 && entry.compressedSize !== entry.uncompressedSize) {
-          findings.push({
-            severity: "error",
-            message: `Stored archive entry ${name} has mismatched compressed and uncompressed sizes.`,
-          });
-          return false;
-        }
+        return isXmlOrRels(name)
+          ? WORK_OFFICE_MAX_XML_PART_BYTES
+          : WORK_OFFICE_MAX_ENTRY_UNCOMPRESSED_BYTES;
+      },
+      collectEntry: isXmlOrRels,
+      validateEntryName: (name) => {
         if (DISALLOWED_OOXML_ENTRY_PATTERN.test(name)) {
-          findings.push({
-            severity: "error",
-            message: `Disallowed embedded, external, or macro archive entry: ${name}`,
-          });
-          return false;
+          return `Disallowed embedded, external, or macro archive entry: ${name}`;
         }
-        const isBinEntry = lowerName.endsWith(".bin");
+        const isBinEntry = name.toLowerCase().endsWith(".bin");
         const isPrinterSettings = isBinEntry && isAllowedPrinterSettingsPart(name, kind);
         if (isBinEntry && !isPrinterSettings) {
-          findings.push({
-            severity: "error",
-            message: `Disallowed binary archive entry: ${name}`,
-          });
-          return false;
+          return `Disallowed binary archive entry: ${name}`;
         }
-        if (isPrinterSettings) {
-          printerSettingsEntries.push(name);
-        }
+        if (isPrinterSettings) printerSettingsEntries.push(name);
         if (name === "[Content_Types].xml") hasContentTypes = true;
         if (name === "_rels/.rels") hasRootRels = true;
         if (name === mainPartName) hasMainPart = true;
         if (contentPartPattern.test(name)) contentPartCount += 1;
-
-        const isXmlOrRels = lowerName.endsWith(".xml") || lowerName.endsWith(".rels");
-        const maxEntryBytes = isPrinterSettings
-          ? WORK_OFFICE_MAX_PRINTER_SETTINGS_BYTES
-          : isXmlOrRels
-            ? WORK_OFFICE_MAX_XML_PART_BYTES
-            : WORK_OFFICE_MAX_ENTRY_UNCOMPRESSED_BYTES;
-        if (entry.uncompressedSize > maxEntryBytes) {
-          findings.push({
-            severity: "error",
-            message: `Archive entry ${name} exceeds ${maxEntryBytes} bytes.`,
-          });
-          return false;
-        }
-        totalDeclaredBytes += entry.uncompressedSize;
-        if (totalDeclaredBytes > WORK_OFFICE_MAX_TOTAL_UNCOMPRESSED_BYTES) {
-          findings.push({
-            severity: "error",
-            message: `Expanded archive content exceeds ${WORK_OFFICE_MAX_TOTAL_UNCOMPRESSED_BYTES} byte safety limit.`,
-          });
-          return false;
-        }
-
-        const remainingTotalBytes = WORK_OFFICE_MAX_TOTAL_UNCOMPRESSED_BYTES - totalActualBytes;
-        const allowedEntryBytes = Math.min(maxEntryBytes, remainingTotalBytes);
-        const streamed = yield* Effect.tryPromise({
-          try: () =>
-            readBoundedZipEntryPayload(
-              bytes,
-              entry,
-              inspectedHeader.payloadOffset,
-              allowedEntryBytes,
-              isXmlOrRels,
-            ),
-          catch: (cause) =>
-            makeError(
-              cause instanceof Error && cause.message
-                ? cause.message
-                : `Could not read archive entry ${name}.`,
-            ),
-        });
-        totalActualBytes += streamed.entryBytes;
-        if (totalActualBytes > WORK_OFFICE_MAX_TOTAL_UNCOMPRESSED_BYTES) {
-          findings.push({
-            severity: "error",
-            message: `Expanded archive content exceeds ${WORK_OFFICE_MAX_TOTAL_UNCOMPRESSED_BYTES} byte safety limit.`,
-          });
-          return false;
-        }
-        if (streamed.crc !== entry.crc32) {
-          findings.push({ severity: "error", message: `CRC32 mismatch on archive entry: ${name}` });
-          return false;
-        }
-        if (isXmlOrRels && streamed.bytes !== undefined) {
-          const xmlError = validateOpenXmlPart(name, streamed.bytes, kind, contentTypes);
-          if (xmlError !== undefined) {
-            findings.push({ severity: "error", message: `Invalid XML in ${name}: ${xmlError}` });
-            return false;
-          }
-        }
-      }
-      if (!hasContentTypes) {
-        findings.push({ severity: "error", message: "Missing [Content_Types].xml." });
-      }
-      if (!hasRootRels) {
-        findings.push({
-          severity: "error",
-          message: "Missing required package relationships _rels/.rels.",
-        });
-      }
-      if (!hasMainPart) {
-        findings.push({ severity: "error", message: `Missing required part ${mainPartName}.` });
-      }
-      if (contentPartCount === 0) {
-        findings.push({
-          severity: "error",
-          message:
-            kind === "pptx"
-              ? "Presentation contains no slides."
-              : "Workbook contains no worksheets.",
-        });
-      }
-      const expectedPrinterContentType = expectedPrinterSettingsContentType(kind);
-      for (const printerPart of printerSettingsEntries) {
-        const effectiveType =
-          contentTypes.overrideContentTypes.get(printerPart) ?? contentTypes.defaultBinContentType;
-        if (effectiveType !== expectedPrinterContentType) {
-          findings.push({
-            severity: "error",
-            message: `Printer settings part ${printerPart} must declare content type ${expectedPrinterContentType}.`,
-          });
-        }
-      }
-      return findings.every((finding) => finding.severity !== "error");
-    }),
-  ).pipe(
-    Effect.catchTags({
-      InvalidOfficeZip: (error) => {
-        findings.push({ severity: "error", message: error.message });
-        return Effect.succeed(false);
+        return undefined;
+      },
+      onEntry: ({ name, bytes: entryBytes }) => {
+        if (entryBytes === undefined || !isXmlOrRels(name)) return undefined;
+        const xmlError = validateOpenXmlPart(name, entryBytes, kind, contentTypes);
+        return xmlError === undefined ? undefined : `Invalid XML in ${name}: ${xmlError}`;
       },
     }),
   );
-  return { valid: result, findings };
+
+  if (!scanned.ok) {
+    findings.push({ severity: "error", message: scanned.reason });
+    return { valid: false, findings };
+  }
+  if (!hasContentTypes) {
+    findings.push({ severity: "error", message: "Missing [Content_Types].xml." });
+  }
+  if (!hasRootRels) {
+    findings.push({
+      severity: "error",
+      message: "Missing required package relationships _rels/.rels.",
+    });
+  }
+  if (!hasMainPart) {
+    findings.push({ severity: "error", message: `Missing required part ${mainPartName}.` });
+  }
+  if (contentPartCount === 0) {
+    findings.push({
+      severity: "error",
+      message:
+        kind === "pptx" ? "Presentation contains no slides." : "Workbook contains no worksheets.",
+    });
+  }
+  const expectedPrinterContentType = expectedPrinterSettingsContentType(kind);
+  for (const printerPart of printerSettingsEntries) {
+    const effectiveType =
+      contentTypes.overrideContentTypes.get(printerPart) ?? contentTypes.defaultBinContentType;
+    if (effectiveType !== expectedPrinterContentType) {
+      findings.push({
+        severity: "error",
+        message: `Printer settings part ${printerPart} must declare content type ${expectedPrinterContentType}.`,
+      });
+    }
+  }
+  return { valid: findings.every((finding) => finding.severity !== "error"), findings };
 });
 
 export const validateWorkDeliverableBytes = Effect.fn("Work.validateDeliverableBytes")(function* (
@@ -1528,21 +1060,10 @@ export const validateWorkDeliverableBytes = Effect.fn("Work.validateDeliverableB
           ],
         };
       }
-      const deckReport = analyseHtmlDeliverableIfDeck(decoded);
-      if (deckReport !== undefined) {
-        const findings: WorkDeliverableValidationFinding[] = deckReport.issues.map((issue) => ({
-          severity: issue.severity,
-          message: `[deck-layout/${issue.code}] ${issue.message}`,
-        }));
-        return {
-          valid: findings.every((finding) => finding.severity !== "error"),
-          findings,
-        };
-      }
       return { valid: true, findings: [] };
     }
     case "svg": {
-      const xmlError = validateXmlWellFormed(bytes, "svg");
+      const xmlError = validateOoxmlXmlWellFormed(bytes, "svg");
       return xmlError === undefined
         ? { valid: true, findings: [] }
         : {

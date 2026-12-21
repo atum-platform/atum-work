@@ -281,3 +281,59 @@ export function createPeerEnvironmentSync(deps: PeerEnvironmentSyncDeps): PeerEn
     },
   };
 }
+
+export interface PeerPollingSchedulerTarget {
+  readonly isHidden: () => boolean;
+  readonly addVisibilityListener: (listener: () => void) => () => void;
+  readonly addFocusListener: (listener: () => void) => () => void;
+  readonly setInterval: (callback: () => void, ms: number) => unknown;
+  readonly clearInterval: (handle: unknown) => void;
+}
+
+/**
+ * Runs periodic peer polling while visible, pauses immediately when hidden,
+ * refreshes and resumes on visibility return, and tears down timers/listeners on dispose.
+ */
+export function startPeerEnvironmentPolling(
+  hooks: {
+    readonly refresh: () => void;
+    readonly onFocus: () => void;
+    readonly intervalMs?: number;
+  },
+  target: PeerPollingSchedulerTarget,
+): () => void {
+  const intervalMs = hooks.intervalMs ?? PEER_ENVIRONMENTS_POLL_MS;
+  let timer: unknown = null;
+  const stop = () => {
+    if (timer !== null) {
+      target.clearInterval(timer);
+      timer = null;
+    }
+  };
+  const start = () => {
+    if (timer !== null) return;
+    timer = target.setInterval(hooks.refresh, intervalMs);
+  };
+  const onVisibilityChange = () => {
+    if (target.isHidden()) {
+      stop();
+    } else {
+      hooks.refresh();
+      start();
+    }
+  };
+  const onFocus = () => {
+    if (!target.isHidden()) hooks.onFocus();
+  };
+  if (!target.isHidden()) {
+    hooks.refresh();
+    start();
+  }
+  const removeVisibility = target.addVisibilityListener(onVisibilityChange);
+  const removeFocus = target.addFocusListener(onFocus);
+  return () => {
+    stop();
+    removeVisibility();
+    removeFocus();
+  };
+}

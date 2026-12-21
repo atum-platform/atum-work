@@ -12,7 +12,7 @@ import {
   resetWorkSheetsStudioFallbacksForTests,
   setWorkSheetsStudioFlagForTests,
   workSheetsStudioFallbackCount,
-} from "./studios/workSheetsStudioFlag";
+} from "./studios/workStudioFlag";
 
 const harness = vi.hoisted(() => ({
   bytes: new Uint8Array(),

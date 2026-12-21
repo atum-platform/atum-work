@@ -18,9 +18,11 @@ import { openWorkVersionHistory } from "./workVersionHistory";
 import { WorkFileCards } from "./WorkPresentation";
 import { selectWorkFileDocumentTitle, useWorkFileViewStore } from "./workPanel";
 import { attachLiveWorkThreadViewStateSync } from "./workPanelTransport";
-import { isWorkDocsStudioEnabled } from "./studios/workDocsStudioFlag";
-import { isWorkSheetsStudioEnabled } from "./studios/workSheetsStudioFlag";
-import { isWorkSlidesStudioEnabled } from "./studios/workSlidesStudioFlag";
+import {
+  isWorkDocsStudioEnabled,
+  isWorkSheetsStudioEnabled,
+  isWorkSlidesStudioEnabled,
+} from "./studios/workStudioFlag";
 import WorkSlidesStudio from "./studios/WorkSlidesStudio";
 import {
   isEditableWorkHtml,

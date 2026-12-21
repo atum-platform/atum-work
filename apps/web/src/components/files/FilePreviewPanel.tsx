@@ -103,8 +103,10 @@ import {
 } from "~/reviewCommentContext";
 import { extractDocumentTitleFromText } from "~/atum/documentTitle";
 import { filePreviewRenderer, missingFileRenderer, workFileNotices } from "~/atum/seams";
-import { isWorkSheetsStudioEnabled } from "~/atum/studios/workSheetsStudioFlag";
-import { isWorkSlidesStudioEnabled } from "~/atum/studios/workSlidesStudioFlag";
+import {
+  isWorkSheetsStudioEnabled,
+  isWorkSlidesStudioEnabled,
+} from "~/atum/studios/workStudioFlag";
 import { isWorkDesignStudioEnabled } from "~/atum/design-studio/workDesignStudioFlag";
 import { useActiveAtumSurfaceMode } from "~/atum/surfaceMode";
 import {

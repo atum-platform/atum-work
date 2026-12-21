@@ -1,10 +1,10 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Pure Node OOXML/ZIP/XML helpers shared by isolated CLI workers and Work inspection tools.
+// oxlint-disable effecttsgo/node-builtin-import -- Pure Node OOXML/ZIP/XML helpers shared by isolated CLI workers and Work inspection tools.
 import * as NodePath from "node:path";
 import * as NodeZlib from "node:zlib";
-import { SaxesParser } from "saxes";
+import { SaxesParser, type SaxesTagNS } from "saxes";
 import * as Yauzl from "yauzl";
 
-// @effect-diagnostics-next-line extendsNativeError:off -- Shared with isolated CLI worker that loads no Effect runtime.
+// oxlint-disable-next-line effecttsgo/extends-native-error -- Shared with isolated CLI worker that loads no Effect runtime.
 export class OoxmlLimitError extends Error {
   constructor(message: string) {
     super(message);
@@ -451,4 +451,549 @@ export function withoutNotesPagePlaceholders(node: OoxmlXmlNode): OoxmlXmlNode {
       .filter((child) => typeof child === "string" || !isNotesPagePlaceholder(child))
       .map((child) => (typeof child === "string" ? child : withoutNotesPagePlaceholders(child))),
   };
+}
+
+const ZIP_LOCAL_FILE_HEADER_SIGNATURE = 0x04034b50;
+// Bit 0: encrypted, Bit 5: compressed patched data, Bit 6: strong encryption (matches Desktop).
+const ZIP_DISALLOWED_FLAG_BITS = 0x61;
+const ZIP_INFLATE_CHUNK_BYTES = 64 * 1024;
+
+export function isUnsafeZipEntryPath(name: string): boolean {
+  if (
+    name.length === 0 ||
+    name.startsWith("/") ||
+    name.includes("\\") ||
+    name.includes("\0") ||
+    /[\u0000-\u001f\u007f]/u.test(name) ||
+    /^[a-zA-Z]:/u.test(name)
+  ) {
+    return true;
+  }
+  const withoutTrailingSlash = name.endsWith("/") ? name.slice(0, -1) : name;
+  if (withoutTrailingSlash.length === 0) return true;
+  return withoutTrailingSlash
+    .split("/")
+    .some((segment) => segment.length === 0 || segment === "." || segment === "..");
+}
+
+function isUnixSymlinkZipEntry(entry: {
+  readonly versionMadeBy: number;
+  readonly externalFileAttributes: number;
+}): boolean {
+  const hostOs = entry.versionMadeBy >>> 8;
+  const unixMode = (entry.externalFileAttributes >>> 16) & 0o170000;
+  return hostOs === 3 && unixMode === 0o120000;
+}
+
+function checkZipExtraFieldNoNul(extra: Buffer): string | undefined {
+  let pos = 0;
+  const end = extra.length;
+  while (pos + 4 <= end) {
+    const headerId = extra.readUInt16LE(pos);
+    const dataLen = extra.readUInt16LE(pos + 2);
+    pos += 4;
+    if (pos + dataLen > end) return "Malformed ZIP extra field length.";
+    if (headerId === 0x7075) {
+      if (dataLen < 5) return "Malformed Info-ZIP Unicode Path extra field.";
+      const unicodeName = extra.subarray(pos + 5, pos + dataLen);
+      if (unicodeName.includes(0) || unicodeName.includes(0x5c)) {
+        return "Unsafe characters in Info-ZIP Unicode Path extra field.";
+      }
+    }
+    pos += dataLen;
+  }
+  return undefined;
+}
+
+function decodeZipRawFileName(rawName: Buffer, flags: number): string | undefined {
+  if (rawName.includes(0) || rawName.includes(0x5c)) return undefined;
+  if ((flags & 0x800) !== 0) {
+    try {
+      return new TextDecoder("utf-8", { fatal: true }).decode(rawName);
+    } catch {
+      return undefined;
+    }
+  }
+  return Yauzl.getFileNameLowLevel(0, rawName, [], true);
+}
+
+function inspectRawZipEntryHeader(
+  bytes: Buffer,
+  entry: Yauzl.Entry,
+):
+  | { readonly ok: true; readonly payloadOffset: number }
+  | { readonly ok: false; readonly reason: string } {
+  const name = entry.fileName;
+  if ((entry.generalPurposeBitFlag & ZIP_DISALLOWED_FLAG_BITS) !== 0) {
+    return { ok: false, reason: `Encrypted or patched archive entry is not permitted: ${name}` };
+  }
+  if (entry.compressionMethod !== 0 && entry.compressionMethod !== 8) {
+    return {
+      ok: false,
+      reason: `Unsupported archive compression method (${entry.compressionMethod}) for ${name}.`,
+    };
+  }
+  if (
+    !Number.isSafeInteger(entry.relativeOffsetOfLocalHeader) ||
+    entry.relativeOffsetOfLocalHeader < 0 ||
+    !Number.isSafeInteger(entry.compressedSize) ||
+    entry.compressedSize < 0 ||
+    !Number.isSafeInteger(entry.uncompressedSize) ||
+    entry.uncompressedSize < 0
+  ) {
+    return {
+      ok: false,
+      reason: `Invalid archive entry size or header offset metadata for ${name}.`,
+    };
+  }
+  const centralName = decodeZipRawFileName(entry.fileNameRaw, entry.generalPurposeBitFlag);
+  if (centralName === undefined || centralName !== name) {
+    return {
+      ok: false,
+      reason: `Archive central directory filename mismatch or unsafe bytes for ${name}.`,
+    };
+  }
+  const centralExtraError = checkZipExtraFieldNoNul(entry.extraFieldRaw);
+  if (centralExtraError !== undefined) {
+    return {
+      ok: false,
+      reason: `Invalid central directory extra field for ${name}: ${centralExtraError}`,
+    };
+  }
+  const offset = entry.relativeOffsetOfLocalHeader;
+  if (offset + 30 > bytes.length) {
+    return { ok: false, reason: `Truncated local file header for ${name}.` };
+  }
+  if (bytes.readUInt32LE(offset) !== ZIP_LOCAL_FILE_HEADER_SIGNATURE) {
+    return { ok: false, reason: `Invalid local file header signature for ${name}.` };
+  }
+  const localFlags = bytes.readUInt16LE(offset + 6);
+  if ((localFlags & ZIP_DISALLOWED_FLAG_BITS) !== 0) {
+    return {
+      ok: false,
+      reason: `Encrypted or patched local file header is not permitted: ${name}`,
+    };
+  }
+  const localMethod = bytes.readUInt16LE(offset + 8);
+  if (localMethod !== entry.compressionMethod) {
+    return {
+      ok: false,
+      reason: `Local file header compression method (${localMethod}) does not match central directory (${entry.compressionMethod}) for ${name}.`,
+    };
+  }
+  const localFileNameLength = bytes.readUInt16LE(offset + 26);
+  const localExtraFieldLength = bytes.readUInt16LE(offset + 28);
+  const fileNameStart = offset + 30;
+  const extraStart = fileNameStart + localFileNameLength;
+  const payloadOffset = extraStart + localExtraFieldLength;
+  if (payloadOffset > bytes.length || payloadOffset + entry.compressedSize > bytes.length) {
+    return { ok: false, reason: `Archive entry payload overflows archive bounds for ${name}.` };
+  }
+  const decodedLocalName = decodeZipRawFileName(
+    bytes.subarray(fileNameStart, extraStart),
+    localFlags,
+  );
+  if (decodedLocalName === undefined || decodedLocalName !== name) {
+    return {
+      ok: false,
+      reason: `Local file header filename mismatch or unsafe bytes for ${name}.`,
+    };
+  }
+  const localExtraError = checkZipExtraFieldNoNul(bytes.subarray(extraStart, payloadOffset));
+  if (localExtraError !== undefined) {
+    return {
+      ok: false,
+      reason: `Invalid local file header extra field for ${name}: ${localExtraError}`,
+    };
+  }
+  return { ok: true, payloadOffset };
+}
+
+async function readBoundedZipEntryPayload(
+  bytes: Buffer,
+  entry: Yauzl.Entry,
+  payloadOffset: number,
+  maxBytes: number,
+  collect: boolean,
+): Promise<{
+  readonly bytes: Buffer | undefined;
+  readonly entryBytes: number;
+  readonly crc: number;
+}> {
+  const name = entry.fileName;
+  if (maxBytes < 0 || entry.uncompressedSize > maxBytes) {
+    throw new OoxmlLimitError(`Expanded archive entry ${name} exceeds uncompressed safety limit.`);
+  }
+  const compressedSlice = bytes.subarray(payloadOffset, payloadOffset + entry.compressedSize);
+  if (compressedSlice.length !== entry.compressedSize) {
+    throw new Error(`Archive entry ${name} compressed payload is truncated.`);
+  }
+  if (entry.compressionMethod === 0) {
+    if (entry.compressedSize !== entry.uncompressedSize) {
+      throw new Error(
+        `Stored archive entry ${name} has mismatched compressed and uncompressed sizes.`,
+      );
+    }
+    return {
+      bytes: collect ? compressedSlice : undefined,
+      entryBytes: compressedSlice.length,
+      crc: NodeZlib.crc32(compressedSlice),
+    };
+  }
+
+  return await new Promise((resolve, reject) => {
+    const inflater = NodeZlib.createInflateRaw({ chunkSize: ZIP_INFLATE_CHUNK_BYTES });
+    const chunks: Buffer[] = [];
+    let entryBytes = 0;
+    let crc = 0;
+    let settled = false;
+
+    const fail = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      inflater.destroy();
+      reject(error);
+    };
+
+    inflater.on("data", (rawChunk: Buffer | Uint8Array | string) => {
+      if (settled) return;
+      const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+      entryBytes += chunk.length;
+      if (entryBytes > maxBytes || entryBytes > entry.uncompressedSize) {
+        fail(
+          new OoxmlLimitError(`Expanded archive entry ${name} exceeds uncompressed safety limit.`),
+        );
+        return;
+      }
+      crc = NodeZlib.crc32(chunk, crc);
+      if (collect) chunks.push(chunk);
+    });
+
+    inflater.on("error", (cause) => {
+      fail(
+        cause instanceof Error && cause.message
+          ? cause
+          : new Error(`Could not decompress archive entry ${name}.`),
+      );
+    });
+
+    inflater.on("end", () => {
+      if (settled) return;
+      if (inflater.bytesWritten !== entry.compressedSize) {
+        fail(
+          new Error(
+            `Archive entry ${name} did not consume its entire compressed payload (${inflater.bytesWritten} of ${entry.compressedSize} bytes consumed).`,
+          ),
+        );
+        return;
+      }
+      if (entryBytes !== entry.uncompressedSize) {
+        fail(new Error(`Archive entry ${name} decompressed size mismatch.`));
+        return;
+      }
+      settled = true;
+      resolve({
+        bytes: collect ? Buffer.concat(chunks, entryBytes) : undefined,
+        entryBytes,
+        crc,
+      });
+    });
+
+    void (async () => {
+      try {
+        for (
+          let offset = 0;
+          offset < compressedSlice.length && !settled && !inflater.destroyed;
+          offset += ZIP_INFLATE_CHUNK_BYTES
+        ) {
+          const slice = compressedSlice.subarray(
+            offset,
+            Math.min(compressedSlice.length, offset + ZIP_INFLATE_CHUNK_BYTES),
+          );
+          if (!inflater.write(slice)) {
+            await new Promise<void>((resumeWrite) => {
+              const done = () => {
+                inflater.off("drain", done);
+                inflater.off("close", done);
+                inflater.off("end", done);
+                inflater.off("error", done);
+                resumeWrite();
+              };
+              inflater.once("drain", done);
+              inflater.once("close", done);
+              inflater.once("end", done);
+              inflater.once("error", done);
+            });
+          }
+        }
+        if (!settled && !inflater.destroyed) inflater.end();
+      } catch (cause) {
+        fail(
+          cause instanceof Error && cause.message
+            ? cause
+            : new Error(`Could not read archive entry ${name}.`),
+        );
+      }
+    })();
+  });
+}
+
+export interface ScanOoxmlZipOptions {
+  readonly maxEntries: number;
+  readonly maxTotalUncompressedBytes: number;
+  readonly maxEntryBytes: (entryName: string) => number;
+  readonly collectEntry?: (entryName: string) => boolean;
+  readonly validateEntryName?: (entryName: string) => string | undefined;
+  readonly onEntry?: (entry: {
+    readonly name: string;
+    readonly bytes: Buffer | undefined;
+  }) => string | undefined;
+}
+
+/**
+ * Strictly scans and bounds every member of an in-memory OOXML ZIP archive:
+ * checks entry count, unsafe paths, Unix symlinks, case-insensitive duplicates,
+ * raw local/central header parity, streaming inflate bounds through EOF, and CRC32.
+ */
+export async function scanOoxmlZipBuffer(
+  bytes: Buffer,
+  options: ScanOoxmlZipOptions,
+): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: string }> {
+  let zip: Yauzl.ZipFile;
+  try {
+    zip = await new Promise<Yauzl.ZipFile>((resolve, reject) => {
+      Yauzl.fromBuffer(
+        bytes,
+        {
+          lazyEntries: true,
+          autoClose: false,
+          validateEntrySizes: true,
+          strictFileNames: true,
+        },
+        (error, result) =>
+          error || !result
+            ? reject(error ?? new Error("Could not open the verified archive."))
+            : resolve(result),
+      );
+    });
+  } catch (error) {
+    return {
+      ok: false,
+      reason: error instanceof Error && error.message ? error.message : "Could not open archive.",
+    };
+  }
+
+  if (zip.entryCount > options.maxEntries) {
+    zip.close();
+    return {
+      ok: false,
+      reason: `Archive has ${zip.entryCount} entries, exceeding the ${options.maxEntries} entry limit.`,
+    };
+  }
+
+  const names = new Set<string>();
+  let entryCount = 0;
+  let totalDeclaredBytes = 0;
+  let totalActualBytes = 0;
+
+  try {
+    return await new Promise<
+      { readonly ok: true } | { readonly ok: false; readonly reason: string }
+    >((resolve) => {
+      let settled = false;
+      const finish = (
+        result: { readonly ok: true } | { readonly ok: false; readonly reason: string },
+      ) => {
+        if (settled) return;
+        settled = true;
+        resolve(result);
+      };
+
+      zip.on("error", (cause: unknown) => {
+        finish({
+          ok: false,
+          reason:
+            cause instanceof Error && cause.message
+              ? cause.message
+              : "The archive could not be read.",
+        });
+      });
+      zip.on("end", () => finish({ ok: true }));
+      zip.on("entry", (entry: Yauzl.Entry) => {
+        void (async () => {
+          entryCount += 1;
+          if (entryCount > options.maxEntries) {
+            finish({
+              ok: false,
+              reason: `Archive exceeds the ${options.maxEntries} entry limit.`,
+            });
+            return;
+          }
+          const name = entry.fileName;
+          if (isUnsafeZipEntryPath(name)) {
+            finish({ ok: false, reason: `Unsafe archive entry path: ${name}` });
+            return;
+          }
+          if (isUnixSymlinkZipEntry(entry)) {
+            finish({
+              ok: false,
+              reason: `Symbolic link archive entry is not permitted: ${name}`,
+            });
+            return;
+          }
+          const lowerName = name.toLowerCase();
+          if (names.has(lowerName)) {
+            finish({ ok: false, reason: `Duplicate archive entry: ${name}` });
+            return;
+          }
+          names.add(lowerName);
+          const inspectedHeader = inspectRawZipEntryHeader(bytes, entry);
+          if (!inspectedHeader.ok) {
+            finish({ ok: false, reason: inspectedHeader.reason });
+            return;
+          }
+          if (name.endsWith("/") && (entry.compressedSize !== 0 || entry.uncompressedSize !== 0)) {
+            finish({
+              ok: false,
+              reason: `Directory archive entry must not contain file data: ${name}`,
+            });
+            return;
+          }
+          if (entry.compressionMethod === 0 && entry.compressedSize !== entry.uncompressedSize) {
+            finish({
+              ok: false,
+              reason: `Stored archive entry ${name} has mismatched compressed and uncompressed sizes.`,
+            });
+            return;
+          }
+          const nameError = options.validateEntryName?.(name);
+          if (nameError !== undefined) {
+            finish({ ok: false, reason: nameError });
+            return;
+          }
+          const maxEntryBytes = options.maxEntryBytes(name);
+          if (entry.uncompressedSize > maxEntryBytes) {
+            finish({
+              ok: false,
+              reason: `Archive entry ${name} exceeds ${maxEntryBytes} bytes.`,
+            });
+            return;
+          }
+          totalDeclaredBytes += entry.uncompressedSize;
+          if (totalDeclaredBytes > options.maxTotalUncompressedBytes) {
+            finish({
+              ok: false,
+              reason: `Expanded archive content exceeds ${options.maxTotalUncompressedBytes} byte safety limit.`,
+            });
+            return;
+          }
+          const remainingTotalBytes = options.maxTotalUncompressedBytes - totalActualBytes;
+          const allowedEntryBytes = Math.min(maxEntryBytes, remainingTotalBytes);
+          const collect = options.collectEntry?.(name) ?? false;
+          const streamed = await readBoundedZipEntryPayload(
+            bytes,
+            entry,
+            inspectedHeader.payloadOffset,
+            allowedEntryBytes,
+            collect,
+          );
+          totalActualBytes += streamed.entryBytes;
+          if (totalActualBytes > options.maxTotalUncompressedBytes) {
+            finish({
+              ok: false,
+              reason: `Expanded archive content exceeds ${options.maxTotalUncompressedBytes} byte safety limit.`,
+            });
+            return;
+          }
+          if (streamed.crc !== entry.crc32) {
+            finish({ ok: false, reason: `CRC32 mismatch on archive entry: ${name}` });
+            return;
+          }
+          const entryError = options.onEntry?.({ name, bytes: streamed.bytes });
+          if (entryError !== undefined) {
+            finish({ ok: false, reason: entryError });
+            return;
+          }
+          if (!settled) zip.readEntry();
+        })().catch((cause: unknown) => {
+          finish({
+            ok: false,
+            reason:
+              cause instanceof Error && cause.message
+                ? cause.message
+                : `Could not read archive entry ${entry.fileName}.`,
+          });
+        });
+      });
+      zip.readEntry();
+    });
+  } finally {
+    zip.close();
+  }
+}
+
+export interface ParseOoxmlXmlNSOptions {
+  readonly onOpenTag?: (tag: SaxesTagNS, depth: number) => void;
+  readonly onCloseTag?: (depth: number) => void;
+  readonly onText?: (text: string) => void;
+}
+
+/**
+ * Strictly validates UTF-8 XML with namespace awareness, rejecting NUL bytes and DTD/ENTITY declarations.
+ */
+export function parseOoxmlXmlNS(
+  bytes: Buffer,
+  options: ParseOoxmlXmlNSOptions = {},
+):
+  | {
+      readonly ok: true;
+      readonly rootLocal: string | undefined;
+      readonly rootUri: string | undefined;
+    }
+  | { readonly ok: false; readonly reason: string } {
+  let rootLocal: string | undefined;
+  let rootUri: string | undefined;
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    if (text.includes("\0")) return { ok: false, reason: "XML contains NUL bytes." };
+    if (/<!(?:DOCTYPE|ENTITY)\b/iu.test(text)) {
+      return { ok: false, reason: "XML DTD and entity declarations are not allowed." };
+    }
+    const parser = new SaxesParser({ xmlns: true });
+    let depth = 0;
+    parser.on("doctype", () => {
+      throw new Error("XML DTD declarations are not allowed.");
+    });
+    parser.on("opentag", (tag) => {
+      depth += 1;
+      if (rootLocal === undefined) {
+        rootLocal = tag.local;
+        rootUri = tag.uri;
+      }
+      options.onOpenTag?.(tag, depth);
+    });
+    parser.on("text", (value) => {
+      options.onText?.(value);
+    });
+    parser.on("closetag", () => {
+      options.onCloseTag?.(depth);
+      depth -= 1;
+    });
+    parser.write(text).close();
+  } catch (error) {
+    return { ok: false, reason: error instanceof Error ? error.message : "Malformed XML." };
+  }
+  return { ok: true, rootLocal, rootUri };
+}
+
+export function validateOoxmlXmlWellFormed(
+  bytes: Buffer,
+  requireRootLocal?: string,
+): string | undefined {
+  const parsed = parseOoxmlXmlNS(bytes);
+  if (!parsed.ok) return parsed.reason;
+  if (requireRootLocal !== undefined && parsed.rootLocal !== requireRootLocal) {
+    return `Expected root element <${requireRootLocal}>, found <${parsed.rootLocal ?? "none"}>.`;
+  }
+  return undefined;
 }

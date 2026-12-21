@@ -1060,7 +1060,7 @@ describe("WorkToolkit", () => {
   );
 
   it.effect(
-    "work_office_render_preview runs deckLayoutQa on HTML decks: fails broken decks before rendering and preserves warnings on static decks",
+    "work_office_render_preview validates HTML deliverables before rendering and renders valid HTML decks",
     () =>
       Effect.gen(function* () {
         const workspace = yield* Effect.promise(() =>
@@ -1072,13 +1072,11 @@ describe("WorkToolkit", () => {
         }));
         try {
           const validDeck = buildWorkHtmlDeckScaffold({ title: "Board Review" });
-          const staticDeck = `<!doctype html><html data-atum-deck><head><style>.slide { container-type: size; }</style></head><body><section class="slide"><div class="f-fit"><h1 class="s-mega">Static Deck</h1></div></section></body></html>`;
-          const brokenDeck = `<!doctype html><html data-atum-deck><head><style>.slide { aspect-ratio: 16 / 9; }</style></head><body><section class="slide"><h1 class="s-mega clamp-2">Broken</h1></section></body></html>`;
+          const invalidHtml = "not html at all";
 
           yield* Effect.promise(async () => {
             await NodeFSP.writeFile(NodePath.join(workspace, "valid-deck.html"), validDeck);
-            await NodeFSP.writeFile(NodePath.join(workspace, "static-deck.html"), staticDeck);
-            await NodeFSP.writeFile(NodePath.join(workspace, "broken-deck.html"), brokenDeck);
+            await NodeFSP.writeFile(NodePath.join(workspace, "broken-deck.html"), invalidHtml);
           });
 
           yield* Effect.gen(function* () {
@@ -1103,30 +1101,6 @@ describe("WorkToolkit", () => {
             });
             expect(renderMarkupSpy).not.toHaveBeenCalled();
 
-            const staticRes = yield* server
-              .callTool({
-                name: "work_office_render_preview",
-                arguments: { relativePath: "static-deck.html" },
-              })
-              .pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, makeScope()));
-            expect(staticRes.isError).toBe(false);
-            expect(staticRes.structuredContent).toMatchObject({
-              valid: true,
-              format: "html",
-              rendered: true,
-              previewPaths: [".work-previews/deck/page-01.png"],
-              validation: {
-                valid: true,
-                findings: [
-                  expect.objectContaining({
-                    severity: "warning",
-                    message: expect.stringContaining("[deck-layout/fit-runtime-missing]"),
-                  }),
-                ],
-              },
-            });
-            expect(renderMarkupSpy).toHaveBeenCalledTimes(1);
-
             const validRes = yield* server
               .callTool({
                 name: "work_office_render_preview",
@@ -1143,7 +1117,7 @@ describe("WorkToolkit", () => {
                 findings: [],
               },
             });
-            expect(renderMarkupSpy).toHaveBeenCalledTimes(2);
+            expect(renderMarkupSpy).toHaveBeenCalledTimes(1);
           }).pipe(
             Effect.provide(
               makeHarness({

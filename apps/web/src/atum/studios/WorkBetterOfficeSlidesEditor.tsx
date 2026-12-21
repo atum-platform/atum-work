@@ -1,6 +1,6 @@
 /**
  * Slides studio editor: BetterOffice's presentation editor (Apache-2.0, unmodified) wired to
- * ArtifactFileSync (5.4), awareness and typed journal entries (5.2) and bound live edits (5.5).
+ * `useWorkStudioSession`, awareness and typed journal entries (5.2), and bound live edits (5.5).
  * An error the engine cannot recover from hands the file to the read-only viewer (`onRefused`).
  */
 import { configureFontCdn } from "@betteroffice/fonts";
@@ -12,31 +12,20 @@ import {
   ToolbarGroup,
   ToolbarSeparator,
   definePptxPlugin,
-  type PptxAsyncEditorApi,
   type PptxAsyncEditorAccess,
+  type PptxAsyncEditorApi,
   type PptxCommandStore,
   type PptxPluginContext,
   type PptxPluginEvent,
   type PptxPluginGeometry,
   type PptxPluginSelection,
 } from "@betteroffice/pptx-react";
-import type {
-  AssetResource,
-  EnvironmentId,
-  ScopedThreadRef,
-  WorkPanelBrokerLiveEditRequest,
-  WorkPanelHighlightTarget,
-} from "@t3tools/contracts";
-import {
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
+import type { WorkPanelBrokerLiveEditRequest } from "@t3tools/contracts";
 import {
   CheckIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   CopyIcon,
-  InfoIcon,
   LockIcon,
   MessageSquareTextIcon,
   PlayIcon,
@@ -44,60 +33,21 @@ import {
   Trash2Icon,
   XIcon,
 } from "lucide-react";
-import {
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type ReactNode,
-} from "react";
-import { createRoot, type Root } from "react-dom/client";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 
-import { useAssetUrlRefresh } from "~/assets/assetUrls";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
-import {
-  Dialog,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogPopup,
-  DialogTitle,
-} from "~/components/ui/dialog";
-import { Spinner } from "~/components/ui/spinner";
 import { toastManager } from "~/components/ui/toast";
-import {
-  ArtifactFileSync,
-  bytesToBase64,
-  sha256Hex,
-  type ArtifactFileSyncState,
-  type ArtifactWriteOutcome,
-  type ArtifactWriteRequest,
-} from "~/components/files/artifactFileSync";
-import { OFFICE_PREVIEW_MAX_BYTES } from "~/components/files/officePreviewProtocol";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { isMacPlatform } from "~/lib/utils";
-import { projectEnvironment } from "~/state/projects";
-import { useAtomCommand } from "~/state/use-atom-command";
 
-import { WorkConflictResolver } from "../WorkConflictResolver";
 import { useWorkCoworkLocale } from "../workCoworkW2bCopy";
 import { formatWorkCoworkW3Copy, shortcutChord, type WorkCoworkW3Copy } from "../workCoworkW3Copy";
 import {
-  getWorkEditorMountKey,
-  queueWorkUserEdits,
   selectWorkFileViewState,
   usePresentationSlideStore,
   useWorkFileViewStore,
 } from "../workPanel";
-import { attachWorkEditor } from "../workPanelTransport";
-import {
-  registerWorkEditorReload,
-  reportWorkEditorReloaded,
-  useWorkHistoryTransport,
-} from "../workVersionHistory";
-import { displayFileName, replacementKind } from "../workVersionHistory.logic";
 import { slidesEngineTranslations } from "./slidesI18n";
 import {
   slidesJournalEntries,
@@ -111,51 +61,36 @@ import {
   type SlidesLiveEditorApi,
   type SlidesSelectedTarget,
 } from "./slidesLiveEdits";
-import { isWorkSlidesCanvasEditingEnabled } from "./workSlidesStudioFlag";
+import {
+  StudioConfirmDialog,
+  StudioConflictBanner,
+  StudioLiveUndoHint,
+  StudioLoading,
+  StudioSaveStatus,
+  StudioWorkerHost,
+  type WorkOfficeStudioBaseProps,
+} from "./WorkOfficeStudioShell";
+import { useBindWorkStudioHandlers, useWorkStudioSession } from "./useWorkStudioSession";
+import { isWorkSlidesCanvasEditingEnabled } from "./workStudioFlag";
 
-// No font request may leave the machine: deck fonts come from the bundled packs only, served
-// by the app itself (plan 6.4, BO-3).
+// No font request may leave the machine: deck fonts come from the bundled packs only.
 configureFontCdn({ baseUrl: false });
 
 /** Who proposals are staged as (BetterOffice shows it on each proposal). */
 export const SLIDES_ASSISTANT_ID = "Atum Assistant";
-const LIVE_UNDO_HINT_MS = 6_000;
 const HIGHLIGHT_MS = 1_600;
 const OUTLINE_REFRESH_MS = 300;
 const NO_FONTS: never[] = [];
 
-export interface WorkSlidesEditorProps {
-  readonly environmentId: EnvironmentId;
-  readonly threadRef?: ScopedThreadRef | undefined;
-  readonly resource: AssetResource;
-  readonly cwd: string;
-  readonly relativePath: string;
-  /** Moves when the file changes on disk, including after our own saves. */
-  readonly revision: string | null;
-  /** Increments when an explicit refresh is requested (e.g. work_open_file refresh: true). */
-  readonly refreshRevision?: number | undefined;
+export interface WorkSlidesEditorProps extends WorkOfficeStudioBaseProps {
   /** 1-based slide a `work_open_file` request shows. */
   readonly targetSlide?: number | undefined;
-  readonly highlight?: WorkPanelHighlightTarget | undefined;
-  readonly navigationRequestId?: number | undefined;
-  /** The read-only viewer, shown when the editor cannot open this file. */
-  readonly fallback: ReactNode;
   /** The editor could not open or keep this file; the studio hands it to the viewer. */
   readonly onRefused: (reason: string) => void;
 }
 
-// Switching tabs detaches the DOM before the worker can finish saving. Keep just the native
-// editor alive for that flush. A fast reopen waits for it, including conflict recovery.
-interface SlidesDraft {
-  readonly bytes: Uint8Array;
-  readonly sha256: string;
-  readonly liveRequestIds: ReadonlyArray<string>;
-  readonly journal: ReturnType<typeof slidesJournalEntries>;
-}
-const closingFiles = new Map<string, Promise<SlidesDraft | null>>();
+type SlidesJournalEntry = ReturnType<typeof slidesJournalEntries>[number];
 
-// Presence belongs to the sending connection and is stripped on server hydration.
-// Keep only the last selected shape id on this device, never its text or a broker binding.
 function cursorKey(file: WorkSlidesEditorProps) {
   return (
     "work.slidesStudio.cursor:" +
@@ -172,11 +107,9 @@ interface PendingProposal {
 
 interface TrackedSelection extends SlidesSelectedTarget {
   readonly label: string;
-  /** The shape's name, for the badge. */
   readonly name?: string | undefined;
 }
 
-/** Overlay state the plugin's overlay reads: a flashed shape. */
 function createOverlayStore() {
   let flash: { readonly slideId: string; readonly shapeId: string } | null = null;
   const listeners = new Set<() => void>();
@@ -193,80 +126,6 @@ function createOverlayStore() {
   };
 }
 type OverlayStore = ReturnType<typeof createOverlayStore>;
-
-function WorkerHost({
-  rootRef,
-  children,
-  onError,
-}: {
-  readonly rootRef: { current: Root | null };
-  readonly children: ReactNode;
-  readonly onError: () => void;
-}) {
-  const host = useRef<HTMLDivElement>(null);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- The file sync owner releases this worker root after its final async flush.
-  useLayoutEffect(() => {
-    if (!host.current) return;
-    rootRef.current ??= createRoot(host.current, { onUncaughtError: onError });
-    rootRef.current.render(children);
-  });
-  return <div ref={host} className="flex min-h-0 flex-1 flex-col" />;
-}
-
-function isStaleWrite(error: unknown): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "failure" in error &&
-    (error as { readonly failure?: unknown }).failure === "stale_file"
-  );
-}
-
-function StudioLoading(props: { readonly label: string }) {
-  return (
-    <div
-      role="status"
-      className="flex min-h-0 flex-1 items-center justify-center gap-2 text-xs text-muted-foreground"
-      data-work-slides-studio-loading=""
-    >
-      <Spinner className="size-3.5" />
-      <span>{props.label}</span>
-    </div>
-  );
-}
-
-function SaveStatus(props: {
-  readonly status: "saved" | "saving" | "unsaved" | "failed";
-  readonly onRetry: () => void;
-  readonly copy: WorkCoworkW3Copy;
-}) {
-  const { copy } = props;
-  if (props.status === "failed") {
-    return (
-      <span className="flex items-center gap-1.5 text-xs text-warning-foreground" role="alert">
-        {copy("work.cowork.w3.common.statusSaveFailed")}
-        <Button size="xs" variant="outline" onClick={props.onRetry}>
-          {copy("work.cowork.w3.common.retrySaveAction")}
-        </Button>
-      </span>
-    );
-  }
-  const label =
-    props.status === "saving"
-      ? copy("work.cowork.w3.common.statusSaving")
-      : props.status === "unsaved"
-        ? copy("work.cowork.w3.common.statusUnsaved")
-        : copy("work.cowork.w3.common.statusSaved");
-  return (
-    <span
-      role="status"
-      className="text-xs text-muted-foreground tabular-nums"
-      data-work-slides-save-status={props.status}
-    >
-      {label}
-    </span>
-  );
-}
 
 function FlashOverlay(props: {
   readonly store: OverlayStore;
@@ -287,7 +146,6 @@ function FlashOverlay(props: {
   );
 }
 
-/** The studio's one plugin: awareness events and the flash overlay. */
 function createAwarenessPlugin(handlers: {
   readonly store: OverlayStore;
   readonly onContext: (context: PptxPluginContext<null>) => void;
@@ -306,21 +164,18 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
   const locale = useWorkCoworkLocale();
   const copy: WorkCoworkW3Copy = (key, ...args) => formatWorkCoworkW3Copy(key, locale, ...args);
   const translations = slidesEngineTranslations(locale);
-  const refreshUrl = useAssetUrlRefresh(props.environmentId, props.resource);
-  const writeFile = useAtomCommand(projectEnvironment.writeFile, { reportFailure: false });
-  const historyTransport = useWorkHistoryTransport();
-  const latest = useRef({ refreshUrl, writeFile, props, historyTransport, copy });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Publishes this render's callbacks to the long-lived file sync ports.
+  const latestProps = useRef(props);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keeps latest props readable inside long-lived editor callbacks.
   useEffect(() => {
-    latest.current = { refreshUrl, writeFile, props, historyTransport, copy };
+    latestProps.current = props;
   });
 
-  const workerRoot = useRef<Root | null>(null);
-  const [draftKey] = useState(() =>
-    props.threadRef
-      ? getWorkEditorMountKey(props.threadRef, props.relativePath)
-      : JSON.stringify([props.environmentId, props.cwd, props.relativePath]),
-  );
+  const session = useWorkStudioSession<PptxAsyncEditorApi, SlidesJournalEntry>({
+    kind: "slides",
+    props,
+    requireApiForRevisionCheck: true,
+  });
+
   const [savedView] = useState(() =>
     selectWorkFileViewState(
       useWorkFileViewStore.getState().byFileKey,
@@ -328,23 +183,8 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
       props.relativePath,
     ),
   );
-  const [initial, setInitial] = useState<
-    | { readonly status: "loading" }
-    | { readonly status: "ready"; readonly bytes: Uint8Array; readonly sha256: string }
-    | { readonly status: "failed" }
-  >({ status: "loading" });
-  // The bytes the engine shows; a disk reload replaces them (the engine reopens the deck).
   const [deck, setDeck] = useState<Uint8Array | null>(null);
-  const [api, setApi] = useState<PptxAsyncEditorApi | null>(null);
   const [readOnly, setReadOnly] = useState(() => savedView?.mode === "view");
-  const [syncState, setSyncState] = useState<ArtifactFileSyncState>({
-    conflict: false,
-    saveFailed: false,
-  });
-  const [saving, setSaving] = useState(false);
-  const [dirty, setDirty] = useState(false);
-  const [conflictSha256, setConflictSha256] = useState<string>();
-  const [conflictByAssistant, setConflictByAssistant] = useState(false);
   const [selection, setSelection] = useState<TrackedSelection | null>(null);
   const [slide, setSlide] = useState<{ readonly current: number; readonly count: number }>({
     current: savedView?.slide ?? 1,
@@ -353,79 +193,34 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
   const [proposals, setProposals] = useState<ReadonlyArray<PendingProposal>>([]);
   const decidingRef = useRef<Promise<void> | null>(null);
   const [deciding, setDeciding] = useState(false);
-  const closingRef = useRef(false);
-  const pendingDraftRef = useRef<SlidesDraft | null>(null);
-  const [liveUndoHint, setLiveUndoHint] = useState(false);
   const [commands, setCommands] = useState<PptxCommandStore | null>(null);
   const [notesHidden, setNotesHidden] = useState(false);
   const [deleteDialog, setDeleteDialog] = useState<number | null>(null);
   const [canvasEditing] = useState(isWorkSlidesCanvasEditingEnabled);
   const canvasPress = useRef<{ pointerId: number; x: number; y: number } | null>(null);
 
-  const apiRef = useRef<PptxAsyncEditorApi | null>(null);
   const accessRef = useRef<PptxAsyncEditorAccess | null>(null);
-  const syncRef = useRef<ArtifactFileSync | null>(null);
   const readOnlyRef = useRef(readOnly);
-  const registrationRef = useRef<ReturnType<typeof attachWorkEditor> | null>(null);
-  const reloadRegistrationRef = useRef<(() => void) | null>(null);
   const contextRef = useRef<PptxPluginContext<null> | null>(null);
   const [overlay] = useState(createOverlayStore);
   const selectionRef = useRef<TrackedSelection | null>(null);
   const rawSelectionRef = useRef<PptxPluginSelection>(null);
   const restoredRef = useRef(false);
   const proposalsRef = useRef<ReadonlyArray<PendingProposal>>([]);
-  // The deck as the person last saw it settle (labels, slide count) and as the journal last
-  // described it; a manual edit is the difference between the two at save time.
   const outlineRef = useRef<SlidesOutline>([]);
   const baselineRef = useRef<SlidesOutline | null>(null);
-  const manualDirtyRef = useRef(false);
-  const carriedEntriesRef = useRef<ReturnType<typeof slidesJournalEntries>>([]);
-  // Deck versions the studio itself produced (loads, live edits, proposal decisions).
-  const ownVersionsRef = useRef(new Set<string>());
-  const liveDepthRef = useRef(0);
-  const reloadingRef = useRef(false);
-  const versionsDuringLiveRef = useRef<string[]>([]);
-  const refusedRef = useRef(false);
-  const liveUndoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const carriedEntriesRef = useRef<SlidesJournalEntry[]>([]);
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const outlineTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // Bytes recovered from a failed engine session, saved before the studio steps aside.
-  const recoveryRef = useRef<Uint8Array | null>(null);
 
-  const refuse = (reason: string) => {
-    if (refusedRef.current) return;
-    refusedRef.current = true;
-    latest.current.props.onRefused(reason);
-  };
-
-  const updateView = (
-    patch: Parameters<ReturnType<typeof useWorkFileViewStore.getState>["updateFileView"]>[2],
-  ) => {
-    const current = latest.current.props;
-    if (current.threadRef === undefined) return;
-    useWorkFileViewStore.getState().updateFileView(current.threadRef, current.relativePath, patch);
-  };
-
-  const readDisk = async (): Promise<Uint8Array> => {
-    const url = await latest.current.refreshUrl();
-    if (!url) throw new Error("The file is unavailable.");
-    const response = await fetch(url, { cache: "no-store" });
-    if (!response.ok) throw new Error("The file could not be loaded.");
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    if (bytes.byteLength > OFFICE_PREVIEW_MAX_BYTES) throw new Error("The file is too large.");
-    return bytes;
-  };
-
-  /** Reads the deck's outline (after pending input) and keeps it for labels and counts. */
   const readOutline = async (editor: PptxAsyncEditorApi): Promise<SlidesOutline | null> => {
     const result = await editor.readContent();
-    if (!result.ok || apiRef.current !== editor) return null;
+    if (!result.ok || session.getApi() !== editor) return null;
     const outline = slidesOutline(result.slides);
     outlineRef.current = outline;
     return outline;
   };
 
-  /** The selection label and badge for a raw engine selection, from the cached outline. */
   const describeSelection = (raw: PptxPluginSelection): TrackedSelection | null => {
     if (raw === null) return null;
     const shapeId = raw.target.kind === "slide" ? undefined : raw.target.shapeId;
@@ -448,26 +243,25 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
     const count = Math.max(outlineRef.current.length, 1);
     setSlide({ current, count });
     if (!restoredRef.current) return;
-    updateView({ slide: Math.min(current, count), slideCount: count });
-    const ref = latest.current.props.threadRef;
+    session.updateView({ slide: Math.min(current, count), slideCount: count });
+    const ref = latestProps.current.threadRef;
     if (ref !== undefined) {
       usePresentationSlideStore
         .getState()
-        .setPresentationSlide(ref, latest.current.props.relativePath, current, count);
+        .setPresentationSlide(ref, latestProps.current.relativePath, current, count);
     }
   };
 
-  /** Tracks and, once the view is restored, reports the selection: label, badge, slide. */
   const reportSelection = (raw: PptxPluginSelection) => {
     rawSelectionRef.current = raw;
     const tracked = describeSelection(raw);
     selectionRef.current = tracked;
     if (!restoredRef.current) return;
     setSelection(tracked);
-    updateView({ selection: tracked?.label ?? "" });
+    session.updateView({ selection: tracked?.label ?? "" });
     if (tracked !== null) reportSlide(tracked.slide);
     try {
-      const key = cursorKey(latest.current.props);
+      const key = cursorKey(latestProps.current);
       if (tracked?.shapeId === undefined) localStorage.removeItem(key);
       else
         localStorage.setItem(
@@ -479,12 +273,11 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
     }
   };
 
-  /** Refreshes the outline after the deck changed, then the label that depends on it. */
   const scheduleOutlineRefresh = () => {
     if (outlineTimerRef.current !== null) clearTimeout(outlineTimerRef.current);
     outlineTimerRef.current = setTimeout(() => {
-      const editor = apiRef.current;
-      if (editor === null || reloadingRef.current) return;
+      const editor = session.getApi();
+      if (editor === null || session.isReloading()) return;
       void readOutline(editor)
         .then((outline) => {
           if (outline === null) return;
@@ -495,20 +288,11 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
     }, OUTLINE_REFRESH_MS);
   };
 
-  const markManualEdit = () => {
-    manualDirtyRef.current = true;
-    syncRef.current?.edited();
-    setDirty(true);
-    updateView({ dirty: true });
-    registrationRef.current?.refresh();
-  };
-
-  /** The person's changes since the journal's baseline, carried until a save lands. */
   const captureManualEdits = async (editor: PptxAsyncEditorApi) => {
-    if (!manualDirtyRef.current) return;
-    manualDirtyRef.current = false;
+    if (!session.isManualDirty()) return;
+    session.setManualDirty(false);
     const outline = await readOutline(editor);
-    const path = latest.current.props.relativePath;
+    const path = latestProps.current.relativePath;
     if (outline === null) {
       carriedEntriesRef.current.push(slidesOpaqueEntry(path));
       return;
@@ -521,128 +305,20 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
     baselineRef.current = outline;
   };
 
-  /** Runs assistant work: the person's edits are described first, the result is not theirs. */
   const asAssistantChange = async <T,>(mutation: () => Promise<T>): Promise<T> => {
-    const editor = apiRef.current;
+    const editor = session.getApi();
     if (editor !== null) await captureManualEdits(editor);
-    liveDepthRef.current += 1;
-    versionsDuringLiveRef.current = [];
-    let resultVersion: string | undefined;
-    try {
-      const result = await mutation();
-      const value = result as { version?: unknown };
-      resultVersion = typeof value?.version === "string" ? value.version : undefined;
-      if (resultVersion !== undefined && !versionsDuringLiveRef.current.includes(resultVersion)) {
-        const recent = ownVersionsRef.current;
-        recent.add(resultVersion);
-        if (recent.size > 64) recent.delete(recent.values().next().value!);
-      }
-      return result;
-    } finally {
-      liveDepthRef.current -= 1;
-      const seen = versionsDuringLiveRef.current;
-      versionsDuringLiveRef.current = [];
-      // The assistant's change is the journal's new baseline, never the person's edit.
-      if (editor !== null && apiRef.current === editor) {
-        const after = await readOutline(editor).catch(() => null);
-        if (after !== null) baselineRef.current = after;
-      }
-      // A version other than the result: the person typed while the change ran.
-      if (seen.some((version) => version !== resultVersion)) markManualEdit();
-      scheduleOutlineRefresh();
-    }
+    return await session.runLiveMutation(mutation, {
+      afterMutation: async () => {
+        if (editor !== null && session.getApi() === editor) {
+          const after = await readOutline(editor).catch(() => null);
+          if (after !== null) baselineRef.current = after;
+        }
+        scheduleOutlineRefresh();
+      },
+    });
   };
 
-  const queueJournal = (entries: ReturnType<typeof slidesJournalEntries>) => {
-    const ref = latest.current.props.threadRef;
-    if (ref !== undefined && entries.length > 0) queueWorkUserEdits(ref, entries);
-  };
-
-  const write = async (request: ArtifactWriteRequest): Promise<ArtifactWriteOutcome> => {
-    const { writeFile: run, props: current } = latest.current;
-    setSaving(true);
-    const journal = carriedEntriesRef.current.splice(0);
-    let outcome: ArtifactWriteOutcome;
-    try {
-      const result = await run({
-        environmentId: current.environmentId,
-        input: {
-          cwd: current.cwd,
-          relativePath: current.relativePath,
-          contents: bytesToBase64(request.bytes),
-          encoding: "base64",
-          expectedSha256: request.baseSha256,
-          requestId: request.requestId,
-          ...(current.threadRef === undefined ? {} : { threadId: current.threadRef.threadId }),
-          ...(request.liveRequestIds.length > 0
-            ? { liveRequestIds: [...request.liveRequestIds] }
-            : {}),
-        },
-      });
-      if (result._tag === "Success") {
-        outcome =
-          result.value.alreadyCommitted && result.value.resultSha256 !== undefined
-            ? {
-                status: "already_committed",
-                resultSha256: result.value.resultSha256,
-                currentSha256: result.value.currentSha256 ?? null,
-              }
-            : {
-                status: "saved",
-                ...(result.value.resultSha256 === undefined
-                  ? {}
-                  : { resultSha256: result.value.resultSha256 }),
-              };
-      } else if (isAtomCommandInterrupted(result)) {
-        outcome = { status: "failed" };
-      } else {
-        outcome = isStaleWrite(squashAtomCommandFailure(result))
-          ? { status: "stale" }
-          : { status: "failed" };
-      }
-    } catch {
-      outcome = { status: "failed" };
-    } finally {
-      setSaving(false);
-    }
-    // The saved manual edits, as typed journal entries (plan 5.2); else with the next save.
-    if (outcome.status === "saved" || outcome.status === "already_committed") queueJournal(journal);
-    else carriedEntriesRef.current.unshift(...journal);
-    return outcome;
-  };
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loads the file's bytes once per mount; later disk changes go through the sync controller.
-  useEffect(() => {
-    let cancelled = false;
-    const closing = closingFiles.get(draftKey);
-    void Promise.resolve(closing)
-      .then(async (draft) => {
-        if (cancelled) return;
-        const bytes = draft?.bytes ?? (await readDisk());
-        const sha256 = draft?.sha256 ?? (await sha256Hex(bytes));
-        if (cancelled) return;
-        pendingDraftRef.current = draft ?? null;
-        setInitial({ status: "ready", bytes, sha256 });
-        // The engine may take the buffer into its worker; it gets its own copy.
-        setDeck(bytes.slice());
-        updateView({ baseSha256: sha256 });
-      })
-      .catch(() => {
-        if (!cancelled) setInitial({ status: "failed" });
-      });
-    return () => {
-      cancelled = true;
-    };
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The panel remounts the editor for another file.
-  }, []);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- A file the studio cannot read falls back to the read-only viewer.
-  useEffect(() => {
-    if (initial.status === "failed") refuse("load");
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- refuse reads the latest props.
-  }, [initial.status]);
-
-  /** Runs a navigation against a fresh plugin context (contexts are superseded by events). */
   const withContext = async <T,>(
     action: (context: PptxPluginContext<null>) => Promise<T>,
   ): Promise<T | null> => {
@@ -687,9 +363,8 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
     return navigate({ slideId: target.slideId, highlight: false });
   };
 
-  /** Reopen or relaunch: back to the saved slide and selected shape. */
   const restoreView = async () => {
-    const current = latest.current.props;
+    const current = latestProps.current;
     const saved = selectWorkFileViewState(
       useWorkFileViewStore.getState().byFileKey,
       current.threadRef,
@@ -724,7 +399,7 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
   };
 
   const navigationRequest = async () => {
-    const { highlight, targetSlide } = latest.current.props;
+    const { highlight, targetSlide } = latestProps.current;
     const outline = outlineRef.current;
     if (highlight?.kind === "slideShape") {
       const owner =
@@ -751,10 +426,10 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
   };
 
   const liveEdit = useStableCallback((event: WorkPanelBrokerLiveEditRequest) => {
-    const editor = apiRef.current;
+    const editor = session.getApi();
     const access = accessRef.current;
     const liveApi: SlidesLiveEditorApi | null =
-      editor === null || reloadingRef.current || closingRef.current || decidingRef.current
+      editor === null || session.isReloading() || session.isClosing() || decidingRef.current
         ? null
         : {
             version: () => editor.version(),
@@ -774,32 +449,21 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
     return answerSlidesLiveEdit(
       {
         api: () =>
-          apiRef.current === editor &&
-          !closingRef.current &&
-          !reloadingRef.current &&
+          session.getApi() === editor &&
+          !session.isClosing() &&
+          !session.isReloading() &&
           !decidingRef.current
             ? liveApi
             : null,
-        sync: () => syncRef.current,
-        relativePath: () => latest.current.props.relativePath,
+        sync: () => session.getSync(),
+        relativePath: () => latestProps.current.relativePath,
         readOnly: () => readOnlyRef.current,
         selection: () => selectionRef.current?.label,
         selectedTarget: () => selectionRef.current ?? undefined,
         navigate,
         assistantId: SLIDES_ASSISTANT_ID,
         asLiveMutation: asAssistantChange,
-        onApplied: ({ undoable }) => {
-          // executeLiveRequest has now advanced the version and recorded the live id.
-          const sync = syncRef.current;
-          if (!sync) return;
-          setDirty(sync.dirty);
-          registrationRef.current?.refresh();
-          updateView({ dirty: sync.dirty });
-          if (!undoable) return;
-          setLiveUndoHint(true);
-          if (liveUndoTimerRef.current !== null) clearTimeout(liveUndoTimerRef.current);
-          liveUndoTimerRef.current = setTimeout(() => setLiveUndoHint(false), LIVE_UNDO_HINT_MS);
-        },
+        onApplied: session.handleLiveApplied,
         onProposed: (proposal) => {
           proposalsRef.current = [
             ...proposalsRef.current.filter((entry) => entry.id !== proposal.id),
@@ -812,214 +476,90 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
     );
   });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Owns the file sync controller and broker registration for the loaded deck, and saves pending edits when the panel closes.
-  useEffect(() => {
-    if (initial.status !== "ready") return;
-    let registration: ReturnType<typeof attachWorkEditor> | undefined;
-    const sync = new ArtifactFileSync(
-      {
-        serialize: async () => {
-          const recovered = recoveryRef.current;
-          if (recovered !== null) return recovered;
-          const editor = apiRef.current;
-          if (editor === null || reloadingRef.current) return null;
-          const bytes = await editor.save();
-          await captureManualEdits(editor);
-          return new Uint8Array(bytes);
-        },
-        load: (bytes) => {
-          reloadingRef.current = true;
-          restoredRef.current = false;
-          selectionRef.current = null;
-          ownVersionsRef.current.clear();
-          baselineRef.current = null;
-          pendingDraftRef.current = null;
-          recoveryRef.current = null;
-          proposalsRef.current = [];
-          setLiveUndoHint(false);
-          setProposals([]);
-          setDeck(bytes.slice());
-        },
-        write,
-        readDisk,
-        onStateChange: (next) => {
-          if (recoveryRef.current && !sync.dirty && !next.saveFailed && !next.conflict)
-            refuse("engine");
-          setSyncState(next);
-          setDirty(sync.dirty);
-          setConflictSha256(sync.conflictDisk?.sha256);
-          updateView({ dirty: sync.dirty, baseSha256: sync.baseSha256 });
-          registration?.refresh();
-        },
-        onAdopt: (event) => {
-          const current = latest.current.props;
-          if (event.cause === "disk" && current.threadRef !== undefined) {
-            reportWorkEditorReloaded(current.threadRef, current.relativePath, event);
-          }
-        },
+  useBindWorkStudioHandlers(session, {
+    onInitialLoaded: ({ bytes }) => {
+      setDeck(bytes.slice());
+    },
+    serialize: async () => {
+      const recovered = session.getRecoveryBytes();
+      if (recovered !== null) return recovered;
+      const editor = session.getApi();
+      if (editor === null || session.isReloading()) return null;
+      const bytes = await editor.save();
+      await captureManualEdits(editor);
+      return new Uint8Array(bytes);
+    },
+    serializeForConflict: async () => {
+      const bytes = await session.getApi()?.save();
+      return bytes ? new Uint8Array(bytes) : null;
+    },
+    beforeWrite: () => carriedEntriesRef.current.splice(0),
+    afterWrite: (outcome, token) => {
+      const journal = token as SlidesJournalEntry[];
+      if (outcome.status === "saved" || outcome.status === "already_committed") {
+        session.queueJournal(journal);
+      } else {
+        carriedEntriesRef.current.unshift(...journal);
+      }
+    },
+    reloadMode: {
+      kind: "prop",
+      onBeforeStart: () => {
+        restoredRef.current = false;
+        selectionRef.current = null;
+        baselineRef.current = null;
+        proposalsRef.current = [];
+        setProposals([]);
       },
-      initial.sha256,
-    );
-    syncRef.current = sync;
-    closingRef.current = false;
-    const current = latest.current.props;
-    if (current.threadRef !== undefined) {
-      const editor = {
-        get dirty() {
-          return sync.dirty;
-        },
-        get editorInstanceId() {
-          return sync.editorInstanceId;
-        },
-        get editorVersion() {
-          return sync.editorVersion;
-        },
-        flush: async () => {
-          const ready = apiRef.current;
-          if (!ready || reloadingRef.current || decidingRef.current || liveDepthRef.current > 0)
-            return {
-              status: "dirty" as const,
-              diskSha256: sync.baseSha256,
-              editorVersion: sync.editorVersion,
-            };
-          // Drain accepted input even when onDocumentChange hasn't reached us yet.
-          await ready.version();
-          if (ready !== apiRef.current || reloadingRef.current || decidingRef.current)
-            return {
-              status: "dirty" as const,
-              diskSha256: sync.baseSha256,
-              editorVersion: sync.editorVersion,
-            };
-          return sync.flush();
-        },
-        lookupLiveRequest: (requestId: string) => sync.lookupLiveRequest(requestId),
-        liveEdit,
-      };
-      registration = attachWorkEditor(current.threadRef, current.relativePath, editor);
-      registrationRef.current = registration;
-      reloadRegistrationRef.current = registerWorkEditorReload(
-        current.threadRef,
-        current.relativePath,
-        sync,
-      );
-    }
-    return () => {
-      closingRef.current = true;
-      reloadRegistrationRef.current?.();
-      reloadRegistrationRef.current = null;
-      registration?.dispose();
-      if (registrationRef.current === registration) registrationRef.current = null;
-      const root = workerRoot.current;
-      workerRoot.current = null;
-      const editor = apiRef.current;
-      const close = async (): Promise<SlidesDraft | null> => {
-        if (!editor) return pendingDraftRef.current;
-        await decidingRef.current;
-        await editor.version().catch(() => undefined);
-        const result = await sync.flushForClose();
-        if (result.status === "clean") return null;
-        // A stale write must still present the same three-way choice on reopen.
-        const bytes = recoveryRef.current ?? (await editor.save());
-        await captureManualEdits(editor).catch(() => undefined);
+      onApplyBytes: (bytes) => setDeck(bytes),
+    },
+    liveEdit,
+    flushFromBroker: async (sync) => {
+      const ready = session.getApi();
+      if (!ready || session.isReloading() || decidingRef.current || session.isLiveActive()) {
         return {
-          bytes: new Uint8Array(bytes),
-          sha256: sync.baseSha256,
-          liveRequestIds: sync.pendingLiveRequestIds,
-          journal: carriedEntriesRef.current.splice(0),
+          status: "dirty" as const,
+          diskSha256: sync.baseSha256,
+          editorVersion: sync.editorVersion,
         };
+      }
+      await ready.version();
+      if (ready !== session.getApi() || session.isReloading() || decidingRef.current) {
+        return {
+          status: "dirty" as const,
+          diskSha256: sync.baseSha256,
+          editorVersion: sync.editorVersion,
+        };
+      }
+      return sync.flush();
+    },
+    waitBeforeCloseFlush: async (editor) => {
+      await decidingRef.current;
+      await editor.version().catch(() => undefined);
+    },
+    buildCloseDraft: async (editor, sync) => {
+      const bytes = session.getRecoveryBytes() ?? (await editor.save());
+      await captureManualEdits(editor).catch(() => undefined);
+      return {
+        bytes: new Uint8Array(bytes),
+        sha256: sync.baseSha256,
+        liveRequestIds: sync.pendingLiveRequestIds,
+        journal: carriedEntriesRef.current.splice(0),
       };
-      const closing = close()
-        .catch(() => pendingDraftRef.current)
-        .finally(() => {
-          syncRef.current = null;
-          sync.dispose();
-          root?.unmount();
-        });
-      closingFiles.set(draftKey, closing);
-      void closing.then((draft) => {
-        if (!draft && closingFiles.get(draftKey) === closing) closingFiles.delete(draftKey);
-      });
-    };
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The ports read the latest props through refs.
-  }, [initial]);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Re-binds the broker and restore registrations in place when an atomic starter rename changes relativePath without reloading bytes.
-  useEffect(() => {
-    registrationRef.current?.rebind(props.relativePath);
-    const sync = syncRef.current;
-    if (sync === null || props.threadRef === undefined || reloadRegistrationRef.current === null) {
-      return;
-    }
-    reloadRegistrationRef.current();
-    reloadRegistrationRef.current = registerWorkEditorReload(
-      props.threadRef,
-      props.relativePath,
-      sync,
-    );
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- threadRef is fixed for the editor's mount.
-  }, [props.relativePath]);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Asks version history whether the newer file came from the assistant, to word the conflict choices.
-  useEffect(() => {
-    const sync = syncRef.current;
-    const { props: current, historyTransport: transport } = latest.current;
-    if (!syncState.conflict || sync === null || current.threadRef === undefined) {
-      setConflictByAssistant(false);
-      return;
-    }
-    let cancelled = false;
-    setConflictByAssistant(false);
-    const loadedSha256 = sync.baseSha256;
-    void transport
-      .list({
-        environmentId: current.environmentId,
-        threadId: current.threadRef.threadId,
-        cwd: current.cwd,
-        relativePath: props.relativePath,
-      })
-      .then((listing) => {
-        if (!cancelled) {
-          setConflictByAssistant(
-            conflictSha256 === listing.currentSha256 &&
-              replacementKind(loadedSha256, listing.currentSha256, listing.entries) === "assistant",
-          );
-        }
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [syncState.conflict, conflictSha256, props.relativePath]);
-
-  const seenRevision = useRef(props.revision);
-  const seenRefreshRevision = useRef(props.refreshRevision);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- A new file revision or explicit refresh asks the controller to compare the disk with what the editor holds.
-  useEffect(() => {
-    if (initial.status !== "ready" || api === null) return;
-    const sync = syncRef.current;
-    if (!sync) return;
-    if (
-      seenRevision.current === props.revision &&
-      seenRefreshRevision.current === props.refreshRevision
-    ) {
-      return;
-    }
-    seenRevision.current = props.revision;
-    seenRefreshRevision.current = props.refreshRevision;
-    void sync.diskChanged();
-  }, [api, initial.status, props.revision, props.refreshRevision]);
+    },
+  });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Shows and flashes the slide or shape a work_open_file request names.
   useEffect(() => {
-    if (api === null || !restoredRef.current) return;
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- navigationRequest reads the latest props; a repeated work_open_file request navigates again.
+    if (session.api === null || !restoredRef.current) return;
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- navigationRequest reads latest props; repeated requests navigate again.
     void navigationRequest().catch(() => undefined);
-  }, [api, props.highlight, props.targetSlide, props.navigationRequestId]);
+  }, [session.api, props.highlight, props.targetSlide, props.navigationRequestId]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Clears the studio's timers when the editor unmounts.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Clears Slides-specific timers on unmount.
   useEffect(
     () => () => {
-      for (const timer of [liveUndoTimerRef, flashTimerRef, outlineTimerRef]) {
+      for (const timer of [flashTimerRef, outlineTimerRef]) {
         if (timer.current !== null) clearTimeout(timer.current);
       }
     },
@@ -1029,23 +569,15 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keeps the file view's mode in step so the tab reopens read-only or editable.
   useLayoutEffect(() => {
     readOnlyRef.current = readOnly;
-    updateView({ mode: readOnly ? "view" : "edit" });
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- updateView reads the latest props.
+    session.updateView({ mode: readOnly ? "view" : "edit" });
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- updateView reads latest props.
   }, [readOnly]);
 
   const onDocumentChange = useStableCallback((version: string) => {
-    if (liveDepthRef.current > 0 || reloadingRef.current) {
-      versionsDuringLiveRef.current.push(version);
-      return;
-    }
-    scheduleOutlineRefresh();
-    if (ownVersionsRef.current.has(version)) {
-      ownVersionsRef.current.delete(version);
-      return;
-    }
-    // All proposal decisions go through decideProposal. Mark manual input synchronously so
-    // a tab close or a clean-editor acknowledgement cannot overtake it.
-    markManualEdit();
+    session.handleDocumentVersion(version, {
+      includeReloading: true,
+      onNonLive: scheduleOutlineRefresh,
+    });
   });
 
   const onPluginEvent = useStableCallback(
@@ -1059,7 +591,7 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
           if (event.layout !== null) reportSlide(event.layout.slide);
           return;
         case "load": {
-          const editor = apiRef.current;
+          const editor = session.getApi();
           if (editor === null) return;
           void readOutline(editor)
             .then(async (outline) => {
@@ -1085,7 +617,6 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
   const onContext = useStableCallback((context: PptxPluginContext<null>) => {
     contextRef.current = context;
   });
-  // One plugin instance for the editor's life: a new definition would restart it.
   const [plugins] = useState(() => [
     createAwarenessPlugin({ store: overlay, onContext, onEvent: onPluginEvent }),
   ]);
@@ -1094,11 +625,10 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
     { id, requestId }: PendingProposal,
     decision: "accept" | "reject",
   ) => {
-    const editor = apiRef.current;
-    const sync = syncRef.current;
-    if (!editor || !sync || reloadingRef.current) return;
+    const editor = session.getApi();
+    const sync = session.getSync();
+    if (!editor || !sync || session.isReloading()) return;
     const command = decision === "accept" ? "proposalAccept" : "proposalReject";
-    // A just-staged proposal reaches the command store on the editor's next refresh.
     for (let attempt = 0; attempt < 20; attempt += 1) {
       if (editor.commands.getState(command, { proposalId: id }).enabled) break;
       await new Promise((resolve) => setTimeout(resolve, 50));
@@ -1113,8 +643,8 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
     const execute = () =>
       asAssistantChange(async () => {
         if (
-          editor !== apiRef.current ||
-          reloadingRef.current ||
+          editor !== session.getApi() ||
+          session.isReloading() ||
           (decision === "accept" && readOnlyRef.current)
         )
           throw new Error("Proposal target changed");
@@ -1125,9 +655,7 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
       });
     if (decision === "accept") {
       await sync.executeLiveRequest(requestId, execute, "accept");
-      setDirty(true);
-      updateView({ dirty: true });
-      registrationRef.current?.refresh();
+      session.markLiveDirty();
     } else await execute();
     proposalsRef.current = proposalsRef.current.filter((entry) => entry.id !== id);
     setProposals(proposalsRef.current);
@@ -1141,16 +669,14 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
   };
 
   const decideProposals = (decision: "accept" | "reject", id?: string) => {
-    if (decidingRef.current || liveDepthRef.current > 0) return;
+    if (decidingRef.current || session.isLiveActive()) return;
     setDeciding(true);
     decidingRef.current = (async () => {
       for (const proposal of proposalsRef.current) {
         if (id === undefined || id === proposal.id) await decideProposal(proposal, decision);
       }
     })()
-      .catch(() => {
-        // A refused decision leaves the proposal in place for another attempt.
-      })
+      .catch(() => undefined)
       .finally(() => {
         decidingRef.current = null;
         setDeciding(false);
@@ -1168,8 +694,6 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
     await commands.execute("slideshow", null);
   };
 
-  // The pinned editor has no separate read-only mode for object gestures. Cancel the
-  // captured drag before the native pointer-up commits it, leaving clicks and text input alone.
   const guardCanvasDrag = (event: React.PointerEvent<HTMLDivElement>) => {
     const press = canvasPress.current;
     if (!press || press.pointerId !== event.pointerId) return;
@@ -1184,41 +708,17 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
     }
   };
 
-  const fileName = displayFileName(props.relativePath);
-  if (initial.status !== "ready" || deck === null) {
-    return <StudioLoading label={copy("work.cowork.w3.common.loadingNamedFile", fileName)} />;
-  }
-
-  const undoChord = shortcutChord("Z", isMacPlatform(navigator.platform) ? "Mac" : "other");
-  const saveStatus = syncState.saveFailed
-    ? "failed"
-    : saving
-      ? "saving"
-      : dirty
-        ? "unsaved"
-        : "saved";
-  const notesLabel = copy("work.cowork.w3.slides.speakerNotesLabel");
-  let conflictOrNotice: ReactNode = null;
-  if (syncState.conflict) {
-    conflictOrNotice = (
-      <WorkConflictResolver
-        key={conflictSha256}
-        relativePath={props.relativePath}
-        fileName={fileName}
-        byAssistant={conflictByAssistant}
-        editor={{
-          conflictDisk: () => syncRef.current?.conflictDisk ?? null,
-          keepMine: () =>
-            syncRef.current?.keepMine() ?? Promise.resolve({ status: "failed" as const }),
-          reloadFromDisk: () => syncRef.current?.reloadFromDisk() ?? Promise.resolve(),
-          serialize: async () => {
-            const bytes = await apiRef.current?.save();
-            return bytes ? new Uint8Array(bytes) : null;
-          },
-        }}
+  if (session.initial.status !== "ready" || deck === null) {
+    return (
+      <StudioLoading
+        kind="slides"
+        label={copy("work.cowork.w3.common.loadingNamedFile", session.fileName)}
       />
     );
   }
+
+  const undoChord = shortcutChord("Z", isMacPlatform(navigator.platform) ? "Mac" : "other");
+  const notesLabel = copy("work.cowork.w3.slides.speakerNotesLabel");
   const proposalSlides = [...new Set(proposals.map((proposal) => proposal.slide))].toSorted(
     (a, b) => a - b,
   );
@@ -1232,7 +732,6 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
       data-work-slides-notes-hidden={notesHidden ? "" : undefined}
     >
       {notesHidden ? (
-        // The engine's notes panel stays mounted (and keeps its text); it is only hidden.
         <style>{`[data-work-slides-notes-hidden] [aria-label="${CSS.escape(notesLabel)}"]{display:none !important}`}</style>
       ) : null}
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border/60 bg-background px-3 py-1.5">
@@ -1270,9 +769,10 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
           </Badge>
         )}
         <div className="ms-auto flex items-center gap-1.5">
-          <SaveStatus
-            status={saveStatus}
-            onRetry={() => void syncRef.current?.flush()}
+          <StudioSaveStatus
+            kind="slides"
+            status={session.saveStatus}
+            onRetry={session.flushSync}
             copy={copy}
           />
           <Button
@@ -1389,7 +889,11 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
           </Button>
         </div>
       )}
-      {conflictOrNotice}
+      <StudioConflictBanner
+        relativePath={props.relativePath}
+        fileName={session.fileName}
+        {...session.conflict}
+      />
       {proposals.length > 0 ? (
         <div
           role="region"
@@ -1435,17 +939,10 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
           </div>
         </div>
       ) : null}
-      {liveUndoHint ? (
-        <div
-          role="status"
-          className="flex shrink-0 items-center gap-2 border-b border-border/60 bg-muted/40 px-3 py-1 text-xs text-muted-foreground"
-          data-work-slides-live-undo-hint=""
-        >
-          <InfoIcon className="size-3.5" />
-          {copy("work.cowork.w3.common.liveUndoHint", undoChord)}
-        </div>
+      {session.liveUndoHint ? (
+        <StudioLiveUndoHint kind="slides" undoChord={undoChord} copy={copy} />
       ) : null}
-      <WorkerHost rootRef={workerRoot} onError={() => refuse("render")}>
+      <StudioWorkerHost rootRef={session.workerRoot} onError={() => session.refuse("render")}>
         <div
           className="flex min-h-0 flex-1 flex-col"
           data-work-slides-canvas=""
@@ -1502,19 +999,17 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
             }
           }}
           onClickCapture={(event) => {
-            // 0.6.1 has no proposal-decision hook. Its native preview panel must use the
-            // same save barrier, live id and close promise as the banner.
             if (!(event.target instanceof Element)) return;
             const button = event.target.closest("button");
             const action = button?.dataset.testid;
             if (action !== "pptx-proposal-accept" && action !== "pptx-proposal-reject") return;
             event.stopPropagation();
             const id = button?.closest<HTMLElement>("[data-proposal-id]")?.dataset.proposalId;
-            if (id && !readOnly && !button?.disabled)
+            if (id && !readOnly && !button?.disabled) {
               decideProposals(action === "pptx-proposal-accept" ? "accept" : "reject", id);
+            }
           }}
         >
-          {/* A stale preview cannot override the version the person reviewed. */}
           <style>{`
             [data-work-slides-canvas] [data-testid="pptx-proposal-force"],
             [data-work-slides-canvas] aside:has(button[data-slide-id]) + div > button:last-child,
@@ -1524,7 +1019,7 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
           <PptxEditor
             file={deck}
             fonts={NO_FONTS}
-            fileName={fileName}
+            fileName={session.fileName}
             className="min-h-0 flex-1"
             style={{ height: "100%" }}
             readOnly={readOnly}
@@ -1537,100 +1032,62 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
             downloadOnSave={false}
             plugins={plugins}
             onSaveRequest={() => {
-              void syncRef.current?.flush();
+              session.flushSync();
               return false;
             }}
             onDocumentChange={(change) => onDocumentChange(change.version)}
             onReady={(ready) => {
-              const draft = pendingDraftRef.current;
-              apiRef.current = ready;
-              setApi(ready);
+              const draft = session.getPendingDraft();
+              session.setReadyApi(ready);
               setCommands(ready.commands);
               void ready
                 .handleAsync()
                 .then((access) => {
-                  if (apiRef.current === ready) accessRef.current = access;
+                  if (session.getApi() === ready) accessRef.current = access;
                 })
                 .catch(() => undefined);
-              if (reloadingRef.current) {
-                // A reload reopened the deck: nothing typed since belongs to the old bytes.
-                reloadingRef.current = false;
-                versionsDuringLiveRef.current = [];
+              const dispatchedQueued = session.finishPropReload(() => {
                 carriedEntriesRef.current = [];
-                manualDirtyRef.current = false;
-                setDirty(syncRef.current?.dirty ?? false);
-              }
-              if (draft && syncRef.current) {
-                pendingDraftRef.current = null;
-                closingFiles.delete(draftKey);
-                carriedEntriesRef.current = [...draft.journal];
-                syncRef.current.resumeDraft(draft.liveRequestIds);
-                setDirty(true);
-                registrationRef.current?.refresh();
-                void syncRef.current.diskChanged();
+              });
+              if (!dispatchedQueued) {
+                session.resumeDraftOnReady(draft, (journal) => {
+                  carriedEntriesRef.current = [...journal];
+                });
               }
               return () => {
-                if (apiRef.current === ready) {
-                  apiRef.current = null;
-                  accessRef.current = null;
-                }
+                if (session.clearApiIfCurrent(ready)) accessRef.current = null;
               };
             }}
             onError={() => {
-              // A failed engine session or a deck it cannot open refuses; other reports stay in
-              // the editor.
-              const editor = apiRef.current;
-              if (editor !== null && editor.failure === undefined) return;
-              const sync = syncRef.current;
-              if (sync === null || !sync.dirty || editor === null) {
-                refuse("engine");
-                return;
-              }
-              // Unsaved edits first: the engine hands back what it held when the session failed.
-              void editor
-                .recoverySave()
-                .then(async ({ bytes }) => {
-                  recoveryRef.current = bytes;
-                  if ((await sync.flushForClose()).status === "clean") refuse("engine");
-                })
-                .catch(() => refuse("engine"));
+              const editor = session.getApi();
+              session.handleEngineRecoveryError(
+                editor === null || editor.failure !== undefined,
+                editor === null ? undefined : () => editor.recoverySave(),
+              );
             }}
           />
         </div>
-      </WorkerHost>
-      <Dialog open={deleteDialog !== null} onOpenChange={(open) => !open && setDeleteDialog(null)}>
-        <DialogPopup showCloseButton={false} data-work-slides-dialog="delete">
-          <DialogHeader>
-            <DialogTitle>
-              {copy("work.cowork.w3.slides.deleteSlideConfirmTitle", deleteDialog ?? 1)}
-            </DialogTitle>
-            <DialogDescription>
-              {copy("work.cowork.w3.slides.deleteSlideConfirmBody")}
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setDeleteDialog(null)}>
-              {copy("work.cowork.w3.common.cancelAction")}
-            </Button>
-            <Button
-              type="button"
-              variant="destructive"
-              onClick={() => {
-                const number = deleteDialog;
-                setDeleteDialog(null);
-                if (number === null) return;
-                runCommand(async (store) => {
-                  if (slide.current !== number) await goToNumber(number);
-                  await store.execute("deleteSlide", null);
-                });
-              }}
-              data-work-slides-delete-confirm=""
-            >
-              {copy("work.cowork.w3.slides.deleteSlideAction")}
-            </Button>
-          </DialogFooter>
-        </DialogPopup>
-      </Dialog>
+      </StudioWorkerHost>
+      <StudioConfirmDialog
+        open={deleteDialog !== null}
+        popupDataAttr={{ "data-work-slides-dialog": "delete" }}
+        confirmDataAttr={{ "data-work-slides-delete-confirm": "" }}
+        confirmVariant="destructive"
+        title={copy("work.cowork.w3.slides.deleteSlideConfirmTitle", deleteDialog ?? 1)}
+        body={copy("work.cowork.w3.slides.deleteSlideConfirmBody")}
+        confirmLabel={copy("work.cowork.w3.slides.deleteSlideAction")}
+        cancelLabel={copy("work.cowork.w3.common.cancelAction")}
+        onCancel={() => setDeleteDialog(null)}
+        onConfirm={() => {
+          const number = deleteDialog;
+          setDeleteDialog(null);
+          if (number === null) return;
+          runCommand(async (store) => {
+            if (slide.current !== number) await goToNumber(number);
+            await store.execute("deleteSlide", null);
+          });
+        }}
+      />
     </div>
   );
 }

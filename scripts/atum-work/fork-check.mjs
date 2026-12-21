@@ -4,6 +4,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
+import { checkAtumIconDirectory } from "../../apps/web/vite/atumIcons.mjs";
 import { assertProviderIdentity, planBrand, readBrandMap } from "./brand.mjs";
 import { checkForkSurface, defaultBaselinePath, readBaseline } from "./fork-surface.mjs";
 
@@ -79,6 +80,10 @@ export function countMergeTreeConflicts({ headRef = "HEAD", nextTag, cwd = repo 
   };
 }
 
+export function verifyAtumIconImports({ cwd = repo } = {}) {
+  checkAtumIconDirectory(NodePath.join(cwd, "apps/web/src"));
+}
+
 export function runForkCheck({
   headRef = "HEAD",
   brandMapPath = null,
@@ -93,6 +98,7 @@ export function runForkCheck({
     throw new Error(surface.errors.join("\n"));
   }
   assertProviderIdentity(cwd);
+  verifyAtumIconImports({ cwd });
   if (brandMapPath) {
     planBrand(cwd, readBrandMap(brandMapPath));
   }
@@ -134,7 +140,7 @@ function main() {
     baselinePath: options.baselinePath,
   });
   process.stdout.write(
-    `fork-check passed: ancestor=${result.upstreamTag} (${result.upstreamSha.slice(0, 10)}), modified=${result.surface.measured.modified}/${result.surface.baseline.modified}, added=${result.surface.measured.added}, identity=ok, diff-check=ok\n`,
+    `fork-check passed: ancestor=${result.upstreamTag} (${result.upstreamSha.slice(0, 10)}), modified=${result.surface.measured.modified}/${result.surface.baseline.modified}, added=${result.surface.measured.added}, identity=ok, icons=ok, diff-check=ok\n`,
   );
   if (result.mergePreview) {
     if (!result.mergePreview.available) {

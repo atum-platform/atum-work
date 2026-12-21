@@ -19,7 +19,7 @@ import {
   resetWorkSheetsStudioFallbacksForTests,
   WORK_SHEETS_STUDIO_FLAG,
   workSheetsStudioFallbackCount,
-} from "./studios/workSheetsStudioFlag";
+} from "./studios/workStudioFlag";
 
 declare module "vite-plus/test/browser" {
   interface BrowserCommands {

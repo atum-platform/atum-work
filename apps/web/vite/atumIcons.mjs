@@ -3,9 +3,10 @@ import * as NodeURL from "node:url";
 const map = JSON.parse(
   NodeFS.readFileSync(new URL("../src/atum/atum-icon-map.json", import.meta.url)),
 );
+const shimPath = NodeURL.fileURLToPath(new URL("../src/atum/lucide-phosphor.tsx", import.meta.url));
 export const atumIconAlias = {
   find: /^lucide-react$/,
-  replacement: NodeURL.fileURLToPath(new URL("../src/atum/lucide-phosphor.tsx", import.meta.url)),
+  replacement: shimPath,
 };
 export function checkAtumIconImports(source, file) {
   if (
@@ -31,25 +32,31 @@ export function checkAtumIconImports(source, file) {
     }
   }
 }
+export function checkAtumIconDirectory(
+  srcDir = NodeURL.fileURLToPath(new URL("../src", import.meta.url)),
+) {
+  function visit(dir) {
+    for (const item of NodeFS.readdirSync(dir, { withFileTypes: true })) {
+      const path = `${dir}/${item.name}`;
+      if (item.isDirectory()) visit(path);
+      else if (
+        /\.[jt]sx?$/.test(path) &&
+        !path.includes("/atum/lucide-phosphor") &&
+        !path.includes(".test.") &&
+        !path.endsWith("/lib/lucideIconByName.ts")
+      )
+        checkAtumIconImports(NodeFS.readFileSync(path, "utf8"), path);
+    }
+  }
+  visit(srcDir);
+}
 export function atumIconsPlugin() {
   return {
     name: "atum-icons",
     async buildStart() {
-      await import("../scripts/build-atum-icons.mjs");
-      function visit(dir) {
-        for (const item of NodeFS.readdirSync(dir, { withFileTypes: true })) {
-          const path = `${dir}/${item.name}`;
-          if (item.isDirectory()) visit(path);
-          else if (
-            /\.[jt]sx?$/.test(path) &&
-            !path.includes("/atum/lucide-phosphor") &&
-            !path.includes(".test.") &&
-            !path.endsWith("/lib/lucideIconByName.ts")
-          )
-            checkAtumIconImports(NodeFS.readFileSync(path, "utf8"), path);
-        }
+      if (!NodeFS.existsSync(shimPath)) {
+        await import("../scripts/build-atum-icons.mjs");
       }
-      visit(NodeURL.fileURLToPath(new URL("../src", import.meta.url)));
     },
   };
 }

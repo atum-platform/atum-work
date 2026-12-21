@@ -16,9 +16,9 @@ import {
   threadViewStateSync,
   timelineRowRenderer,
 } from "./seams";
-import { setWorkDocsStudioFlagForTests } from "./studios/workDocsStudioFlag";
-import { setWorkSheetsStudioFlagForTests } from "./studios/workSheetsStudioFlag";
-import { setWorkSlidesStudioFlagForTests } from "./studios/workSlidesStudioFlag";
+import { setWorkDocsStudioFlagForTests } from "./studios/workStudioFlag";
+import { setWorkSheetsStudioFlagForTests } from "./studios/workStudioFlag";
+import { setWorkSlidesStudioFlagForTests } from "./studios/workStudioFlag";
 import { setWorkDesignStudioFlagForTests } from "./design-studio/workDesignStudioFlag";
 import {
   readActivePanelContext,
