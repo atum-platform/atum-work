@@ -28,7 +28,6 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as EventSink from "./EventSink.ts";
-import * as ThreadManagement from "./ThreadManagementService.ts";
 import * as CheckpointCapture from "./CheckpointCaptureService.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventStore from "./EventStore.ts";
@@ -322,9 +321,6 @@ it.effect.each([
       const layer = RunFinalization.layer.pipe(
         Layer.provide(
           Layer.mergeAll(
-            Layer.mock(ThreadManagement.ThreadManagementService)({
-              dispatch: () => Effect.succeed({ sequence: 1, storedEvents: [] }),
-            }),
             Layer.mock(CheckpointCapture.CheckpointCaptureServiceV2)({
               execute: () => Effect.void,
             }),

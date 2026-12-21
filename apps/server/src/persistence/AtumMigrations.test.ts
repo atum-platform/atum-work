@@ -357,7 +357,7 @@ describe("AtumMigrations", () => {
           yield* runMigrations();
 
           assert.isFalse(yield* hasPendingMigrations());
-          assert.strictEqual(migrationManifest.at(-1)?.[0], 133);
+          assert.strictEqual(migrationManifest.at(-1)?.[0], 164);
           assert.deepStrictEqual(
             (yield* readUpstreamLedger).map((row) => [row.migration_id, row.name] as const),
             migrationManifest,

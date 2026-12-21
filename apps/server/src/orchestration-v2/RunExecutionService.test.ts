@@ -1,4 +1,5 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   CheckpointScopeId,
@@ -34,8 +35,11 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
+import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
+import * as DelegateLaunches from "./DelegateLaunches.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
+import * as ThreadViewers from "./ThreadViewers.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 const mockEventSink = (implementation: Partial<EventSink.EventSinkV2["Service"]>) =>
   Layer.mock(EventSink.EventSinkV2)({
@@ -60,7 +64,7 @@ it.effect(
   "RunExecutionService injects active side-panel and deliverable authoring context for non-Claude drivers",
   () =>
     Effect.gen(function* () {
-      const started = yield* Deferred.make<ProviderAdapter.ProviderAdapterV2TurnInput>();
+      const started = yield* Deferred.make<ProviderAdapter.ProviderAdapterTurnInput>();
       const threadId = ThreadId.make("thread:run-execution-work-panel");
       const runId = RunId.make("run:run-execution-work-panel");
       const attemptId = RunAttemptId.make("attempt:run-execution-work-panel");
@@ -79,9 +83,9 @@ it.effect(
         session: {
           driver,
           events: Stream.empty,
-          startTurn: (input: ProviderAdapter.ProviderAdapterV2TurnInput) =>
+          startTurn: (input: ProviderAdapter.ProviderAdapterTurnInput) =>
             Deferred.succeed(started, input).pipe(Effect.asVoid),
-        } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime,
+        } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime,
         run: {
           id: runId,
           threadId,
@@ -152,6 +156,9 @@ it.effect(
                 ingestNormalized: () => Effect.succeed([]),
               }),
               ServerSettings.layerTest(),
+              NodeServices.layer,
+              DelegateLaunches.layer.pipe(Layer.provide(ProviderInstanceRegistry.layerEmpty)),
+              ThreadViewers.layer,
             ),
           ),
         ),
@@ -162,7 +169,7 @@ it.effect(
   "RunExecutionService omits work_active_panel and work_authoring_runtime on ordinary Code-mode turns",
   () =>
     Effect.gen(function* () {
-      const started = yield* Deferred.make<ProviderAdapter.ProviderAdapterV2TurnInput>();
+      const started = yield* Deferred.make<ProviderAdapter.ProviderAdapterTurnInput>();
       const threadId = ThreadId.make("thread:run-execution-code-mode");
       const runId = RunId.make("run:run-execution-code-mode");
       const attemptId = RunAttemptId.make("attempt:run-execution-code-mode");
@@ -181,9 +188,9 @@ it.effect(
         session: {
           driver,
           events: Stream.empty,
-          startTurn: (input: ProviderAdapter.ProviderAdapterV2TurnInput) =>
+          startTurn: (input: ProviderAdapter.ProviderAdapterTurnInput) =>
             Deferred.succeed(started, input).pipe(Effect.asVoid),
-        } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime,
+        } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime,
         run: {
           id: runId,
           threadId,
@@ -248,6 +255,9 @@ it.effect(
                 ingestNormalized: () => Effect.succeed([]),
               }),
               ServerSettings.layerTest(),
+              NodeServices.layer,
+              DelegateLaunches.layer.pipe(Layer.provide(ProviderInstanceRegistry.layerEmpty)),
+              ThreadViewers.layer,
             ),
           ),
         ),
@@ -282,6 +292,9 @@ it.effect("fails the run when its ownership check cannot be read before calling 
             ingestNormalized: () => Effect.succeed([]),
           }),
           ServerSettings.layerTest(),
+          NodeServices.layer,
+          DelegateLaunches.layer.pipe(Layer.provide(ProviderInstanceRegistry.layerEmpty)),
+          ThreadViewers.layer,
         ),
       ),
     );
@@ -295,7 +308,7 @@ it.effect("fails the run when its ownership check cannot be read before calling 
         session: {
           events: Stream.never,
           startTurn: () => Ref.update(providerStarts, (count) => count + 1),
-        } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime,
+        } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime,
         run: { id: runId, threadId, ordinal: 1, providerInstanceId } as OrchestrationV2Run,
         rootNode: {
           id: NodeId.make("node:run-execution-start-guard-read"),

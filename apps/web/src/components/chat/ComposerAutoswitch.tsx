@@ -1,8 +1,7 @@
 import type { EnvironmentId, ProviderInstanceId, ScopedThreadRef } from "@t3tools/contracts";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import { useGT } from "gt-react";
-import { m } from "~/i18n/messages";
+import { useGT, useMessages } from "gt-react";
 
 import {
   accountFallbackOrder,
@@ -160,6 +159,7 @@ export function ComposerSessionAutoswitchRow(
   props: AutoswitchScope & { readonly activeInstanceId: ProviderInstanceId },
 ) {
   const gt = useGT();
+  const m = useMessages();
   const scope = useAutoswitchScope(props);
   const updateMetadata = useOrchestrationCommand(threadEnvironment.updateMetadata, {
     reportFailure: false,

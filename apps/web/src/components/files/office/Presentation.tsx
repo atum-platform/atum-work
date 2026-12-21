@@ -1,6 +1,6 @@
 /* oxlint-disable react/no-unstable-nested-components -- These callbacks return overlays, and are invoked as render functions. */
-import { msg, T, useGT, plural, part } from "gt-react";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useMessages, msg, T, useGT, plural, part } from "gt-react";
+import { useEffectEvent, useEffect, useRef, useState } from "react";
 import { ChevronLeftIcon, ChevronRightIcon, MessageSquarePlusIcon } from "lucide-react";
 import {
   FileSurfaceAction,
@@ -14,7 +14,6 @@ import type { SlideMethods, SlideSummary } from "./slide-protocol";
 import { rasterize } from "./vector-pictures";
 import type { WorkPanelHighlightTarget } from "@t3tools/contracts";
 import { flashWorkHighlightElement } from "~/atum/workHighlight";
-import { m } from "~/i18n/messages";
 import { useStableCallback } from "~/hooks/useStableCallback";
 
 type Opened = { slides: readonly SlideSummary[]; paint: PaintPage };
@@ -29,6 +28,8 @@ export default function Presentation(props: {
   highlight?: WorkPanelHighlightTarget | undefined;
   navigationRequestId?: number | undefined;
 }) {
+  const m = useMessages();
+  const readMessages = useEffectEvent(() => m);
   const {
     onError,
     bytes: source,
@@ -100,7 +101,7 @@ export default function Presentation(props: {
       const context = canvas.getContext("bitmaprenderer");
       if (!context) {
         result.bitmap.close();
-        throw new Error(m(msg("This browser cannot draw slides.")));
+        throw new Error(readMessages()(msg("This browser cannot draw slides.")));
       }
       canvas.width = result.bitmap.width;
       canvas.height = result.bitmap.height;
@@ -122,7 +123,9 @@ export default function Presentation(props: {
       .call("open", { bytes }, { transfer: [bytes], signal: controller.signal })
       .then((slides) => {
         if (slides.length === 0 || slides.length > 500)
-          throw new Error(m(msg("Preview limited to presentations with 1 to 500 slides.")));
+          throw new Error(
+            readMessages()(msg("Preview limited to presentations with 1 to 500 slides.")),
+          );
         const resolvedSlide = resolveInitialSlide(slides.length);
         const initialPageIndex = resolvedSlide - 1;
         pendingInitialScrollRef.current = initialPageIndex > 0 ? initialPageIndex : null;
@@ -130,7 +133,7 @@ export default function Presentation(props: {
         setPage(initialPageIndex);
         reportSlideChange({ slideIndex: resolvedSlide, slideCount: slides.length });
         onDetails(
-          m(
+          readMessages()(
             msg`${plural(
               { count: slides.length },
               {

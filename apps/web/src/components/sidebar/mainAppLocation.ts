@@ -40,10 +40,21 @@ export function isShellLessPage(pathname: string) {
   return SHELL_LESS_PATHS.has(pathname);
 }
 
+const isImporterPage = (pathname: string) => /^\/welcome\/?$/.test(pathname);
+
 let mainAppHref: string | null = null;
-let appModalReturnHref: string | null = null;
-let appModalReturnHistoryIndex: number | null = null;
-let appModalReturnThreadTarget: ThreadRouteTarget | null = null;
+interface AppModalReturnLocation {
+  readonly href: string;
+  readonly historyIndex: number;
+  /** Whether the history entry is exactly `href`, so it can be stepped back to. */
+  readonly isHistoryEntry: boolean;
+  readonly threadTarget: ThreadRouteTarget | null;
+  /** The project importer opened from Settings, directly over its entries. */
+  readonly isImporterOverAppModal: boolean;
+}
+// Pages a modal can return to, in history order; the last one is under the current entry. A
+// stack, because a page opened from a modal (the project importer) can be left back to that modal.
+let appModalReturnLocations: AppModalReturnLocation[] = [];
 let initialHistoryIndex = 0;
 let appModalEntryKeys: string[] = [];
 // An intentional Settings close waiting to land on its target: `href` is that target, or null when
@@ -99,36 +110,70 @@ function dismissAppModalEntries(keys: readonly string[]) {
 /** Remembers where Settings, Usage, and the utility pages lead back to. */
 export function startMainAppLocationTracking(router: AnyRouter): () => void {
   initialHistoryIndex = router.state.location.state.__TSR_index;
+  appModalReturnLocations = [];
   const record = () => {
     const { pathname } = router.state.location;
     settlePendingSettingsCloseReport(
       pathname,
       withoutAssistantCitationHash(router.state.location.href),
     );
+    if (isShellLessPage(pathname)) return;
+    const historyIndex = router.state.location.state.__TSR_index;
+    // A page at or after this entry was replaced or left by going back, so it is no longer
+    // under the current entry.
+    let replacedImporterOverAppModal = false;
+    while ((appModalReturnLocations.at(-1)?.historyIndex ?? Number.NaN) >= historyIndex) {
+      const left = appModalReturnLocations.pop();
+      if (left?.historyIndex === historyIndex && left.isImporterOverAppModal) {
+        replacedImporterOverAppModal = true;
+      }
+    }
     if (isAppModalPage(pathname)) {
       const key = router.state.location.state.__TSR_key;
       if (key) appModalEntryKeys.push(key);
       return;
     }
-    if (isShellLessPage(pathname)) return;
+    const isOverAppModal = appModalEntryKeys.length > 0;
     appModalEntryKeys = [];
+    const returnLocation = appModalReturnLocations.at(-1);
+    // Leaving the importer forward closes Settings too: step back to the page Settings opened
+    // over and push again, so the modal's entries are dropped as when Settings closes.
+    if (
+      replacedImporterOverAppModal &&
+      !isImporterPage(pathname) &&
+      returnLocation?.isHistoryEntry &&
+      returnLocation.historyIndex >= initialHistoryIndex
+    ) {
+      const { href } = router.state.location;
+      const unsubscribe = router.history.subscribe(() => {
+        unsubscribe();
+        void router.navigate({ href });
+      });
+      router.history.go(returnLocation.historyIndex - historyIndex);
+      return;
+    }
     const href = withoutAssistantCitationHash(router.state.location.href);
-    appModalReturnHref = href;
     storeSettingsReturnHref(href);
-    // Only an entry that is exactly the return location can be stepped back to.
-    appModalReturnHistoryIndex =
-      href === router.state.location.href ? router.state.location.state.__TSR_index : null;
-    appModalReturnThreadTarget = resolveThreadRouteTarget(
-      router.state.matches.at(-1)?.params ?? {},
-    );
+    appModalReturnLocations.push({
+      href,
+      historyIndex,
+      isHistoryEntry: href === router.state.location.href,
+      threadTarget: resolveThreadRouteTarget(router.state.matches.at(-1)?.params ?? {}),
+      isImporterOverAppModal: isOverAppModal && isImporterPage(pathname),
+    });
     if (!isSidebarUtilityPage(pathname)) mainAppHref = href;
   };
   record();
-  if (appModalReturnHref === null && isAppModalPage(router.state.location.pathname)) {
+  if (appModalReturnLocations.length === 0 && isAppModalPage(router.state.location.pathname)) {
     const stored = acceptStoredReturnHref(readStoredSettingsReturnHref());
     if (stored) {
-      appModalReturnHref = stored;
-      appModalReturnHistoryIndex = null;
+      appModalReturnLocations.push({
+        href: stored,
+        historyIndex: Number.NaN,
+        isHistoryEntry: false,
+        threadTarget: null,
+        isImporterOverAppModal: false,
+      });
       const storedPathname = new URL(stored, "http://atum.invalid").pathname;
       if (!isSidebarUtilityPage(storedPathname)) mainAppHref = stored;
     }
@@ -149,7 +194,7 @@ export function startMainAppLocationTracking(router: AnyRouter): () => void {
 
 /** The thread Settings or Usage opened over, for views mounted while the modal is open. */
 export function getAppModalReturnThreadTarget() {
-  return appModalReturnThreadTarget;
+  return appModalReturnLocations.at(-1)?.threadTarget ?? null;
 }
 
 export function useNavigateToMainApp() {
@@ -162,12 +207,13 @@ export function useCloseAppModal() {
   const navigate = useNavigate();
   const router = useRouter();
   return (options?: { readonly reportClose?: boolean }) => {
-    const target = appModalReturnHref ?? mainAppHref;
+    const returnLocation = appModalReturnLocations.at(-1);
+    const target = returnLocation?.href ?? mainAppHref;
     const href = target ?? "/";
     const arm = () => {
       if (options?.reportClose) pendingSettingsCloseReport = { href: target };
     };
-    const returnIndex = appModalReturnHistoryIndex ?? Number.NaN;
+    const returnIndex = returnLocation?.isHistoryEntry ? returnLocation.historyIndex : Number.NaN;
     const steps = router.state.location.state.__TSR_index - returnIndex;
     // Written as a negated comparison so a missing (NaN) history index also falls back to
     // client navigation.

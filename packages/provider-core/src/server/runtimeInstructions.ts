@@ -1,7 +1,7 @@
 import { workInstructionText } from "@t3tools/shared/workToolNames";
 import type { AgentFeedbackMode } from "@t3tools/contracts";
 
-import type { ProviderAdapterV2RuntimePolicy } from "./ProviderAdapter.ts";
+import type { ProviderAdapterRuntimePolicy } from "./ProviderAdapter.ts";
 
 /** None while agent feedback is off, so users who never opt in pay no context for it. */
 const AGENT_FEEDBACK_INSTRUCTIONS = {
@@ -19,7 +19,12 @@ If available, call link_issue for each issue you take on or file, even via CLI; 
 /** True when running in Atum Work against a workspace that is not a Git repository. */
 export function isNonGitWorkWorkspace(
   workPresentation: boolean | undefined,
-  runtimePolicy?: Pick<ProviderAdapterV2RuntimePolicy, "workspace" | "isGitRepository"> | undefined,
+  runtimePolicy?:
+    | {
+        readonly workspace?: ProviderAdapterRuntimePolicy["workspace"] | undefined;
+        readonly isGitRepository?: ProviderAdapterRuntimePolicy["isGitRepository"] | undefined;
+      }
+    | undefined,
 ): boolean {
   if (!workPresentation) return false;
   if (runtimePolicy?.isGitRepository !== undefined) return !runtimePolicy.isGitRepository;
@@ -43,7 +48,7 @@ export function buildRuntimeInstructions(runtime: {
   readonly pullRequestLinking?: boolean;
   /** Adds the folder list of a multi-folder thread and detects Git workspaces. */
   readonly runtimePolicy?:
-    | Pick<ProviderAdapterV2RuntimePolicy, "cwd" | "workspace" | "isGitRepository">
+    | Pick<ProviderAdapterRuntimePolicy, "cwd" | "workspace" | "isGitRepository">
     | undefined;
 }): string {
   const harness = toSingleLine(runtime.harness);
@@ -113,7 +118,7 @@ const folderPath = (value: string) =>
 
 /** Lists a multi-folder thread's folders. Empty for single-folder threads, so their text is unchanged. */
 export function buildWorkspaceInstructions(
-  runtimePolicy: Pick<ProviderAdapterV2RuntimePolicy, "cwd" | "workspace">,
+  runtimePolicy: Pick<ProviderAdapterRuntimePolicy, "cwd" | "workspace">,
   options?: { readonly workPresentation?: boolean | undefined },
 ): string {
   const workspace = runtimePolicy.workspace;

@@ -1,6 +1,5 @@
 import type { WorkPanelHighlightTarget } from "@t3tools/contracts";
-import { msg } from "gt-react";
-import { m } from "~/i18n/messages";
+import { mSource, msg } from "gt-react";
 
 export const WORK_HIGHLIGHT_FLASH_MS = 1_800;
 export const WORK_HTML_HIGHLIGHT_MESSAGE_TYPE = "atum-work-highlight" as const;
@@ -40,6 +39,7 @@ export function buildWorkHtmlHighlightMessage(
 }
 
 export function formatWorkHighlightLabel(target: WorkPanelHighlightTarget): string {
+  const m = mSource;
   switch (target.kind) {
     case "cellRange":
       return target.sheet ? `${target.sheet}!${target.range}` : target.range;

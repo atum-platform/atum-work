@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Pure synchronous hashing keeps page matching bounded without a runtime dependency.
 import * as NodeCrypto from "node:crypto";
 import {
+  type McpStartupFailure,
   OrchestratorMcpFailure,
   type ProviderApprovalPushHooks,
   type ProviderInstanceId,
@@ -14,6 +15,9 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
+import * as Option from "effect/Option";
+import type * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import type { ManagedMcpServer, McpProviderSessionConfig } from "./mcpSession.ts";
 import { randomUuidV4 } from "./randomUuid.ts";
@@ -81,9 +85,22 @@ interface ManagedServerGroups {
   readonly relay: ReadonlyArray<ManagedMcpServer>;
 }
 
+type StartupFailure = McpStartupFailure & { readonly instanceId: ProviderInstanceId };
+
 export class McpProviderSessions extends Context.Service<
   McpProviderSessions,
   {
+    readonly startupFailures: Effect.Effect<ReadonlyArray<StartupFailure>>;
+    readonly startupFailureChanges: Stream.Stream<ReadonlyArray<StartupFailure>>;
+    readonly reportStartup: (
+      threadId: ThreadId,
+      instanceId: ProviderInstanceId,
+      name: string,
+      failure: Pick<McpStartupFailure, "canDisable" | "signIn"> | null,
+    ) => Effect.Effect<void>;
+    readonly clearStartupFailures: (
+      matches: (failure: StartupFailure) => boolean,
+    ) => Effect.Effect<void>;
     readonly set: (config: McpProviderSessionConfig) => Effect.Effect<void>;
     readonly read: (threadId: ThreadId) => Effect.Effect<McpProviderSessionConfig | undefined>;
     readonly readManagedServerGroupsForThread: (
@@ -266,13 +283,14 @@ const matchingToolResultIndex = (
 };
 
 /**
- * Drops the oldest results until the thread fits. Every result kept for the same call input goes
- * with it, so an input-only lookup can never hand the dropped call's sibling output to another call.
+ * Drops the oldest results until the thread fits the count and byte limits. Every result kept for
+ * the same call input goes with it, so an input-only lookup can never hand the dropped call's
+ * sibling output to another call.
  */
-const withinByteLimit = (kept: ReadonlyArray<KeptToolResult>): ReadonlyArray<KeptToolResult> => {
+const withinLimits = (kept: ReadonlyArray<KeptToolResult>): ReadonlyArray<KeptToolResult> => {
   let rest = kept;
   let bytes = rest.reduce((total, entry) => total + entry.outputJson.length, 0);
-  while (bytes > MAX_KEPT_TOOL_RESULT_BYTES && rest.length > 0) {
+  while (rest.length > MAX_KEPT_TOOL_RESULTS || bytes > MAX_KEPT_TOOL_RESULT_BYTES) {
     const oldest = rest[0]!;
     const dropped = rest.filter(
       (entry) => entry.toolName === oldest.toolName && entry.inputHash === oldest.inputHash,
@@ -302,6 +320,7 @@ const make = Effect.fnUntraced(function* (
   readManagedServers: Effect.Effect<ReadonlyArray<ManagedMcpServer>>,
   readThreadServers: ReadThreadServers,
 ) {
+  const failures = yield* SubscriptionRef.make<ReadonlyArray<StartupFailure>>([]);
   const store = yield* Ref.make<ThreadStoreState>({
     sessions: new Map(),
     htmlRenders: new Map(),
@@ -349,6 +368,47 @@ const make = Effect.fnUntraced(function* (
               Effect.map(({ host, relay }) => [...host, ...relay]),
             ),
     ),
+    startupFailures: SubscriptionRef.get(failures),
+    startupFailureChanges: SubscriptionRef.changes(failures),
+    reportStartup: Effect.fn("McpProviderSessions.reportStartup")(
+      function* (threadId, instanceId, name, status) {
+        if (status === null && (yield* SubscriptionRef.get(failures)).length === 0) return;
+        const session = (yield* Ref.get(store)).sessions.get(threadId);
+        if (session?.subagent) return;
+        const supplied = session?.tools?.servers.some((server) => server.name === name);
+        const definedBy = !supplied
+          ? "agent"
+          : session?.mcpProject?.servers.has(name)
+            ? "project"
+            : "settings";
+        const projectId = definedBy === "settings" ? null : (session?.mcpProject?.id ?? null);
+        yield* SubscriptionRef.updateSome(failures, (current) => {
+          const index = current.findIndex(
+            (entry) =>
+              entry.instanceId === instanceId &&
+              entry.name === name &&
+              entry.definedBy === definedBy &&
+              entry.projectId === projectId,
+          );
+          if (status === null)
+            return index < 0 ? Option.none() : Option.some(current.toSpliced(index, 1));
+          const failure: StartupFailure = { instanceId, name, definedBy, projectId, ...status };
+          if (index < 0) return Option.some([...current, failure]);
+          const previous = current[index]!;
+          return previous.canDisable === failure.canDisable &&
+            previous.signIn?.providerThreadId === failure.signIn?.providerThreadId
+            ? Option.none()
+            : Option.some(current.with(index, failure));
+        });
+      },
+    ),
+    clearStartupFailures: Effect.fn("McpProviderSessions.clearStartupFailures")(function (matches) {
+      return SubscriptionRef.updateSome(failures, (current) =>
+        current.some(matches)
+          ? Option.some(current.filter((entry) => !matches(entry)))
+          : Option.none(),
+      );
+    }),
     set: Effect.fn("McpProviderSessions.set")(function (config) {
       return Ref.update(store, (current) => {
         const replaced =
@@ -454,12 +514,7 @@ const make = Effect.fnUntraced(function* (
             return current;
           }
           const entries = new Map(state.entries);
-          entries.set(
-            threadId,
-            withinByteLimit(
-              [...(entries.get(threadId) ?? []), entry].slice(-MAX_KEPT_TOOL_RESULTS),
-            ),
-          );
+          entries.set(threadId, withinLimits([...(entries.get(threadId) ?? []), entry]));
           return { ...current, toolResultState: { ...state, entries } };
         });
       },

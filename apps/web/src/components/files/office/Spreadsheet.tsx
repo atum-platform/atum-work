@@ -1,18 +1,18 @@
 import type { WorkPanelHighlightTarget } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { flashWorkHighlightElement, parseA1CellRange } from "~/atum/workHighlight";
+import { resolveEventKeys } from "@t3tools/shared/keybindingMatching";
 import { observeResize } from "~/lib/observeResize";
-import { msg, useGT, plural, part } from "gt-react";
-import { useEffect, useRef, useState, type RefObject } from "react";
-import { m } from "~/i18n/messages";
+import { useMessages, msg, useGT, plural, part } from "gt-react";
+import { useEffectEvent, useEffect, useRef, useState, type RefObject } from "react";
+
+import { textDirection } from "~/textDirection";
 import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import {
   cellAtPoint,
   normalizeRange,
-  selectionAt,
   selectionKeyReducer,
   extendTo,
-  hyperlinkAtCell,
   safeExternalHyperlink,
   parseHyperlinkLocation,
   type Selection,
@@ -42,6 +42,7 @@ import {
 } from "./sheet-paint";
 import { externalUrl } from "./links";
 import { bufferedViewport, cachedViewport, retainCachedViewport } from "./sheet-viewport";
+import { isPressMove } from "~/lib/pressPointer";
 
 const isSupersededError = Schema.is(SupersededError);
 
@@ -52,6 +53,7 @@ type Opened = {
   layout: SheetLayout;
   target?: CellAddr | undefined;
   selection?: Selection | undefined;
+  focusGrid?: boolean | undefined;
 };
 export default function Spreadsheet(props: {
   bytes: ArrayBuffer;
@@ -64,6 +66,8 @@ export default function Spreadsheet(props: {
   navigationRequestId?: number | undefined;
   onSheetChange?: ((sheetName: string) => void) | undefined;
 }) {
+  const m = useMessages();
+  const readMessages = useEffectEvent(() => m);
   const {
     onError,
     bytes: source,
@@ -107,7 +111,7 @@ export default function Spreadsheet(props: {
     void engine
       .call("open", { bytes, view }, { transfer: [bytes], signal: controller.signal })
       .then(async (value) => {
-        if (!value) throw new Error(m(msg("This workbook has no visible sheets.")));
+        if (!value) throw new Error(readMessages()(msg("This workbook has no visible sheets.")));
         let opened: Opened = { ...value, engine };
         let error = resume?.error;
         if (resume?.sheet === value.layout.info.activeSheet)
@@ -119,7 +123,7 @@ export default function Spreadsheet(props: {
           if (controller.signal.aborted) return;
           if (layout) opened = { ...opened, layout, target: resume.target };
           else {
-            error = m(msg("This sheet could not be opened."));
+            error = readMessages()(msg("This sheet could not be opened."));
             // The new worker stopped too: reopen once more on its default sheet, which needs no switch.
             if (engine.failed()) {
               setRestart({ source, sheet: value.layout.info.activeSheet, error });
@@ -145,9 +149,10 @@ export default function Spreadsheet(props: {
               },
             },
           };
-        setPreview({ opened, error });
+        const focusGrid = opened.target !== undefined && root?.ownerDocument.activeElement === root;
+        setPreview({ opened: { ...opened, focusGrid }, error });
         onDetails(
-          m(
+          readMessages()(
             msg`${plural(
               { count: value.tabs.length },
               {
@@ -183,7 +188,9 @@ export default function Spreadsheet(props: {
       .call("show", { sheet }, { signal: controller.signal })
       .then((layout) => {
         if (!controller.signal.aborted) {
-          setPreview({ opened: { ...opened, layout, target, selection: undefined } });
+          const root = sheetView.current;
+          const focusGrid = target !== undefined && root?.ownerDocument.activeElement === root;
+          setPreview({ opened: { ...opened, layout, target, selection: undefined, focusGrid } });
           const nextTab = opened.tabs.find((candidate) => candidate.index === sheet);
           if (nextTab) onSheetChange?.(nextTab.name);
         }
@@ -301,6 +308,7 @@ export default function Spreadsheet(props: {
         layout={opened.layout}
         initialCell={opened.target}
         initialSelection={opened.selection}
+        initialFocus={opened.focusGrid}
         selectedRef={selectedRef}
         onNavigate={(name, cell) => {
           const tab = opened.tabs.find((tab) => tab.name.toLowerCase() === name.toLowerCase());
@@ -348,6 +356,7 @@ export default function Spreadsheet(props: {
             aria-selected={tab.index === opened.layout.info.activeSheet}
             tabIndex={tab.index === opened.layout.info.activeSheet ? 0 : -1}
             onClick={() => show(tab.index)}
+            dir={textDirection(tab.name)}
             className="h-7 shrink-0 rounded-md px-2.5 text-xs text-muted-foreground hover:bg-accent aria-selected:bg-accent aria-selected:text-foreground forced-colors:aria-selected:outline-2 forced-colors:aria-selected:outline-solid forced-colors:aria-selected:-outline-offset-2 forced-colors:aria-selected:focus-visible:outline-4 forced-colors:aria-selected:focus-visible:-outline-offset-4"
           >
             {tab.name}
@@ -364,11 +373,22 @@ function SpreadsheetGrid(props: {
   layout: SheetLayout;
   initialCell: CellAddr | undefined;
   initialSelection: Selection | undefined;
+  initialFocus: boolean | undefined;
   selectedRef: RefObject<{ sheet: number; selection: Selection } | undefined>;
   onNavigate: (sheet: string, cell: CellAddr) => void;
 }) {
-  const { onNavigate, layout, engine, initialCell, initialSelection, selectedRef, scroller } =
-    props;
+  const m = useMessages();
+  const readMessages = useEffectEvent(() => m);
+  const {
+    onNavigate,
+    layout,
+    engine,
+    initialCell,
+    initialSelection,
+    initialFocus,
+    selectedRef,
+    scroller,
+  } = props;
   const canvas = useRef<HTMLCanvasElement>(null);
   const spacer = useRef<HTMLDivElement>(null);
   const columnHeaderBand = useRef<HTMLDivElement>(null);
@@ -398,7 +418,6 @@ function SpreadsheetGrid(props: {
     const sheet = info.activeSheet;
     const frozen = { rows: info.frozenRows, cols: info.frozenCols };
     const headers = { width: 44, height: headerHeight };
-    let selection: Selection = initialSelection ?? selectionAt(initialCell ?? { row: 0, col: 0 });
     let painted: Painted | undefined;
     let grid: ReturnType<typeof shiftGrid> | undefined;
     let raf = 0;
@@ -410,6 +429,7 @@ function SpreadsheetGrid(props: {
       | {
           axis: "row" | "column";
           pointerId: number;
+          pointerType: string;
           index: number;
           start: number;
           edge: number;
@@ -427,9 +447,9 @@ function SpreadsheetGrid(props: {
     let reachY = 0;
     let readController: AbortController | undefined;
     let revealController: AbortController | undefined;
+    const at = (cell: CellAddr) => selectCell(cell, layout.merges, layout.hidden);
+    let selection = initialCell ? at(initialCell) : (initialSelection ?? at({ row: 0, col: 0 }));
     const range = () => coverMerges(normalizeRange(selection), layout.merges);
-    const at = (cell: { row: number; col: number }) =>
-      selectCell(cell, layout.merges, layout.hidden);
     const extend = (from: Selection, cell: CellAddr) => extendSelection(from, cell, layout.merges);
     const schedule = () => {
       if (raf || controller.signal.aborted) return;
@@ -496,7 +516,11 @@ function SpreadsheetGrid(props: {
             received = order;
             if (!reply) {
               if (requested === key) requested = "";
-              setNotice(m(msg("These cells could not be drawn. Try scrolling to another area.")));
+              setNotice(
+                readMessages()(
+                  msg("These cells could not be drawn. Try scrolling to another area."),
+                ),
+              );
               return;
             }
             if (
@@ -521,7 +545,7 @@ function SpreadsheetGrid(props: {
           .catch((cause: unknown) => {
             if (!isSupersededError(cause) && !controller.signal.aborted) {
               if (requested === key) requested = "";
-              setNotice(m(msg("These cells could not be drawn.")));
+              setNotice(readMessages()(msg("These cells could not be drawn.")));
             }
           });
       }
@@ -687,6 +711,7 @@ function SpreadsheetGrid(props: {
           return {
             axis,
             pointerId: event.pointerId,
+            pointerType: event.pointerType,
             index: indices?.[i - 1] ?? start + i - 1,
             start: axis === "column" ? event.clientX : event.clientY,
             delta: 0,
@@ -736,7 +761,7 @@ function SpreadsheetGrid(props: {
     };
     const pointerMove = (event: PointerEvent) => {
       if (resizing) {
-        if (event.pointerId !== resizing.pointerId) return;
+        if (!isPressMove(resizing, event)) return;
         const point = resizing.axis === "column" ? event.clientX : event.clientY;
         resizing.delta = Math.round(point - resizing.start);
         schedule();
@@ -754,6 +779,32 @@ function SpreadsheetGrid(props: {
           }),
         );
     };
+    const followLink = (selected: CellAddr) => {
+      const merge = layout.merges.find((item) => contains(item, selected));
+      const cell = merge ? { row: merge.top, col: merge.left } : selected;
+      // A keyboard selection can be off the painted frame or ahead of its repaint,
+      // so fall back to the sheet's metadata.
+      const link =
+        painted?.frame.hyperlinks.find((item) => contains(item, cell)) ??
+        layout.hyperlinks.find((item) => contains(item, cell));
+      if (!link) return;
+      const url = safeExternalHyperlink(link);
+      const safe = url && externalUrl(url);
+      if (safe) {
+        window.open(safe, "_blank", "noopener,noreferrer");
+        return true;
+      }
+      const internal =
+        link.location && parseHyperlinkLocation(link.location, info.sheetNames[sheet] ?? "");
+      if (!internal) return;
+      if (internal.sheetName.toLowerCase() !== (info.sheetNames[sheet] ?? "").toLowerCase())
+        navigate.current(internal.sheetName, { row: internal.row, col: internal.col });
+      else {
+        select(at({ row: internal.row, col: internal.col }));
+        reveal();
+      }
+      return true;
+    };
     const pointerUp = (event: PointerEvent) => {
       if (resizing) {
         if (event.pointerId !== resizing.pointerId) return;
@@ -764,7 +815,7 @@ function SpreadsheetGrid(props: {
         schedule();
         if (track.delta === 0) return;
         resizingPending = true;
-        setNotice(m(msg("Resizing preview...")));
+        setNotice(readMessages()(msg("Resizing preview...")));
         void engine
           .call(
             "resize",
@@ -787,7 +838,7 @@ function SpreadsheetGrid(props: {
           })
           .catch(() => {
             if (!controller.signal.aborted)
-              setNotice(m(msg("This row or column could not be resized.")));
+              setNotice(readMessages()(msg("This row or column could not be resized.")));
           })
           .finally(() => {
             resizingPending = false;
@@ -799,31 +850,7 @@ function SpreadsheetGrid(props: {
       pressed = undefined;
       const found = hit(event);
       if (!found || !start || found.cell.row !== start.row || found.cell.col !== start.col) return;
-      const merge = layout.merges.find((item) => contains(item, found.cell));
-      const cell = merge ? { row: merge.top, col: merge.left } : found.cell;
-      const list = painted?.frame;
-      if (!list) return;
-      const link = hyperlinkAtCell(
-        { width: 0, height: 0, commands: [], hyperlinks: [...list.hyperlinks] },
-        cell.row,
-        cell.col,
-      );
-      if (!link) return;
-      const url = safeExternalHyperlink(link);
-      const safe = url && externalUrl(url);
-      if (safe) {
-        window.open(safe, "_blank", "noopener,noreferrer");
-        return;
-      }
-      const internal =
-        link.location && parseHyperlinkLocation(link.location, info.sheetNames[sheet] ?? "");
-      if (!internal) return;
-      if (internal.sheetName.toLowerCase() !== (info.sheetNames[sheet] ?? "").toLowerCase())
-        navigate.current(internal.sheetName, { row: internal.row, col: internal.col });
-      else {
-        select(at({ row: internal.row, col: internal.col }));
-        reveal();
-      }
+      followLink(found.cell);
     };
     const copy = () => {
       const used = layout.used;
@@ -834,7 +861,7 @@ function SpreadsheetGrid(props: {
         right: Math.min(selected.right, Math.max(selected.left, used?.right ?? 0)),
       };
       if ((clipped.bottom - clipped.top + 1) * (clipped.right - clipped.left + 1) > 200_000) {
-        setNotice(m(msg("Select fewer than 200,000 cells to copy.")));
+        setNotice(readMessages()(msg("Select fewer than 200,000 cells to copy.")));
         return;
       }
       void engine
@@ -845,7 +872,7 @@ function SpreadsheetGrid(props: {
         })
         .catch(() => {
           if (!controller.signal.aborted)
-            setNotice(m(msg("The selected cells could not be copied.")));
+            setNotice(readMessages()(msg("The selected cells could not be copied.")));
         });
     };
     const key = (event: KeyboardEvent) => {
@@ -861,7 +888,19 @@ function SpreadsheetGrid(props: {
       }
       if (event.key === "Tab" || event.altKey || event.isComposing) return;
       const command = event.ctrlKey || event.metaKey;
-      if (command && !event.shiftKey && event.key.toLowerCase() === "c") {
+      if (
+        event.key === "Enter" &&
+        !command &&
+        !event.shiftKey &&
+        !event.repeat &&
+        selection.anchor.row === selection.focus.row &&
+        selection.anchor.col === selection.focus.col &&
+        followLink(selection.focus)
+      ) {
+        event.preventDefault();
+        return;
+      }
+      if (command && !event.shiftKey && resolveEventKeys(event).has("c")) {
         event.preventDefault();
         copy();
         return;
@@ -906,10 +945,8 @@ function SpreadsheetGrid(props: {
     window.addEventListener("resize", schedule);
     resizeArea();
     root.scrollTo({ left, top });
-    if (initialCell) {
-      selection = at(initialCell);
-      reveal();
-    }
+    if (initialCell) reveal();
+    if (initialFocus) root.focus({ preventScroll: true });
     read();
     schedule();
     return () => {
@@ -929,7 +966,7 @@ function SpreadsheetGrid(props: {
       root.removeEventListener("lostpointercapture", cancel);
       root.removeEventListener("pointerleave", leave);
     };
-  }, [engine, layout, initialCell, initialSelection, selectedRef, scroller]);
+  }, [engine, layout, initialCell, initialSelection, initialFocus, selectedRef, scroller]);
   return (
     <div className="relative flex min-h-0 flex-1">
       <div

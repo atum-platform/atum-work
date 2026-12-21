@@ -33,11 +33,6 @@ vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (i
   return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
 });
 
-vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
-  ...(await original()),
-  trackRpcRequestSent: () => {},
-}));
-
 it.runIf(import.meta.env.VITE_ATUM_WORK_BUILD === "1").each([
   ["local approval", false, "Approve", "accept"],
   ["local denial", false, "Decline", "decline"],

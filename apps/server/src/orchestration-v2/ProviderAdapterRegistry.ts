@@ -49,14 +49,14 @@ export type ProviderAdapterRegistryV2Error = typeof ProviderAdapterRegistryV2Err
 export interface ProviderAdapterRegistryV2Shape {
   readonly get: (
     instanceId: ProviderInstanceId,
-  ) => Effect.Effect<ProviderAdapter.ProviderAdapterV2["Service"], ProviderAdapterRegistryV2Error>;
+  ) => Effect.Effect<ProviderAdapter.ProviderAdapter["Service"], ProviderAdapterRegistryV2Error>;
   readonly list: () => Effect.Effect<ReadonlyArray<ProviderInstanceId>>;
   readonly getSnapshot?: (
     instanceId: ProviderInstanceId,
   ) => Effect.Effect<ServerProvider | undefined>;
   readonly getMetadata?: (instanceId: ProviderInstanceId) => Effect.Effect<
     {
-      readonly driver: ProviderAdapter.ProviderAdapterV2["Service"]["driver"];
+      readonly driver: ProviderAdapter.ProviderAdapter["Service"]["driver"];
       readonly continuationKey: string;
       readonly enabled: boolean;
       readonly capabilities: OrchestrationV2ProviderCapabilities;
@@ -145,8 +145,8 @@ export const layerFromProviderInstanceRegistry: Layer.Layer<
                       });
                   }
                   let admitted: Effect.Effect<
-                    ProviderAdapter.ProviderAdapterV2SessionRuntime,
-                    ProviderAdapter.ProviderAdapterV2Error | ProviderSetupError,
+                    ProviderAdapter.ProviderAdapterSessionRuntime,
+                    ProviderAdapter.ProviderAdapterError | ProviderSetupError,
                     Scope.Scope
                   > = adapter.openSession(input);
                   // Shared credential changes must interrupt a peer's startup too.
@@ -167,7 +167,7 @@ export const layerFromProviderInstanceRegistry: Layer.Layer<
                   ),
                 );
               },
-            } satisfies ProviderAdapter.ProviderAdapterV2["Service"]);
+            } satisfies ProviderAdapter.ProviderAdapter["Service"]);
           }),
         );
       }),
@@ -228,7 +228,7 @@ export const layerFromProviderInstanceRegistry: Layer.Layer<
 );
 
 function makeRegistry(
-  adapters: ReadonlyArray<ProviderAdapter.ProviderAdapterV2["Service"]>,
+  adapters: ReadonlyArray<ProviderAdapter.ProviderAdapter["Service"]>,
   companyModeActive: import("../atum/company/companyMode.ts").CompanyModeActive | null,
   continuationKeys?: Readonly<Record<string, string>>,
 ): ProviderAdapterRegistryV2Shape {
@@ -272,7 +272,7 @@ function makeRegistry(
 }
 
 export function layerFromAdapters(
-  adapters: ReadonlyArray<ProviderAdapter.ProviderAdapterV2["Service"]>,
+  adapters: ReadonlyArray<ProviderAdapter.ProviderAdapter["Service"]>,
   options?: { readonly continuationKeys?: Readonly<Record<string, string>> },
 ): Layer.Layer<ProviderAdapterRegistryV2> {
   return Layer.effect(
@@ -288,7 +288,7 @@ export function layerFromAdapters(
 }
 
 export function layerFromAdaptersEffect<R, E>(
-  adapters: Effect.Effect<ReadonlyArray<ProviderAdapter.ProviderAdapterV2["Service"]>, E, R>,
+  adapters: Effect.Effect<ReadonlyArray<ProviderAdapter.ProviderAdapter["Service"]>, E, R>,
 ): Layer.Layer<ProviderAdapterRegistryV2, E, Exclude<R, Scope.Scope>> {
   return Layer.effect(
     ProviderAdapterRegistryV2,
@@ -301,7 +301,7 @@ export function layerFromAdaptersEffect<R, E>(
 }
 
 export function layerSingle(
-  adapter: ProviderAdapter.ProviderAdapterV2["Service"],
+  adapter: ProviderAdapter.ProviderAdapter["Service"],
 ): Layer.Layer<ProviderAdapterRegistryV2> {
   return layerFromAdapters([adapter]);
 }

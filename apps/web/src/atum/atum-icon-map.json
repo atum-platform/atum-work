@@ -62,6 +62,9 @@
   "Blocks": {
     "name": "puzzle-piece"
   },
+  "BookMarked": {
+    "name": "book"
+  },
   "BookOpen": {
     "name": "book-open"
   },
@@ -195,6 +198,9 @@
     "name": "code"
   },
   "Code2": {
+    "name": "code"
+  },
+  "CodeXml": {
     "name": "code"
   },
   "Columns2": {
@@ -389,6 +395,9 @@
   "Layers": {
     "name": "stack"
   },
+  "LayoutGrid": {
+    "name": "squares-four"
+  },
   "Lightbulb": {
     "name": "lightbulb"
   },
@@ -516,6 +525,9 @@
     "name": "x-circle"
   },
   "Package": {
+    "name": "package"
+  },
+  "PackageOpen": {
     "name": "package"
   },
   "PackagePlus": {

@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
 import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcpSession";
-import type { ProviderAdapterV2RuntimePolicy } from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderAdapterRuntimePolicy } from "@t3tools/provider-core/server/ProviderAdapter";
 import { isNonGitWorkWorkspace } from "@t3tools/provider-core/server/runtimeInstructions";
 import {
   ATUM_WORK_NON_GIT_ENV,
@@ -269,7 +269,7 @@ export function buildPiRpcLaunch(input: {
   readonly disableTools?: boolean;
   readonly runtimeMode?: "approval-required" | "auto-accept-edits" | "auto" | "full-access";
   readonly runtimePolicy?:
-    | Pick<ProviderAdapterV2RuntimePolicy, "workspace" | "isGitRepository">
+    | Partial<Pick<ProviderAdapterRuntimePolicy, "workspace" | "isGitRepository">>
     | undefined;
 }): {
   readonly args: ReadonlyArray<string>;

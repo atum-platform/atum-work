@@ -1,7 +1,7 @@
 import { workInstructionText } from "@t3tools/shared/workToolNames";
 import type { AgentFeedbackMode } from "@t3tools/contracts";
 import type { V2TurnStartParams__AdditionalContextEntry } from "effect-codex-app-server/schema";
-import type { ProviderAdapterV2RuntimePolicy } from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderAdapterRuntimePolicy } from "@t3tools/provider-core/server/ProviderAdapter";
 import {
   buildRuntimeInstructions,
   isNonGitWorkWorkspace,
@@ -21,6 +21,7 @@ export interface T3CodeToolAvailability {
   readonly browser: boolean;
   readonly device: boolean;
   readonly nativeSubagents?: boolean;
+  readonly homeWidgets?: boolean;
 }
 
 const normalizeAvailability = (
@@ -45,7 +46,7 @@ export interface CodexRuntimeInfo {
   readonly modelName?: string | undefined;
   readonly reasoningEffort?: string | undefined;
   readonly runtimePolicy?:
-    | Pick<ProviderAdapterV2RuntimePolicy, "workspace" | "isGitRepository">
+    | Pick<ProviderAdapterRuntimePolicy, "workspace" | "isGitRepository">
     | undefined;
 }
 
@@ -61,7 +62,10 @@ export function buildCodexAdditionalContext(
   const isGitWorkspace = !isNonGitWorkWorkspace(runtime.workPresentation, runtime.runtimePolicy);
   const orchestrationSections = runtime.workPresentation
     ? workOrchestrationSections({ isGitWorkspace })
-    : t3CodeOrchestrationSections(availability.nativeSubagents, { themeRouting: true });
+    : t3CodeOrchestrationSections(availability.nativeSubagents, {
+        themeRouting: true,
+        widgetRouting: availability.homeWidgets === true,
+      });
   // Split values to fit per-entry caps; number keys because Codex emits them in key order.
   return {
     ...Object.fromEntries(

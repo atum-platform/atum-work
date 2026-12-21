@@ -10,8 +10,6 @@ import * as Schema from "effect/Schema";
 import * as ProjectEnrichment from "../project/ProjectEnrichmentService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import { settleWorkDeliverable, workDeliverablesEnabled } from "../project/workDeliverable.ts";
-import { retitleForFirstArtifact } from "./ThreadTitleRegenerationService.ts";
-import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import * as WorkspaceEntries from "../workspace/WorkspaceEntries.ts";
@@ -67,12 +65,22 @@ export class RunFinalizationService extends Context.Service<
   }
 >()("t3/orchestration-v2/RunFinalizationService") {}
 
+export class WorkArtifactRetitler extends Context.Service<
+  WorkArtifactRetitler,
+  {
+    readonly retitle: (input: {
+      readonly threadId: ThreadId;
+      readonly artifactTitle: string;
+    }) => Effect.Effect<boolean, unknown>;
+  }
+>()("t3/orchestration-v2/RunFinalizationService/WorkArtifactRetitler") {}
+
 const make = Effect.gen(function* () {
   const checkpointCapture = yield* CheckpointCapture.CheckpointCaptureServiceV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const observer = yield* RunFinalizationObserver;
   const refreshes = yield* FiberSet.make<void>();
-  const threads = yield* Effect.serviceOption(ThreadManagementService.ThreadManagementService);
+  const retitler = yield* Effect.serviceOption(WorkArtifactRetitler);
 
   const finalize: RunFinalizationService["Service"]["finalize"] = Effect.fn(
     "RunFinalizationService.finalize",
@@ -92,7 +100,7 @@ const make = Effect.gen(function* () {
         ),
       );
     const cwd = refresh.scopes.find((scope) => scope.id === input.scopeId)?.cwd;
-    if (cwd !== undefined && Option.isSome(threads) && workDeliverablesEnabled()) {
+    if (cwd !== undefined && workDeliverablesEnabled()) {
       const run = yield* projections
         .getRun(input.threadId, input.runId)
         .pipe(
@@ -109,11 +117,13 @@ const make = Effect.gen(function* () {
         );
         if (settled !== undefined) {
           const artifactTitle = settled.artifactTitle;
-          if (artifactTitle !== undefined) {
-            yield* retitleForFirstArtifact(threads.value, {
-              threadId: input.threadId,
-              artifactTitle,
-            }).pipe(Effect.ignore);
+          if (artifactTitle !== undefined && Option.isSome(retitler)) {
+            yield* retitler.value
+              .retitle({
+                threadId: input.threadId,
+                artifactTitle,
+              })
+              .pipe(Effect.ignore);
           }
         }
       }

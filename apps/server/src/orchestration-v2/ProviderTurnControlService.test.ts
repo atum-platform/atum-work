@@ -129,89 +129,14 @@ function makeProjection(input: {
 function layerProjectionStore(
   getProviderControlContext: ProjectionStore.ProjectionStoreV2["Service"]["getProviderControlContext"],
 ) {
-  return Layer.succeed(
-    ProjectionStore.ProjectionStoreV2,
-    ProjectionStore.ProjectionStoreV2.of({
-      apply: () => Effect.void,
-      getProviderQuotaFailure: () => Effect.die("unused getProviderQuotaFailure"),
-      getLimitRecoveryCandidates: () => Effect.die("unused getLimitRecoveryCandidates"),
-      getLimitRecoveryWakeAt: () => Effect.die("unused getLimitRecoveryWakeAt"),
-      getOpenRemoteDelegatedTasks: Effect.die("unused getOpenRemoteDelegatedTasks"),
-      getAgentAwarenessSnapshot: () => Effect.die("unused awareness snapshot"),
-      getShellSnapshot: () => Effect.die("unused getShellSnapshot"),
-      listActiveSubagentThreadIds: () => Effect.die("unused listActiveSubagentThreadIds"),
-      countThreads: () => Effect.die("unused countThreads"),
-      listActiveShellIndex: () => Effect.die("unused listActiveShellIndex"),
-      listActiveThreads: () => Effect.die("unused listActiveThreads"),
-      listOlderSettledThreads: () => Effect.die("unused listOlderSettledThreads"),
-      readShellSnapshot: () => Effect.die("unused readShellSnapshot"),
-      getThreadShell: () => Effect.die("unused getThreadShell"),
-      hasProviderThread: () => Effect.die("unused hasProviderThread"),
-      getForkSourceRunIds: () => Effect.die("unused getForkSourceRunIds"),
-      getThreadTitles: () => Effect.die("unused getThreadTitles"),
-      getThreadLinkMetadata: () => Effect.die("unused getThreadLinkMetadata"),
-      findGuestShareThreadId: () => Effect.die("unused findGuestShareThreadId"),
-      snapshotWorkPresentation: () => Effect.die("unused snapshotWorkPresentation"),
-      getThread: () => Effect.die("unused getThread"),
-      findThread: () => Effect.die("unused findThread"),
-      getSettlementCandidates: () => Effect.die("unused getSettlementCandidates"),
-      getThreadsWithPullRequests: () => Effect.die("unused getThreadsWithPullRequests"),
-      getThreadWorktreePaths: () => Effect.die("unused getThreadWorktreePaths"),
-      getThreadProjection: () => Effect.die("control effects must not load transcript"),
-      getTurnStartContext: () => Effect.die("unused"),
-      getTurnStartHistory: () => Effect.die("unused"),
-      getProviderSwitchHistory: () => Effect.die("unused"),
-      getInheritedBackgroundTurnItems: () => Effect.die("unused"),
-      getRuntimeRecoveryProjection: () => Effect.die("unused getRuntimeRecoveryProjection"),
-      getPlan: () => Effect.die("unused"),
-      hasUnpairedRunInterruptRequest: () => Effect.die("unused interrupt read"),
-      hasRunInterruptRequest: () => Effect.die("unused stop read"),
-      getRunProviderRecords: () => Effect.die("unused run provider read"),
-      getRunCardRecords: () => Effect.die("unused run card read"),
-      getThreadAttachmentIds: () => Effect.die("Unused attachment lookup"),
-      searchThread: () => Effect.die("unused"),
-      searchThreadStream: () => Stream.empty,
-      getThreadHistoryPage: () => Effect.die("unused"),
-      getTimelinePage: () => Effect.die("Unused timeline read"),
-      getMessageCount: () => Effect.die("unused message count"),
-      getTranscriptByteFloor: () => Effect.die("unused transcript byte floor"),
-      hasPendingDelegatedCompletion: () => Effect.die("unused hasPendingDelegatedCompletion"),
-      getSubagentCount: () => Effect.die("unused subagent count"),
-      getRunCount: () => Effect.die("unused run count"),
-      listAppOwnedChildThreadIds: () => Effect.die("unused listAppOwnedChildThreadIds"),
-      findAppOwnedTaskThreadId: () => Effect.die("unused findAppOwnedTaskThreadId"),
-      listLiveNestedThreads: () => Effect.die("unused listLiveNestedThreads"),
-      getNextTurnItemOrdinal: () => Effect.die("unused ordinal read"),
-      getTurnItem: () => Effect.die("unused turn item read"),
-      getMessagesById: () => Effect.die("unused getMessagesById"),
-      getThreadRecords: () => Effect.die("unused record read"),
-      getRuntimeRequest: () => Effect.die("unused getRuntimeRequest"),
-      getRunningTurnContext: () => Effect.die("unused getRunningTurnContext"),
-      getThreadProviderContext: () => Effect.die("unused getThreadProviderContext"),
-      getRuntimeResponseContext: () => Effect.die("unused getRuntimeResponseContext"),
-      getPendingNativeUserInputs: () => Effect.die("unused getPendingNativeUserInputs"),
-      getProviderControlContext,
-      getCheckpointContext: () => Effect.die("not used"),
-      getCheckpointRefresh: () => Effect.die("not used"),
-      getCheckpointRollbackContext: () => Effect.die("unused rollback context"),
-      getCheckpointCaptureContext: () => Effect.die("not used"),
-      getRunMessage: () => Effect.die("not used"),
-      getDelegatedChildControls: () => Effect.die("not used"),
-      getRun: () => Effect.die("not used"),
-      isNodeStored: () => Effect.die("not used"),
-      canStartQueuedRun: () => Effect.die("not used"),
-      getHeldQueuedRuns: () => Effect.die("not used"),
-      getRecoveryThreadIds: () => Effect.die("unused getRecoveryThreadIds"),
-      getUnreadableThreadIds: () => Effect.die("unused getUnreadableThreadIds"),
-      getThreadSnapshot: () => Effect.die("unused getThreadSnapshot"),
-      getThreadSnapshotWindow: () => Effect.die("unused getThreadSnapshotWindow"),
-      getPullRequestSnapshot: () => Effect.die("unused getPullRequestSnapshot"),
-    }),
-  );
+  return Layer.mock(ProjectionStore.ProjectionStoreV2)({
+    apply: () => Effect.void,
+    getProviderControlContext,
+  });
 }
 function layerSessions(
   liveSessionId: ProviderSessionId,
-  runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime,
+  runtime: ProviderAdapter.ProviderAdapterSessionRuntime,
 ) {
   return Layer.succeed(
     ProviderSessionManager.ProviderSessionManagerV2,
@@ -261,15 +186,15 @@ it.effect(
           providerTurnId,
           attemptId,
         });
-        const steered: Array<ProviderAdapter.ProviderAdapterV2SteerInput> = [];
+        const steered: Array<ProviderAdapter.ProviderAdapterSteerInput> = [];
         const runtime = {
           instanceId: providerInstanceId,
           driver,
           providerSessionId: sessionId,
           providerSession: { cwd: "/work/deck-folder" },
-          steerTurn: (steerInput: ProviderAdapter.ProviderAdapterV2SteerInput) =>
+          steerTurn: (steerInput: ProviderAdapter.ProviderAdapterSteerInput) =>
             Effect.sync(() => void steered.push(steerInput)),
-        } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime;
+        } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime;
 
         const registryLayer = McpSessionRegistry.layer.pipe(
           Layer.provide(

@@ -27,11 +27,12 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
-import { AcpRegistryAdapterV2Driver } from "@t3tools/provider-acp-registry/server";
+import { AcpRegistrySettings } from "@t3tools/provider-acp-registry/settings";
+import { AcpRegistryAdapterDriver } from "@t3tools/provider-acp-registry/server";
 import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRegistrySupport";
 import {
   ACP_REGISTRY_PROVIDER,
-  makeAcpRegistryAdapterV2,
+  makeAcpRegistryAdapter,
 } from "@t3tools/provider-acp-registry/testing";
 import {
   COMPANY_MANAGED_ACP_INSTANCE_ID,
@@ -49,12 +50,10 @@ import {
   makeAcpReplayCompletenessAssertion,
   makeAcpReplayRuntime,
   makeTurnInput,
-} from "../../orchestration-v2/Adapters/AcpAdapterV2.testkit.ts";
+} from "../../orchestration-v2/Adapters/AcpAdapter.testkit.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 
-const decodeAcpRegistryAdapterSettings = Schema.decodeUnknownEffect(
-  AcpRegistryAdapterV2Driver.configSchema,
-);
+const decodeAcpRegistryAdapterSettings = Schema.decodeUnknownEffect(AcpRegistrySettings);
 
 const layerHost = TestProviderHost.layer().pipe(
   Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCryptoLayer.layer)),
@@ -215,7 +214,7 @@ const openManagedAcpReplaySession = Effect.fn("openManagedAcpReplaySession")(fun
   const instanceId = ProviderInstanceId.make(input.instanceId ?? COMPANY_MANAGED_ACP_INSTANCE_ID);
   const model = input.model ?? MANAGED_MODEL;
   const assertComplete = makeAcpReplayCompletenessAssertion(fileSystem, statusPath, transcript);
-  const adapter = yield* makeAcpRegistryAdapterV2({
+  const adapter = yield* makeAcpRegistryAdapter({
     selfInvocation: yield* resolveSelfInvocation(),
     instanceId,
     settings: yield* decodeAcpRegistryAdapterSettings({ agentId: "fixture-agent" }),
@@ -232,7 +231,7 @@ const openManagedAcpReplaySession = Effect.fn("openManagedAcpReplaySession")(fun
 
   const threadId = ThreadId.make(`thread-${input.scenario}`);
   const modelSelection: ModelSelection = { instanceId, model };
-  const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+  const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
     runtimeMode: "approval-required",
     interactionMode: "default",
     cwd: replayDir,
@@ -248,7 +247,7 @@ const openManagedAcpReplaySession = Effect.fn("openManagedAcpReplaySession")(fun
     modelSelection,
     runtimePolicy,
   });
-  const eventQueue = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+  const eventQueue = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
   yield* Stream.runForEach(runtime.events, (event) => Queue.offer(eventQueue, event)).pipe(
     Effect.forkScoped,
   );
@@ -395,7 +394,7 @@ describe("Phase 2 W1c · Gate G-ACP: Managed ACP permission trace, immutable evi
         // Missing company evidence must not collapse into an ordinary host answer.
         for (const digest of [undefined, null, "", mutatedEvidence.sha256]) {
           const response = withCompanyApprovalEvidenceDigest(
-            { requestId: runtimeRequest.id, decision: "accept" },
+            { requestId: runtimeRequest.id, decision: "accept" as const },
             digest,
           );
           const refused = yield* Effect.flip(

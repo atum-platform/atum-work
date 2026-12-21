@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
-import { getTranslationsSnapshot } from "gt-react";
 
 import { DEFAULT_LOCALE, SUPPORTED_LOCALES } from "../../i18n/locales";
 import {
@@ -124,15 +123,27 @@ describe("Atum i18n overlay", () => {
     });
   });
 
-  it("initializes GT so getTranslationsSnapshot resolves merged stock + Atum overlay catalogs", async () => {
+  it("initializes GT with loadTranslations resolving merged stock + Atum overlay catalogs", async () => {
     vi.stubEnv("VITE_ATUM_WORK_BUILD", "1");
-    initializeI18n();
+    let capturedConfig:
+      | {
+          readonly defaultLocale?: string;
+          readonly locales?: ReadonlyArray<string>;
+          readonly loadTranslations?: (locale: string) => Promise<unknown>;
+        }
+      | undefined;
+    initializeI18n((config) => {
+      capturedConfig = config as typeof capturedConfig;
+    });
 
-    const snapshot = (await getTranslationsSnapshot("de")) as Record<
-      string,
-      Record<string, unknown> | undefined
-    >;
-    const deCatalog = snapshot.de;
+    expect(capturedConfig).toEqual({
+      defaultLocale: DEFAULT_LOCALE,
+      locales: [...SUPPORTED_LOCALES],
+      loadTranslations,
+    });
+    const deCatalog = (await capturedConfig?.loadTranslations?.("de")) as
+      | Record<string, unknown>
+      | undefined;
     const [stockDe, overlayDe] = await Promise.all([loadStockCatalog("de"), loadAtumOverlay("de")]);
 
     expect(deCatalog).toBeDefined();
@@ -147,11 +158,15 @@ describe("Atum i18n overlay", () => {
   });
 
   it("activates Atum initializeI18n via Vite plugin when VITE_ATUM_WORK_BUILD=1 and keeps stock otherwise", async () => {
-    const imported = await import("../../i18n/initializeI18n");
+    const imported = (await import("../../i18n/initializeI18n")) as {
+      readonly initializeI18n?: typeof initializeI18n;
+      readonly ATUM_I18N_OVERLAY?: boolean;
+    };
     if (import.meta.env.VITE_ATUM_WORK_BUILD === "1") {
       expect(imported.initializeI18n).toBe(initializeI18n);
+      expect(imported.ATUM_I18N_OVERLAY).toBe(true);
     } else {
-      expect(imported.initializeI18n).not.toBe(initializeI18n);
+      expect(imported.ATUM_I18N_OVERLAY).toBeUndefined();
     }
   });
 

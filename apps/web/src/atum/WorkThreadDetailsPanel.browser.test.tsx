@@ -241,7 +241,6 @@ function Panel({
         usage={{
           providerInstanceId: codexProviderId,
           model: "gpt-5.4",
-          providers: testProviders,
           sources: [],
           contextWindow: null,
         }}

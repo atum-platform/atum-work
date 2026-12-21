@@ -10,6 +10,7 @@ import {
 import {
   CommandId,
   type EnvironmentId,
+  GitRefName,
   linkOriginIsFenced,
   MessageId,
   type ModelSelection,
@@ -25,8 +26,8 @@ import {
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
-import type { Tool } from "effect/ai";
 import * as Digest from "effect/crypto/Digest";
+import type { Tool } from "effect/ai";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Hex from "effect/encoding/Hex";
@@ -41,6 +42,7 @@ import { runOutcome } from "../../../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as HandoffImport from "../../../peer/handoff/HandoffImport.ts";
+import { resolveTarget } from "../../../pullRequest/pullRequestTarget.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as Claims from "../../../orchestration-v2/AttachmentClaims.ts";
 import * as Project from "../../../project/ProjectService.ts";
@@ -74,6 +76,7 @@ import { firstLineTitle } from "../../firstLineTitle.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as SpawnGroup from "../../spawnGroup.ts";
 import {
+  launchCommandId,
   loadCaller,
   newCommandId,
   readCaller,
@@ -250,22 +253,10 @@ const computeLaunchFingerprint = Effect.fn("mcp.computeLaunchFingerprint")(funct
   payload: unknown,
 ) {
   const crypto = yield* Digest.Digest;
-  // @effect-diagnostics-next-line globalJsonInEffect:off - canonical JSON digest for launch idempotency.
+  // oxlint-disable-next-line effecttsgo/global-json-in-effect -- canonical JSON digest for launch idempotency.
   const bytes = new TextEncoder().encode(JSON.stringify(canonicalizeJsonValue(payload)));
   const digest = yield* crypto.digest(Digest.sha256, bytes).pipe(Effect.mapError(unavailable));
   return Hex.encode(digest);
-});
-
-/** A fixed-length id, so a long key fits in the scratch folder name derived from it. */
-const launchCommandId = Effect.fn("mcp.launchCommandId")(function* (
-  namespace: string,
-  key: string,
-) {
-  const crypto = yield* Digest.Digest;
-  // oxlint-disable-next-line effecttsgo/global-json-in-effect -- a JSON pair keeps the caller apart from the key.
-  const bytes = new TextEncoder().encode(JSON.stringify([namespace, key]));
-  const digest = yield* crypto.digest(Digest.sha256, bytes).pipe(Effect.mapError(unavailable));
-  return CommandId.make(`mcp:launch:${Hex.encode(digest)}`);
 });
 
 const access = Effect.gen(function* () {
@@ -425,6 +416,27 @@ const launchesThread = McpToolAccess.startsThreads(
           code: "invalid_request",
           message: "Cloud browser relay requires a hidden scratch thread.",
         });
+      if (input.reviewPullRequest !== undefined && !scope.capabilities.has("pull-requests")) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "A review thread requires pull request access.",
+        });
+      }
+      const reviewPullRequest =
+        input.reviewPullRequest === undefined
+          ? undefined
+          : yield* resolveTarget({ url: input.reviewPullRequest }, undefined).pipe(
+              Effect.tapError((cause) =>
+                Effect.logDebug("Invalid review pull request URL", { cause }),
+              ),
+              Effect.mapError(
+                () =>
+                  new OrchestratorMcpFailure({
+                    code: "invalid_request",
+                    message: "Pass a recognized pull request URL in reviewPullRequest.",
+                  }),
+              ),
+            );
       const attachments = input.attachments ?? [];
       if (
         input.unattended &&
@@ -743,16 +755,55 @@ const launchesThread = McpToolAccess.startsThreads(
                   }),
                 ),
               );
-        const workspaceStrategy =
-          project !== undefined && input.workspaceStrategy?.type === "existing_worktree"
-            ? {
-                ...input.workspaceStrategy,
-                worktreePath: yield* projectWorktreePath(
-                  project.workspaceRoot,
-                  input.workspaceStrategy.worktreePath,
-                ),
-              }
-            : input.workspaceStrategy;
+        let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
+        if (project !== undefined && input.workspaceStrategy?.type === "existing_worktree") {
+          workspaceStrategy = {
+            ...input.workspaceStrategy,
+            worktreePath: yield* projectWorktreePath(
+              project.workspaceRoot,
+              input.workspaceStrategy.worktreePath,
+            ),
+          };
+        } else if (input.workspaceStrategy?.type === "worktree") {
+          if (input.workspaceStrategy.baseRef !== undefined) {
+            workspaceStrategy = {
+              ...input.workspaceStrategy,
+              baseRef: input.workspaceStrategy.baseRef,
+            };
+          } else if (replaying) {
+            workspaceStrategy = {
+              ...input.workspaceStrategy,
+              baseRef: GitRefName.make("HEAD"),
+            };
+          } else if (project !== undefined) {
+            const git = yield* GitVcsDriver.GitVcsDriver;
+            const remoteDefault = yield* git.resolvePrimaryRemoteName(project.workspaceRoot).pipe(
+              Effect.flatMap((remoteName) =>
+                git
+                  .resolveDefaultBranchName(project.workspaceRoot, remoteName)
+                  .pipe(
+                    Effect.map((branch) =>
+                      branch === null ? null : GitRefName.make(`${remoteName}/${branch}`),
+                    ),
+                  ),
+              ),
+              Effect.orElseSucceed(() => null),
+            );
+            let baseRef: typeof GitRefName.Type;
+            if (remoteDefault !== null) {
+              baseRef = remoteDefault;
+            } else {
+              const fallback = yield* defaultWorktreeStrategy(project.workspaceRoot);
+              baseRef = fallback?.type === "worktree" ? fallback.baseRef : GitRefName.make("HEAD");
+            }
+            workspaceStrategy = {
+              ...input.workspaceStrategy,
+              baseRef,
+            };
+          }
+        } else {
+          workspaceStrategy = input.workspaceStrategy;
+        }
         let validatedModelSelection = input.modelSelection;
         if (!replaying && input.modelSelection !== undefined) {
           const requestedSelection = input.modelSelection;
@@ -943,6 +994,7 @@ const launchesThread = McpToolAccess.startsThreads(
           commandId,
           threadId,
           projectId,
+          ...(reviewPullRequest === undefined ? {} : { reviewPullRequest }),
           title: firstLineTitle(input.title) ?? input.title,
           ...(input.hidden === true || input.unattended ? { hidden: true } : {}),
           ...(input.unattended ? { unattended: true } : {}),
@@ -962,6 +1014,10 @@ const launchesThread = McpToolAccess.startsThreads(
                 initialMessage: {
                   messageId,
                   ...(caller === undefined ? {} : { senderThreadId: caller.id }),
+                  // A linked environment's agent has no thread here; the link names it.
+                  ...(caller === undefined && scope.client?.senderThread !== undefined
+                    ? { linkedSender: scope.client.senderThread }
+                    : {}),
                   text: input.message ?? "",
                   attachments,
                   ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
@@ -1149,9 +1205,12 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             code: "invalid_request",
             message: "Every message needs a createdAt that is a date.",
           });
+        const handoffs = yield* HandoffImport.HandoffImport;
+        const uploadOwner = McpInvocationContext.pendingUploadOwner(scope);
+        const { projectId, workspace: scratch } = yield* handoffs.destination(input, uploadOwner);
         const projects = yield* access;
         const project = yield* projects
-          .getById(input.projectId)
+          .getById(projectId)
           .pipe(Effect.mapError(unavailable), Effect.map(Option.getOrUndefined));
         if (project === undefined)
           return yield* new OrchestratorMcpFailure({
@@ -1198,25 +1257,26 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           supportedRuntimeModes: provider?.supportedRuntimeModes,
         });
         const imports = yield* ThreadImportService.ThreadImportService;
-        const handoffs = yield* HandoffImport.HandoffImport;
         const bundle = input.bundle;
         const workspace =
           bundle === undefined
-            ? undefined
-            : handoffs.applyBundle({
-                projectId: input.projectId,
-                repoRoot: project.workspaceRoot,
-                handoffId: input.source.handoffId,
-                fenced: linkOrigin !== undefined && linkOriginIsFenced(linkOrigin),
-                bundle,
-                subagentBranches: input.subagentBranches,
-                uploadOwner: McpInvocationContext.pendingUploadOwner(scope),
-              });
+            ? scratch
+            : () =>
+                handoffs.applyBundle({
+                  projectId,
+                  repoRoot: project.workspaceRoot,
+                  handoffId: input.source.handoffId,
+                  fenced: linkOrigin !== undefined && linkOriginIsFenced(linkOrigin),
+                  bundle,
+                  subagentBranches: input.subagentBranches,
+                  uploadOwner,
+                });
         // A moved thread keeps its group only where Thread groups is on.
         const { group, ...moved } = input;
         return yield* imports
           .importThread({
             ...moved,
+            projectId,
             ...(scope.threadGroups === true && group !== undefined ? { group } : {}),
             ...(worktreePath === undefined ? {} : { worktreePath }),
             runtimeMode: offeredMode,

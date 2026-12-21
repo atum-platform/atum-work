@@ -9,6 +9,7 @@ import { SlidersHorizontalIcon } from "lucide-react";
 import { useState, type ComponentProps } from "react";
 import type { DraftId } from "../composerDraftStore";
 import { useClientSettings } from "../hooks/useSettings";
+import { shortcutLabelForCommand } from "../keybindings";
 import { cn } from "../lib/utils";
 import { OpenInPicker } from "../components/chat/OpenInPicker";
 import { ThreadAutomationsPanel } from "../components/chat/ThreadAutomationsPanel";
@@ -103,7 +104,10 @@ export function WorkThreadDetailsPanel(props: WorkThreadDetailsPanelProps) {
                 >
                   <div className="flex flex-col">
                     <OpenInPicker
-                      keybindings={props.keybindings}
+                      openFavoriteEditorShortcutLabel={shortcutLabelForCommand(
+                        props.keybindings,
+                        "editor.openFavorite",
+                      )}
                       environmentId={props.environmentId}
                       availableEditors={props.availableEditors}
                       openInCwd={props.openInCwd}
@@ -132,7 +136,11 @@ export function WorkThreadDetailsPanel(props: WorkThreadDetailsPanelProps) {
               ) : null}
 
               {visible.usage ? (
-                <ThreadDetailsUsage environmentId={props.environmentId} {...props.usage} />
+                <ThreadDetailsUsage
+                  environmentId={props.environmentId}
+                  cwd={props.openInCwd}
+                  {...props.usage}
+                />
               ) : null}
 
               {visible.context && props.usage.contextWindow ? (
