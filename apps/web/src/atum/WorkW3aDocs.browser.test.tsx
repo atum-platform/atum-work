@@ -20,7 +20,7 @@ import {
   resetWorkDocsStudioFallbacksForTests,
   WORK_DOCS_STUDIO_FLAG,
   workDocsStudioFallbackCount,
-} from "./studios/workDocsStudioFlag";
+} from "./studios/workStudioFlag";
 
 declare module "vite-plus/test/browser" {
   interface BrowserCommands {

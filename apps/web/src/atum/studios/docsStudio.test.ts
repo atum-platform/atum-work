@@ -13,7 +13,7 @@ import {
   resetWorkDocsStudioFallbacksForTests,
   setWorkDocsStudioFlagForTests,
   workDocsStudioFallbackCount,
-} from "./workDocsStudioFlag";
+} from "./workStudioFlag";
 
 const BASE = "a".repeat(64);
 

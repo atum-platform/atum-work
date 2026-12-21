@@ -30,7 +30,7 @@ import {
   setWorkSlidesCanvasEditingForTests,
   setWorkSlidesStudioFlagForTests,
   workSlidesStudioFallbackCount,
-} from "./workSlidesStudioFlag";
+} from "./workStudioFlag";
 
 const BASE = "c".repeat(64);
 const PATH = "Kế hoạch.pptx";

@@ -13,7 +13,7 @@ import {
   resetWorkSlidesStudioFallbacksForTests,
   setWorkSlidesStudioFlagForTests,
   workSlidesStudioFallbackCount,
-} from "./studios/workSlidesStudioFlag";
+} from "./studios/workStudioFlag";
 
 const harness = vi.hoisted(() => ({
   bytes: new Uint8Array(),

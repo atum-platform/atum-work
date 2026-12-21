@@ -34,7 +34,7 @@ import {
   resetWorkSheetsStudioFallbacksForTests,
   setWorkSheetsStudioFlagForTests,
   workSheetsStudioFallbackCount,
-} from "./workSheetsStudioFlag";
+} from "./workStudioFlag";
 
 const BASE = "b".repeat(64);
 const SELECTION = "'Doanh thu'!B2:D9";

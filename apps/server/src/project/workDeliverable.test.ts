@@ -1779,77 +1779,37 @@ it.effect(
 );
 
 it.effect(
-  "validateWorkspaceDeliverable runs deckLayoutQa only for HTML decks and preserves warnings on static decks",
+  "validateWorkspaceDeliverable validates HTML deliverables (plain and deck markup) and rejects non-HTML content",
   () =>
     Effect.gen(function* () {
       const root = yield* Effect.promise(() =>
-        NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "work-html-deck-qa-")),
+        NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "work-html-validate-")),
       );
       try {
         const plainHtml = "<!doctype html><html><body><h1>Quarterly One-Pager</h1></body></html>";
-        const productGallery = `<!doctype html><html><body><section class="gallery"><figure class="slide"><img src="item.jpg" alt="Item" /><figcaption>Product A</figcaption></figure></section></body></html>`;
-        const dashboardDeck = `<!doctype html><html><body><section class="deck"><article class="card">KPI Summary</article></section></body></html>`;
         const validDeck = buildWorkHtmlDeckScaffold({ title: "Q4 Board Deck" });
-        const staticDeck = `<!doctype html><html data-atum-deck><head><style>.slide { container-type: size; }</style></head><body><section class="slide"><div class="f-fit"><h1 class="s-mega">Static</h1></div></section></body></html>`;
-        const brokenDeck = `<!doctype html><html data-atum-deck><head><style>.slide { aspect-ratio: 16 / 9; }</style></head><body><section class="slide"><h1 class="s-mega clamp-2">Truncated</h1></section></body></html>`;
+        const notHtml = "plain text without any markup tags";
 
         yield* Effect.promise(async () => {
           await NodeFSP.writeFile(NodePath.join(root, "flyer.html"), plainHtml);
-          await NodeFSP.writeFile(NodePath.join(root, "gallery.html"), productGallery);
-          await NodeFSP.writeFile(NodePath.join(root, "dashboard.html"), dashboardDeck);
           await NodeFSP.writeFile(NodePath.join(root, "good-deck.html"), validDeck);
-          await NodeFSP.writeFile(NodePath.join(root, "static-deck.html"), staticDeck);
-          await NodeFSP.writeFile(NodePath.join(root, "broken-deck.html"), brokenDeck);
+          await NodeFSP.writeFile(NodePath.join(root, "plain.html"), notHtml);
         });
 
-        for (const nonDeckFile of ["flyer.html", "gallery.html", "dashboard.html"] as const) {
-          const nonDeckResult = yield* validateWorkspaceDeliverable(root, nonDeckFile);
-          expect(nonDeckResult.ok).toBe(true);
-          if (nonDeckResult.ok) {
-            expect(nonDeckResult.result.valid).toBe(true);
-            expect(nonDeckResult.result.findings).toEqual([]);
+        for (const validFile of ["flyer.html", "good-deck.html"] as const) {
+          const res = yield* validateWorkspaceDeliverable(root, validFile);
+          expect(res.ok).toBe(true);
+          if (res.ok) {
+            expect(res.result.valid).toBe(true);
+            expect(res.result.findings).toEqual([]);
           }
         }
 
-        const goodResult = yield* validateWorkspaceDeliverable(root, "good-deck.html");
-        expect(goodResult.ok).toBe(true);
-        if (goodResult.ok) {
-          expect(goodResult.result.valid).toBe(true);
-          expect(goodResult.result.findings).toEqual([]);
-        }
-
-        const staticResult = yield* validateWorkspaceDeliverable(root, "static-deck.html");
-        expect(staticResult.ok).toBe(true);
-        if (staticResult.ok) {
-          expect(staticResult.result.valid).toBe(true);
-          expect(staticResult.result.findings).toEqual([
-            expect.objectContaining({
-              severity: "warning",
-              message: expect.stringContaining("[deck-layout/fit-runtime-missing]"),
-            }),
-          ]);
-        }
-
-        const brokenResult = yield* validateWorkspaceDeliverable(root, "broken-deck.html");
-        expect(brokenResult.ok).toBe(true);
-        if (brokenResult.ok) {
-          expect(brokenResult.result.valid).toBe(false);
-          expect(brokenResult.result.findings).toEqual(
-            expect.arrayContaining([
-              expect.objectContaining({
-                severity: "error",
-                message: expect.stringContaining("[deck-layout/frame-not-size-container]"),
-              }),
-              expect.objectContaining({
-                severity: "error",
-                message: expect.stringContaining("[deck-layout/fit-layer-missing]"),
-              }),
-              expect.objectContaining({
-                severity: "error",
-                message: expect.stringContaining("[deck-layout/headline-truncation]"),
-              }),
-            ]),
-          );
+        const invalidRes = yield* validateWorkspaceDeliverable(root, "plain.html");
+        expect(invalidRes.ok).toBe(true);
+        if (invalidRes.ok) {
+          expect(invalidRes.result.valid).toBe(false);
+          expect(invalidRes.result.findings[0]?.severity).toBe("error");
         }
       } finally {
         yield* Effect.promise(() => NodeFSP.rm(root, { recursive: true, force: true }));

@@ -4,7 +4,7 @@ import { EnvironmentId, ThreadId, type ProjectReadFileResult } from "@t3tools/co
 import { buildWorkHtmlDeckScaffold } from "@t3tools/shared/workDeckTemplate";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { act, render } from "../../../test/render";
-import { WORK_DOCS_STUDIO_FLAG } from "~/atum/studios/workDocsStudioFlag";
+import { WORK_DOCS_STUDIO_FLAG } from "~/atum/studios/workStudioFlag";
 import { useComposerDraftStore } from "~/composerDraftStore";
 import { getWorkspaceFocusRequestVersion, requestWorkspaceFocus } from "~/lib/workspaceFocus";
 import { buildSlideReviewComment } from "~/reviewCommentContext";

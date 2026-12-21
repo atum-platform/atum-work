@@ -6,6 +6,7 @@ import {
   normalizePeerHttpBaseUrl,
   peerDisplayStatus,
   peersToPair,
+  startPeerEnvironmentPolling,
   type AtumWorkPeerEnvironmentEntry,
   type PeerPairingInput,
 } from "./peerEnvironments.logic";
@@ -236,5 +237,71 @@ describe("createPeerEnvironmentSync", () => {
     });
     await sync.refresh();
     expect(sync.getSnapshot().peers).toEqual([]);
+  });
+});
+
+describe("startPeerEnvironmentPolling", () => {
+  it("pauses polling when hidden, refreshes and resumes on visible, and tears down cleanly", () => {
+    let hidden = false;
+    let refreshes = 0;
+    let focusRefreshes = 0;
+    const visibilityListeners = new Set<() => void>();
+    const focusListeners = new Set<() => void>();
+    const activeTimers = new Map<number, () => void>();
+    let nextTimerId = 1;
+
+    const dispose = startPeerEnvironmentPolling(
+      {
+        refresh: () => {
+          refreshes += 1;
+        },
+        onFocus: () => {
+          focusRefreshes += 1;
+        },
+      },
+      {
+        isHidden: () => hidden,
+        addVisibilityListener: (listener) => {
+          visibilityListeners.add(listener);
+          return () => visibilityListeners.delete(listener);
+        },
+        addFocusListener: (listener) => {
+          focusListeners.add(listener);
+          return () => focusListeners.delete(listener);
+        },
+        setInterval: (callback) => {
+          const id = nextTimerId++;
+          activeTimers.set(id, callback);
+          return id;
+        },
+        clearInterval: (handle) => {
+          activeTimers.delete(handle as number);
+        },
+      },
+    );
+
+    expect(refreshes).toBe(1);
+    expect(activeTimers.size).toBe(1);
+
+    // Hide document: timer stops immediately and focus is suppressed.
+    hidden = true;
+    for (const listener of visibilityListeners) listener();
+    expect(activeTimers.size).toBe(0);
+    for (const listener of focusListeners) listener();
+    expect(focusRefreshes).toBe(0);
+
+    // Become visible again: immediate refresh + timer restarts.
+    hidden = false;
+    for (const listener of visibilityListeners) listener();
+    expect(refreshes).toBe(2);
+    expect(activeTimers.size).toBe(1);
+    for (const listener of focusListeners) listener();
+    expect(focusRefreshes).toBe(1);
+
+    // Unmount/dispose clears timer and listeners completely.
+    dispose();
+    expect(activeTimers.size).toBe(0);
+    expect(visibilityListeners.size).toBe(0);
+    expect(focusListeners.size).toBe(0);
   });
 });

@@ -1,6 +1,6 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { useEffect } from "react";
+import { createElement, Suspense, use, useEffect } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { commands } from "vite-plus/test/browser";
 import "~/index.css";
@@ -8,12 +8,13 @@ import fixtureUrl from "../../test/fixtures/docx/python-docx-report.docx?url";
 import { render } from "../../test/render";
 
 import { sha256Hex } from "~/components/files/artifactFileSync";
+import { getWorkEditorReload } from "./workVersionHistory";
 import { filePreviewRenderer } from "./seams";
 import {
   resetWorkDocsStudioFallbacksForTests,
   setWorkDocsStudioFlagForTests,
   workDocsStudioFallbackCount,
-} from "./studios/workDocsStudioFlag";
+} from "./studios/workStudioFlag";
 
 const harness = vi.hoisted(() => ({
   bytes: new Uint8Array(),
@@ -21,12 +22,24 @@ const harness = vi.hoisted(() => ({
   /** How the stubbed studio engine reports: a fatal error, or one it recovers from. */
   error: "fatal" as "fatal" | "recoverable",
   mounts: 0,
+  opening: null as Promise<void> | null,
 }));
 
-// The studio engine refuses every file; the rest of its package stays real.
-vi.mock(import("@betteroffice/docx-react"), async (original) => ({
-  ...(await original()),
-  DocxEditor: ((props: { onError?: (error: Error, info?: { recoverable: boolean }) => void }) => {
+// Delay the real engine for startup races, or stub an engine error.
+vi.mock(import("@betteroffice/docx-react"), async (original) => {
+  const real = await original();
+  function DelayedEditor({
+    opening,
+    editorProps,
+  }: {
+    opening: Promise<void>;
+    editorProps: object;
+  }) {
+    use(opening);
+    return createElement(real.DocxEditor, editorProps as never);
+  }
+  type Props = { onError?: (error: Error, info?: { recoverable: boolean }) => void };
+  function StubEditor(props: Props) {
     useEffect(() => {
       harness.mounts += 1;
       props.onError?.(
@@ -35,8 +48,21 @@ vi.mock(import("@betteroffice/docx-react"), async (original) => ({
       );
     }, []);
     return <div data-stub-studio-engine="">engine</div>;
-  }) as never,
-}));
+  }
+  return {
+    ...real,
+    DocxEditor: ((props: Props) => {
+      if (harness.opening) {
+        return (
+          <Suspense fallback={<span>Waiting for engine</span>}>
+            <DelayedEditor opening={harness.opening} editorProps={props} />
+          </Suspense>
+        );
+      }
+      return <StubEditor {...props} />;
+    }) as never,
+  };
+});
 vi.mock(import("~/assets/assetUrls"), async (original) => ({
   ...(await original()),
   useAssetUrlRefresh: () => async () =>
@@ -91,6 +117,7 @@ async function studioSession(error: "fatal" | "recoverable" = "fatal") {
   harness.mounts = 0;
   return {
     [Symbol.asyncDispose]: async () => {
+      harness.opening = null;
       setWorkDocsStudioFlagForTests(undefined);
       resetWorkDocsStudioFallbacksForTests();
       expect(await commands.externalNetworkRequests()).toEqual([]);
@@ -138,4 +165,24 @@ it("keeps the studio through an error the engine recovers from", async () => {
   expect(screen.container.querySelector("[data-work-docs-studio]")).not.toBeNull();
   expect(screen.container.querySelector("[data-work-docs-read-only-fallback]")).toBeNull();
   expect(workDocsStudioFallbackCount()).toBe(0);
+});
+
+it("loads a restore requested before the document engine first becomes ready", async () => {
+  await using _session = await studioSession();
+  const opening = Promise.withResolvers<void>();
+  harness.opening = opening.promise;
+  await using screen = await mount("Opening.docx");
+  await expect.element(screen.getByText("Waiting for engine")).toBeVisible();
+  const editor = getWorkEditorReload({ environmentId, threadId }, "Opening.docx")!;
+  const { default: JSZip } = await import("jszip");
+  const zip = await JSZip.loadAsync(harness.bytes);
+  const xml = await zip.file("word/document.xml")!.async("string");
+  zip.file("word/document.xml", xml.replace("Quarterly Report", "Restored Report"));
+  harness.bytes = new Uint8Array(await zip.generateAsync({ type: "arraybuffer" }));
+  const restored = editor.reloadFromDisk();
+  opening.resolve();
+  await restored;
+  await expect.element(screen.getByText("Restored Report").first()).toBeVisible();
+  expect(workDocsStudioFallbackCount()).toBe(0);
+  expect(harness.writes).toBe(0);
 });

@@ -9,7 +9,7 @@ import { environmentSummaries } from "../state/presentation";
 import {
   createPeerEnvironmentSync,
   EMPTY_PEER_ENVIRONMENTS_SNAPSHOT,
-  PEER_ENVIRONMENTS_POLL_MS,
+  startPeerEnvironmentPolling,
   type AtumWorkPeerBridge,
   type PeerEnvironmentsSnapshot,
   type PeerEnvironmentSync,
@@ -70,7 +70,7 @@ const pairWithNativeOnboarding = async (input: PeerPairingInput): Promise<string
  * `getPeerEnvironments`, so older hosts and non-Atum builds never poll.
  */
 export function AtumPeerEnvironmentSync() {
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the host poll timer and window focus listener running while the app is mounted
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the host poll timer and visibility/focus listeners running while the app is mounted
   useEffect(() => {
     const bridge = readPeerBridge();
     if (bridge === null) return;
@@ -83,13 +83,28 @@ export function AtumPeerEnvironmentSync() {
     });
     activeSync = sync;
     const unsubscribe = sync.subscribe(notifyActive);
-    const refresh = () => void sync.refresh();
-    refresh();
-    const interval = window.setInterval(refresh, PEER_ENVIRONMENTS_POLL_MS);
-    window.addEventListener("focus", refreshPeerEnvironments);
+    const stopPolling = startPeerEnvironmentPolling(
+      {
+        refresh: () => void sync.refresh(),
+        onFocus: refreshPeerEnvironments,
+      },
+      {
+        isHidden: () => typeof document !== "undefined" && document.visibilityState === "hidden",
+        addVisibilityListener: (listener) => {
+          if (typeof document === "undefined") return () => undefined;
+          document.addEventListener("visibilitychange", listener);
+          return () => document.removeEventListener("visibilitychange", listener);
+        },
+        addFocusListener: (listener) => {
+          window.addEventListener("focus", listener);
+          return () => window.removeEventListener("focus", listener);
+        },
+        setInterval: (cb, ms) => window.setInterval(cb, ms),
+        clearInterval: (handle) => window.clearInterval(handle as number),
+      },
+    );
     return () => {
-      window.clearInterval(interval);
-      window.removeEventListener("focus", refreshPeerEnvironments);
+      stopPolling();
       unsubscribe();
       if (activeSync === sync) activeSync = null;
       notifyActive();

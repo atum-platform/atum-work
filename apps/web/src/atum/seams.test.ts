@@ -15,9 +15,9 @@ import {
   threadViewStateSync,
   timelineRowRenderer,
 } from "./seams";
-import { isWorkDocsStudioEnabled } from "./studios/workDocsStudioFlag";
-import { isWorkSheetsStudioEnabled } from "./studios/workSheetsStudioFlag";
-import { isWorkSlidesStudioEnabled } from "./studios/workSlidesStudioFlag";
+import { isWorkDocsStudioEnabled } from "./studios/workStudioFlag";
+import { isWorkSheetsStudioEnabled } from "./studios/workStudioFlag";
+import { isWorkSlidesStudioEnabled } from "./studios/workStudioFlag";
 import { isWorkDesignStudioEnabled } from "./design-studio/workDesignStudioFlag";
 
 const sampleRef = scopeThreadRef(EnvironmentId.make("env-1"), ThreadId.make("thread-1"));

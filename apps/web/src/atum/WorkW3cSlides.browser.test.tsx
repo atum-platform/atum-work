@@ -20,7 +20,7 @@ import {
   setWorkSlidesCanvasEditingForTests,
   WORK_SLIDES_STUDIO_FLAG,
   workSlidesStudioFallbackCount,
-} from "./studios/workSlidesStudioFlag";
+} from "./studios/workStudioFlag";
 
 declare module "vite-plus/test/browser" {
   interface BrowserCommands {
