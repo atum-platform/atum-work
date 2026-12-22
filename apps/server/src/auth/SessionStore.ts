@@ -21,7 +21,15 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Option from "effect/Option";
+import * as SqlClient from "effect/sql/SqlClient";
+import type { SqlError } from "effect/sql/SqlError";
 
+import * as DesktopPeerAuthority from "../atum/desktopPeer/authority.ts";
+import {
+  DESKTOP_PEER_PAIRING_SUBJECT,
+  type DesktopPeerAction,
+  type DesktopPeerRevocation,
+} from "../atum/desktopPeer/protocol.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as AuthSessions from "../persistence/AuthSessions.ts";
@@ -247,6 +255,15 @@ export class WebSocketSessionRevokedError extends Schema.TaggedError<WebSocketSe
   }
 }
 
+export class DesktopPeerUnavailableError extends Schema.TaggedError<DesktopPeerUnavailableError>()(
+  "DesktopPeerUnavailableError",
+  {},
+) {
+  override get message(): string {
+    return "This Mac's Desktop could not confirm the peer's access.";
+  }
+}
+
 export const SessionCredentialInvalidError = Schema.Union([
   MalformedSessionTokenError,
   InvalidSessionTokenSignatureError,
@@ -416,6 +433,8 @@ export class SessionStore extends Context.Service<
       readonly replaceSessionId?: AuthSessionId;
       /** Keeps the session alive this long past each renewal; `ttl` then bounds only the token. */
       readonly renewalWindow?: Duration.Duration;
+      /** The desktop peer grant this session is issued for, bound to it in the same transaction. */
+      readonly desktopPeerGrantId?: string;
     }) => Effect.Effect<IssuedSession, SessionCredentialInternalError>;
     /** Trades a renewable token, even an expired one, for a fresh token on the same session. */
     readonly renew: (
@@ -483,6 +502,23 @@ export class SessionStore extends Context.Service<
     readonly revokeByProofKey: (
       proofKeyThumbprint: string,
     ) => Effect.Effect<number, SessionCredentialInternalError>;
+    /**
+     * Asks Desktop whether a peer may do this now. A confirmed removal also ends its session here;
+     * a cleanup that fails is retried by `reconcileDesktopPeers` while the peer stays refused.
+     */
+    readonly admitDesktopPeer: (
+      ref: DesktopPeerAuthority.DesktopPeerRef,
+      action: DesktopPeerAction,
+    ) => Effect.Effect<DesktopPeerAuthority.DesktopPeerRefAdmission>;
+    /** Ends peer sessions that have no live binding, or every peer session when `all`. */
+    readonly revokeUnboundDesktopPeers: (input: {
+      readonly all: boolean;
+    }) => Effect.Effect<number, SqlError>;
+    /** Ends the peer access Desktop's notice names, closing its sockets. */
+    readonly endDesktopPeers: (notice: DesktopPeerRevocation) => Effect.Effect<void, SqlError>;
+    /** Checks every live peer, so a removal is recorded even when the peer never comes back. */
+    readonly reconcileDesktopPeers: Effect.Effect<void>;
+    readonly markDesktopPeerThreads: DesktopPeerAuthority.DesktopPeerAuthority["Service"]["markThreads"];
     readonly markConnected: (sessionId: AuthSessionId) => Effect.Effect<void, never>;
     readonly markDisconnected: (sessionId: AuthSessionId) => Effect.Effect<void, never>;
   }
@@ -563,6 +599,8 @@ const make = Effect.gen(function* () {
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironmentIdentity;
   const secretStore = yield* ServerSecretStore.ServerSecretStore;
   const authSessions = yield* AuthSessions.AuthSessionRepository;
+  const desktopPeers = yield* DesktopPeerAuthority.DesktopPeerAuthority;
+  const sql = yield* SqlClient.SqlClient;
   const signer = yield* PayloadSigner.fromSecret(
     yield* secretStore.getOrCreateRandom(SIGNING_SECRET_NAME, 32),
   );
@@ -764,7 +802,9 @@ const make = Effect.gen(function* () {
         method: claims.method,
         client: {
           label: client.label ?? null,
-          ...(client.nativeForwardConsent ? { nativeForwardConsent: client.nativeForwardConsent } : {}),
+          ...(client.nativeForwardConsent
+            ? { nativeForwardConsent: client.nativeForwardConsent }
+            : {}),
           ipAddress: client.ipAddress ?? null,
           userAgent: client.userAgent ?? null,
           deviceType: client.deviceType,
@@ -775,7 +815,7 @@ const make = Effect.gen(function* () {
         expiresAt: sessionExpiresAt,
         ...(claims.jkt ? { proofKeyThumbprint: claims.jkt } : {}),
       } satisfies AuthSessions.CreateAuthSessionInput;
-      const replacedSessionIds = yield* (
+      const createRow =
         input?.replaceSessionId !== undefined || input?.replaceActiveForSubjectAndMethod
           ? authSessions.createReplacingActive({
               session: sessionRecord,
@@ -784,7 +824,14 @@ const make = Effect.gen(function* () {
                 ? { replaceSessionId: input.replaceSessionId }
                 : {}),
             })
-          : authSessions.create(sessionRecord).pipe(Effect.as([] as ReadonlyArray<AuthSessionId>))
+          : authSessions.create(sessionRecord).pipe(Effect.as([] as ReadonlyArray<AuthSessionId>));
+      const replacedSessionIds = yield* (
+        input?.desktopPeerGrantId === undefined
+          ? createRow
+          : createRow.pipe(
+              Effect.tap(() => desktopPeers.bindSession(input.desktopPeerGrantId!, sessionId)),
+              sql.withTransaction,
+            )
       ).pipe(Effect.mapError((cause) => new SessionCredentialIssueError({ sessionId, cause })));
       if (claims.jkt) latestSessionByProofKey.set(claims.jkt, sessionId);
       if (replacedSessionIds.length > 0) {
@@ -1006,6 +1053,21 @@ const make = Effect.gen(function* () {
         });
       }
       yield* input.consumeProof;
+      if (row.value.subject === DESKTOP_PEER_PAIRING_SUBJECT) {
+        const admission = yield* admitDesktopPeer({ sessionId: claims.sid }, "renew");
+        if (admission.status === "revoked") {
+          return yield* new SessionTokenRevokedError({ sessionId: claims.sid, revokedAt: now });
+        }
+        if (admission.status === "denied") {
+          return yield* new SessionTokenNotRenewableError({ sessionId: claims.sid });
+        }
+        if (admission.status === "unavailable") {
+          return yield* new SessionCredentialVerificationError({
+            sessionId: claims.sid,
+            cause: new DesktopPeerUnavailableError({}),
+          });
+        }
+      }
       const expiresAt = DateTime.add(now, { milliseconds: Duration.toMillis(input.ttl) });
       const extended = yield* authSessions
         .extend({
@@ -1202,6 +1264,59 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const forgetSession = (sessionId: AuthSessionId) =>
+    Ref.update(connectedSessionsRef, (current) => {
+      const next = new Map(current);
+      next.delete(sessionId);
+      return next;
+    }).pipe(Effect.andThen(emitRemoved(sessionId)));
+
+  const admitDesktopPeer: SessionStore["Service"]["admitDesktopPeer"] = Effect.fnUntraced(
+    function* (ref, action) {
+      const admission = yield* desktopPeers.admit(ref, action);
+      if (admission.status !== "revoked") return admission;
+      // Uninterruptible: the check's own socket closes as soon as the row says revoked.
+      yield* desktopPeers.revoke(admission.assertionId, admission.reason).pipe(
+        Effect.flatMap(
+          Option.match({ onNone: () => Effect.void, onSome: (closed) => forgetSession(closed) }),
+        ),
+        Effect.catch((cause) =>
+          Effect.logError("Failed to record a removed desktop peer; retrying.", { cause }),
+        ),
+        Effect.uninterruptible,
+      );
+      return admission;
+    },
+  );
+
+  const revokeUnboundDesktopPeers: SessionStore["Service"]["revokeUnboundDesktopPeers"] = Effect.fn(
+    "SessionStore.revokeUnboundDesktopPeers",
+  )(function* (input) {
+    const closed = yield* desktopPeers.revokeUnbound(input);
+    yield* Effect.forEach(closed, forgetSession, { discard: true });
+    return closed.length;
+  });
+
+  const endDesktopPeers: SessionStore["Service"]["endDesktopPeers"] = Effect.fn(
+    "SessionStore.endDesktopPeers",
+  )(function* (notice) {
+    yield* Effect.forEach(yield* desktopPeers.revokeMatching(notice), forgetSession, {
+      discard: true,
+    });
+  }, Effect.uninterruptible);
+
+  const reconcileDesktopPeers: SessionStore["Service"]["reconcileDesktopPeers"] =
+    desktopPeers.liveRefs.pipe(
+      Effect.flatMap((refs) =>
+        Effect.forEach(refs, (ref) => admitDesktopPeer(ref, "reconcile"), {
+          concurrency: 4,
+          discard: true,
+        }),
+      ),
+      Effect.catch((cause) => Effect.logWarning("Failed to list desktop peers.", { cause })),
+      Effect.withSpan("SessionStore.reconcileDesktopPeers"),
+    );
+
   const proofKeyThumbprintOf: SessionStore["Service"]["proofKeyThumbprintOf"] = (sessionId) =>
     authSessions
       .getProofKeyThumbprint({ sessionId })
@@ -1356,9 +1471,17 @@ const make = Effect.gen(function* () {
     revokeAllExcept,
     proofKeyThumbprintOf,
     revokeByProofKey,
+    admitDesktopPeer,
+    revokeUnboundDesktopPeers,
+    endDesktopPeers,
+    reconcileDesktopPeers,
+    markDesktopPeerThreads: desktopPeers.markThreads,
     markConnected,
     markDisconnected,
   });
 });
 
-export const layer = Layer.effect(SessionStore, make).pipe(Layer.provideMerge(AuthSessions.layer));
+export const layer = Layer.effect(SessionStore, make).pipe(
+  Layer.provideMerge(AuthSessions.layer),
+  Layer.provideMerge(DesktopPeerAuthority.layer),
+);

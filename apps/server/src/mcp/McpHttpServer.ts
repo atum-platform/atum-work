@@ -48,6 +48,7 @@ import { AtumToolkit } from "./toolkits/atum/tools.ts";
 import * as PendingUploadOwners from "../assets/PendingUploadOwners.ts";
 import { parseBearerToken } from "../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
+import * as DesktopPeerAuthority from "../atum/desktopPeer/authority.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as DeviceService from "../device/DeviceService.ts";
@@ -375,6 +376,18 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   const projections = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
   const workspaceFolders = yield* Effect.serviceOption(WorkspaceFolders.WorkspaceFolders);
   const sessions = yield* Effect.serviceOption(SessionStore.SessionStore);
+  const desktopPeers = yield* Effect.serviceOption(DesktopPeerAuthority.DesktopPeerAuthority);
+  // A peer Mac works on this one only; an agent it drives must not carry it on to linked ones.
+  const drivenByDesktopPeer = (threadId: string | undefined) =>
+    threadId === undefined || Option.isNone(desktopPeers)
+      ? Effect.succeed(false)
+      : desktopPeers.value.drivesThread(threadId).pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("Failed to read whether a desktop peer drives a thread.", {
+              cause,
+            }).pipe(Effect.as(true)),
+          ),
+        );
   // Auth runs once per request, so a response that streams on ends when the outside client's
   // session is revoked or expires. `events/stream` ends itself first with
   // `notifications/events/terminated`, which cutting the body here would lose.
@@ -555,7 +568,8 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
         limited.client?.linked === true
           ? request.headers[McpInvocationContext.QUESTION_CURSOR_HEADER]
           : undefined,
-      linkedEnvironments: linksDisabled === undefined,
+      linkedEnvironments:
+        linksDisabled === undefined && !(yield* drivenByDesktopPeer(limited.thread?.threadId)),
       ...(managedWork && limited.thread !== undefined ? { managedWork: true } : {}),
       ...(atumAgentToolsAttached ? { atumAgentToolsAttached: true } : {}),
       agentFeedback,
@@ -1489,31 +1503,29 @@ const withToolAllowList = Effect.fn("McpHttpServer.withToolAllowList")(function*
       return server.addTool({
         ...options,
         handle: (payload) =>
-          Effect.flatMap(
-            Effect.serviceOption(McpInvocationContext.McpInvocationContext),
-            (scope) =>
-              McpInvocationContext.toolPermitted(Option.getOrUndefined(scope), name)
-                ? options.handle(payload)
-                : Effect.succeed(
-                    new McpSchema.CallToolResult({
-                      isError: true,
-                      structuredContent: {
-                        error: {
-                          _tag: "McpToolNotAllowed",
-                          tool:
-                            Option.getOrUndefined(scope)?.thread?.workPresentation === true
-                              ? workToolName(name)
-                              : name,
-                        },
+          Effect.flatMap(Effect.serviceOption(McpInvocationContext.McpInvocationContext), (scope) =>
+            McpInvocationContext.toolPermitted(Option.getOrUndefined(scope), name)
+              ? options.handle(payload)
+              : Effect.succeed(
+                  new McpSchema.CallToolResult({
+                    isError: true,
+                    structuredContent: {
+                      error: {
+                        _tag: "McpToolNotAllowed",
+                        tool:
+                          Option.getOrUndefined(scope)?.thread?.workPresentation === true
+                            ? workToolName(name)
+                            : name,
                       },
-                      content: [
-                        {
-                          type: "text",
-                          text: "This session’s credential does not include that tool.",
-                        },
-                      ],
-                    }),
-                  ),
+                    },
+                    content: [
+                      {
+                        type: "text",
+                        text: "This session’s credential does not include that tool.",
+                      },
+                    ],
+                  }),
+                ),
           ),
       });
     }),

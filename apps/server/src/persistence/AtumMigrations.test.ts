@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Reads on-disk SQLite bytes and computes SHA-256 checksums for migration proof tests.
+// oxlint-disable effecttsgo/node-builtin-import -- Reads on-disk SQLite bytes and computes SHA-256 checksums for migration proof tests.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -1131,8 +1131,8 @@ describe("AtumMigrations", () => {
               },
             );
             assert.deepStrictEqual(atumRows.at(-1), {
-              migration_id: 7,
-              name: "CompanyDoor",
+              migration_id: 8,
+              name: "DesktopPeerBindings",
             });
 
             const columns = yield* sql<{ readonly name: string; readonly pk: number }>`

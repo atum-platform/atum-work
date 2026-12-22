@@ -2,15 +2,6 @@ import { EnvironmentId } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
-vi.mock(import("./peerEnvironments"), async () => {
-  const logic = await import("./peerEnvironments.logic");
-  return {
-    ...logic,
-    usePeerEnvironments: () => logic.EMPTY_PEER_ENVIRONMENTS_SNAPSHOT,
-    refreshPeerEnvironments: vi.fn(),
-  } as never;
-});
-
 import "~/index.css";
 import { render } from "../../test/render";
 import type { EnvironmentOption } from "../components/BranchToolbar.logic";
@@ -50,6 +41,7 @@ function model(input: {
     peers: input.withPeers === false ? [] : peers,
     connectedEnvironmentIds: new Set([LOCAL, MINI]),
     pairedEnvironmentIdByPeer: new Map(),
+    localPriorityRank: null,
   });
 }
 
@@ -88,12 +80,12 @@ it("switches a draft to another Mac and shows unavailable Macs disabled with the
   expect(onOpen).toHaveBeenCalledOnce();
   await expect
     .poll(rowLabels)
-    .toEqual(["This Mac", "NM’s Mac mini", "iMacNeeds update", "StudioSleeping"]);
+    .toEqual(["This Mac", "NM’s Mac mini", "iMacUpdate required", "StudioAsleep"]);
   await expect
-    .element(page.getByRole("menuitemradio", { name: "Studio, Sleeping" }))
+    .element(page.getByRole("menuitemradio", { name: "Studio, Asleep" }))
     .toHaveAttribute("aria-disabled", "true");
   await expect
-    .element(page.getByRole("menuitemradio", { name: "iMac, Needs update" }))
+    .element(page.getByRole("menuitemradio", { name: "iMac, Update required" }))
     .toHaveAttribute("aria-disabled", "true");
 
   await userEvent.click(page.getByRole("menuitemradio", { name: "NM’s Mac mini" }));
@@ -119,6 +111,46 @@ it("keeps a started thread on its Mac: locked pill, other Macs not selectable", 
     .element(page.getByRole("menuitemradio", { name: "NM’s Mac mini" }))
     .toHaveAttribute("aria-checked", "true");
   expect(onEnvironmentChange).not.toHaveBeenCalled();
+});
+
+it("shows the owner's order and whether a Mac is on, apart from why it cannot be used", async () => {
+  const ranked = normalizePeerEnvironments([
+    {
+      id: "studio",
+      label: "Studio",
+      reachable: false,
+      livenessState: "online",
+      status: "unavailable",
+      priorityRank: 1,
+    },
+    { id: "work", label: "Office Mac", livenessState: "offline", companyRestricted: true },
+    { id: "old", label: "Old Air", reachable: false },
+  ]);
+  await using screen = await render(
+    <WorkMachinePickerView
+      model={buildWorkMachinePickerModel({
+        environments: environments.slice(0, 1),
+        activeEnvironmentId: LOCAL,
+        canChangeEnvironment: true,
+        peers: ranked,
+        connectedEnvironmentIds: new Set([LOCAL]),
+        pairedEnvironmentIdByPeer: new Map(),
+        localPriorityRank: 2,
+      })}
+      locale="en"
+      onEnvironmentChange={vi.fn()}
+    />,
+    { router: false },
+  );
+  await screen.getByRole("button", { name: "Run on: This Mac" }).click();
+  await expect
+    .poll(rowLabels)
+    .toEqual([
+      "Studio#1 · Online · Unavailable",
+      "This Mac#2",
+      "Office MacOffline · Company only",
+      "Old AirStatus unknown",
+    ]);
 });
 
 it("speaks Vietnamese and explains how to add a Mac when none is signed in", async () => {
