@@ -1871,6 +1871,39 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("accepts only missing or empty remote policy for unattended Claude", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped();
+      const file = path.join(home, "remote-settings.json");
+      const check = () => ClaudeAdapter.hasRemoteClaudePolicy(fs, file);
+      assert.isFalse(yield* check());
+      for (const raw of ["{}", " \t{\r\n } "]) {
+        yield* fs.writeFileString(file, raw);
+        assert.isFalse(yield* check());
+      }
+      for (const raw of [
+        '{"key":false}',
+        "[]",
+        "true",
+        "0",
+        "null",
+        '""',
+        "",
+        "{",
+        "{}{}",
+        "{,}",
+      ]) {
+        yield* fs.writeFileString(file, raw);
+        assert.isTrue(yield* check(), raw);
+      }
+      yield* fs.remove(file);
+      yield* fs.makeDirectory(file);
+      assert.isTrue(yield* check());
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("resolves cached managed policy from the configured home through the real SDK", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -10724,6 +10757,7 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
             "Stop hook asked Claude to continue: [./check.sh]: Run the linter.",
             "final answer: The linter has run.",
             "Stop hook asked Claude to continue: [./check.sh]: Run the tests.",
+            "final answer: The tests pass.",
           ]);
         }).pipe(Effect.provide(layerAdapterTest)),
     );
@@ -10745,7 +10779,9 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
                 F.result({ result: "All tests pass now." }),
               ]);
               assert.equal((yield* h.awaitTerminal(1)).status, "completed");
-              assert.deepEqual(stopHookEffects(h.harness.events()), []);
+              assert.deepEqual(stopHookEffects(h.harness.events()), [
+                "final answer: All tests pass now.",
+              ]);
               assert.deepEqual(
                 h.harness
                   .eventsOf("provider_thread.updated")

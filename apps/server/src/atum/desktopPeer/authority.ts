@@ -173,6 +173,11 @@ const make = Effect.gen(function* () {
       }
       if (connector === null) return { status: "unavailable" } satisfies DesktopPeerRefAdmission;
       const answer = yield* connector.check({ action, binding });
+      // A removal may arrive over authenticated loopback during the online check.
+      const ended = removed.get(assertionId);
+      if (ended !== undefined) {
+        return { status: "revoked", reason: ended, assertionId } satisfies DesktopPeerRefAdmission;
+      }
       if (answer.status !== "revoked") return answer;
       removed.set(assertionId, answer.reason);
       return { ...answer, assertionId } satisfies DesktopPeerRefAdmission;

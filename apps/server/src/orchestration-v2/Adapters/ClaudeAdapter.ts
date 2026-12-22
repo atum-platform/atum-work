@@ -1389,6 +1389,14 @@ function makeClaudeAgentSdkProtocolLogger(input: {
   };
 }
 
+// Claude writes {} even on unmanaged Macs. Accept exactly the empty JSON object
+// grammar (only JSON whitespace), never a malformed or unreadable policy.
+export const hasRemoteClaudePolicy = (fs: FileSystem.FileSystem, file: string) =>
+  fs.readFileString(file).pipe(
+    Effect.map((raw) => !/^[ \t\r\n]*\{[ \t\r\n]*\}[ \t\r\n]*$/u.test(raw)),
+    Effect.catch((error) => Effect.succeed(error.reason._tag !== "NotFound")),
+  );
+
 const encodeClaudeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const decodeClaudeHistoryFork = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
@@ -15692,9 +15700,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             const managedMcp = yield* hasClaudeManagedMcpConfig().pipe(
               Effect.provideService(FileSystem.FileSystem, fileSystem),
             );
-            const remotePolicy = yield* fileSystem
-              .exists(path.join(homePath, "remote-settings.json"))
-              .pipe(Effect.orElseSucceed(() => true));
+            const remotePolicy = yield* hasRemoteClaudePolicy(
+              fileSystem,
+              path.join(homePath, "remote-settings.json"),
+            );
             const managedSettings = yield* Effect.tryPromise({
               try: () => resolveClaudeSettings({ settingSources: [] }),
               catch: (cause) => queryRunnerError(cause, "resolveSettings"),

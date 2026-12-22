@@ -33,7 +33,7 @@ export const DESKTOP_PEER_LIMITS = {
   /** An open socket or stream with no traffic asks again this often. */
   idleRecheckMs: 2_000,
   /** Output waiting on a check is grouped at least this long, which bounds the rate Desktop sees. */
-  emitGroupMs: 25,
+  emitGroupMs: 250,
   reconcileMs: 60_000,
 } as const;
 

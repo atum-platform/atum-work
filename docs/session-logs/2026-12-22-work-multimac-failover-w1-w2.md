@@ -29,3 +29,21 @@ An older Desktop has no `/desktop-peer/check`, so this Work refuses every peer u
 Focused suites cover the grant, session and renewal binding, replay after a restart, the upgrade cleanup, real sockets and streams cut on removal, phones at epoch 0, MCP grants left alone, and the merged picker order. The machine picker browser tests ran on installed Chrome through a temporary config, because Playwright's own Chromium is not on this Mac. The coordinator handoff has the results for the final commit.
 
 `fork-surface.json` goes from 360 to 362 modified upstream files. Both are the W1 backport.
+
+## Unified merge gate
+
+The target checks output at most four times a second per session. Each
+waiting batch receives its own online check. An authenticated removal that
+arrives during the check wins. The other action gates stay independent.
+Desktop now supplies the directory facts requested above. The phone reference
+is the verified assertion ID, never a MAS credential.
+
+Unattended Claude accepts only an absent remote settings file or the JSON
+empty object. It refuses unreadable paths and every other byte shape. Two
+upstream Stop hook tests now include this fork's completed final answer.
+
+With Node 26.14.0 and the workspace vp, the ClaudeAdapter, desktopPeer,
+SessionStore, EnvironmentAuth, RpcAuthorization and AtumMigrations tests
+passed (373). The routing benchmark passed, as did 31 web unit and five
+WorkMachinePicker browser cases using installed Chrome. The changed-file
+effect-tsgo vp check passed on 34 files. No live connections were used.
