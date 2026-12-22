@@ -21,7 +21,11 @@ import {
 } from "../components/ui/menu";
 import { SharedTooltipTrigger } from "../components/ui/shared-tooltip";
 import { useConnectedEnvironmentIds } from "../state/environments";
-import { refreshPeerEnvironments, usePeerEnvironments } from "./peerEnvironments";
+import {
+  refreshPeerEnvironments,
+  usePeerEnvironments,
+  type PeerLiveness,
+} from "./peerEnvironments";
 import {
   buildWorkMachinePickerModel,
   type WorkMachinePickerModel,
@@ -36,12 +40,37 @@ import {
 } from "./workMachinePickerCopy";
 import { useWorkCoworkLocale } from "./workCoworkW2bCopy";
 
-const STATUS_COPY: Record<Exclude<WorkMachineRowStatus, "available">, WorkMachinePickerCopyKey> = {
-  connecting: "connecting",
-  sleeping: "sleeping",
-  offline: "offline",
-  needs_update: "needsUpdate",
+/** Null where the liveness beside it already says why. */
+const STATUS_COPY: Record<WorkMachineRowStatus, WorkMachinePickerCopyKey | null> = {
+  available: null,
+  sleeping: null,
+  offline: null,
+  unknown: null,
+  connecting: "pairing",
+  reconnecting: "reconnecting",
+  needs_update: "updateRequired",
+  unavailable: "unavailable",
+  company_only: "companyOnly",
 };
+const LIVENESS_COPY: Record<PeerLiveness, WorkMachinePickerCopyKey> = {
+  online: "online",
+  asleep: "asleep",
+  offline: "offline",
+  unknown: "statusUnknown",
+};
+
+/** What stands beside the name: the owner's rank, whether the Mac is on, then what holds it up. */
+function rowDetails(row: WorkMachineRow, locale: WorkMachinePickerLocale): ReadonlyArray<string> {
+  const reason = STATUS_COPY[row.status];
+  const liveness = row.liveness === "unknown" && reason !== null ? null : row.liveness;
+  return [
+    ...(row.priorityRank === null
+      ? []
+      : [workMachinePickerCopy("rank", locale).replace("{rank}", String(row.priorityRank))]),
+    ...(liveness === null ? [] : [workMachinePickerCopy(LIVENESS_COPY[liveness], locale)]),
+    ...(reason === null ? [] : [workMachinePickerCopy(reason, locale)]),
+  ];
+}
 
 function rowLabel(row: WorkMachineRow | null, locale: WorkMachinePickerLocale): string {
   return row?.label ?? workMachinePickerCopy("thisMac", locale);
@@ -54,28 +83,31 @@ export interface WorkMachinePickerViewProps {
   readonly onOpen?: (() => void) | undefined;
 }
 
-/** A Mac of the owner's that cannot take work right now; disabled, with the reason beside it. */
-function UnavailableMachineRow({
+/** One Mac; disabled with the reason beside it when it cannot take work right now. */
+function MachineRow({
   row,
   locale,
+  disabled,
 }: {
   readonly row: WorkMachineRow;
   readonly locale: WorkMachinePickerLocale;
+  readonly disabled: boolean;
 }) {
-  const status =
-    row.status === "available" ? null : workMachinePickerCopy(STATUS_COPY[row.status], locale);
+  const details = rowDetails(row, locale);
   return (
     <MenuRadioItem
+      closeOnClick
       value={row.environmentId ?? row.key}
-      disabled
-      aria-label={status === null ? rowLabel(row, locale) : `${rowLabel(row, locale)}, ${status}`}
+      disabled={disabled}
+      aria-label={[rowLabel(row, locale), ...details].join(", ")}
       data-work-machine-row={row.key}
       data-status={row.status}
     >
       <span className="flex w-full min-w-0 items-center gap-1.5">
         <EnvironmentMachineIcon kind={row.machine} className="size-3 shrink-0" aria-hidden="true" />
         <span className="min-w-0 flex-1 truncate">{rowLabel(row, locale)}</span>
-        {status === null ? null : <MenuItemDetail>{status}</MenuItemDetail>}
+        {details.length === 0 ? null : <MenuItemDetail>{details.join(" · ")}</MenuItemDetail>}
+        {row.status === "available" ? <MenuRadioItemIndicator /> : null}
       </span>
     </MenuRadioItem>
   );
@@ -93,8 +125,6 @@ export function WorkMachinePickerView({
   const copy = (key: WorkMachinePickerCopyKey) => workMachinePickerCopy(key, locale);
   if (!model.visible) return null;
   const activeLabel = rowLabel(model.active, locale);
-  const selectable = model.rows.filter((row) => row.status === "available");
-  const unavailable = model.rows.filter((row) => row.status !== "available");
 
   return (
     <Menu
@@ -138,33 +168,19 @@ export function WorkMachinePickerView({
           <MenuRadioGroup
             value={model.active?.environmentId ?? ""}
             onValueChange={(value) => {
-              const row = selectable.find((candidate) => candidate.environmentId === value);
-              if (row?.environmentId && !row.active && !model.locked) {
+              const row = model.rows.find((candidate) => candidate.environmentId === value);
+              if (row?.environmentId && row.selectable && !row.active && !model.locked) {
                 onEnvironmentChange?.(row.environmentId);
               }
             }}
           >
-            {selectable.map((row) => (
-              <MenuRadioItem
+            {model.rows.map((row) => (
+              <MachineRow
                 key={row.key}
-                closeOnClick
-                value={row.environmentId ?? row.key}
+                row={row}
+                locale={locale}
                 disabled={!row.selectable || (onEnvironmentChange === undefined && !row.active)}
-                data-work-machine-row={row.key}
-              >
-                <span className="flex w-full min-w-0 items-center gap-1.5">
-                  <EnvironmentMachineIcon
-                    kind={row.machine}
-                    className="size-3 shrink-0"
-                    aria-hidden="true"
-                  />
-                  <span className="min-w-0 flex-1 truncate">{rowLabel(row, locale)}</span>
-                  <MenuRadioItemIndicator />
-                </span>
-              </MenuRadioItem>
-            ))}
-            {unavailable.map((row) => (
-              <UnavailableMachineRow key={row.key} row={row} locale={locale} />
+              />
             ))}
           </MenuRadioGroup>
         </MenuGroup>
@@ -200,6 +216,7 @@ export function WorkMachinePicker(props: {
     peers: peerState.peers,
     connectedEnvironmentIds,
     pairedEnvironmentIdByPeer: peerState.pairedEnvironmentIdByPeer,
+    localPriorityRank: peerState.localPriorityRank,
   });
   return (
     <WorkMachinePickerView
@@ -231,10 +248,11 @@ export function PeerMachineStatus(props: {
     peers: peerState.peers,
     connectedEnvironmentIds,
     pairedEnvironmentIdByPeer: peerState.pairedEnvironmentIdByPeer,
+    localPriorityRank: peerState.localPriorityRank,
   }).rows.filter((row) => row.status !== "available");
   const first = unavailable[0];
-  if (first === undefined || first.status === "available") return null;
-  const summary = `${rowLabel(first, locale)} · ${workMachinePickerCopy(STATUS_COPY[first.status], locale)}${
+  if (first === undefined) return null;
+  const summary = `${[rowLabel(first, locale), ...rowDetails(first, locale)].join(" · ")}${
     unavailable.length > 1 ? ` +${unavailable.length - 1}` : ""
   }`;
   return (
@@ -274,7 +292,7 @@ export function PeerMachineStatus(props: {
           <MenuGroupLabel>{workMachinePickerCopy("runOn", locale)}</MenuGroupLabel>
           <MenuRadioGroup value="">
             {unavailable.map((row) => (
-              <UnavailableMachineRow key={row.key} row={row} locale={locale} />
+              <MachineRow key={row.key} row={row} locale={locale} disabled />
             ))}
           </MenuRadioGroup>
         </MenuGroup>
@@ -297,6 +315,7 @@ export function useWorkMachinePresence(
     peers: peerState.peers,
     connectedEnvironmentIds,
     pairedEnvironmentIdByPeer: peerState.pairedEnvironmentIdByPeer,
+    localPriorityRank: peerState.localPriorityRank,
   });
   // A cached project can outlive its machine's connection. Keep it out of Code and shortcut targets too.
   const unavailable = new Set(

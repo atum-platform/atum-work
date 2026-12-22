@@ -1,5 +1,4 @@
 import {
-  AgentSessionScanError,
   AgentToolsListError,
   GitCommandError,
   OrchestrationDispatchCommandError,
@@ -321,6 +320,7 @@ import * as DefectReporter from "./observability/DefectReporter.ts";
 import * as EventLoopMonitor from "./observability/EventLoopMonitor.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
+import { DESKTOP_PEER_PAIRING_SUBJECT } from "./atum/desktopPeer/protocol.ts";
 import { requiredScopeForDeviceList, rpcAuthorizationError } from "./auth/RpcAuthorization.ts";
 import * as RpcAuthorization from "./auth/RpcAuthorization.ts";
 import * as RpcInstrumentation from "./observability/RpcInstrumentation.ts";
@@ -3553,6 +3553,8 @@ export const layerTerminalWsRpc = TerminalWsRpcGroup.toLayer(
   }),
 );
 
+// Keeps upstream's indentation, so an upstream sync merges by line.
+// prettier-ignore
 export const layerWsRpc = (
   currentSession: EnvironmentAuth.AuthenticatedSession,
   clientAnalyticsProps: Readonly<Record<string, unknown>>,
@@ -3746,8 +3748,10 @@ export const layerWsRpc = (
         const processResourceMonitor = yield* ProcessResourceMonitor.ProcessResourceMonitor;
         const relayClient = yield* RelayClient.RelayClient;
         // Webhook URLs start agents; expose them only to operate-scoped sessions while keeping tasks readable.
+        // A peer never sees one: the URL would still work after its access ended.
         const withVisibleWebhookUrls = (result: ScheduledTaskListResult): ScheduledTaskListResult =>
-          currentSession.scopes.includes(AuthOrchestrationOperateScope)
+          currentSession.scopes.includes(AuthOrchestrationOperateScope) &&
+          currentSession.subject !== DESKTOP_PEER_PAIRING_SUBJECT
             ? result
             : {
                 ...result,
@@ -5614,7 +5618,17 @@ export const makeWsRoute = <E, R>(
                   })
                   .pipe(Effect.ignore);
           },
-          { subject: session.subject },
+          {
+            subject: session.subject,
+            ...(session.subject === DESKTOP_PEER_PAIRING_SUBJECT
+              ? {
+                  desktopPeer: {
+                    sessionId: session.sessionId,
+                    markThreads: sessions.markDesktopPeerThreads,
+                  },
+                }
+              : {}),
+          },
         ),
         RpcInstrumentation.makeRpcInstrumentationLayer({
           userAgent: request.headers["user-agent"],

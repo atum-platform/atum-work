@@ -5,14 +5,15 @@ import {
   peerDisplayStatus,
   peerEnvironmentIdFor,
   type PeerEnvironment,
+  type PeerEnvironmentStatus,
+  type PeerLiveness,
 } from "./peerEnvironments.logic";
 
+/** `connecting` has not joined the catalog yet; `reconnecting` has, and lost its connection. */
 export type WorkMachineRowStatus =
   | "available"
-  | "connecting"
-  | "sleeping"
-  | "offline"
-  | "needs_update";
+  | "reconnecting"
+  | Exclude<PeerEnvironmentStatus, "ready">;
 
 export interface WorkMachineRow {
   readonly key: string;
@@ -22,6 +23,10 @@ export interface WorkMachineRow {
   readonly label: string | null;
   readonly machine: EnvironmentMachineKind;
   readonly status: WorkMachineRowStatus;
+  /** Null for This Mac and for environments that are not one of the owner's Macs. */
+  readonly liveness: PeerLiveness | null;
+  /** Null when the Mac is not in the owner's saved order, or the order is not known. */
+  readonly priorityRank: number | null;
   readonly selectable: boolean;
   readonly active: boolean;
 }
@@ -35,8 +40,19 @@ export interface WorkMachinePickerModel {
   readonly showSignInHint: boolean;
 }
 
+/** Ranked Macs in the owner's order, then the rest as they were, usable ones first. */
+function orderRows(rows: ReadonlyArray<WorkMachineRow>): ReadonlyArray<WorkMachineRow> {
+  return rows.toSorted(
+    (a, b) =>
+      (a.priorityRank ?? Number.MAX_SAFE_INTEGER) - (b.priorityRank ?? Number.MAX_SAFE_INTEGER) ||
+      (a.priorityRank === null
+        ? Number(b.status === "available") - Number(a.status === "available")
+        : 0),
+  );
+}
+
 /**
- * Machines this thread can run on (the project's environments), then the owner's other Macs that
+ * Machines this thread can run on (the project's environments) and the owner's other Macs that
  * cannot take it right now, with why. A single Mac with no peers shows nothing at all.
  */
 export function buildWorkMachinePickerModel(input: {
@@ -46,6 +62,7 @@ export function buildWorkMachinePickerModel(input: {
   readonly peers: ReadonlyArray<PeerEnvironment>;
   readonly connectedEnvironmentIds: ReadonlySet<string>;
   readonly pairedEnvironmentIdByPeer: ReadonlyMap<string, string>;
+  readonly localPriorityRank: number | null;
 }): WorkMachinePickerModel {
   const locked = !input.canChangeEnvironment;
   const listed = new Set<string>(input.environments.map((env) => env.environmentId));
@@ -57,15 +74,18 @@ export function buildWorkMachinePickerModel(input: {
     .map((env): WorkMachineRow => {
       const active = env.environmentId === input.activeEnvironmentId;
       const peer = peersByEnvironment.get(env.environmentId);
-      const status = peer
+      const peerStatus = peer
         ? peerDisplayStatus(peer, input.connectedEnvironmentIds, input.pairedEnvironmentIdByPeer)
         : "available";
+      const status = peerStatus === "connecting" ? "reconnecting" : peerStatus;
       return {
         key: `env:${env.environmentId}`,
         environmentId: env.environmentId,
         label: env.isPrimary ? null : env.label,
         machine: env.machine,
         status,
+        liveness: peer?.liveness ?? null,
+        priorityRank: env.isPrimary ? input.localPriorityRank : (peer?.priorityRank ?? null),
         selectable: status === "available" && (!locked || active),
         active,
       };
@@ -87,6 +107,8 @@ export function buildWorkMachinePickerModel(input: {
         label: peer.label,
         machine: peer.machine,
         status,
+        liveness: peer.liveness,
+        priorityRank: peer.priorityRank,
         selectable: false,
         active: false,
       },
@@ -97,7 +119,7 @@ export function buildWorkMachinePickerModel(input: {
     visible: input.peers.length > 0 || input.environments.length > 1,
     locked,
     active,
-    rows: [...environmentRows, ...peerRows],
+    rows: orderRows([...environmentRows, ...peerRows]),
     showSignInHint: input.peers.length === 0,
   };
 }

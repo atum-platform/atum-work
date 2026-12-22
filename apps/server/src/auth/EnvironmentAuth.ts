@@ -61,7 +61,12 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedLimits from "../policy/managedLimits.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import { getActiveCompanyMode } from "../atum/company/companyMode.ts";
-import { DESKTOP_PEER_PAIRING_SUBJECT } from "../atum/desktopPeer/protocol.ts";
+import * as DesktopPeerAuthority from "../atum/desktopPeer/authority.ts";
+import { fenceRequest } from "../atum/desktopPeer/gate.ts";
+import {
+  DESKTOP_PEER_PAIRING_SUBJECT,
+  type DesktopPeerAction,
+} from "../atum/desktopPeer/protocol.ts";
 import {
   isCompanyDisallowedRemoteSubject,
   isCompanyLocalLoopbackHttpRequest,
@@ -889,6 +894,7 @@ export const make = Effect.gen(function* () {
   const policy = yield* EnvironmentAuthPolicy.EnvironmentAuthPolicy;
   const bootstrapCredentials = yield* PairingGrantStore.PairingGrantStore;
   const sessions = yield* SessionStore.SessionStore;
+  const desktopPeers = yield* DesktopPeerAuthority.DesktopPeerAuthority;
   const secretStore = yield* ServerSecretStore.ServerSecretStore;
   const digest = yield* Digest.Digest;
   const mac = yield* Mac.Mac;
@@ -924,6 +930,55 @@ export const make = Effect.gen(function* () {
       Mac.timingSafeEqual(utf8Encoder.encode(staticToken), utf8Encoder.encode(presentedToken)),
     );
   };
+
+  const requireDesktopPeer = Effect.fnUntraced(function* (
+    ref: DesktopPeerAuthority.DesktopPeerRef,
+    action: DesktopPeerAction,
+  ) {
+    const admission = yield* sessions.admitDesktopPeer(ref, action);
+    switch (admission.status) {
+      case "current":
+        return;
+      case "revoked":
+        return yield* new ServerAuthInvalidCredentialError({
+          diagnostic: `Desktop peer access was removed (${admission.reason}).`,
+          credentialFailureReason: "session_revoked",
+        });
+      case "denied":
+        return yield* new ServerAuthInvalidCredentialError({
+          diagnostic: "This Mac's Desktop does not let this peer in.",
+        });
+      // An outage has removed nobody, so the peer keeps its session and may try again.
+      case "unavailable":
+        return yield* new ServerAuthSessionCredentialValidationError({
+          cause: new SessionStore.DesktopPeerUnavailableError({}),
+        });
+    }
+  });
+
+  /** Asks Desktop before a peer's request runs, then gates what the request sends back. */
+  const gateDesktopPeer = Effect.fnUntraced(function* <S extends AuthenticatedSession>(
+    session: S,
+    request: HttpServerRequest.HttpServerRequest,
+    action: "http" | "ws",
+  ) {
+    if (session.subject !== DESKTOP_PEER_PAIRING_SUBJECT) return session;
+    const ref = { sessionId: session.sessionId };
+    yield* requireDesktopPeer(ref, action);
+    yield* fenceRequest(request, (next) => sessions.admitDesktopPeer(ref, next));
+    return session;
+  });
+
+  /** The peer grant about to be spent, once Desktop still stands by it. */
+  const admitDesktopPeerGrant = Effect.fnUntraced(function* (credential: string) {
+    const grantId = yield* desktopPeers
+      .grantOfCredential(credential)
+      .pipe(
+        Effect.mapError((cause) => new ServerAuthBootstrapCredentialValidationError({ cause })),
+      );
+    if (grantId !== undefined) yield* requireDesktopPeer({ grantId }, "redeem");
+    return grantId;
+  });
 
   const authenticateToken = (
     token: string,
@@ -1084,6 +1139,7 @@ export const make = Effect.gen(function* () {
 
   const getSessionState: EnvironmentAuth["Service"]["getSessionState"] = (request) =>
     authenticateRequest(request).pipe(
+      Effect.flatMap((session) => gateDesktopPeer(session, request, "http")),
       Effect.map(
         (session) =>
           ({
@@ -1159,6 +1215,7 @@ export const make = Effect.gen(function* () {
             Effect.catchIf(SessionStore.isSessionCredentialInvalidError, () => Effect.void),
             Effect.mapError((cause) => new ServerAuthSessionCredentialValidationError({ cause })),
           );
+    const desktopPeerGrantId = yield* admitDesktopPeerGrant(credential);
     const grant = yield* bootstrapCredentials
       .consume(credential)
       .pipe(Effect.mapError(toBootstrapExchangeError));
@@ -1182,6 +1239,7 @@ export const make = Effect.gen(function* () {
           ...(previousSession?.method === "browser-session-cookie"
             ? { replaceSessionId: previousSession.sessionId }
             : {}),
+          ...(desktopPeerGrantId === undefined ? {} : { desktopPeerGrantId }),
           client: {
             ...requestMetadata,
             ...(grant.label ? { label: grant.label } : {}),
@@ -1299,7 +1357,7 @@ export const make = Effect.gen(function* () {
 
   const exchangeBootstrapCredentialForAccessToken: EnvironmentAuth["Service"]["exchangeBootstrapCredentialForAccessToken"] =
     (credential, requestedScopes, requestMetadata, input) => {
-      const exchangeSince = (revocationsAtStart: number) =>
+      const exchangeSince = (revocationsAtStart: number, desktopPeerGrantId: string | undefined) =>
         resolveBootstrapGrant(credential, {
           ...input,
           requestMetadata,
@@ -1356,6 +1414,7 @@ export const make = Effect.gen(function* () {
                       }
                     : {}),
                   ...(renewable ? { renewalWindow: RENEWABLE_SESSION_WINDOW } : {}),
+                  ...(desktopPeerGrantId === undefined ? {} : { desktopPeerGrantId }),
                   replaceActiveForSubjectAndMethod: grant.method === "desktop-bootstrap",
                   client: {
                     ...requestMetadata,
@@ -1378,7 +1437,12 @@ export const make = Effect.gen(function* () {
             input?.proofKeyThumbprint ? connectTrustLock.withPermits(1)(exchange) : exchange,
         );
       return Ref.get(otherSessionRevocations).pipe(
-        Effect.flatMap(exchangeSince),
+        Effect.flatMap((revocationsAtStart) =>
+          // Asked before the exchange takes the trust lock, which a slow Desktop must not hold.
+          admitDesktopPeerGrant(credential).pipe(
+            Effect.flatMap((grantId) => exchangeSince(revocationsAtStart, grantId)),
+          ),
+        ),
         Effect.withSpan("EnvironmentAuth.exchangeBootstrapCredentialForAccessToken"),
       );
     };
@@ -1770,7 +1834,10 @@ export const make = Effect.gen(function* () {
   ) =>
     authenticateRequest(request, {
       allowLoopbackBootstrap: isLoopbackDesktopBootstrapAllowedHttpRoute(request),
-    }).pipe(Effect.withSpan("EnvironmentAuth.authenticateHttpRequest"));
+    }).pipe(
+      Effect.flatMap((session) => gateDesktopPeer(session, request, "http")),
+      Effect.withSpan("EnvironmentAuth.authenticateHttpRequest"),
+    );
 
   const authenticateWebSocketUpgrade: EnvironmentAuth["Service"]["authenticateWebSocketUpgrade"] =
     Effect.fn("EnvironmentAuth.authenticateWebSocketUpgrade")(function* (request, use) {
@@ -1820,26 +1887,32 @@ export const make = Effect.gen(function* () {
               Effect.provideService(Digest.Digest, digest),
             );
           }
-          return {
-            sessionId: session.sessionId,
-            subject: session.subject,
-            method: session.method,
-            scopes: session.scopes,
-            ...(session.proofKeyThumbprint
-              ? { proofKeyThumbprint: session.proofKeyThumbprint }
-              : {}),
-            ...(session.expiresAt ? { expiresAt: session.expiresAt } : {}),
-          };
+          return yield* gateDesktopPeer(
+            {
+              sessionId: session.sessionId,
+              subject: session.subject,
+              method: session.method,
+              scopes: session.scopes,
+              ...(session.proofKeyThumbprint
+                ? { proofKeyThumbprint: session.proofKeyThumbprint }
+                : {}),
+              ...(session.expiresAt ? { expiresAt: session.expiresAt } : {}),
+            },
+            request,
+            "ws",
+          );
         }
       }
 
-      const session = yield* authenticateRequest(request, { allowLoopbackBootstrap: use === "rpc" });
+      const session = yield* authenticateRequest(request, {
+        allowLoopbackBootstrap: use === "rpc",
+      });
       if (companyModeActive !== null && !isCompanyHostSessionSubject(session.subject)) {
         return yield* new ServerAuthInvalidCredentialError({
           diagnostic: "Remote client WebSocket sessions are not accepted in company mode.",
         });
       }
-      return session;
+      return yield* gateDesktopPeer(session, request, "ws");
     });
 
   /** The expiry of a verified peer link session, moved out when this use finds it a step short. */
@@ -1958,10 +2031,17 @@ export const make = Effect.gen(function* () {
   ) =>
     companyModeActive !== null
       ? Effect.fail(new ServerAuthMcpApprovalCodeError({ reason: "unknown_or_used" }))
-      : resolveBootstrapGrant(code.trim(), {
-          requiredScopes: mcpClientScopes(access),
-          allowedSubject: `${peerLink ? PEER_LINK_PAIRING_SUBJECT_PREFIX : MCP_APPROVAL_SUBJECT_PREFIX}${access}`,
-        }).pipe(
+      : // An MCP token would outlive the peer's checks, so a peer's code cannot approve one.
+        desktopPeers.grantOfCredential(code.trim()).pipe(
+          Effect.mapError((cause) => new ServerAuthBootstrapCredentialValidationError({ cause })),
+          Effect.flatMap((peerGrantId) =>
+            peerGrantId === undefined
+              ? resolveBootstrapGrant(code.trim(), {
+                  requiredScopes: mcpClientScopes(access),
+                  allowedSubject: `${peerLink ? PEER_LINK_PAIRING_SUBJECT_PREFIX : MCP_APPROVAL_SUBJECT_PREFIX}${access}`,
+                })
+              : Effect.fail(new ServerAuthInvalidCredentialError({})),
+          ),
           Effect.catchTags({
             ServerAuthInvalidCredentialError: () =>
               Effect.fail(new ServerAuthMcpApprovalCodeError({ reason: "unknown_or_used" })),
@@ -1986,6 +2066,15 @@ export const make = Effect.gen(function* () {
     },
     { forceRevokeRemoteClients: companyModeActive !== null },
   );
+  // Before anything is served: peers paired by an older version were never bound to a caller.
+  const unboundPeers = yield* sessions.revokeUnboundDesktopPeers({
+    all: companyModeActive !== null || managedPolicy.document !== undefined,
+  });
+  if (unboundPeers > 0) {
+    yield* Effect.logInfo("Ended desktop peer sessions without a verified binding.", {
+      sessions: unboundPeers,
+    });
+  }
 
   return EnvironmentAuth.of({
     getDescriptor: Effect.fn("EnvironmentAuth.getDescriptor")(function () {

@@ -4,15 +4,21 @@ import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import type { SqlError } from "effect/sql/SqlError";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
+import { timingSafeEqualBase64Url } from "../../auth/utils.ts";
 import type { DesktopPeerConnector } from "./connector.ts";
 import {
+  type DesktopPeerBinding,
   DESKTOP_PEER_EXCHANGE_PATH,
   DESKTOP_PEER_LIMITS,
+  DESKTOP_PEER_REVOKE_PATH,
+  type DesktopPeerRevocation,
   isJsonContentType,
   makeDesktopPeerLimiter,
   parseDesktopPeerExchangeRequest,
+  parseDesktopPeerRevocation,
 } from "./protocol.ts";
 
 const NO_STORE_HEADERS = {
@@ -42,9 +48,10 @@ export interface DesktopPeerExchangeDeps {
   /** Null without a loopback connector URL and token: 503. */
   readonly connector: DesktopPeerConnector | null;
   readonly environmentId: Effect.Effect<string>;
-  readonly mintBootstrap: (input: {
-    readonly callerDeviceServiceId: string;
-  }) => Effect.Effect<Option.Option<DesktopPeerBootstrap>>;
+  /** None when this assertion already minted a credential. */
+  readonly mintBootstrap: (
+    binding: DesktopPeerBinding,
+  ) => Effect.Effect<Option.Option<DesktopPeerBootstrap>, { readonly _tag: string }>;
 }
 
 type BodyRead =
@@ -119,10 +126,15 @@ export const makeDesktopPeerExchangeHandler = (deps: DesktopPeerExchangeDeps) =>
         error: verdict.status === 503 ? "unavailable" : "not_approved",
       });
     }
-    const minted = yield* deps.mintBootstrap({
-      callerDeviceServiceId: verdict.callerDeviceServiceId,
-    });
-    if (minted._tag === "None") return json(503, { error: "unavailable" });
+    const { binding } = verdict;
+    const admission = yield* deps.connector.check({ action: "exchange", binding });
+    if (admission.status !== "current") {
+      return admission.status === "unavailable"
+        ? json(503, { error: "unavailable" })
+        : json(403, { error: "not_approved" });
+    }
+    const minted = yield* deps.mintBootstrap(binding);
+    if (minted._tag === "None") return json(401, { error: "not_approved" });
     return json(200, {
       bootstrapToken: minted.value.credential,
       environmentId,
@@ -139,3 +151,38 @@ export const makeDesktopPeerExchangeHandler = (deps: DesktopPeerExchangeDeps) =>
 
 export const makeDesktopPeerRoute = (deps: DesktopPeerExchangeDeps) =>
   HttpRouter.add("POST", DESKTOP_PEER_EXCHANGE_PATH, makeDesktopPeerExchangeHandler(deps));
+
+export interface DesktopPeerRevokeDeps {
+  readonly connectorToken: string | undefined;
+  readonly endPeers: (notice: DesktopPeerRevocation) => Effect.Effect<void, SqlError>;
+}
+
+/** 204 only once the removal is stored; Desktop keeps any other answer owed and sends it again. */
+export const makeDesktopPeerRevokeRoute = (deps: DesktopPeerRevokeDeps) =>
+  HttpRouter.add(
+    "POST",
+    DESKTOP_PEER_REVOKE_PATH,
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const token = deps.connectorToken;
+      const presented = /^Bearer ([A-Za-z0-9_-]+)$/u.exec(request.headers.authorization ?? "")?.[1];
+      if (
+        token === undefined ||
+        presented === undefined ||
+        !timingSafeEqualBase64Url(presented, token)
+      ) {
+        return json(401, { error: "unauthorized" });
+      }
+      const body = yield* readBoundedJson(request);
+      const notice = body.ok ? parseDesktopPeerRevocation(body.parsed) : null;
+      if (notice === null) return json(400, { error: "invalid_request" });
+      yield* deps.endPeers(notice);
+      return HttpServerResponse.empty({ status: 204, headers: NO_STORE_HEADERS });
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logError("Desktop peer removal was not recorded", { cause }).pipe(
+          Effect.as(json(503, { error: "unavailable" })),
+        ),
+      ),
+    ),
+  );

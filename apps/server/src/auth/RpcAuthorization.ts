@@ -6,6 +6,7 @@ import {
   authScopeRequiredResponse,
   AssetCreateUrlInput,
   AuthAccessReadScope,
+  AuthAccessWriteScope,
   ServerSettingsPatch,
   ProviderInstanceMutation,
   requiredScopesForServerSettingsPatch,
@@ -29,6 +30,7 @@ import {
   type OrchestrationV2ThreadLaunchInput,
   AuthTerminalReadScope,
   type AuthEnvironmentScope,
+  type AuthSessionId,
   EnvironmentAuthorizationError,
   RpcScopeAuthorization,
   WS_METHODS,
@@ -38,7 +40,9 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Layer from "effect/Layer";
 import type * as RpcGroup from "effect/rpc/RpcGroup";
+import type { SqlError } from "effect/sql/SqlError";
 import { isProviderSignOutPrompt } from "../orchestration-v2/CommandPolicy.ts";
+import { CurrentDesktopPeerSession } from "../atum/desktopPeer/gate.ts";
 import { DESKTOP_BOOTSTRAP_LOOPBACK_SUBJECT } from "./EnvironmentAuth.ts";
 
 /** Strictly allowlisted RPC methods for Desktop Main's loopback bootstrap token. */
@@ -48,6 +52,43 @@ const DESKTOP_BOOTSTRAP_LOOPBACK_ALLOWED_RPC_METHODS: ReadonlySet<string> = new 
   WS_METHODS.serverRefreshProviders,
   WS_METHODS.subscribeAuthAccess,
 ]);
+
+/**
+ * Refused to an Atum Desktop peer whatever its scopes: these reach this environment's own links,
+ * hand access to someone else, or leave a URL or schedule that keeps working after the peer is gone.
+ */
+const DESKTOP_PEER_REFUSED_RPC_METHODS: ReadonlySet<string> = new Set([
+  WS_METHODS.peerLinksList,
+  WS_METHODS.peerLinksNames,
+  WS_METHODS.peerLinksLink,
+  WS_METHODS.peerLinksUnlink,
+  WS_METHODS.peerLinksAnswerRequest,
+  WS_METHODS.peerLinksSubscribeThread,
+  WS_METHODS.peerLinksThreadHistoryPage,
+  WS_METHODS.peerLinksThreadItem,
+  WS_METHODS.peerLinksPairClient,
+  WS_METHODS.peerLinksPairLink,
+  WS_METHODS.threadHandoffOptions,
+  WS_METHODS.threadHandoffStart,
+  WS_METHODS.threadHandoffCancel,
+  WS_METHODS.threadHandoffAdopt,
+  WS_METHODS.guestShareCreate,
+  WS_METHODS.scheduledTasksUpsert,
+  WS_METHODS.scheduledTasksSetEnabled,
+  WS_METHODS.scheduledTasksRunNow,
+  WS_METHODS.scheduledTasksRotateWebhookToken,
+  WS_METHODS.scheduledTasksListWebhookDeliveries,
+  WS_METHODS.scheduledTasksGetWebhookDelivery,
+  WS_METHODS.cloudGetRelayClientStatus,
+  WS_METHODS.cloudInstallRelayClient,
+]);
+
+const DESKTOP_PEER_REFUSED_COMMAND_PREFIXES = [
+  "delegated_task.remote.",
+  "thread.guest-",
+  "thread.handoff.",
+  "thread.link-origin.",
+] as const;
 
 type WsRpcMethod = RpcGroup.Rpcs<typeof WsRpcGroup>["_tag"];
 
@@ -397,6 +438,43 @@ const requiredScopesForRpcCall = (
     : scopes;
 };
 
+/** Threads whose agents a call gives something to act on, or undefined when it may not run. */
+const threadsDesktopPeerDrives = (
+  method: string,
+  payload: unknown,
+): ReadonlyArray<string> | undefined => {
+  if (DESKTOP_PEER_REFUSED_RPC_METHODS.has(method)) return undefined;
+  if (method === ORCHESTRATION_V2_WS_METHODS.launchThread) {
+    // Without an id the thread could not be marked before its agent starts. Clients always send one.
+    const { threadId } = payload as OrchestrationV2ThreadLaunchInput;
+    return threadId === undefined ? undefined : [threadId];
+  }
+  if (method === ORCHESTRATION_V2_WS_METHODS.dispatchCommand) {
+    const command = payload as OrchestrationV2Command;
+    if (DESKTOP_PEER_REFUSED_COMMAND_PREFIXES.some((prefix) => command.type.startsWith(prefix))) {
+      return undefined;
+    }
+    switch (command.type) {
+      case "message.dispatch":
+      case "queued-run.edit":
+      case "runtime-request.respond":
+        return [command.threadId];
+      case "delegated_task.request":
+        return [command.parentThreadId];
+      case "thread.merge_back":
+        return [command.targetThreadId];
+      default:
+        return [];
+    }
+  }
+  return [];
+};
+
+export interface DesktopPeerCaller {
+  readonly sessionId: AuthSessionId;
+  readonly markThreads: (threadIds: ReadonlyArray<string>) => Effect.Effect<void, SqlError>;
+}
+
 /**
  * `onAuthorized` runs once after an authorized request succeeds; for a stream
  * RPC, that is when the stream completes. Every RPC passes through here, so it
@@ -405,7 +483,7 @@ const requiredScopesForRpcCall = (
 export const layer = (
   scopes: ReadonlyArray<AuthEnvironmentScope>,
   onAuthorized?: (method: string, payload: unknown) => Effect.Effect<void>,
-  options?: { readonly subject?: string },
+  options?: { readonly subject?: string; readonly desktopPeer?: DesktopPeerCaller | undefined },
 ) =>
   Layer.succeed(RpcScopeAuthorization)((effect, { rpc, payload }) => {
     if (
@@ -417,9 +495,21 @@ export const layer = (
     const requiredScopes = requiredScopesForRpcCall(rpc._tag, payload);
     const requiredScope = requiredScopes.find((scope) => !scopes.includes(scope));
     if (requiredScope !== undefined) return Effect.fail(rpcAuthorizationError(requiredScope));
-    return onAuthorized === undefined
-      ? effect
-      : Effect.tap(effect, () => onAuthorized(rpc._tag, payload));
+    const authorized =
+      onAuthorized === undefined
+        ? effect
+        : Effect.tap(effect, () => onAuthorized(rpc._tag, payload));
+    const peer = options?.desktopPeer;
+    if (peer === undefined) return authorized;
+    const driven = threadsDesktopPeerDrives(rpc._tag, payload);
+    if (driven === undefined) return Effect.fail(rpcAuthorizationError(AuthAccessWriteScope));
+    return peer
+      .markThreads(driven)
+      .pipe(
+        Effect.orDie,
+        Effect.andThen(authorized),
+        Effect.provideService(CurrentDesktopPeerSession, peer.sessionId),
+      );
   });
 
 /** Retrying can install or restart tools even though ordinary listing is readable. */
