@@ -36,6 +36,9 @@ import {
   validateCompanyBaseInferenceRequest,
 } from "./baseInferenceRunner.ts";
 
+const digestScript = `const digest = raw => raw === null ? null :
+  require("node:crypto").createHash("sha256").update("atum-company-base:cred:v1:" + raw).digest("hex");`;
+
 const FIXED_TEST_NOW_MS = 1_766_390_400_000;
 const fixedClock = () => FIXED_TEST_NOW_MS;
 
@@ -261,6 +264,7 @@ describe("REQ-TEAMSPACE-SIMPLE-BASE-01 — Work S3 Isolated Company Base Inferen
 
     // Real Node inspection script executed inside the isolated subprocess.
     const inspectScript = `
+      ${digestScript}
       const fs = require("node:fs");
       const path = require("node:path");
       const readMaybe = (p) => { try { return fs.readFileSync(p, "utf8"); } catch { return null; } };
@@ -277,9 +281,9 @@ describe("REQ-TEAMSPACE-SIMPLE-BASE-01 — Work S3 Isolated Company Base Inferen
           cwd: modeOf(process.cwd()),
         },
         codexConfig: readMaybe(path.join(process.env.CODEX_HOME, "config.toml")),
-        codexAuth: readMaybe(path.join(process.env.CODEX_HOME, "auth.json")),
+        codexAuth: digest(readMaybe(path.join(process.env.CODEX_HOME, "auth.json"))),
         claudeSettings: readMaybe(path.join(process.env.CLAUDE_CONFIG_DIR, "settings.json")),
-        claudeCreds: readMaybe(path.join(process.env.CLAUDE_CONFIG_DIR, ".credentials.json")),
+        claudeCreds: digest(readMaybe(path.join(process.env.CLAUDE_CONFIG_DIR, ".credentials.json"))),
         homeDotCodexExists: fs.existsSync(path.join(process.env.HOME, ".codex")),
         homeDotClaudeExists: fs.existsSync(path.join(process.env.HOME, ".claude")),
       };
@@ -375,7 +379,7 @@ describe("REQ-TEAMSPACE-SIMPLE-BASE-01 — Work S3 Isolated Company Base Inferen
 
     // Explicit file-only config, ONLY company Codex auth materialized, zero personal files.
     expect(codexReport.codexConfig).toBe(COMPANY_BASE_CODEX_FILE_ONLY_CONFIG);
-    expect(codexReport.codexAuth).toBe(companyCodexSecret);
+    expect(codexReport.codexAuth).toBe(computeCredentialPayloadDigest(companyCodexSecret));
     expect(codexReport.claudeCreds).toBeNull();
     expect(codexReport.homeDotCodexExists).toBe(false);
     expect(codexReport.homeDotClaudeExists).toBe(false);
@@ -394,7 +398,7 @@ describe("REQ-TEAMSPACE-SIMPLE-BASE-01 — Work S3 Isolated Company Base Inferen
     expect(claudeResult.ok).toBe(true);
     if (!claudeResult.ok) return;
     const claudeReport = JSON.parse(claudeResult.outputText) as typeof codexReport;
-    expect(claudeReport.claudeCreds).toBe(companyClaudeSecret);
+    expect(claudeReport.claudeCreds).toBe(computeCredentialPayloadDigest(companyClaudeSecret));
     expect(claudeReport.codexAuth).toBeNull();
     expect(claudeReport.claudeSettings).not.toBeNull();
     const parsedClaudeSettings = JSON.parse(claudeReport.claudeSettings ?? "{}") as {
@@ -755,6 +759,7 @@ describe("REQ-TEAMSPACE-SIMPLE-BASE-01 — Work S3 Isolated Company Base Inferen
 
     // Run two concurrent stateless turns for disjoint companies/rooms and verify disjoint 0o700 scratch + cleanup.
     const concurrentScript = `
+      ${digestScript}
       const fs = require("node:fs");
       const path = require("node:path");
       let input = "";
@@ -772,7 +777,7 @@ describe("REQ-TEAMSPACE-SIMPLE-BASE-01 — Work S3 Isolated Company Base Inferen
             tmpdir: process.env.TMPDIR,
             workFiles: fs.readdirSync(process.cwd()),
             tmpFiles: fs.readdirSync(process.env.TMPDIR),
-            codexAuth: fs.readFileSync(path.join(process.env.CODEX_HOME, "auth.json"), "utf8"),
+            codexAuth: digest(fs.readFileSync(path.join(process.env.CODEX_HOME, "auth.json"), "utf8")),
           };
           process.stdout.write(JSON.stringify(payload));
         }, 80);
@@ -841,10 +846,13 @@ describe("REQ-TEAMSPACE-SIMPLE-BASE-01 — Work S3 Isolated Company Base Inferen
 
     expect(alphaData.workFiles).toEqual(["canary-company-alpha.txt"]);
     expect(betaData.workFiles).toEqual(["canary-company-beta.txt"]);
-    expect(alphaData.codexAuth).toContain("sk-alpha-only-1111");
-    expect(alphaData.codexAuth).not.toContain("sk-beta-only-2222");
-    expect(betaData.codexAuth).toContain("sk-beta-only-2222");
-    expect(betaData.codexAuth).not.toContain("sk-alpha-only-1111");
+    expect(alphaData.codexAuth).toBe(
+      computeCredentialPayloadDigest('{"OPENAI_API_KEY":"sk-alpha-only-1111"}'),
+    );
+    expect(betaData.codexAuth).toBe(
+      computeCredentialPayloadDigest('{"OPENAI_API_KEY":"sk-beta-only-2222"}'),
+    );
+    expect(alphaData.codexAuth).not.toBe(betaData.codexAuth);
 
     // Replayed turnId is rejected.
     const replayRes = await runner.executeTurn(reqAlpha);

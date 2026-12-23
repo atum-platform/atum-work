@@ -28,6 +28,7 @@ import {
   assertValidCompanyBaseId,
   BaseInferenceProfileError,
   buildIsolatedBaseInferenceEnv,
+  credentialSecretValues,
   COMPANY_BASE_CLAUDE_LOCKED_SETTINGS,
   COMPANY_BASE_CODEX_FILE_ONLY_CONFIG,
   type CompanyBaseCredentialStore,
@@ -66,7 +67,7 @@ export const DEFAULT_SIGKILL_GRACE_MS = 2_000;
 export const DEFAULT_SIGKILL_CONFIRM_MS = 2_000;
 
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/u;
-const SAFE_MODEL_RE = /^[A-Za-z0-9._:/-]{1,128}$/u;
+const SAFE_MODEL_RE = /^[A-Za-z0-9._:/-]{1,200}$/u;
 
 const ALLOWED_GRANT_KEYS: ReadonlySet<string> = new Set([
   "companyId",
@@ -296,12 +297,12 @@ export function validateCompanyBaseInferenceRequest(
   if (
     typeof rawGrant.processGeneration !== "number" ||
     !Number.isSafeInteger(rawGrant.processGeneration) ||
-    rawGrant.processGeneration < 1
+    rawGrant.processGeneration < 0
   ) {
     return {
       ok: false,
       code: "invalid_grant_field",
-      reason: "grant.processGeneration must be a positive safe integer.",
+      reason: "grant.processGeneration must be a non-negative safe integer.",
     };
   }
   if (
@@ -500,10 +501,12 @@ export type BaseInferenceTurnResult =
       readonly turnRootCleaned: boolean;
     };
 
+type GenerationBinding = number | ((turnId: string) => number);
+
 export interface CompanyBaseInferenceRunnerOptions {
   readonly baseStateRoot: string;
   readonly deviceId: string;
-  readonly processGeneration: number;
+  readonly processGeneration: GenerationBinding;
   readonly credentialStore: CompanyBaseCredentialStore;
   readonly checkAuthority: AuthorityCheckFn;
   readonly resolveCommand: IsolatedCommandResolver;
@@ -547,12 +550,7 @@ function sendSignalToProcessGroup(pid: number, signal: "SIGTERM" | "SIGKILL"): b
       process.kill(-pid, signal);
       return true;
     } catch (error) {
-      const code = (error as NodeJS.ErrnoException | undefined)?.code;
-      if (code === "ESRCH") {
-        // Fall through to direct PID attempt in case child is not a process group leader.
-      } else {
-        return false;
-      }
+      return (error as NodeJS.ErrnoException).code === "ESRCH";
     }
   }
   try {
@@ -581,72 +579,77 @@ function provisionEphemeralTurnDirectories(input: {
   assertPathDisjointFromPersonalRoots(turnRoot, input.personalRoots);
   ensurePrivateDir0700(turnRoot, input.companyRoot);
 
-  const canonicalTurnRoot = canonicalizeCompanyPath(turnRoot);
-  const homeDir = NodePath.join(canonicalTurnRoot, "home");
-  const codexHomeDir = NodePath.join(canonicalTurnRoot, "codex-home");
-  const claudeConfigDir = NodePath.join(canonicalTurnRoot, "claude-config");
-  const xdgRoot = NodePath.join(canonicalTurnRoot, "xdg");
-  const xdgConfigHome = NodePath.join(xdgRoot, "config");
-  const xdgStateHome = NodePath.join(xdgRoot, "state");
-  const xdgCacheHome = NodePath.join(xdgRoot, "cache");
-  const tmpDir = NodePath.join(canonicalTurnRoot, "tmp");
-  const runDir = NodePath.join(canonicalTurnRoot, "run");
-  const workDir = NodePath.join(canonicalTurnRoot, "work");
+  try {
+    const canonicalTurnRoot = canonicalizeCompanyPath(turnRoot);
+    const homeDir = NodePath.join(canonicalTurnRoot, "home");
+    const codexHomeDir = NodePath.join(canonicalTurnRoot, "codex-home");
+    const claudeConfigDir = NodePath.join(canonicalTurnRoot, "claude-config");
+    const xdgRoot = NodePath.join(canonicalTurnRoot, "xdg");
+    const xdgConfigHome = NodePath.join(xdgRoot, "config");
+    const xdgStateHome = NodePath.join(xdgRoot, "state");
+    const xdgCacheHome = NodePath.join(xdgRoot, "cache");
+    const tmpDir = NodePath.join(canonicalTurnRoot, "tmp");
+    const runDir = NodePath.join(canonicalTurnRoot, "run");
+    const workDir = NodePath.join(canonicalTurnRoot, "work");
 
-  for (const dir of [
-    homeDir,
-    codexHomeDir,
-    claudeConfigDir,
-    xdgRoot,
-    xdgConfigHome,
-    xdgStateHome,
-    xdgCacheHome,
-    tmpDir,
-    runDir,
-    workDir,
-  ]) {
-    ensurePrivateDir0700(dir, canonicalTurnRoot);
-  }
+    for (const dir of [
+      homeDir,
+      codexHomeDir,
+      claudeConfigDir,
+      xdgRoot,
+      xdgConfigHome,
+      xdgStateHome,
+      xdgCacheHome,
+      tmpDir,
+      runDir,
+      workDir,
+    ]) {
+      ensurePrivateDir0700(dir, canonicalTurnRoot);
+    }
 
-  // Always write file-only config & locked settings so neither CLI can fall back to personal keychain/plugins.
-  writePrivateFile0600(
-    NodePath.join(codexHomeDir, "config.toml"),
-    COMPANY_BASE_CODEX_FILE_ONLY_CONFIG,
-    canonicalTurnRoot,
-  );
-  writePrivateFile0600(
-    NodePath.join(claudeConfigDir, "settings.json"),
-    COMPANY_BASE_CLAUDE_LOCKED_SETTINGS,
-    canonicalTurnRoot,
-  );
-
-  // Materialize ONLY the verified company credential for the selected provider.
-  if (input.provider === "codex") {
+    // Always write file-only config & locked settings so neither CLI can fall back to personal keychain/plugins.
     writePrivateFile0600(
-      NodePath.join(codexHomeDir, "auth.json"),
-      input.rawCredentialPayload,
+      NodePath.join(codexHomeDir, "config.toml"),
+      COMPANY_BASE_CODEX_FILE_ONLY_CONFIG,
       canonicalTurnRoot,
     );
-  } else {
     writePrivateFile0600(
-      NodePath.join(claudeConfigDir, ".credentials.json"),
-      input.rawCredentialPayload,
+      NodePath.join(claudeConfigDir, "settings.json"),
+      COMPANY_BASE_CLAUDE_LOCKED_SETTINGS,
       canonicalTurnRoot,
     );
-  }
 
-  return {
-    turnRoot: canonicalTurnRoot,
-    homeDir,
-    codexHomeDir,
-    claudeConfigDir,
-    xdgConfigHome,
-    xdgStateHome,
-    xdgCacheHome,
-    tmpDir,
-    runDir,
-    workDir,
-  };
+    // Materialize ONLY the verified company credential for the selected provider.
+    if (input.provider === "codex") {
+      writePrivateFile0600(
+        NodePath.join(codexHomeDir, "auth.json"),
+        input.rawCredentialPayload,
+        canonicalTurnRoot,
+      );
+    } else {
+      writePrivateFile0600(
+        NodePath.join(claudeConfigDir, ".credentials.json"),
+        input.rawCredentialPayload,
+        canonicalTurnRoot,
+      );
+    }
+
+    return {
+      turnRoot: canonicalTurnRoot,
+      homeDir,
+      codexHomeDir,
+      claudeConfigDir,
+      xdgConfigHome,
+      xdgStateHome,
+      xdgCacheHome,
+      tmpDir,
+      runDir,
+      workDir,
+    };
+  } catch (error) {
+    cleanupTurnRoot(turnRoot);
+    throw error;
+  }
 }
 
 function cleanupTurnRoot(turnRoot: string | null): boolean {
@@ -667,7 +670,7 @@ function cleanupTurnRoot(turnRoot: string | null): boolean {
 export class CompanyBaseInferenceRunner {
   private readonly baseStateRoot: string;
   private readonly deviceId: string;
-  private readonly processGeneration: number;
+  private readonly processGeneration: GenerationBinding;
   private readonly credentialStore: CompanyBaseCredentialStore;
   private readonly checkAuthority: AuthorityCheckFn;
   private readonly resolveCommand: IsolatedCommandResolver;
@@ -685,7 +688,10 @@ export class CompanyBaseInferenceRunner {
   constructor(options: CompanyBaseInferenceRunnerOptions) {
     this.baseStateRoot = canonicalizeCompanyPath(options.baseStateRoot);
     this.deviceId = assertValidCompanyBaseId(options.deviceId, "deviceId");
-    if (!Number.isSafeInteger(options.processGeneration) || options.processGeneration < 1) {
+    if (
+      typeof options.processGeneration !== "function" &&
+      (!Number.isSafeInteger(options.processGeneration) || options.processGeneration < 0)
+    ) {
       throw new BaseInferenceProfileError({
         code: "invalid_identifier",
         reason: "processGeneration must be a positive safe integer.",
@@ -845,7 +851,11 @@ export class CompanyBaseInferenceRunner {
       const pid = child?.pid ?? null;
       let unresolvedReason: string | undefined;
 
-      if (child !== null && pid !== null && !turn.childExited) {
+      if (
+        child !== null &&
+        pid !== null &&
+        (!turn.childExited || (isPosixPlatform() && isProcessAlive(pid, true)))
+      ) {
         // Keep stdout/stderr open during SIGTERM -> SIGKILL so the child isn't prematurely killed by SIGPIPE
         // before graceful SIGTERM handling; resume draining (discarded by on("data") fence) so pipes never stall exit.
         child.stdout?.resume();
@@ -878,18 +888,15 @@ export class CompanyBaseInferenceRunner {
         if (stillAliveAfterTerm) {
           signals.push("SIGKILL");
           sendSignalToProcessGroup(pid, "SIGKILL");
-          // Also target direct PID as defense-in-depth.
-          try {
-            process.kill(pid, "SIGKILL");
-          } catch {
-            // Already gone.
-          }
-
           await Promise.race([waitForExit, delayMs(this.sigkillConfirmMs).then(() => false)]);
 
           // Poll briefly for OS process table reaping after SIGKILL.
-          const confirmDeadline = this.nowMs() + Math.min(250, this.sigkillConfirmMs);
-          while (isProcessAlive(pid, isPosixPlatform()) && this.nowMs() < confirmDeadline) {
+          const attempts = Math.ceil(Math.min(250, this.sigkillConfirmMs) / 15);
+          for (
+            let attempt = 0;
+            attempt < attempts && isProcessAlive(pid, isPosixPlatform());
+            attempt++
+          ) {
             await delayMs(15);
           }
 
@@ -979,6 +986,7 @@ export class CompanyBaseInferenceRunner {
     companyId: string,
     newEpoch: number,
     reason = "epoch_revoked",
+    persistedProvider: CompanyBaseInferenceProvider | null = null,
   ): Promise<EpochRevocationReceipt> {
     const safeCompanyId = assertValidCompanyBaseId(companyId, "companyId");
     const safeNewEpoch = assertValidCompanyBaseEpoch(newEpoch, "newEpoch");
@@ -1004,7 +1012,13 @@ export class CompanyBaseInferenceRunner {
 
     // Revoke credentials/pins for epochs < effectiveNewEpoch and terminate all affected turns concurrently.
     const [, cancelledTurns] = await Promise.all([
-      this.credentialStore.revokeCompanyEpochsBelow(safeCompanyId, effectiveNewEpoch, revokedAtMs),
+      this.credentialStore.revokeCompanyEpochsBelow(
+        safeCompanyId,
+        effectiveNewEpoch,
+        revokedAtMs,
+        previousEpoch,
+        persistedProvider,
+      ),
       Promise.all(
         affectedTurnIds.map((turnId) =>
           this.cancelTurn(turnId, reason, { isEpochRevocation: true }),
@@ -1068,7 +1082,10 @@ export class CompanyBaseInferenceRunner {
     const activeEpoch = this.getActiveEpoch(preliminaryCompanyId);
     const validated = validateCompanyBaseInferenceRequest(rawRequest, {
       deviceId: this.deviceId,
-      processGeneration: this.processGeneration,
+      processGeneration:
+        typeof this.processGeneration === "function"
+          ? this.processGeneration(preliminaryTurnId)
+          : this.processGeneration,
       activeEpoch,
       nowMs: this.nowMs(),
     });
@@ -1276,9 +1293,11 @@ export class CompanyBaseInferenceRunner {
         };
       }
 
+      const secrets = [...credentialSecretValues(rawCredentialPayload)];
+      const overlap = Math.max(48, ...secrets.map((value) => value.length));
+      let tail = "";
       const chunks: Array<string> = [];
       let totalOutputBytes = 0;
-      let stderrOutput = "";
       let streamFailure: {
         readonly code: BaseInferenceTurnFailureCode;
         readonly reason: string;
@@ -1378,6 +1397,22 @@ export class CompanyBaseInferenceRunner {
             return;
           }
 
+          const window = tail + chunk;
+          if (
+            /cbmg?_[A-Za-z0-9_-]{43}/u.test(window) ||
+            secrets.some((value) => window.includes(value))
+          ) {
+            streamFailure = {
+              code: "subprocess_failed",
+              reason: "Credential in provider output.",
+              stage: "chunk",
+            };
+            turnState.cancelled = true;
+            await this.terminateTurnSubprocess(turnState, streamFailure.reason, this.nowMs());
+            child.stdout.destroy();
+            return;
+          }
+          tail = window.slice(-overlap);
           chunks.push(chunk);
           options?.onChunk?.(chunk);
           if (!turnState.cancelled && !child.stdout.destroyed) {
@@ -1386,12 +1421,7 @@ export class CompanyBaseInferenceRunner {
         });
       });
 
-      child.stderr.setEncoding("utf8");
-      child.stderr.on("data", (data: string) => {
-        if (stderrOutput.length < 8192) {
-          stderrOutput += data;
-        }
-      });
+      child.stderr.resume();
 
       const exitResult = await new Promise<{
         readonly code: number | null;
@@ -1422,6 +1452,9 @@ export class CompanyBaseInferenceRunner {
 
       await Effect.runPromise(Fiber.interrupt(deadlineFiber));
       await chunkChain;
+      if (child.pid !== undefined && isPosixPlatform() && isProcessAlive(child.pid, true)) {
+        await this.terminateTurnSubprocess(turnState, "remaining_process_group", this.nowMs());
+      }
 
       if (streamFailure !== null) {
         const failure = streamFailure as {
@@ -1475,18 +1508,14 @@ export class CompanyBaseInferenceRunner {
 
       if (exitResult.spawnError !== null || exitResult.code !== 0 || exitResult.signal !== null) {
         const cleaned = this.ensureTurnScratchCleaned(turnState);
-        const detail =
-          exitResult.spawnError !== null
-            ? exitResult.spawnError.message
-            : `exit code=${String(exitResult.code)}, signal=${String(exitResult.signal)}${stderrOutput.trim().length > 0 ? `, stderr=${stderrOutput.trim()}` : ""}`;
         return {
           ok: false,
           turnId: grant.turnId,
           companyId: grant.companyId,
           epoch: grant.epoch,
           code: "subprocess_failed",
-          reason: `Isolated inference subprocess failed: ${detail}`,
-          stage: "execution",
+          reason: "Isolated inference subprocess failed.",
+          stage: child.pid === undefined ? "pre_dispatch" : "execution",
           turnRootCleaned: cleaned,
         };
       }

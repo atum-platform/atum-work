@@ -213,7 +213,7 @@ function collectSecretValuesFromJson(value: unknown, out: Set<string>, depth = 0
     if (typeof entry === "string" && SECRET_FIELD_KEYS.has(key)) {
       const trimmed = entry.trim();
       if (trimmed.length >= 6) {
-        out.add(sha256Hex(`atum-company-base:secret:v1:${trimmed}`));
+        out.add(trimmed);
       }
     } else if (entry !== null && typeof entry === "object") {
       collectSecretValuesFromJson(entry, out, depth + 1);
@@ -221,11 +221,16 @@ function collectSecretValuesFromJson(value: unknown, out: Set<string>, depth = 0
   }
 }
 
-/**
- * Extracts normalized cryptographic digests from a credential file/payload (raw digest plus
- * digests of any embedded API keys or OAuth tokens) so bidirectional reuse detection catches
- * reformatted or partial copies of the same secret without storing plaintext secrets.
- */
+export function credentialSecretValues(raw: string): ReadonlySet<string> {
+  const values = new Set([raw.trim()]);
+  try {
+    collectSecretValuesFromJson(JSON.parse(raw), values);
+  } catch {
+    // A bare API key is itself the secret.
+  }
+  return values;
+}
+
 export function extractCredentialSecretFingerprints(
   rawCredentialPayload: string,
 ): ReadonlySet<string> {
@@ -233,14 +238,8 @@ export function extractCredentialSecretFingerprints(
   const trimmed = rawCredentialPayload.trim();
   if (trimmed.length === 0) return fingerprints;
   fingerprints.add(computeCredentialPayloadDigest(trimmed));
-  try {
-    const parsed: unknown = JSON.parse(trimmed);
-    collectSecretValuesFromJson(parsed, fingerprints, 0);
-  } catch {
-    // Non-JSON raw bearer/API key token: also record under secret namespace.
-    if (trimmed.length >= 6) {
-      fingerprints.add(sha256Hex(`atum-company-base:secret:v1:${trimmed}`));
-    }
+  for (const value of credentialSecretValues(trimmed)) {
+    fingerprints.add(sha256Hex(`atum-company-base:secret:v1:${value}`));
   }
   return fingerprints;
 }
@@ -263,6 +262,12 @@ export function doPathsOverlap(left: string, right: string): boolean {
  * Allows OS-level symlinks strictly ABOVE `stopAtBoundary` (e.g. macOS `/var -> /private/var`).
  */
 export function assertNoSymlinkWithinBoundary(targetPath: string, boundaryRoot: string): void {
+  if (NodeFS.lstatSync(boundaryRoot, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    throw new BaseInferenceProfileError({
+      code: "symlink_escape",
+      reason: "Company Base boundary must not be a symlink.",
+    });
+  }
   const canonicalBoundary = canonicalizeCompanyPath(boundaryRoot);
   const resolvedTarget = NodePath.resolve(targetPath);
   const relFromCanonical = NodePath.relative(canonicalBoundary, resolvedTarget);
@@ -297,7 +302,7 @@ export function assertNoSymlinkWithinBoundary(targetPath: string, boundaryRoot: 
         });
       }
     } catch (error) {
-      if (isBaseInferenceProfileError(error)) throw error;
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       // Non-existent trailing segment: stop walking; remaining segments do not exist yet.
       break;
     }
@@ -416,6 +421,7 @@ export function resolveCompanyBaseDirectoryLayout(input: {
       reason: "baseStateRoot must be an absolute path.",
     });
   }
+  assertNoSymlinkWithinBoundary(input.baseStateRoot, input.baseStateRoot);
   const canonicalBaseStateRoot = canonicalizeCompanyPath(input.baseStateRoot);
   assertPathDisjointFromPersonalRoots(canonicalBaseStateRoot, input.personalRoots);
 
@@ -480,21 +486,13 @@ export function writePrivateFile0600(
   assertNoSymlinkWithinBoundary(filePath, boundaryRoot);
   const parent = NodePath.dirname(filePath);
   ensurePrivateDir0700(parent, boundaryRoot);
-  // Refuse to follow an existing symlink at the file path.
+  // Replace atomically so a crash cannot truncate the epoch fence or overwrite a hard link.
+  const temp = NodePath.join(parent, `.${NodeCrypto.randomUUID()}.tmp`);
+  NodeFS.writeFileSync(temp, content, { encoding: "utf8", mode: 0o600, flag: "wx", flush: true });
   try {
-    const stat = NodeFS.lstatSync(filePath);
-    if (stat.isSymbolicLink()) {
-      throw new BaseInferenceProfileError({
-        code: "symlink_escape",
-        reason: `Refusing to write through symlink "${filePath}".`,
-      });
-    }
-  } catch (error) {
-    if (isBaseInferenceProfileError(error)) throw error;
-  }
-  NodeFS.writeFileSync(filePath, content, { encoding: "utf8", mode: 0o600 });
-  if (hostPlatform() !== "win32") {
-    NodeFS.chmodSync(filePath, 0o600);
+    NodeFS.renameSync(temp, filePath);
+  } finally {
+    NodeFS.rmSync(temp, { force: true });
   }
 }
 
@@ -1046,6 +1044,7 @@ export class CompanyBaseCredentialStore {
   private readonly keyring: CompanyBaseKeyringAdapter;
   private readonly baseStateRoot: string;
   private readonly personalIdentity: PersonalIdentityRegistry;
+  private readonly epochFloors = new Map<string, number>();
   private readonly signIns = new Map<string, CompanyBaseSignInRecord>();
 
   constructor(options: {
@@ -1053,6 +1052,7 @@ export class CompanyBaseCredentialStore {
     readonly keyring?: CompanyBaseKeyringAdapter | undefined;
     readonly personalIdentity?: PersonalIdentityRegistry | undefined;
   }) {
+    assertNoSymlinkWithinBoundary(options.baseStateRoot, options.baseStateRoot);
     this.baseStateRoot = canonicalizeCompanyPath(options.baseStateRoot);
     this.keyring = createGuardedCompanyBaseKeyring(
       options.keyring ?? createNativeCompanyBaseKeyring(),
@@ -1135,6 +1135,13 @@ export class CompanyBaseCredentialStore {
       keychainAccount,
       input.rawCredentialPayload,
     );
+    if (input.epoch < (this.epochFloors.get(input.companyId) ?? 0)) {
+      await this.keyring.deletePassword(COMPANY_BASE_KEYCHAIN_SERVICE, keychainAccount);
+      throw new BaseInferenceProfileError({
+        code: "epoch_mismatch",
+        reason: "Sign-in revoked while writing to keyring.",
+      });
+    }
     this.signIns.set(this.signInKey(layout.companyId, input.provider), candidate);
 
     return { record: candidate, layout, keychainAccount };
@@ -1208,7 +1215,7 @@ export class CompanyBaseCredentialStore {
     }
 
     const postCheck = verifyCompanyBaseSignIn({
-      signIn: record,
+      signIn: this.getSignInRecord(layout.companyId, input.provider),
       expectedCompanyId: layout.companyId,
       expectedEpoch: layout.epoch,
       expectedProvider: input.provider,
@@ -1254,21 +1261,30 @@ export class CompanyBaseCredentialStore {
     companyId: string,
     newEpoch: number,
     revokedAtMs: number = currentEpochMs(),
+    persistedEpoch?: number,
+    persistedProvider?: CompanyBaseInferenceProvider | null,
   ): Promise<number> {
     const safeCompanyId = assertValidCompanyBaseId(companyId, "companyId");
     const safeNewEpoch = assertValidCompanyBaseEpoch(newEpoch, "newEpoch");
+    this.epochFloors.set(
+      safeCompanyId,
+      Math.max(safeNewEpoch, this.epochFloors.get(safeCompanyId) ?? 0),
+    );
+    const deletions: Promise<boolean>[] = [];
     let revokedCount = 0;
 
     for (const provider of COMPANY_BASE_PROVIDERS) {
       const key = this.signInKey(safeCompanyId, provider);
       const existing = this.signIns.get(key);
-      if (!existing || existing.epoch >= safeNewEpoch) continue;
+      const epoch =
+        existing?.epoch ?? (provider === persistedProvider ? persistedEpoch : undefined);
+      if (!epoch || epoch >= safeNewEpoch) continue;
 
-      this.signIns.set(key, { ...existing, revokedAtMs });
+      if (existing) this.signIns.set(key, { ...existing, revokedAtMs });
       const layout = resolveCompanyBaseDirectoryLayout({
         baseStateRoot: this.baseStateRoot,
         companyId: safeCompanyId,
-        epoch: existing.epoch,
+        epoch,
         personalRoots: this.personalIdentity.personalRoots,
       });
       const canonicalHomePath = provider === "codex" ? layout.codexHomeDir : layout.claudeConfigDir;
@@ -1277,10 +1293,11 @@ export class CompanyBaseCredentialStore {
         provider,
         canonicalHomePath,
       });
-      await this.keyring.deletePassword(COMPANY_BASE_KEYCHAIN_SERVICE, keychainAccount);
+      deletions.push(this.keyring.deletePassword(COMPANY_BASE_KEYCHAIN_SERVICE, keychainAccount));
       revokedCount += 1;
     }
 
+    await Promise.all(deletions);
     return revokedCount;
   }
 }

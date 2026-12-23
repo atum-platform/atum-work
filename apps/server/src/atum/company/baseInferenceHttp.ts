@@ -2,14 +2,13 @@
  * Authenticated HTTP routes (`atum.company-base-mac/1`, `/atum/company-base/v1/*`) for Slice S3.
  * Opt-in only (`ATUM_COMPANY_BASE_MAC_ENABLED=1` outside 0646 Company Mode); leaves 0592/0646 untouched.
  */
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- Constant-time bearer checks and isolated device UUID fallback.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Constant-time bearer checks.
 import * as NodeCrypto from "node:crypto";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Disjoint sibling directory derivation for isolated Company Base state.
 import * as NodePath from "node:path";
 
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
@@ -39,7 +38,7 @@ import {
   makeCompanyBaseInferenceService,
 } from "./baseInferenceService.ts";
 import { CompanyMode } from "./companyMode.ts";
-import { isRequestViaManagedOrRemoteOrigin } from "./companyRemoteSurface.ts";
+import { isCompanyLocalLoopbackHttpRequest } from "./companyRemoteSurface.ts";
 
 export const COMPANY_BASE_MAC_ENV_KEYS = {
   enabled: "ATUM_COMPANY_BASE_MAC_ENABLED",
@@ -48,8 +47,12 @@ export const COMPANY_BASE_MAC_ENV_KEYS = {
   endpoint: "ATUM_COMPANY_BASE_MAC_ENDPOINT",
   allowedEndpointSuffixes: "ATUM_COMPANY_BASE_MAC_ENDPOINT_SUFFIXES",
   localToken: "ATUM_COMPANY_BASE_MAC_LOCAL_TOKEN",
-  brokerToken: "ATUM_COMPANY_BASE_MAC_BROKER_TOKEN",
 } as const;
+
+// Keep control credentials out of the environment inherited by Personal Work children.
+const startupLocalToken = process.env[COMPANY_BASE_MAC_ENV_KEYS.localToken]?.trim();
+delete process.env[COMPANY_BASE_MAC_ENV_KEYS.localToken];
+delete process.env.ATUM_COMPANY_BASE_MAC_BROKER_TOKEN;
 
 const NO_STORE_HEADERS = {
   "cache-control": "no-store",
@@ -62,6 +65,7 @@ const REFUSED_SMUGGLED_HEADERS = [
   "x-atum-principal",
   "x-atum-controller",
   "x-atum-executor",
+  "x-atum-runtime-credential",
 ] as const;
 
 const PROVISION_BODY_KEYS: ReadonlySet<string> = new Set([
@@ -98,8 +102,7 @@ const BROKER_REVOKE_BODY_KEYS: ReadonlySet<string> = new Set([
 export function isCompanyBaseMacEnabledEnv(
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): boolean {
-  const raw = env[COMPANY_BASE_MAC_ENV_KEYS.enabled]?.trim().toLowerCase();
-  return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
+  return env[COMPANY_BASE_MAC_ENV_KEYS.enabled] === "1";
 }
 
 function parseAllowedSuffixesEnv(
@@ -125,9 +128,10 @@ function hasOnlyAllowedKeys(obj: Record<string, unknown>, allowed: ReadonlySet<s
 }
 
 function constantTimeEqual(left: string, right: string): boolean {
-  const leftBuf = Buffer.from(left, "utf8");
-  const rightBuf = Buffer.from(right, "utf8");
-  return leftBuf.length === rightBuf.length && NodeCrypto.timingSafeEqual(leftBuf, rightBuf);
+  return NodeCrypto.timingSafeEqual(
+    NodeCrypto.createHash("sha256").update(left).digest(),
+    NodeCrypto.createHash("sha256").update(right).digest(),
+  );
 }
 
 function extractBearerToken(authHeader: string | string[] | undefined): string | null {
@@ -156,18 +160,6 @@ function isJsonContentType(header: string | string[] | undefined): boolean {
   return raw.split(";", 1)[0]?.trim().toLowerCase() === "application/json";
 }
 
-function isDirectLoopbackRequest(request: HttpServerRequest.HttpServerRequest): boolean {
-  const sourceSocket = (
-    request.source as { readonly socket?: { readonly remoteAddress?: string } } | undefined
-  )?.socket;
-  const rawRemote = Option.getOrUndefined(request.remoteAddress) ?? sourceSocket?.remoteAddress;
-  if (rawRemote === undefined) return false;
-  return !isRequestViaManagedOrRemoteOrigin({
-    headers: request.headers as Readonly<Record<string, string | string[] | undefined>>,
-    remoteAddress: rawRemote,
-  });
-}
-
 function decodeParam(raw: string | undefined): string {
   if (raw === undefined) return "";
   try {
@@ -178,22 +170,37 @@ function decodeParam(raw: string | undefined): string {
 }
 
 function jsonResponse(response: CompanyBaseServiceResponse): HttpServerResponse.HttpServerResponse {
+  const dispatch = response.body.route === "company_base_mac" || response.body.dispatched === true;
   try {
     assertCompanyBaseSecretFree(response.body);
   } catch {
-    return HttpServerResponse.text(JSON.stringify({ ok: false, error: "authority_unavailable" }), {
-      status: 503,
-      contentType: "application/json",
-      headers: NO_STORE_HEADERS,
-    });
+    return HttpServerResponse.text(
+      JSON.stringify({
+        ok: false,
+        error: "authority_unavailable",
+        ...(dispatch ? { dispatched: true } : {}),
+      }),
+      {
+        status: 503,
+        contentType: "application/json",
+        headers: NO_STORE_HEADERS,
+      },
+    );
   }
   const encoded = JSON.stringify(response.body);
   if (Buffer.byteLength(encoded, "utf8") > COMPANY_BASE_MAC_LIMITS.maxResponseBodyBytes) {
-    return HttpServerResponse.text(JSON.stringify({ ok: false, error: "body_too_large" }), {
-      status: 413,
-      contentType: "application/json",
-      headers: NO_STORE_HEADERS,
-    });
+    return HttpServerResponse.text(
+      JSON.stringify({
+        ok: false,
+        error: "body_too_large",
+        ...(dispatch ? { dispatched: true } : {}),
+      }),
+      {
+        status: 413,
+        contentType: "application/json",
+        headers: NO_STORE_HEADERS,
+      },
+    );
   }
   return HttpServerResponse.text(encoded, {
     status: response.status,
@@ -231,8 +238,11 @@ function readCompanyBaseMacRuntimeConfig(
     deviceServiceId: env[COMPANY_BASE_MAC_ENV_KEYS.deviceServiceId]?.trim() || undefined,
     endpoint: env[COMPANY_BASE_MAC_ENV_KEYS.endpoint]?.trim() || undefined,
     allowedEndpointSuffixes: parseAllowedSuffixesEnv(env),
-    localToken: env[COMPANY_BASE_MAC_ENV_KEYS.localToken]?.trim() || AtumConnectorConfig.token,
-    brokerToken: env[COMPANY_BASE_MAC_ENV_KEYS.brokerToken]?.trim() || undefined,
+    personalHomes: [env.CODEX_HOME ?? "", env.CLAUDE_CONFIG_DIR ?? ""],
+    localToken:
+      env[COMPANY_BASE_MAC_ENV_KEYS.localToken]?.trim() ||
+      startupLocalToken ||
+      AtumConnectorConfig.token,
   };
 }
 
@@ -350,7 +360,7 @@ export function makeCompanyBaseLocalRoutesLayer(options: CompanyBaseLocalRoutesO
     }) => Effect.Effect<CompanyBaseServiceResponse, never, R>,
   ) {
     const request = yield* HttpServerRequest.HttpServerRequest;
-    if (!isDirectLoopbackRequest(request)) {
+    if (!isCompanyLocalLoopbackHttpRequest(request)) {
       return HttpServerResponse.text("Not Found", { status: 404, headers: NO_STORE_HEADERS });
     }
     if (
@@ -366,7 +376,7 @@ export function makeCompanyBaseLocalRoutesLayer(options: CompanyBaseLocalRoutesO
     const bearer = extractBearerToken(request.headers.authorization);
     if (
       !localToken ||
-      localToken.length === 0 ||
+      /^cbmg?_/u.test(localToken) ||
       bearer === null ||
       !constantTimeEqual(bearer, localToken)
     ) {
@@ -628,28 +638,11 @@ export function makeCompanyBaseLocalRoutesLayer(options: CompanyBaseLocalRoutesO
 
 export interface CompanyBaseBrokerRoutesOptions {
   readonly service: CompanyBaseInferenceServiceShape;
-  readonly brokerToken?: string | undefined;
 }
 
-/**
- * Authenticated broker endpoints (`/atum/company-base/v1/status/:companyId`, `/dispatch`, `/revoke`).
- * Accepts ONLY a company-scoped `cbm_*` credential bound to `(companyId, activeEpoch)` or an
- * explicit `brokerToken` — NEVER Personal Work session/OAuth/pairing tokens.
- */
 export function makeCompanyBaseBrokerRoutesLayer(options: CompanyBaseBrokerRoutesOptions) {
-  const { service, brokerToken } = options;
-
-  const isAuthorizedForCompany = (companyId: string, bearer: string | null): boolean => {
-    if (bearer === null) return false;
-    if (
-      brokerToken !== undefined &&
-      brokerToken.length > 0 &&
-      constantTimeEqual(bearer, brokerToken)
-    ) {
-      return true;
-    }
-    return service.verifyCompanyBrokerCredential(companyId, bearer);
-  };
+  const { service } = options;
+  const isAuthorizedForCompany = service.verifyCompanyBrokerCredential;
 
   const withContractAndHeaders = Effect.fn("baseInferenceHttp.withContractAndHeaders")(function* <
     R,
@@ -717,20 +710,9 @@ export function makeCompanyBaseBrokerRoutesLayer(options: CompanyBaseBrokerRoute
               ? body.value.companyId
               : null;
           if (candidateCompanyId === null || !isValidCompanyBaseUuid(candidateCompanyId)) {
-            // Check broker token first so unauthenticated callers don't get schema validation oracle.
-            const hasGlobalBroker =
-              brokerToken !== undefined &&
-              brokerToken.length > 0 &&
-              constantTimeEqual(bearer, brokerToken);
-            if (!hasGlobalBroker) {
-              return {
-                status: 401,
-                body: { ok: false, error: "credential_denied", dispatched: false },
-              };
-            }
             return {
-              status: 400,
-              body: { ok: false, error: "invalid_request", dispatched: false },
+              status: 401,
+              body: { ok: false, error: "credential_denied", dispatched: false },
             };
           }
           if (!isAuthorizedForCompany(candidateCompanyId, bearer)) {
@@ -774,14 +756,7 @@ export function makeCompanyBaseBrokerRoutesLayer(options: CompanyBaseBrokerRoute
             body.value.newEpoch < 1 ||
             (body.value.reason !== undefined && typeof body.value.reason !== "string")
           ) {
-            const hasGlobalBroker =
-              brokerToken !== undefined &&
-              brokerToken.length > 0 &&
-              constantTimeEqual(bearer, brokerToken);
-            if (!hasGlobalBroker) {
-              return { status: 401, body: { ok: false, error: "credential_denied" } };
-            }
-            return { status: 400, body: { ok: false, error: "invalid_request" } };
+            return { status: 401, body: { ok: false, error: "credential_denied" } };
           }
           const companyId = body.value.companyId;
           if (!isAuthorizedForCompany(companyId, bearer)) {
@@ -840,12 +815,8 @@ export const layer = Layer.unwrap(
     const config = yield* ServerConfig.ServerConfig;
     const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
     const envIdRaw = String(yield* serverEnvironment.getEnvironmentId);
-    const deviceServiceId =
-      runtimeConfig.deviceServiceId && isValidCompanyBaseUuid(runtimeConfig.deviceServiceId)
-        ? runtimeConfig.deviceServiceId
-        : isValidCompanyBaseUuid(envIdRaw)
-          ? envIdRaw
-          : NodeCrypto.randomUUID();
+    const deviceServiceId = runtimeConfig.deviceServiceId ?? envIdRaw;
+    if (!isValidCompanyBaseUuid(deviceServiceId)) return Layer.empty;
 
     // Derive isolated state root strictly disjoint from Personal Work `baseDir`/`stateDir`.
     const baseStateRoot =
@@ -853,6 +824,8 @@ export const layer = Layer.unwrap(
         ? runtimeConfig.stateDir
         : NodePath.join(NodePath.dirname(config.baseDir), ".atum-company-base");
 
+    // Keep sign-in unavailable until an OS-isolated executor and the trusted broker's
+    // online grant checks are wired. Desktop lookup alone cannot establish either.
     const service = makeCompanyBaseInferenceService({
       baseStateRoot,
       deviceServiceId,
@@ -863,14 +836,14 @@ export const layer = Layer.unwrap(
       personalIdentity: {
         personalRoots: {
           personalWorkStateDir: config.baseDir,
-          additionalForbiddenRoots: [config.stateDir],
+          additionalForbiddenRoots: [config.stateDir, ...runtimeConfig.personalHomes],
         },
       },
     });
 
     return Layer.mergeAll(
       makeCompanyBaseLocalRoutesLayer({ service, localToken: runtimeConfig.localToken }),
-      makeCompanyBaseBrokerRoutesLayer({ service, brokerToken: runtimeConfig.brokerToken }),
+      makeCompanyBaseBrokerRoutesLayer({ service }),
       Layer.succeed(CompanyBaseInferenceService, service),
     );
   }),

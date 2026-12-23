@@ -47,6 +47,7 @@ import {
 } from "./baseInferenceService.ts";
 import {
   COMPANY_BASE_MAC_ENV_KEYS,
+  isCompanyBaseMacEnabledEnv,
   layer as baseInferenceHttpLayer,
   makeCompanyBaseBrokerRoutesLayer,
   makeCompanyBaseLocalRoutesLayer,
@@ -67,7 +68,6 @@ const DEVICE_SERVICE_ID = "55555555-5555-4555-8555-555555555555";
 const OTHER_DEVICE_ID = "66666666-6666-4666-8666-666666666666";
 const VALID_ENDPOINT = "https://base-mac-01.atumplatform.com";
 const LOCAL_TOKEN = "local-desktop-control-secret-token-s3-0001";
-const BROKER_TOKEN = "broker-global-secret-token-s3-0002";
 const COMPANY_A_CREDENTIAL = `cbm_${"A".repeat(43)}`;
 const COMPANY_B_CREDENTIAL = `cbm_${"B".repeat(43)}`;
 
@@ -255,6 +255,7 @@ function makeTestService(
       personalRoots: personal.personalRoots,
     },
     nowMs: () => FIXED_NOW_MS,
+    checkAuthority: (request) => ({ allowed: true, activeEpoch: request.epoch }),
     onAuditEvent: (evt) => auditEvents.push(evt),
     resolveCommand: ({ grant, promptText, constraints }) => {
       expect(constraints.toolsEnabled).toBe(false);
@@ -293,7 +294,7 @@ describe("REQ-TEAMSPACE-SIMPLE-BASE-01 — Work S3 Server Wiring (atum.company-b
 
         const routes = Layer.mergeAll(
           makeCompanyBaseLocalRoutesLayer({ service, localToken: LOCAL_TOKEN }),
-          makeCompanyBaseBrokerRoutesLayer({ service, brokerToken: BROKER_TOKEN }),
+          makeCompanyBaseBrokerRoutesLayer({ service }),
         );
 
         yield* withTestHttpServer(routes, async (baseUrl) => {
@@ -336,6 +337,17 @@ describe("REQ-TEAMSPACE-SIMPLE-BASE-01 — Work S3 Server Wiring (atum.company-b
             },
           );
           expect(forwardedRes.status).toBe(404);
+          const crossOrigin = await httpFetch(
+            `${baseUrl}${COMPANY_BASE_MAC_LOCAL_PREFIX}/environments/${COMPANY_A}`,
+            {
+              headers: {
+                Authorization: `Bearer ${LOCAL_TOKEN}`,
+                [COMPANY_BASE_MAC_CONTRACT_HEADER]: "1",
+                Origin: "https://example.org",
+              },
+            },
+          );
+          expect(crossOrigin.status).toBe(404);
 
           // 3. Rejects arbitrary / untrusted endpoints on provision.
           for (const badEndpoint of [
@@ -783,10 +795,11 @@ describe("REQ-TEAMSPACE-SIMPLE-BASE-01 — Work S3 Server Wiring (atum.company-b
         // 7. Defense-in-depth: if a subprocess attempts to echo a token pattern in outputText, fail closed!
         const leakRoot = makeTempDir("atum-s3-leak-");
         const leakyGrant = makeGrantToken("leaky-grant");
+        let leak = `prefix${leakyGrant}suffix`;
         const { service: leakyService } = makeTestService(leakRoot, {
           resolveCommand: () => ({
             command: process.execPath,
-            args: ["-e", `process.stdout.write("leaked token: ${leakyGrant}");`],
+            args: ["-e", `process.stdout.write("leaked token: ${leak}");`],
           }),
         });
         yield* Effect.promise(() =>
@@ -807,10 +820,109 @@ describe("REQ-TEAMSPACE-SIMPLE-BASE-01 — Work S3 Server Wiring (atum.company-b
           leakyService.dispatchInference(makeDispatchBody({ grantToken: leakyGrant })),
         );
         expect(leakyOutcome.status).toBe(503);
+        leak = "sk-company-distinct-secret-999";
+        expect(
+          (yield* Effect.promise(() => leakyService.dispatchInference(makeDispatchBody()))).body,
+        ).toMatchObject({ ok: false, dispatched: true });
         expect(leakyOutcome.body).toEqual({
           ok: false,
           error: "authority_unavailable",
           dispatched: true,
+        });
+      }),
+  );
+
+  effectIt.live(
+    "persists replay and revocation fences across restarts and rejects unsafe identity files",
+    () =>
+      Effect.promise(async () => {
+        const root = makeTempDir("atum-s3-restart-");
+        const keyring = createInMemoryKeyring();
+        const open = () => makeTestService(root, { keyring: keyring.companyGuarded }).service;
+        const input = {
+          companyId: COMPANY_A,
+          provider: "codex" as const,
+          accountId: "company",
+          rawCredentialPayload: '{"OPENAI_API_KEY":"sk-company-restart"}',
+          expiresAtMs: FIXED_NOW_MS + 10000,
+          epoch: 1,
+          endpoint: VALID_ENDPOINT,
+          brokerCredential: COMPANY_A_CREDENTIAL,
+        };
+        const body = makeDispatchBody();
+        const initial = open();
+        await initial.registerCompanySignIn(input);
+        expect((await initial.dispatchInference(body)).status).toBe(200);
+        const restarted = open();
+        expect(restarted.resolveEnvironment(COMPANY_A).ready).toBe(false);
+        await restarted.registerCompanySignIn(input);
+        expect((await restarted.dispatchInference(body)).body).toMatchObject({
+          error: "grant_replayed",
+        });
+        const afterRestart = open();
+        const revoking = afterRestart.revokeEpoch({
+          companyId: COMPANY_A,
+          newEpoch: 1,
+          reason: "custodian_role_lost",
+        });
+        expect(open().verifyCompanyBrokerCredential(COMPANY_A, COMPANY_A_CREDENTIAL)).toBe(false);
+        expect((await revoking).receipt).toMatchObject({ previousEpoch: 1, newEpoch: 2 });
+        expect(keyring.snapshot()).toHaveLength(0);
+        expect(() => open().provisionEnvironment({ ...input, epoch: 2 })).toThrow();
+        const identity = NodePath.join(
+          root,
+          "company-base-state",
+          "company-base",
+          COMPANY_A,
+          "identity.json",
+        );
+        NodeFS.chmodSync(identity, 0o644);
+        expect(open().resolveEnvironment(COMPANY_A).environmentId).toBeNull();
+        expect(() => open().provisionEnvironment(input)).toThrow();
+      }),
+  );
+
+  effectIt.live(
+    "fences pending keyring writes on clear and refuses unisolated or offline sign-in",
+    () =>
+      Effect.promise(async () => {
+        const root = makeTempDir("atum-s3-signin-");
+        const keyring = createInMemoryKeyring();
+        const input = {
+          companyId: COMPANY_A,
+          provider: "codex" as const,
+          accountId: "company",
+          rawCredentialPayload: "sk-pending-company",
+          expiresAtMs: FIXED_NOW_MS + 10000,
+          epoch: 1,
+          endpoint: VALID_ENDPOINT,
+          brokerCredential: COMPANY_A_CREDENTIAL,
+        };
+        for (const missing of [{ checkAuthority: undefined }, { resolveCommand: undefined }]) {
+          await expect(
+            makeTestService(root, missing).service.registerCompanySignIn(input),
+          ).rejects.toThrow("isolated_runtime_unavailable");
+        }
+        const gate = Promise.withResolvers<void>();
+        const { service } = makeTestService(root, {
+          keyring: {
+            ...keyring.raw,
+            setPassword: async (...args) => {
+              await gate.promise;
+              await keyring.raw.setPassword(...args);
+            },
+          },
+        });
+        const pending = service.registerCompanySignIn(input);
+        const clearing = service.revokeEpoch({ companyId: COMPANY_A, newEpoch: 2 });
+        gate.resolve();
+        await expect(pending).rejects.toMatchObject({ code: "epoch_mismatch" });
+        await clearing;
+        expect(keyring.snapshot()).toHaveLength(0);
+        expect(service.resolveEnvironment(COMPANY_A)).toMatchObject({
+          epoch: 2,
+          ready: false,
+          companySignedIn: false,
         });
       }),
   );
@@ -955,7 +1067,7 @@ describe("REQ-TEAMSPACE-SIMPLE-BASE-01 — Work S3 Server Wiring (atum.company-b
           }),
         );
 
-        const routes = makeCompanyBaseBrokerRoutesLayer({ service, brokerToken: BROKER_TOKEN });
+        const routes = makeCompanyBaseBrokerRoutesLayer({ service });
 
         yield* withTestHttpServer(routes, async (baseUrl) => {
           const dispatchPromise = service.dispatchInference(makeDispatchBody(), {
@@ -1077,6 +1189,9 @@ describe("REQ-TEAMSPACE-SIMPLE-BASE-01 — Work S3 Server Wiring (atum.company-b
       Effect.gen(function* () {
         const rootDir = makeTempDir("atum-s3-isolation-");
         const savedEnv = snapshotCompanyBaseEnv();
+        for (const flag of ["yes", "on", "true", " 1 "]) {
+          expect(isCompanyBaseMacEnabledEnv({ ATUM_COMPANY_BASE_MAC_ENABLED: flag })).toBe(false);
+        }
 
         const personalRoute = HttpRouter.add(
           "GET",

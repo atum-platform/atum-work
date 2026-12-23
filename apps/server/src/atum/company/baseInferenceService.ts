@@ -14,11 +14,11 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 
 import {
+  assertDirectoryMode0700,
   assertNoSymlinkWithinBoundary,
   assertPathDisjointFromPersonalRoots,
   assertValidCompanyBaseEpoch,
   BaseInferenceProfileError,
-  COMPANY_BASE_PROVIDERS,
   CompanyBaseCredentialStore,
   type CompanyBaseDirectoryLayout,
   type CompanyBaseInferenceProvider,
@@ -140,7 +140,7 @@ const HEX64_RE = /^[0-9a-f]{64}$/u;
 const MODEL_RE = /^[A-Za-z0-9._:/-]{1,200}$/u;
 const GRANT_TOKEN_RE = /^cbmg_[A-Za-z0-9_-]{43}$/u;
 const BROKER_CREDENTIAL_RE = /^cbm_[A-Za-z0-9_-]{43}$/u;
-const TOKEN_LEAK_RE = /\bcbmg?_[A-Za-z0-9_-]{43}\b/u;
+const TOKEN_LEAK_RE = /cbmg?_[A-Za-z0-9_-]{43}/u;
 const ENDPOINT_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u;
 const ED25519_PEM_RE =
   /^-----BEGIN PUBLIC KEY-----\n[A-Za-z0-9+/=\n]{40,200}\n-----END PUBLIC KEY-----\n?$/u;
@@ -318,9 +318,10 @@ export function assertCompanyBaseSecretFree(
 
 /** Strips all secret keys and masks token patterns before any diagnostic logging. */
 export function sanitizeCompanyBaseLogObject(value: unknown, depth = 0): unknown {
-  if (depth > 8 || value === null || value === undefined) return value;
+  if (depth > 8) return "[REDACTED]";
+  if (value === null || value === undefined) return value;
   if (typeof value === "string") {
-    return value.replace(/\bcbmg?_[A-Za-z0-9_-]{43}\b/gu, "[REDACTED_TOKEN]");
+    return value.replace(/cbmg?_[A-Za-z0-9_-]{43}/gu, "[REDACTED_TOKEN]");
   }
   if (Array.isArray(value)) {
     return value.map((item) => sanitizeCompanyBaseLogObject(item, depth + 1));
@@ -448,7 +449,12 @@ export interface CompanyBaseInferenceServiceOptions {
   readonly allowedEndpointSuffixes?: readonly string[] | undefined;
   readonly keyring?: CompanyBaseKeyringAdapter | undefined;
   readonly personalIdentity?: PersonalIdentityRegistry | undefined;
-  readonly checkAuthority?: AuthorityCheckFn | undefined;
+  readonly checkAuthority?:
+    | ((
+        dispatch: CompanyBaseDispatchPayload,
+        stage: Parameters<AuthorityCheckFn>[1],
+      ) => ReturnType<AuthorityCheckFn>)
+    | undefined;
   readonly resolveCommand?: IsolatedCommandResolver | undefined;
   readonly hostEnv?: Readonly<Record<string, string | undefined>> | undefined;
   readonly sigkillGraceMs?: number | undefined;
@@ -531,65 +537,6 @@ export class CompanyBaseInferenceService extends Context.Service<
   CompanyBaseInferenceService,
   CompanyBaseInferenceServiceShape
 >()("t3/atum/company/baseInferenceService/CompanyBaseInferenceService") {}
-
-/**
- * Default stateless CLI command resolver used in production when no test command resolver is injected.
- * Enforces `STATELESS_BASE_INFERENCE_CONSTRAINTS` (text-only, zero tools, zero MCP, zero persistence).
- */
-export const defaultStatelessBaseCommandResolver: IsolatedCommandResolver = ({
-  grant,
-  promptText,
-  systemInstructions,
-  constraints,
-}) => {
-  if (
-    !constraints.textOnly ||
-    constraints.toolsEnabled ||
-    constraints.attachedTerminalsEnabled ||
-    constraints.historyListingEnabled ||
-    constraints.projectAccessEnabled ||
-    constraints.persistentThreadsEnabled ||
-    constraints.crossRoomContinuationEnabled
-  ) {
-    throw new Error("stateless_base_inference_constraints_violated");
-  }
-  const combinedPrompt =
-    systemInstructions !== undefined && systemInstructions.length > 0
-      ? `[System Instructions]\n${systemInstructions}\n\n[Conversation]\n${promptText}`
-      : promptText;
-  if (grant.provider === "claude") {
-    return {
-      command: "claude",
-      args: [
-        "-p",
-        "--model",
-        grant.model,
-        "--no-session-persistence",
-        "--tools",
-        "",
-        "--strict-mcp-config",
-        "--output-format",
-        "text",
-      ],
-      stdinPayload: combinedPrompt,
-    };
-  }
-  return {
-    command: "codex",
-    args: [
-      "exec",
-      "--model",
-      grant.model,
-      "--ephemeral",
-      "--sandbox",
-      "read-only",
-      "--color",
-      "never",
-      "-",
-    ],
-    stdinPayload: combinedPrompt,
-  };
-};
 
 function normalizeEd25519PublicPem(pem: string): {
   readonly normalizedPem: string;
@@ -676,7 +623,9 @@ function validateStatelessRequestPayload(
     if (
       typeof item.content !== "string" ||
       item.content.length < 1 ||
-      item.content.length > COMPANY_BASE_MAC_LIMITS.maxMessageContentLength
+      !item.content.isWellFormed() ||
+      [...item.content].length > COMPANY_BASE_MAC_LIMITS.maxMessageContentLength ||
+      TOKEN_LEAK_RE.test(item.content)
     ) {
       return { ok: false, reason: "Invalid message content length." };
     }
@@ -765,7 +714,11 @@ export function validateCompanyBaseDispatchPayload(
   ) {
     return { ok: false, error: "invalid_request", reason: "Invalid epoch." };
   }
-  if (typeof rawBody.model !== "string" || !MODEL_RE.test(rawBody.model)) {
+  if (
+    typeof rawBody.model !== "string" ||
+    !MODEL_RE.test(rawBody.model) ||
+    TOKEN_LEAK_RE.test(rawBody.model)
+  ) {
     return { ok: false, error: "invalid_request", reason: "Invalid model identifier." };
   }
   if (!isValidCompanyBaseHex64(rawBody.inputDigest)) {
@@ -866,6 +819,7 @@ export function makeCompanyBaseInferenceService(
       reason: "deviceServiceId must be a canonical lowercase UUID.",
     });
   }
+  assertNoSymlinkWithinBoundary(options.baseStateRoot, options.baseStateRoot);
   const baseStateRoot = canonicalizeCompanyPath(options.baseStateRoot);
   const personalIdentity = options.personalIdentity ?? {};
   const allowedEndpointSuffixes =
@@ -898,9 +852,8 @@ export function makeCompanyBaseInferenceService(
     personalIdentity,
   });
 
-  const envCache = new Map<string, PersistedCompanyBaseEnvironment>();
-  const seenGrantDigests = new Set<string>();
-  const activeSecretsByCompany = new Map<string, Set<string>>();
+  const activeDispatches = new Map<string, CompanyBaseDispatchPayload>();
+  const pendingSignIns = new Map<string, Promise<void>>();
 
   const identityFilePath = (companyId: string): string =>
     NodePath.join(baseStateRoot, "company-base", encodeURIComponent(companyId), "identity.json");
@@ -908,13 +861,16 @@ export function makeCompanyBaseInferenceService(
   const readPersistedEnvironmentReadOnly = (
     companyId: string,
   ): PersistedCompanyBaseEnvironment | null => {
-    const cached = envCache.get(companyId);
-    if (cached !== undefined) return cached;
     const filePath = identityFilePath(companyId);
     try {
       if (!NodeFS.existsSync(filePath)) return null;
       assertNoSymlinkWithinBoundary(filePath, baseStateRoot);
       assertPathDisjointFromPersonalRoots(filePath, personalIdentity.personalRoots);
+      assertDirectoryMode0700(baseStateRoot);
+      assertDirectoryMode0700(NodePath.dirname(NodePath.dirname(filePath)));
+      assertDirectoryMode0700(NodePath.dirname(filePath));
+      const stat = NodeFS.lstatSync(filePath);
+      if (!stat.isFile() || stat.nlink !== 1 || (stat.mode & 0o777) !== 0o600) return null;
       const raw = NodeFS.readFileSync(filePath, "utf8");
       const parsed: unknown = JSON.parse(raw);
       if (!isPlainObject(parsed)) return null;
@@ -927,12 +883,23 @@ export function makeCompanyBaseInferenceService(
         typeof parsed.privateKeyPem !== "string" ||
         typeof parsed.epoch !== "number" ||
         !Number.isSafeInteger(parsed.epoch) ||
-        parsed.epoch < 0
+        parsed.epoch < 1 ||
+        parsed.deviceServiceId !== options.deviceServiceId ||
+        (parsed.endpoint !== null &&
+          (typeof parsed.endpoint !== "string" ||
+            !isAllowedCompanyBaseMacEndpoint(parsed.endpoint, allowedEndpointSuffixes)))
       ) {
         return null;
       }
       const normalized = normalizeEd25519PublicPem(parsed.environmentKeyPem);
-      if (!constantTimeStringEqual(normalized.sha256Hex, parsed.environmentKeySha256)) {
+      const derived = NodeCrypto.createPublicKey(NodeCrypto.createPrivateKey(parsed.privateKeyPem))
+        .export({ type: "spki", format: "pem" })
+        .toString()
+        .trim();
+      if (
+        derived !== normalized.normalizedPem ||
+        !constantTimeStringEqual(normalized.sha256Hex, parsed.environmentKeySha256)
+      ) {
         return null;
       }
       const record: PersistedCompanyBaseEnvironment = {
@@ -963,7 +930,6 @@ export function makeCompanyBaseInferenceService(
         lastRevocationReason:
           typeof parsed.lastRevocationReason === "string" ? parsed.lastRevocationReason : null,
       };
-      envCache.set(companyId, record);
       return record;
     } catch {
       return null;
@@ -979,7 +945,6 @@ export function makeCompanyBaseInferenceService(
     );
     const filePath = identityFilePath(record.companyId);
     writePrivateFile0600(filePath, `${JSON.stringify(record, null, 2)}\n`, baseStateRoot);
-    envCache.set(record.companyId, record);
   };
 
   const defaultCheckAuthority: AuthorityCheckFn = (grant) => {
@@ -1006,20 +971,40 @@ export function makeCompanyBaseInferenceService(
   const combinedCheckAuthority: AuthorityCheckFn = async (grant, stage) => {
     const localDecision = await defaultCheckAuthority(grant, stage);
     if (!localDecision.allowed) return localDecision;
-    if (options.checkAuthority !== undefined) {
-      return options.checkAuthority(grant, stage);
+    const dispatch = activeDispatches.get(grant.turnId);
+    const record = credentialStore.getSignInRecord(grant.companyId, grant.provider);
+    if (
+      !dispatch ||
+      !options.checkAuthority ||
+      !record ||
+      record.revokedAtMs !== undefined ||
+      record.expiresAtMs <= nowMs()
+    ) {
+      return { allowed: false, reason: "Company grant or sign-in unavailable." };
     }
-    return localDecision;
+    const decision = await options.checkAuthority(dispatch, stage);
+    const epoch = decision.allowed ? decision.activeEpoch : decision.revokedEpoch;
+    if (
+      epoch !== undefined &&
+      epoch > grant.epoch &&
+      epoch > runner.getActiveEpoch(grant.companyId)
+    ) {
+      await revokeEpoch({ companyId: grant.companyId, newEpoch: epoch });
+    }
+    return decision;
   };
 
-  const RUNNER_PROCESS_GENERATION = 1;
   const runner = new CompanyBaseInferenceRunner({
     baseStateRoot,
     deviceId: options.deviceServiceId,
-    processGeneration: RUNNER_PROCESS_GENERATION,
+    processGeneration: (turnId) => activeDispatches.get(turnId)?.processGeneration ?? -1,
     credentialStore,
     checkAuthority: combinedCheckAuthority,
-    resolveCommand: options.resolveCommand ?? defaultStatelessBaseCommandResolver,
+    resolveCommand:
+      options.resolveCommand ??
+      (() => {
+        throw new Error("isolated_executor_unavailable");
+      }),
     hostEnv: options.hostEnv,
     personalRoots: personalIdentity.personalRoots,
     sigkillGraceMs: options.sigkillGraceMs,
@@ -1035,41 +1020,21 @@ export function makeCompanyBaseInferenceService(
     readonly provider: CompanyBaseInferenceProvider | null;
     readonly failureCode: string | null;
   } => {
-    if (env.epoch < 1) {
+    const provider = env.activeProvider;
+    if (provider === null || env.lastRevokedAtMs !== null) {
       return { signedIn: false, provider: null, failureCode: "missing_signin" };
     }
-    const candidates: ReadonlyArray<CompanyBaseInferenceProvider> =
-      env.activeProvider !== null
-        ? [env.activeProvider, ...COMPANY_BASE_PROVIDERS.filter((p) => p !== env.activeProvider)]
-        : COMPANY_BASE_PROVIDERS;
-
-    let firstFailureCode: string | null = null;
-    for (const provider of candidates) {
-      const record = credentialStore.getSignInRecord(env.companyId, provider);
-      if (record === undefined) continue;
-      const verdict = verifyCompanyBaseSignIn({
-        signIn: record,
-        expectedCompanyId: env.companyId,
-        expectedEpoch: env.epoch,
-        expectedProvider: provider,
-        nowMs: now,
-        personalIdentity,
-      });
-      if (verdict.ok) {
-        return { signedIn: true, provider, failureCode: null };
-      }
-      // Personal credential reuse fails closed immediately even if another record exists.
-      if (verdict.code === "personal_credential_reused_in_company_path") {
-        return { signedIn: false, provider: null, failureCode: verdict.code };
-      }
-      firstFailureCode ??= verdict.code;
-    }
-
-    return {
-      signedIn: false,
-      provider: null,
-      failureCode: firstFailureCode ?? "missing_signin",
-    };
+    const verdict = verifyCompanyBaseSignIn({
+      signIn: credentialStore.getSignInRecord(env.companyId, provider),
+      expectedCompanyId: env.companyId,
+      expectedEpoch: env.epoch,
+      expectedProvider: provider,
+      nowMs: now,
+      personalIdentity,
+    });
+    return verdict.ok
+      ? { signedIn: true, provider, failureCode: null }
+      : { signedIn: false, provider: null, failureCode: verdict.code };
   };
 
   const resolveEnvironment = (companyId: string): CompanyBaseResolvedEnvironment => {
@@ -1149,6 +1114,15 @@ export function makeCompanyBaseInferenceService(
       });
     }
     const existing = readPersistedEnvironmentReadOnly(input.companyId);
+    if (
+      existing === null &&
+      NodeFS.lstatSync(identityFilePath(input.companyId), { throwIfNoEntry: false })
+    ) {
+      throw new BaseInferenceProfileError({
+        code: "invalid_permissions",
+        reason: "Refusing to overwrite an invalid Company Base identity.",
+      });
+    }
     const endpoint = input.endpoint ?? existing?.endpoint ?? defaultEndpoint ?? null;
     if (endpoint !== null && !isAllowedCompanyBaseMacEndpoint(endpoint, allowedEndpointSuffixes)) {
       throw new BaseInferenceProfileError({
@@ -1160,10 +1134,23 @@ export function makeCompanyBaseInferenceService(
       input.epoch !== undefined
         ? assertValidCompanyBaseEpoch(input.epoch, "epoch")
         : Math.max(1, existing?.epoch ?? 1);
-    if (existing !== null && targetEpoch < existing.epoch) {
+    if (
+      existing &&
+      (targetEpoch < existing.epoch ||
+        (targetEpoch === existing.epoch && existing.lastRevokedAtMs !== null) ||
+        (targetEpoch > existing.epoch &&
+          (existing.activeProvider !== null || existing.brokerCredentialSha256 !== null)) ||
+        (existing.activeProvider !== null && existing.endpoint !== endpoint) ||
+        (existing.brokerCredentialSha256 !== null &&
+          input.brokerCredential !== undefined &&
+          !constantTimeStringEqual(
+            existing.brokerCredentialSha256,
+            sha256Hex(input.brokerCredential),
+          )))
+    ) {
       throw new BaseInferenceProfileError({
         code: "epoch_mismatch",
-        reason: `Cannot move company epoch backwards (${targetEpoch} < ${existing.epoch}).`,
+        reason: "Revoke the previous binding and provision a fresh epoch before replacement.",
       });
     }
     if (
@@ -1177,7 +1164,7 @@ export function makeCompanyBaseInferenceService(
     }
     const deviceServiceId =
       input.deviceServiceId ?? existing?.deviceServiceId ?? options.deviceServiceId;
-    if (!isValidCompanyBaseUuid(deviceServiceId)) {
+    if (deviceServiceId !== options.deviceServiceId) {
       throw new BaseInferenceProfileError({
         code: "invalid_identifier",
         reason: "deviceServiceId must be a canonical lowercase UUID.",
@@ -1218,15 +1205,9 @@ export function makeCompanyBaseInferenceService(
           : (existing?.brokerCredentialSha256 ?? null),
       createdAtMs: existing?.createdAtMs ?? now,
       updatedAtMs: now,
-      lastRevokedAtMs: existing?.lastRevokedAtMs ?? null,
-      lastRevocationReason: existing?.lastRevocationReason ?? null,
+      lastRevokedAtMs: null,
+      lastRevocationReason: null,
     };
-
-    if (input.brokerCredential !== undefined) {
-      const secrets = activeSecretsByCompany.get(input.companyId) ?? new Set<string>();
-      secrets.add(input.brokerCredential);
-      activeSecretsByCompany.set(input.companyId, secrets);
-    }
 
     persistEnvironment(record);
     runner.setActiveEpoch(input.companyId, targetEpoch);
@@ -1270,54 +1251,90 @@ export function makeCompanyBaseInferenceService(
         ? assertValidCompanyBaseEpoch(input.epoch, "epoch")
         : Math.max(1, existing?.epoch ?? 1);
 
+    // HOME overrides cannot isolate a same-user CLI from the login keychain or Personal Work.
+    if (!options.resolveCommand || !options.checkAuthority)
+      throw new Error("isolated_runtime_unavailable");
+    if (
+      pendingSignIns.has(input.companyId) ||
+      (existing?.activeProvider &&
+        credentialStore.getSignInRecord(input.companyId, existing.activeProvider)?.epoch ===
+          existing.epoch)
+    ) {
+      throw new BaseInferenceProfileError({
+        code: "epoch_mismatch",
+        reason: "Revoke the active sign-in before replacing it.",
+      });
+    }
+    if (
+      input.brokerCredential !== undefined &&
+      (!BROKER_CREDENTIAL_RE.test(input.brokerCredential) ||
+        (existing?.brokerCredentialSha256 &&
+          existing.brokerCredentialSha256 !== sha256Hex(input.brokerCredential)))
+    ) {
+      throw new BaseInferenceProfileError({
+        code: "invalid_identifier",
+        reason: "Invalid company binding.",
+      });
+    }
     const provisioned = provisionEnvironment({
       companyId: input.companyId,
       epoch: targetEpoch,
       ...(input.endpoint !== undefined ? { endpoint: input.endpoint } : {}),
       ...(input.deviceServiceId !== undefined ? { deviceServiceId: input.deviceServiceId } : {}),
-      ...(input.brokerCredential !== undefined ? { brokerCredential: input.brokerCredential } : {}),
     });
 
     const now = nowMs();
     const signedInAtMs = input.signedInAtMs ?? now;
     const verifiedAtMs = input.verifiedAtMs ?? now;
 
-    const stored = await credentialStore.storeVerifiedCompanySignIn({
-      companyId: input.companyId,
-      epoch: targetEpoch,
-      provider: input.provider,
-      accountId: input.accountId,
-      rawCredentialPayload: input.rawCredentialPayload,
-      signedInAtMs,
-      verifiedAtMs,
-      expiresAtMs: input.expiresAtMs,
-      nowMs: now,
-    });
+    const pending = Promise.withResolvers<void>();
+    pendingSignIns.set(input.companyId, pending.promise);
+    try {
+      const stored = await credentialStore.storeVerifiedCompanySignIn({
+        companyId: input.companyId,
+        epoch: targetEpoch,
+        provider: input.provider,
+        accountId: input.accountId,
+        rawCredentialPayload: input.rawCredentialPayload,
+        signedInAtMs,
+        verifiedAtMs,
+        expiresAtMs: input.expiresAtMs,
+        nowMs: now,
+      });
 
-    const secrets = activeSecretsByCompany.get(input.companyId) ?? new Set<string>();
-    secrets.add(input.rawCredentialPayload.trim());
-    activeSecretsByCompany.set(input.companyId, secrets);
+      const current = readPersistedEnvironmentReadOnly(input.companyId);
+      if (!current || current.epoch !== targetEpoch || current.lastRevokedAtMs !== null) {
+        throw new BaseInferenceProfileError({
+          code: "epoch_mismatch",
+          reason: "Sign-in superseded.",
+        });
+      }
+      persistEnvironment({
+        ...current,
+        brokerCredentialSha256: input.brokerCredential
+          ? sha256Hex(input.brokerCredential)
+          : current.brokerCredentialSha256,
+        activeProvider: input.provider,
+        updatedAtMs: now,
+      });
 
-    const current = readPersistedEnvironmentReadOnly(input.companyId)!;
-    persistEnvironment({
-      ...current,
-      activeProvider: input.provider,
-      updatedAtMs: now,
-    });
+      audit({
+        event: "company_base_signin_registered",
+        companyId: input.companyId,
+        environmentId: provisioned.environment.environmentId,
+        provider: input.provider,
+        epoch: targetEpoch,
+      });
 
-    audit({
-      event: "company_base_signin_registered",
-      companyId: input.companyId,
-      environmentId: provisioned.environment.environmentId,
-      provider: input.provider,
-      epoch: targetEpoch,
-    });
-
-    return {
-      environment: resolveEnvironment(input.companyId),
-      record: stored.record,
-      layout: stored.layout,
-    };
+      return {
+        environment: resolveEnvironment(input.companyId),
+        record: stored.record,
+        layout: stored.layout,
+      };
+    } finally {
+      pendingSignIns.delete(input.companyId);
+      pending.resolve();
+    }
   };
 
   const countersignDigest: CompanyBaseInferenceServiceShape["countersignDigest"] = (
@@ -1376,7 +1393,13 @@ export function makeCompanyBaseInferenceService(
       return false;
     }
     const env = readPersistedEnvironmentReadOnly(companyId);
-    if (env === null || env.brokerCredentialSha256 === null || env.epoch < 1) {
+    if (
+      env === null ||
+      env.brokerCredentialSha256 === null ||
+      env.lastRevokedAtMs !== null ||
+      env.epoch < 1 ||
+      runner.getActiveEpoch(companyId) > env.epoch
+    ) {
       return false;
     }
     const candidateHash = sha256Hex(credential);
@@ -1392,7 +1415,8 @@ export function makeCompanyBaseInferenceService(
       ok: true as const,
       contract: COMPANY_BASE_MAC_CONTRACT,
       ...environment,
-      inFlightTurns: runner.getInFlightTurnIds().length,
+      inFlightTurns: [...activeDispatches.values()].filter((req) => req.companyId === companyId)
+        .length,
     };
     assertCompanyBaseSecretFree(body);
     return { status: 200, body };
@@ -1410,9 +1434,6 @@ export function makeCompanyBaseInferenceService(
 
     // 1. Grant replay protection (constant-time SHA-256 digest only — never store plaintext token).
     const grantDigest = sha256Hex(req.grantToken);
-    if (seenGrantDigests.has(grantDigest)) {
-      return refusalResponse("grant_replayed", { dispatched: false });
-    }
 
     // 2. Definite pre-dispatch environment, epoch, device, and company sign-in checks.
     const env = readPersistedEnvironmentReadOnly(req.companyId);
@@ -1442,7 +1463,7 @@ export function makeCompanyBaseInferenceService(
     }
 
     const provider = inferProviderFromModel(req.model, signInStatus.provider);
-    if (provider === null) {
+    if (provider === null || provider !== signInStatus.provider) {
       return refusalResponse("base_mac_inactive", { dispatched: false });
     }
     const providerSignIn = verifyCompanyBaseSignIn({
@@ -1464,7 +1485,22 @@ export function makeCompanyBaseInferenceService(
     }
 
     // Consume grant digest before entering runner to prevent concurrent replay races.
-    seenGrantDigests.add(grantDigest);
+    try {
+      const grants = NodePath.join(baseStateRoot, "redeemed");
+      ensurePrivateDir0700(grants, baseStateRoot);
+      NodeFS.writeFileSync(NodePath.join(grants, grantDigest), "", {
+        flag: "wx",
+        mode: 0o600,
+        flush: true,
+      });
+    } catch (error) {
+      return refusalResponse(
+        (error as NodeJS.ErrnoException).code === "EEXIST"
+          ? "grant_replayed"
+          : "authority_unavailable",
+        { dispatched: false },
+      );
+    }
     runner.setActiveEpoch(req.companyId, env.epoch);
 
     const { systemInstructions, promptText } = formatMessagesForStatelessPrompt(req.request);
@@ -1478,35 +1514,38 @@ export function makeCompanyBaseInferenceService(
         ? Math.min(req.request.maxTokens * 16, 2 * 1024 * 1024)
         : undefined;
 
-    const result = await runner.executeTurn(
-      {
-        grant: {
-          companyId: req.companyId,
-          botId: req.agentId,
-          roomIncarnation: req.roomIncarnation,
-          processGeneration: RUNNER_PROCESS_GENERATION,
-          deviceId: req.deviceServiceId,
-          epoch: req.epoch,
-          provider,
-          model: req.model,
-          inputDigest: runnerInputDigest,
-          turnId: derivedTurnId,
-          deadlineMs: nowMs() + turnDeadlineMs,
+    activeDispatches.set(derivedTurnId, req);
+    const result = await runner
+      .executeTurn(
+        {
+          grant: {
+            companyId: req.companyId,
+            botId: req.agentId,
+            roomIncarnation: req.roomIncarnation,
+            processGeneration: req.processGeneration,
+            deviceId: req.deviceServiceId,
+            epoch: req.epoch,
+            provider,
+            model: req.model,
+            inputDigest: runnerInputDigest,
+            turnId: derivedTurnId,
+            deadlineMs: Math.min(nowMs() + turnDeadlineMs, providerSignIn.record.expiresAtMs),
+          },
+          promptText,
+          ...(systemInstructions !== undefined ? { systemInstructions } : {}),
+          ...(maxOutputBytes !== undefined ? { maxOutputBytes } : {}),
         },
-        promptText,
-        ...(systemInstructions !== undefined ? { systemInstructions } : {}),
-        ...(maxOutputBytes !== undefined ? { maxOutputBytes } : {}),
-      },
-      {
-        ...(dispatchOptions?.onChunk ? { onChunk: dispatchOptions.onChunk } : {}),
-        ...(dispatchOptions?.onChildSpawned
-          ? { onChildSpawned: dispatchOptions.onChildSpawned }
-          : {}),
-        ...(dispatchOptions?.beforeFinalAccept
-          ? { beforeFinalAccept: () => dispatchOptions.beforeFinalAccept!() }
-          : {}),
-      },
-    );
+        {
+          ...(dispatchOptions?.onChunk ? { onChunk: dispatchOptions.onChunk } : {}),
+          ...(dispatchOptions?.onChildSpawned
+            ? { onChildSpawned: dispatchOptions.onChildSpawned }
+            : {}),
+          ...(dispatchOptions?.beforeFinalAccept
+            ? { beforeFinalAccept: () => dispatchOptions.beforeFinalAccept!() }
+            : {}),
+        },
+      )
+      .finally(() => activeDispatches.delete(derivedTurnId));
 
     if (!result.ok) {
       const preDispatch = result.stage === "validation" || result.stage === "pre_dispatch";
@@ -1555,6 +1594,12 @@ export function makeCompanyBaseInferenceService(
       return refusalResponse("authority_unavailable", { dispatched: true });
     }
 
+    if (
+      !result.turnRootCleaned ||
+      readPersistedEnvironmentReadOnly(req.companyId)?.epoch !== req.epoch
+    ) {
+      return refusalResponse("authority_unavailable", { dispatched: true });
+    }
     const receipt = {
       ok: true as const,
       companyId: req.companyId,
@@ -1569,7 +1614,7 @@ export function makeCompanyBaseInferenceService(
       outputText: result.outputText,
     };
 
-    const companySecrets = [req.grantToken, ...(activeSecretsByCompany.get(req.companyId) ?? [])];
+    const companySecrets = [req.grantToken];
     try {
       assertCompanyBaseSecretFree(receipt, companySecrets);
     } catch {
@@ -1604,30 +1649,59 @@ export function makeCompanyBaseInferenceService(
         reason: "companyId must be a canonical lowercase UUID.",
       });
     }
-    const safeNewEpoch = assertValidCompanyBaseEpoch(newEpoch, "newEpoch");
-
-    // 1. Atomically bump runner epoch, revoke credentials below newEpoch, and SIGTERM -> SIGKILL in-flight process groups.
-    const receipt = await runner.revokeEpoch(companyId, safeNewEpoch, reason);
-
-    // 2. Clear company pins and broker credential binding while preserving epoch tombstone.
     const existing = readPersistedEnvironmentReadOnly(companyId);
-    const now = nowMs();
-    let clearedPins = false;
-    if (existing !== null) {
-      const effectiveEpoch = Math.max(existing.epoch, receipt.newEpoch);
-      persistEnvironment({
-        ...existing,
-        epoch: effectiveEpoch,
-        activeProvider: null,
-        brokerCredentialSha256: null,
-        updatedAtMs: now,
-        lastRevokedAtMs: now,
-        lastRevocationReason: reason,
-      });
-      clearedPins = true;
+    if (existing && newEpoch < existing.epoch) {
+      throw new BaseInferenceProfileError({ code: "epoch_mismatch", reason: "Stale revocation." });
     }
-    activeSecretsByCompany.delete(companyId);
-
+    if (existing && runner.getActiveEpoch(companyId) < existing.epoch)
+      runner.setActiveEpoch(companyId, existing.epoch);
+    const effectiveEpoch = assertValidCompanyBaseEpoch(
+      existing && newEpoch === existing.epoch && existing.lastRevokedAtMs === null
+        ? newEpoch + 1
+        : newEpoch,
+      "newEpoch",
+    );
+    const safeReason = [
+      "manual_clear",
+      "replaced",
+      "custodian_role_lost",
+      "custodian_departed",
+      "custodian_deleted",
+      "company_retired",
+      "device_revoked",
+      "device_rotated",
+      "device_reassigned",
+      "expired",
+      "sign_out",
+    ].includes(reason)
+      ? reason
+      : "epoch_revoked";
+    const now = nowMs();
+    // Fence immediately. Never let an old cancellation completion erase a subsequent binding.
+    const cancellation = runner.revokeEpoch(
+      companyId,
+      effectiveEpoch,
+      safeReason,
+      existing?.activeProvider ?? null,
+    );
+    const pending = pendingSignIns.get(companyId);
+    let receipt: EpochRevocationReceipt;
+    try {
+      if (existing !== null) {
+        persistEnvironment({
+          ...existing,
+          epoch: effectiveEpoch,
+          activeProvider: null,
+          brokerCredentialSha256: null,
+          updatedAtMs: now,
+          lastRevokedAtMs: now,
+          lastRevocationReason: safeReason,
+        });
+      }
+    } finally {
+      [receipt] = await Promise.all([cancellation, pending]);
+    }
+    const clearedPins = existing !== null;
     const environment = resolveEnvironment(companyId);
     audit({
       event: "company_base_epoch_revoked",
