@@ -119,6 +119,7 @@ import * as DesktopPeerHttp from "./atum/desktopPeer/http.ts";
 import * as CompanyMode from "./atum/company/companyMode.ts";
 import * as CompanyProfile from "./atum/company/companyProfile.ts";
 import * as CompanyDoorHttp from "./atum/company/companyDoorHttp.ts";
+import * as CompanyBaseInferenceHttp from "./atum/company/baseInferenceHttp.ts";
 import * as CompanyDoorStore from "./atum/company/companyStore.ts";
 import {
   provideCompanyAcpLaunchGuardIfActive,
@@ -1083,6 +1084,8 @@ const layerMakeRoutes = Layer.mergeAll(
   AtumAdmission.layer,
   // Mounts only with ATUM_WORK_DESKTOP_PEER_ENABLED=1, outside company mode and managed policy.
   DesktopPeerHttp.layer,
+  // Mounts only with ATUM_COMPANY_BASE_MAC_ENABLED=1, outside 0646 company mode.
+  CompanyBaseInferenceHttp.layer,
   CompanyDoorHttp.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
