@@ -338,6 +338,24 @@ const make = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
     const rows = yield* sql.withTransaction(
       Effect.gen(function* () {
+        const [bindingsTable] = yield* sql<{ readonly present: number }>`
+          SELECT 1 AS present FROM sqlite_master
+          WHERE type = 'table' AND name = 'atum_desktop_peer_bindings'
+        `;
+        if (!bindingsTable) {
+          // Pre-008 (0.1.49) databases have not yet migrated; fail closed on legacy unbound
+          // desktop peer rows without mutating schema ahead of Desktop's pre-upgrade snapshot.
+          yield* sql`
+            UPDATE auth_pairing_links SET revoked_at = ${revokedAt}
+            WHERE subject = ${DESKTOP_PEER_PAIRING_SUBJECT}
+              AND consumed_at IS NULL AND revoked_at IS NULL
+          `;
+          return yield* sql<{ readonly session_id: string }>`
+            UPDATE auth_sessions SET revoked_at = ${revokedAt}
+            WHERE subject = ${DESKTOP_PEER_PAIRING_SUBJECT} AND revoked_at IS NULL
+            RETURNING session_id
+          `;
+        }
         if (all) {
           yield* sql`
             UPDATE atum_desktop_peer_bindings

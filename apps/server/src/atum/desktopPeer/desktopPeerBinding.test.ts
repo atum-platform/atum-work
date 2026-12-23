@@ -6,21 +6,36 @@ import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { AuthDesktopPeerClientScopes, type AuthSessionId, ThreadId } from "@t3tools/contracts";
+import * as NetService from "@t3tools/shared/Net";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
+import * as TestConsole from "effect/testing/TestConsole";
 
 import { makeDpopKey } from "../../auth/dpop.testkit.ts";
 import * as AssetSigner from "../../assets/AssetSigner.ts";
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
+import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as SessionStore from "../../auth/SessionStore.ts";
+import { runCliWith } from "../../binCli.ts";
+import * as ServerConfig from "../../config.ts";
+import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import {
+  ATUM_MIGRATIONS_TABLE,
+  runAtumMigrations,
+} from "../../persistence/AtumMigrations/AtumMigrations.ts";
+import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
 import * as DesktopPeerAssetSigner from "./assetSigner.ts";
 import * as DesktopPeerAuthority from "./authority.ts";
+import { CurrentDesktopPeerConnector } from "./connector.ts";
 import { CurrentDesktopPeerSession } from "./gate.ts";
 import { mintDesktopPeerBootstrap } from "./http.ts";
 import { DESKTOP_PEER_PAIRING_SUBJECT, type DesktopPeerBinding } from "./protocol.ts";
@@ -576,5 +591,224 @@ it.layer(layerPlatform)("desktop peers across restarts", (it) => {
         }).pipe(start);
       });
     }),
+  );
+
+  const seedPre008UpgradeDatabase = (
+    connector: ReturnType<typeof makeFakeDesktop>["connector"],
+    baseDir: string,
+  ) =>
+    Effect.gen(function* () {
+      const userdataDir = NodePath.join(baseDir, "userdata");
+      NodeFS.mkdirSync(userdataDir, { recursive: true });
+      const databasePath = NodePath.join(userdataDir, "statev2.sqlite");
+
+      // Seed active rows using the real auth stack, then roll back only migration 008 so the
+      // database matches an existing 0.1.49 Mac (upstream 1..164, Atum 1..7, no 008 tables).
+      const seeded = yield* Effect.gen(function* () {
+        const auth = yield* EnvironmentAuth.EnvironmentAuth;
+        return {
+          legacyPeerSession: yield* auth.issueSession({
+            subject: DESKTOP_PEER_PAIRING_SUBJECT,
+            label: "Legacy desktop peer session",
+          }),
+          legacyPeerLink: yield* auth.createPairingLink({
+            subject: DESKTOP_PEER_PAIRING_SUBJECT,
+            label: "Legacy desktop peer link",
+          }),
+          personalSession: yield* auth.issueSession({
+            subject: "one-time-token",
+            label: "Personal browser session",
+          }),
+          mcpSession: yield* auth.issueMcpClientSession({
+            label: "Personal MCP client",
+            access: "read-only",
+            peerLink: true,
+            client: METADATA,
+          }),
+          personalLink: yield* auth.createPairingLink({
+            label: "Personal pairing link",
+          }),
+        };
+      }).pipe(Effect.provide(Layer.fresh(layerAuth(connector, { baseDir, databasePath }))));
+
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`DROP TABLE atum_desktop_peer_bindings`;
+        yield* sql`DROP TABLE atum_desktop_peer_threads`;
+        yield* sql`DELETE FROM ${sql(ATUM_MIGRATIONS_TABLE)} WHERE migration_id >= 8`;
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: databasePath })));
+
+      return { databasePath, seeded };
+    });
+
+  const hasDesktopPeerBindingsTable = Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly present: number }>`
+      SELECT 1 AS present FROM sqlite_master
+      WHERE type = 'table' AND name = 'atum_desktop_peer_bindings'
+    `;
+    return rows.length > 0;
+  });
+
+  const layerRawPre008Auth = (
+    connector: ReturnType<typeof makeFakeDesktop>["connector"],
+    disk: { readonly baseDir: string; readonly databasePath: string },
+  ) =>
+    EnvironmentAuth.layer.pipe(
+      Layer.provide(Layer.succeed(CurrentDesktopPeerConnector, connector)),
+      Layer.provide(ManagedPolicy.layerTest()),
+      Layer.provideMerge(NodeSqliteClient.layer({ filename: disk.databasePath })),
+      Layer.provideMerge(ServerSecretStore.layer),
+      Layer.provide(ServerEnvironment.layerIdentity),
+      Layer.provideMerge(ServerConfig.layerTest(process.cwd(), disk.baseDir)),
+    );
+
+  it.effect(
+    "handles a pre-008 (0.1.49) database without mutating schema, revokes unbound peers fail-closed, and works after 008 migrates",
+    () =>
+      withDisk(({ baseDir }) => {
+        const { desktop, connector } = makeFakeDesktop();
+        return Effect.gen(function* () {
+          const { databasePath, seeded } = yield* seedPre008UpgradeDatabase(connector, baseDir);
+
+          // Construct EnvironmentAuth directly against the untouched pre-008 DB (no migrations run).
+          yield* Effect.gen(function* () {
+            const auth = yield* EnvironmentAuth.EnvironmentAuth;
+            const authority = yield* DesktopPeerAuthority.DesktopPeerAuthority;
+
+            // 1-2. Startup revokeUnbound succeeded without error and revoked legacy desktop peer rows.
+            const activeSessions = yield* auth.listSessions();
+            const activeSessionIds = activeSessions.map((session) => session.sessionId);
+            expect(activeSessionIds).not.toContain(seeded.legacyPeerSession.sessionId);
+            // 3. Normal personal & MCP sessions and personal pairing links stay intact & listed cleanly.
+            expect(activeSessionIds).toContain(seeded.personalSession.sessionId);
+            expect(activeSessionIds).toContain(seeded.mcpSession.sessionId);
+
+            const activeLinks = yield* auth.listPairingLinks();
+            expect(activeLinks.map((link) => link.id)).toEqual([seeded.personalLink.id]);
+
+            // Explicit revocation of normal sessions/links works cleanly on the pre-008 schema.
+            expect(yield* auth.revokeSession(seeded.personalSession.sessionId)).toBe(true);
+            expect(yield* auth.revokePairingLink(seeded.personalLink.id)).toBe(true);
+            expect((yield* auth.listSessions()).map((session) => session.sessionId)).toEqual([
+              seeded.mcpSession.sessionId,
+            ]);
+            expect(yield* auth.listPairingLinks()).toEqual([]);
+
+            // Also verify revokeUnbound({ all: true }) (company mode / managed policy) stays safe pre-008.
+            expect(yield* authority.revokeUnbound({ all: true })).toEqual([]);
+
+            // 4. Schema was NOT mutated prematurely before Desktop's pre-upgrade snapshot.
+            expect(yield* hasDesktopPeerBindingsTable).toBe(false);
+          }).pipe(
+            Effect.provide(Layer.fresh(layerRawPre008Auth(connector, { baseDir, databasePath }))),
+          );
+
+          // Verify table is still absent on disk and legacy rows are marked revoked.
+          yield* Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            expect(yield* hasDesktopPeerBindingsTable).toBe(false);
+            const [peerSession] = yield* sql<{ readonly revoked_at: string | null }>`
+              SELECT revoked_at FROM auth_sessions
+              WHERE session_id = ${seeded.legacyPeerSession.sessionId}
+            `;
+            const [peerLink] = yield* sql<{ readonly revoked_at: string | null }>`
+              SELECT revoked_at FROM auth_pairing_links
+              WHERE id = ${seeded.legacyPeerLink.id}
+            `;
+            expect(peerSession?.revoked_at).not.toBeNull();
+            expect(peerLink?.revoked_at).not.toBeNull();
+
+            // 5. Run Atum migration 008 on that same DB.
+            const ran = yield* runAtumMigrations();
+            expect(ran).toEqual([[8, "DesktopPeerBindings"]]);
+            expect(yield* hasDesktopPeerBindingsTable).toBe(true);
+          }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: databasePath })));
+
+          // Normal post-migration DesktopPeerAuthority binding, admission, and revocation work cleanly.
+          yield* Effect.gen(function* () {
+            const auth = yield* EnvironmentAuth.EnvironmentAuth;
+            const authority = yield* DesktopPeerAuthority.DesktopPeerAuthority;
+            const peer = yield* pair("post-008-a1");
+            expect((yield* boundSessionOf("post-008-a1"))?.session_id).toBe(peer.sessionId);
+            const session = yield* auth.authenticateHttpRequest(bearer(peer.access_token));
+            expect(session.sessionId).toBe(peer.sessionId);
+            expect(desktop.asked.map(({ action }) => action)).toEqual(["redeem", "http"]);
+
+            const closed = yield* authority.revoke("post-008-a1", "device_removed");
+            expect(Option.getOrUndefined(closed)).toBe(peer.sessionId);
+            expect((yield* boundSessionOf("post-008-a1"))?.revoke_reason).toBe("device_removed");
+            expect(yield* isLive(peer.sessionId)).toBe(false);
+          }).pipe(
+            Effect.provide(Layer.fresh(layerRawPre008Auth(connector, { baseDir, databasePath }))),
+          );
+        });
+      }),
+  );
+
+  it.effect(
+    "runs real `t3 auth` CLI commands (session list/revoke & pairing list/revoke) against a pre-008 (0.1.49) database without error or schema mutation",
+    () =>
+      withDisk(({ baseDir }) => {
+        const { connector } = makeFakeDesktop();
+        const runAuthCli = (args: ReadonlyArray<string>) =>
+          Effect.gen(function* () {
+            yield* runCliWith([...args, "--base-dir", baseDir], { version: "0.0.0" });
+            return (yield* TestConsole.logLines).join("\n");
+          }).pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                NetService.layer,
+                FetchHttpClient.layer,
+                ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
+                Layer.fresh(TestConsole.layer),
+              ),
+            ),
+          );
+
+        return Effect.gen(function* () {
+          const { databasePath, seeded } = yield* seedPre008UpgradeDatabase(connector, baseDir);
+
+          // 1. `t3 auth session list --json` succeeds and lists only non-peer sessions.
+          const sessionListJson = yield* runAuthCli(["auth", "session", "list", "--json"]);
+          const listedSessions = JSON.parse(sessionListJson) as ReadonlyArray<{
+            readonly sessionId: string;
+          }>;
+          const listedSessionIds = listedSessions.map((session) => session.sessionId);
+          expect(listedSessionIds).not.toContain(seeded.legacyPeerSession.sessionId);
+          expect(listedSessionIds).toContain(seeded.personalSession.sessionId);
+          expect(listedSessionIds).toContain(seeded.mcpSession.sessionId);
+
+          // 2. `t3 auth pairing list --json` succeeds and lists only non-peer pairing links.
+          const pairingListJson = yield* runAuthCli(["auth", "pairing", "list", "--json"]);
+          const listedLinks = JSON.parse(pairingListJson) as ReadonlyArray<{ readonly id: string }>;
+          expect(listedLinks.map((link) => link.id)).toEqual([seeded.personalLink.id]);
+
+          // 3. `t3 auth session revoke` and `t3 auth pairing revoke` succeed on the pre-008 DB.
+          const sessionRevokeOut = yield* runAuthCli([
+            "auth",
+            "session",
+            "revoke",
+            seeded.personalSession.sessionId,
+          ]);
+          expect(sessionRevokeOut).toContain(`Revoked session ${seeded.personalSession.sessionId}`);
+
+          const pairingRevokeOut = yield* runAuthCli([
+            "auth",
+            "pairing",
+            "revoke",
+            seeded.personalLink.id,
+          ]);
+          expect(pairingRevokeOut).toContain(
+            `Revoked pairing credential ${seeded.personalLink.id}`,
+          );
+
+          // 4. `atum_desktop_peer_bindings` table is STILL absent after all CLI auth commands!
+          const tablePresent = yield* hasDesktopPeerBindingsTable.pipe(
+            Effect.provide(NodeSqliteClient.layer({ filename: databasePath })),
+          );
+          expect(tablePresent).toBe(false);
+        });
+      }),
   );
 });
