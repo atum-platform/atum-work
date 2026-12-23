@@ -114,6 +114,10 @@ must not answer `revoked` because it has passed.
   minute check stores it later.
 - Startup ends peer grants and sessions that have no binding (made by an older Work), and every peer
   one in company mode or under a managed policy, before the server accepts requests.
+- During a 0.1.49 upgrade, Desktop may run `t3 auth` before its database snapshot. With the
+  upstream ledger current at 164 and Atum at 7, those commands revoke unbound peer credentials
+  without creating tables. Server startup checks both ledgers and applies Atum migration 8,
+  creating the binding and thread tables before peer checks run.
 - MCP client sessions, `native-forward.json` grants and manual pairings have other subjects and are
   never part of any of this.
 

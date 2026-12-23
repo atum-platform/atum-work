@@ -5,7 +5,12 @@ import * as NodePath from "node:path";
 import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { AuthDesktopPeerClientScopes, type AuthSessionId, ThreadId } from "@t3tools/contracts";
+import {
+  AuthDesktopPeerClientScopes,
+  type AuthSessionId,
+  connectDeviceVerificationCode,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as NetService from "@t3tools/shared/Net";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -33,6 +38,7 @@ import {
   runAtumMigrations,
 } from "../../persistence/AtumMigrations/AtumMigrations.ts";
 import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
+import * as ServerOwnership from "../../serverOwnership.ts";
 import * as DesktopPeerAssetSigner from "./assetSigner.ts";
 import * as DesktopPeerAuthority from "./authority.ts";
 import { CurrentDesktopPeerConnector } from "./connector.ts";
@@ -747,7 +753,7 @@ it.layer(layerPlatform)("desktop peers across restarts", (it) => {
   );
 
   it.effect(
-    "runs real `t3 auth` CLI commands (session list/revoke & pairing list/revoke) against a pre-008 (0.1.49) database without error or schema mutation",
+    "defers the 0.1.49 peer schema upgrade through auth CLI calls and applies it once on server startup",
     () =>
       withDisk(({ baseDir }) => {
         const { connector } = makeFakeDesktop();
@@ -769,8 +775,27 @@ it.layer(layerPlatform)("desktop peers across restarts", (it) => {
         return Effect.gen(function* () {
           const { databasePath, seeded } = yield* seedPre008UpgradeDatabase(connector, baseDir);
 
-          // 1. `t3 auth session list --json` succeeds and lists only non-peer sessions.
-          const sessionListJson = yield* runAuthCli(["auth", "session", "list", "--json"]);
+          const schemaState = Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            const [state] = yield* sql`
+              SELECT
+                (SELECT MAX(migration_id) FROM effect_sql_migrations) AS upstream,
+                (SELECT MAX(migration_id) FROM atum_sql_migrations) AS atum,
+                (SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table'
+                  AND name IN ('atum_desktop_peer_bindings', 'atum_desktop_peer_threads')) AS peerTables
+            `;
+            return state;
+          });
+          const raw = NodeSqliteClient.layer({ filename: databasePath });
+          const preUpgrade = { upstream: 164, atum: 7, peerTables: 0 };
+          expect(yield* schemaState.pipe(Effect.provide(raw))).toEqual(preUpgrade);
+
+          // Desktop can invoke auth both while the old server owns the home and after it exits.
+          const sessionListJson = yield* Effect.gen(function* () {
+            const { serverRuntimeStatePath } = yield* ServerConfig.ServerConfig;
+            yield* ServerOwnership.holdServerOwnershipLock(serverRuntimeStatePath);
+            return yield* runAuthCli(["auth", "session", "list", "--json"]);
+          }).pipe(Effect.scoped, Effect.provide(ServerConfig.layerTest(process.cwd(), baseDir)));
           const listedSessions = JSON.parse(sessionListJson) as ReadonlyArray<{
             readonly sessionId: string;
           }>;
@@ -779,35 +804,78 @@ it.layer(layerPlatform)("desktop peers across restarts", (it) => {
           expect(listedSessionIds).toContain(seeded.personalSession.sessionId);
           expect(listedSessionIds).toContain(seeded.mcpSession.sessionId);
 
-          // 2. `t3 auth pairing list --json` succeeds and lists only non-peer pairing links.
           const pairingListJson = yield* runAuthCli(["auth", "pairing", "list", "--json"]);
           const listedLinks = JSON.parse(pairingListJson) as ReadonlyArray<{ readonly id: string }>;
           expect(listedLinks.map((link) => link.id)).toEqual([seeded.personalLink.id]);
 
-          // 3. `t3 auth session revoke` and `t3 auth pairing revoke` succeed on the pre-008 DB.
-          const sessionRevokeOut = yield* runAuthCli([
-            "auth",
-            "session",
-            "revoke",
-            seeded.personalSession.sessionId,
-          ]);
-          expect(sessionRevokeOut).toContain(`Revoked session ${seeded.personalSession.sessionId}`);
+          yield* Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            expect(yield* schemaState).toEqual(preUpgrade);
+            const revoked = yield* sql`
+              SELECT 1 FROM auth_sessions
+              WHERE session_id = ${seeded.legacyPeerSession.sessionId} AND revoked_at IS NOT NULL
+              UNION ALL
+              SELECT 1 FROM auth_pairing_links
+              WHERE id = ${seeded.legacyPeerLink.id} AND revoked_at IS NOT NULL
+            `;
+            expect(revoked).toHaveLength(2);
+          }).pipe(Effect.provide(raw));
 
-          const pairingRevokeOut = yield* runAuthCli([
-            "auth",
-            "pairing",
-            "revoke",
-            seeded.personalLink.id,
-          ]);
-          expect(pairingRevokeOut).toContain(
-            `Revoked pairing credential ${seeded.personalLink.id}`,
+          const issued = JSON.parse(yield* runAuthCli(["auth", "session", "issue", "--json"])) as {
+            sessionId: string;
+          };
+          expect(yield* runAuthCli(["auth", "session", "revoke", issued.sessionId])).toContain(
+            `Revoked session ${issued.sessionId}`,
+          );
+          const created = JSON.parse(
+            yield* runAuthCli(["auth", "pairing", "create", "--json"]),
+          ) as { id: string };
+          expect(yield* runAuthCli(["auth", "pairing", "revoke", created.id])).toContain(
+            `Revoked pairing credential ${created.id}`,
           );
 
-          // 4. `atum_desktop_peer_bindings` table is STILL absent after all CLI auth commands!
-          const tablePresent = yield* hasDesktopPeerBindingsTable.pipe(
-            Effect.provide(NodeSqliteClient.layer({ filename: databasePath })),
+          const proofKeyThumbprint = "Kq3vZ8sYbTn0eW1pLr5uXc7dHf9gJm2aQs4tVw6yBzE";
+          const code = connectDeviceVerificationCode(proofKeyThumbprint);
+          yield* Effect.gen(function* () {
+            const auth = yield* EnvironmentAuth.EnvironmentAuth;
+            const request = yield* auth.issueConnectCredential({
+              proofKeyThumbprint,
+              requireApproval: true,
+            });
+            const pending = yield* auth
+              .exchangeBootstrapCredentialForAccessToken(request.credential, undefined, METADATA, {
+                proofKeyThumbprint,
+              })
+              .pipe(Effect.flip);
+            expect(pending._tag).toBe("ServerAuthConnectApprovalPendingError");
+          }).pipe(Effect.provide(layerRawPre008Auth(connector, { baseDir, databasePath })));
+          expect(yield* runAuthCli(["auth", "connect-device", "list", "--json"])).toContain(code);
+          expect(yield* runAuthCli(["auth", "connect-device", "approve", code])).toContain(
+            `Approved ${code}`,
           );
-          expect(tablePresent).toBe(false);
+          expect(yield* runAuthCli(["auth", "connect-device", "revoke", code])).toContain(
+            `Revoked ${code}`,
+          );
+          expect(yield* schemaState.pipe(Effect.provide(raw))).toEqual(preUpgrade);
+
+          // layerAuth opens this file through the server's layerFromPath on each start.
+          const start = Effect.provide(
+            Layer.fresh(layerAuth(connector, { baseDir, databasePath })),
+          );
+          const upgraded = { upstream: 164, atum: 8, peerTables: 2 };
+          const peer = yield* Effect.gen(function* () {
+            expect(yield* schemaState).toEqual(upgraded);
+            const authority = yield* DesktopPeerAuthority.DesktopPeerAuthority;
+            expect(yield* authority.liveRefs).toEqual([]);
+            expect(yield* isLive(seeded.personalSession.sessionId)).toBe(true);
+            return yield* pair("after-cli-upgrade");
+          }).pipe(start);
+          yield* Effect.gen(function* () {
+            expect(yield* schemaState).toEqual(upgraded);
+            const authority = yield* DesktopPeerAuthority.DesktopPeerAuthority;
+            expect(yield* authority.revokeUnbound({ all: false })).toEqual([]);
+            expect(yield* authority.liveRefs).toEqual([{ sessionId: peer.sessionId }]);
+          }).pipe(start);
         });
       }),
   );
