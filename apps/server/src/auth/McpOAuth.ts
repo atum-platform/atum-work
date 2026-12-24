@@ -1,9 +1,11 @@
 import {
   consentFingerprint,
+  DESKTOP_CONNECTOR_UNRESPONSIVE_CODE,
   ForwardAdmissionError,
   forwardGrantsFile,
   forwardGrant,
   isAtumClient,
+  isDesktopConnectorUnresponsiveError,
   serializeForwardGrant,
 } from "../mcp/toolkits/atum/forwardAdmission.ts";
 import {
@@ -473,9 +475,27 @@ const make = Effect.gen(function* () {
       ? consentFingerprint(
           yield* Effect.tryPromise({
             try: () => forwardGrant(forwardGrantsFile!, authorization.client.clientId),
-            catch: () =>
-              new McpOAuthPageError({ description: "Owner consent changed. Reapprove this Mac." }),
-          }),
+            catch: (error) =>
+              isDesktopConnectorUnresponsiveError(error)
+                ? error
+                : new ForwardAdmissionError({ message: "Consent unavailable" }),
+          }).pipe(
+            Effect.catch((error) => {
+              const pageError = new McpOAuthPageError({
+                description: "Owner consent changed. Reapprove this Mac.",
+              });
+              return isDesktopConnectorUnresponsiveError(error)
+                ? Effect.logWarning(DESKTOP_CONNECTOR_UNRESPONSIVE_CODE).pipe(
+                    Effect.annotateLogs({
+                      phase: "oauth_mint_code",
+                      reason: error.causeReason,
+                      elapsedMs: error.elapsedMs,
+                    }),
+                    Effect.andThen(Effect.fail(pageError)),
+                  )
+                : Effect.fail(pageError);
+            }),
+          ),
         )
       : undefined;
     yield* Ref.update(codes, (current) => {
@@ -510,12 +530,26 @@ const make = Effect.gen(function* () {
     ) {
       yield* Effect.tryPromise({
         try: () => forwardGrant(forwardGrantsFile!, input.authorization.client.clientId),
-        catch: () => new ForwardAdmissionError({ message: "Consent unavailable" }),
+        catch: (error) =>
+          isDesktopConnectorUnresponsiveError(error)
+            ? error
+            : new ForwardAdmissionError({ message: "Consent unavailable" }),
       }).pipe(
-        Effect.mapError(
-          () =>
-            new McpOAuthPageError({ description: "Owner consent required. Reapprove this Mac." }),
-        ),
+        Effect.catch((error) => {
+          const pageError = new McpOAuthPageError({
+            description: "Owner consent required. Reapprove this Mac.",
+          });
+          return isDesktopConnectorUnresponsiveError(error)
+            ? Effect.logWarning(DESKTOP_CONNECTOR_UNRESPONSIVE_CODE).pipe(
+                Effect.annotateLogs({
+                  phase: "oauth_approve",
+                  reason: error.causeReason,
+                  elapsedMs: error.elapsedMs,
+                }),
+                Effect.andThen(Effect.fail(pageError)),
+              )
+            : Effect.fail(pageError);
+        }),
       );
     }
     const { decision } = input;
@@ -621,8 +655,25 @@ const make = Effect.gen(function* () {
       if (forwardGrantsFile && pending.forwardConsent) {
         const currentConsent = yield* Effect.tryPromise({
           try: () => forwardGrant(forwardGrantsFile!, clientId),
-          catch: () => new ForwardAdmissionError({ message: "Consent unavailable" }),
-        }).pipe(Effect.mapError(() => fail("invalid_grant", "Owner consent required.")));
+          catch: (error) =>
+            isDesktopConnectorUnresponsiveError(error)
+              ? error
+              : new ForwardAdmissionError({ message: "Consent unavailable" }),
+        }).pipe(
+          Effect.catch((error) => {
+            const tokenError = fail("invalid_grant", "Owner consent required.");
+            return isDesktopConnectorUnresponsiveError(error)
+              ? Effect.logWarning(DESKTOP_CONNECTOR_UNRESPONSIVE_CODE).pipe(
+                  Effect.annotateLogs({
+                    phase: "oauth_exchange_code",
+                    reason: error.causeReason,
+                    elapsedMs: error.elapsedMs,
+                  }),
+                  Effect.andThen(Effect.fail(tokenError)),
+                )
+              : Effect.fail(tokenError);
+          }),
+        );
         if (consentFingerprint(currentConsent) !== pending.forwardConsent)
           return yield* fail("invalid_grant", "Consent changed since approval.");
         nativeForwardConsent = serializeForwardGrant(currentConsent);

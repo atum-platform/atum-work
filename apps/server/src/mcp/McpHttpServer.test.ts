@@ -1,3 +1,5 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Loopback fixture server for /native-consent timeout tests.
+import * as NodeHttp from "node:http";
 import { OrchestratorMcpEnvironmentTarget } from "@t3tools/contracts";
 import { workToolName } from "@t3tools/shared/workToolNames";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
@@ -30,6 +32,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Redacted from "effect/Redacted";
+import * as References from "effect/References";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
@@ -77,6 +80,11 @@ import { ThreadMcpServers } from "./ThreadMcpServers.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import * as PreviewAutomationBroker from "./PreviewAutomationBroker.ts";
 import * as FeedbackHandlers from "./toolkits/feedback/handlers.ts";
+import {
+  serializeForwardGrant,
+  setForwardAdmissionTestOverride,
+  type ForwardGrant,
+} from "./toolkits/atum/forwardAdmission.ts";
 import { FeedbackToolkit } from "./toolkits/feedback/tools.ts";
 import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 import { PreviewToolkit } from "./toolkits/preview/tools.ts";
@@ -2957,4 +2965,305 @@ it.effect(
         expect(yield* deviceAllowed.listed).toEqual(["device_list"]);
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.live(
+  "returns 503 desktop_connector_unresponsive when /native-consent hangs or returns 5xx in pre-call or post-call, and keeps 403 for revoked consent",
+  () => {
+    const capturedLogs: Array<{
+      readonly logLevel: string;
+      readonly message: unknown;
+      readonly annotations: Readonly<Record<string, unknown>>;
+    }> = [];
+    const logger = Logger.make(({ fiber, logLevel, message }) => {
+      capturedLogs.push({
+        logLevel,
+        message,
+        annotations: fiber.getRef(References.CurrentLogAnnotations),
+      });
+    });
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-mcp-native-consent-" });
+        const grantsPath = `${tempDir}/grants.json`;
+        const grant: ForwardGrant = {
+          clientId: "native-http-client",
+          binding: {
+            owner: "owner-1",
+            agent: "agent-1",
+            generation: "1",
+            mac: "mac-test",
+            consent_revision: 1,
+          },
+          actor: "owner-1",
+          audience: "owner_dm",
+          expiresAt: 9_999_999_999_999,
+          enabled: true,
+        };
+        yield* fs.writeFileString(grantsPath, JSON.stringify([grant]));
+        yield* fs.chmod(grantsPath, 0o600);
+
+        type ConsentAction = "valid" | "hang" | "503" | "revoked";
+        let consentQueue: Array<ConsentAction> = [];
+        const openSockets = new Set<import("node:net").Socket>();
+        const consentServer = NodeHttp.createServer((_req, res) => {
+          const action = consentQueue.shift() ?? "valid";
+          if (action === "hang") {
+            return;
+          }
+          if (action === "503") {
+            res.writeHead(503, { "content-type": "application/json" });
+            res.end('{"error":"unavailable"}');
+            return;
+          }
+          if (action === "revoked") {
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(JSON.stringify({ grants: [{ ...grant, enabled: false }] }));
+            return;
+          }
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ grants: [grant] }));
+        });
+        consentServer.on("connection", (socket) => {
+          openSockets.add(socket);
+          socket.on("close", () => openSockets.delete(socket));
+        });
+        yield* Effect.acquireRelease(
+          Effect.promise(
+            () =>
+              new Promise<void>((resolve) => {
+                consentServer.listen(0, "127.0.0.1", () => resolve());
+              }),
+          ),
+          () =>
+            Effect.promise(
+              () =>
+                new Promise<void>((resolve) => {
+                  for (const socket of openSockets) socket.destroy();
+                  consentServer.close(() => resolve());
+                }),
+            ),
+        );
+        const address = consentServer.address();
+        if (address === null || typeof address === "string") {
+          throw new Error("Expected loopback TCP server address");
+        }
+        yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            setForwardAdmissionTestOverride({
+              forwardGrantsFile: grantsPath,
+              localMacId: "mac-test",
+              toolsEndpoint: `http://127.0.0.1:${address.port}/ask`,
+              connectorToken: "connector-test-token",
+              timeoutMs: 80,
+            });
+          }),
+          () =>
+            Effect.sync(() => {
+              setForwardAdmissionTestOverride(undefined);
+            }),
+        );
+
+        const registryContext = yield* Layer.build(layerSessionRegistry);
+        const clientToken = "native-forward-client.token";
+        const clientScope: McpInvocationContext.McpInvocationScope = {
+          environmentId,
+          requestNamespace: "client:native-session",
+          thread: undefined,
+          client: {
+            sessionId: "native-session",
+            label: "Atum Remote",
+            access: "auto",
+            nativeForwardConsent: serializeForwardGrant(grant),
+          },
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        };
+        let probeCalls = 0;
+        const ProbeToolkit = Toolkit.make(
+          Tool.make("probe", {
+            description: "Counts admitted invocations.",
+            success: Schema.Struct({ ok: Schema.Boolean }),
+            failure: OrchestratorMcpFailure,
+            failureMode: "return",
+            dependencies: [McpInvocationContext.McpInvocationContext],
+          }),
+        );
+        const serverLayer = McpHttpServer.layerMcpTransport(
+          McpHttpServer.toolkitRegistration(
+            ProbeToolkit,
+            McpToolAccess.toLayer(ProbeToolkit, {
+              probe: McpToolAccess.reads(() =>
+                Effect.sync(() => {
+                  probeCalls += 1;
+                  return { ok: true };
+                }),
+              ),
+            }),
+          ),
+        ).pipe(
+          Layer.provide(ServerSettings.layerTest()),
+          Layer.provide(Layer.succeedContext(registryContext)),
+          Layer.provide(
+            Layer.succeed(McpHttpServer.McpClientAuthenticator, {
+              authenticate: (request) =>
+                Effect.succeed(
+                  request.headers.authorization === `Bearer ${clientToken}`
+                    ? clientScope
+                    : undefined,
+                ),
+            }),
+          ),
+          Layer.provide(ServerHttp.layerBrowserApiCors),
+          Layer.provide(
+            ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-native-consent-cfg-" }).pipe(
+              Layer.provide(NodeServices.layer),
+            ),
+          ),
+        );
+        yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
+          Layer.build,
+        );
+        const httpClient = yield* HttpClient.HttpClient;
+        const headers = {
+          accept: "application/json, text/event-stream",
+          authorization: `Bearer ${clientToken}`,
+        };
+
+        // Initialize one valid MCP session first (pre + post consent both succeed).
+        consentQueue = ["valid", "valid"];
+        const initResponse = yield* httpClient.post("/mcp", {
+          headers,
+          body: HttpBody.text(
+            `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1.0.0"}}}`,
+            "application/json",
+          ),
+        });
+        expect(initResponse.status).toBe(200);
+        const sessionId = initResponse.headers["mcp-session-id"]!;
+
+        const callProbe = (id: number) =>
+          httpClient.post("/mcp", {
+            headers: {
+              ...headers,
+              "mcp-session-id": sessionId,
+              "mcp-protocol-version": "2025-06-18",
+            },
+            body: HttpBody.text(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id,
+                method: "tools/call",
+                params: { name: "probe", arguments: {} },
+              }),
+              "application/json",
+            ),
+          });
+
+        // Pre-call hanging /native-consent -> 503 + header + JSON, tool NEVER runs.
+        capturedLogs.length = 0;
+        consentQueue = ["hang"];
+        const preHang = yield* callProbe(2);
+        expect(preHang.status).toBe(503);
+        expect(preHang.headers["x-atum-admission-error"]).toBe("desktop_connector_unresponsive");
+        expect(yield* preHang.json).toEqual({ error: "desktop_connector_unresponsive" });
+        expect(probeCalls).toBe(0);
+        expect(capturedLogs).toContainEqual(
+          expect.objectContaining({
+            logLevel: "Warn",
+            message: ["desktop_connector_unresponsive"],
+            annotations: expect.objectContaining({
+              phase: "pre",
+              reason: "timeout",
+              elapsedMs: expect.any(Number),
+            }),
+          }),
+        );
+
+        // Pre-call 503 from /native-consent -> 503 + header + JSON, tool NEVER runs.
+        capturedLogs.length = 0;
+        consentQueue = ["503"];
+        const pre503 = yield* callProbe(3);
+        expect(pre503.status).toBe(503);
+        expect(pre503.headers["x-atum-admission-error"]).toBe("desktop_connector_unresponsive");
+        expect(yield* pre503.json).toEqual({ error: "desktop_connector_unresponsive" });
+        expect(probeCalls).toBe(0);
+        expect(capturedLogs).toContainEqual(
+          expect.objectContaining({
+            logLevel: "Warn",
+            message: ["desktop_connector_unresponsive"],
+            annotations: expect.objectContaining({
+              phase: "pre",
+              reason: "http_503",
+              elapsedMs: expect.any(Number),
+            }),
+          }),
+        );
+
+        // Post-call hanging /native-consent -> 503 + header + JSON with phase=post warning.
+        capturedLogs.length = 0;
+        consentQueue = ["valid", "hang"];
+        const postHang = yield* callProbe(4);
+        expect(postHang.status).toBe(503);
+        expect(postHang.headers["x-atum-admission-error"]).toBe("desktop_connector_unresponsive");
+        expect(yield* postHang.json).toEqual({ error: "desktop_connector_unresponsive" });
+        expect(probeCalls).toBe(1);
+        expect(capturedLogs).toContainEqual(
+          expect.objectContaining({
+            logLevel: "Warn",
+            message: ["desktop_connector_unresponsive"],
+            annotations: expect.objectContaining({
+              phase: "post",
+              reason: "timeout",
+              elapsedMs: expect.any(Number),
+            }),
+          }),
+        );
+
+        // Post-call 503 from /native-consent -> 503 + header + JSON with phase=post warning.
+        capturedLogs.length = 0;
+        consentQueue = ["valid", "503"];
+        const post503 = yield* callProbe(5);
+        expect(post503.status).toBe(503);
+        expect(post503.headers["x-atum-admission-error"]).toBe("desktop_connector_unresponsive");
+        expect(yield* post503.json).toEqual({ error: "desktop_connector_unresponsive" });
+        expect(probeCalls).toBe(2);
+        expect(capturedLogs).toContainEqual(
+          expect.objectContaining({
+            logLevel: "Warn",
+            message: ["desktop_connector_unresponsive"],
+            annotations: expect.objectContaining({
+              phase: "post",
+              reason: "http_503",
+              elapsedMs: expect.any(Number),
+            }),
+          }),
+        );
+
+        // Revoked consent during pre-call and post-call still returns empty 403.
+        consentQueue = ["revoked"];
+        const preRevoked = yield* callProbe(6);
+        expect(preRevoked.status).toBe(403);
+        expect(preRevoked.headers["x-atum-admission-error"]).toBeUndefined();
+        expect(yield* preRevoked.text).toBe("");
+        expect(probeCalls).toBe(2);
+
+        consentQueue = ["valid", "revoked"];
+        const postRevoked = yield* callProbe(7);
+        expect(postRevoked.status).toBe(403);
+        expect(postRevoked.headers["x-atum-admission-error"]).toBeUndefined();
+        expect(yield* postRevoked.text).toBe("");
+        expect(probeCalls).toBe(3);
+      }),
+    ).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          NodeHttpServer.layerTest,
+          NodeServices.layer,
+          Logger.layer([logger], { mergeWithExisting: false }),
+        ),
+      ),
+    );
+  },
 );
