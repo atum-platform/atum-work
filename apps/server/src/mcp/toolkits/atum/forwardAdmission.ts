@@ -1,6 +1,6 @@
-// @effect-diagnostics globalFetch:off
-// @effect-diagnostics globalDate:off
-// @effect-diagnostics nodeBuiltinImport:off -- Private consent adapter state, never model arguments.
+// oxlint-disable effecttsgo/global-fetch -- Direct loopback /native-consent fetch outside Effect HttpClient.
+// oxlint-disable effecttsgo/global-date -- Local grant expiry checks and timeout accounting.
+// oxlint-disable effecttsgo/node-builtin-import -- Private consent adapter state, never model arguments.
 import { toolsEndpoint, token as connectorToken } from "./config.ts";
 import * as Schema from "effect/Schema";
 import * as NodeFS from "node:fs";
@@ -27,11 +27,76 @@ const CANONICAL_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}
 const MAX_ALLOWED_AGENTS = 256;
 export const FORWARD_GRANT_CACHE_TTL_MS = 20_000;
 export const FORWARD_GRANT_CACHE_MAX_ENTRIES = 64;
+export const NATIVE_CONSENT_TIMEOUT_MS = 2_500;
+export const DESKTOP_CONNECTOR_UNRESPONSIVE_CODE = "desktop_connector_unresponsive" as const;
+
+interface NativeConsentOptions {
+  readonly endpoint: string;
+  readonly token: string;
+  readonly timeoutMs?: number;
+}
+
+export class DesktopConnectorUnresponsiveError extends Schema.TaggedError<DesktopConnectorUnresponsiveError>()(
+  "DesktopConnectorUnresponsiveError",
+  {
+    code: Schema.Literal(DESKTOP_CONNECTOR_UNRESPONSIVE_CODE),
+    causeReason: Schema.String,
+    elapsedMs: Schema.Number,
+  },
+) {
+  override get message(): string {
+    return `Desktop connector unresponsive (${this.causeReason}) after ${this.elapsedMs}ms`;
+  }
+}
+
+const isDesktopConnectorUnresponsiveSchema = Schema.is(DesktopConnectorUnresponsiveError);
+
+export function isDesktopConnectorUnresponsiveError(
+  error: unknown,
+): error is DesktopConnectorUnresponsiveError {
+  return (
+    isDesktopConnectorUnresponsiveSchema(error) ||
+    (typeof error === "object" &&
+      error !== null &&
+      (error as { code?: unknown }).code === DESKTOP_CONNECTOR_UNRESPONSIVE_CODE &&
+      typeof (error as { causeReason?: unknown }).causeReason === "string" &&
+      typeof (error as { elapsedMs?: unknown }).elapsedMs === "number")
+  );
+}
+
 export const forwardGrantsFile = process.env.ATUM_WORK_FORWARD_GRANTS_FILE;
 delete process.env.ATUM_WORK_FORWARD_GRANTS_FILE;
 export const localMacId = process.env.ATUM_WORK_MAC_ID;
 delete process.env.ATUM_WORK_MAC_ID;
 const cache = new Map<string, { until: number; stamp: string; rows: unknown }>();
+
+// A caller-supplied endpoint must never receive the startup credential or replace a configured host.
+function nativeConnector(options?: NativeConsentOptions): NativeConsentOptions | undefined {
+  if (toolsEndpoint === undefined && connectorToken === undefined) return options;
+  if (!toolsEndpoint || !connectorToken) throw new Error("Invalid private connector");
+  return { endpoint: toolsEndpoint, token: connectorToken };
+}
+
+function classifyFetchFailure(error: unknown): string {
+  if (typeof error === "object" && error !== null) {
+    const err = error as {
+      name?: unknown;
+      code?: unknown;
+      cause?: { name?: unknown; code?: unknown };
+    };
+    if (err.name === "TimeoutError" || err.cause?.name === "TimeoutError") return "timeout";
+    if (err.name === "AbortError" || err.cause?.name === "AbortError") return "abort";
+    if (typeof err.cause?.code === "string" && err.cause.code.length > 0) {
+      return `network_${err.cause.code.toLowerCase()}`;
+    }
+    if (typeof err.code === "string" && err.code.length > 0) {
+      return `network_${err.code.toLowerCase()}`;
+    }
+    if (error instanceof TypeError) return "network_error";
+    if (typeof err.name === "string" && err.name.length > 0) return err.name.toLowerCase();
+  }
+  return "fetch_error";
+}
 
 export function invalidateForwardGrantCache(path?: string): void {
   if (path === undefined) cache.clear();
@@ -55,14 +120,8 @@ function setCachedGrantRows(
   }
 }
 
-/** Membership comes from the host snapshot, including disabled clients. Never probe S2 for unrelated clients. */
-export async function isAtumClient(path: string, clientId: string): Promise<boolean> {
-  const rows = await privateJson(path).catch(() => []);
-  if (Array.isArray(rows) && rows.some((g: ForwardGrant) => g.clientId === clientId)) return true;
-  // Cold bootstrap has just associated the DCR client on S2. Ask the host once
-  // during approval; ordinary client invocations never enter this path.
-  if (!toolsEndpoint || !connectorToken) return false;
-  const url = new URL(toolsEndpoint);
+async function readNativeConsent({ endpoint, token, timeoutMs }: NativeConsentOptions) {
+  const url = new URL(endpoint);
   if (
     url.protocol !== "http:" ||
     url.hostname !== "127.0.0.1" ||
@@ -72,20 +131,70 @@ export async function isAtumClient(path: string, clientId: string): Promise<bool
     url.search ||
     url.hash
   )
-    return false;
+    throw new Error("Invalid private connector");
   url.pathname = "/native-consent";
-  try {
-    const response = await globalThis.fetch(url, {
-      redirect: "error",
-      headers: { authorization: `Bearer ${connectorToken}` },
-      signal: AbortSignal.timeout(10000),
+  const startedAt = Date.now();
+  const unavailable = (causeReason: string) =>
+    new DesktopConnectorUnresponsiveError({
+      code: DESKTOP_CONNECTOR_UNRESPONSIVE_CODE,
+      causeReason,
+      elapsedMs: Math.max(0, Date.now() - startedAt),
     });
-    if (!response.ok) return false;
-    const body = (await response.json()) as { grants?: ForwardGrant[] };
-    return Array.isArray(body.grants) && body.grants.some((g) => g.clientId === clientId);
-  } catch {
-    return false;
+  // A single deadline covers both headers and consumption of the response stream.
+  const signal = AbortSignal.timeout(timeoutMs ?? NATIVE_CONSENT_TIMEOUT_MS);
+  let response: Response;
+  try {
+    response = await globalThis.fetch(url, {
+      redirect: "manual",
+      headers: { authorization: `Bearer ${token}` },
+      signal,
+    });
+  } catch (error) {
+    throw unavailable(classifyFetchFailure(error));
   }
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => undefined);
+    if (response.status >= 500 && response.status < 600)
+      throw unavailable(`http_${response.status}`);
+    // Refuse all redirects without following Location or relying on fetch's error text.
+    throw new Error("Consent unavailable");
+  }
+  try {
+    return ((await response.json()) as { grants?: unknown } | null)?.grants;
+  } catch (error) {
+    if (error instanceof SyntaxError) throw new Error("Consent unavailable", { cause: error });
+    throw unavailable(signal.aborted ? "timeout" : classifyFetchFailure(error));
+  }
+}
+
+function includesClient(rows: unknown, clientId: string): boolean {
+  if (
+    !Array.isArray(rows) ||
+    !rows.every((row) => typeof row?.clientId === "string" && row.clientId.length > 0)
+  )
+    throw new Error("Consent unavailable");
+  return rows.some((row: ForwardGrant) => row.clientId === clientId);
+}
+
+/** A disabled client remains native. Only a successful lookup can establish non-membership. */
+export async function lookupAtumClient(
+  path: string,
+  clientId: string,
+  options?: NativeConsentOptions,
+): Promise<boolean> {
+  if (includesClient(await privateJson(path), clientId)) return true;
+  // Cold bootstrap may have associated the client since the last snapshot.
+  const connector = nativeConnector(options);
+  return connector !== undefined && includesClient(await readNativeConsent(connector), clientId);
+}
+
+/** Best-effort probe only. Authorization uses the throwing lookup above. */
+export async function isAtumClient(
+  path: string,
+  clientId: string,
+  options?: NativeConsentOptions,
+): Promise<boolean> {
+  return lookupAtumClient(path, clientId, options).catch(() => false);
 }
 
 function snapshotStamp(stat: NodeFS.BigIntStats): string {
@@ -115,8 +224,9 @@ async function privateJson(path: string, expectedStamp?: string): Promise<unknow
 export async function forwardGrant(
   path: string,
   clientId: string,
-  now = Date.now(),
+  now?: number,
   force = false,
+  options?: NativeConsentOptions,
 ): Promise<ForwardGrant> {
   const stamp = await NodeFSP.lstat(path, { bigint: true })
     .then(snapshotStamp)
@@ -125,37 +235,17 @@ export async function forwardGrant(
       throw error;
     });
   // The host can revoke consent without rewriting the local snapshot.
-  const remote = Boolean(toolsEndpoint && connectorToken);
+  const remote = nativeConnector(options);
   const saved = cache.get(path);
   let rows: unknown;
-  if (!remote && !force && saved && saved.stamp === stamp && saved.until > now) {
+  if (!remote && !force && saved && saved.stamp === stamp && saved.until > (now ?? Date.now())) {
     rows = saved.rows;
     // Refresh LRU position on hit.
     cache.delete(path);
     cache.set(path, saved);
   } else {
     try {
-      if (toolsEndpoint && connectorToken) {
-        const url = new URL(toolsEndpoint);
-        if (
-          url.protocol !== "http:" ||
-          url.hostname !== "127.0.0.1" ||
-          url.pathname !== "/ask" ||
-          url.username ||
-          url.password ||
-          url.search ||
-          url.hash
-        )
-          throw new Error("Invalid private connector");
-        url.pathname = "/native-consent";
-        const response = await globalThis.fetch(url, {
-          redirect: "error",
-          headers: { authorization: `Bearer ${connectorToken}` },
-          signal: AbortSignal.timeout(10000),
-        });
-        if (!response.ok) throw new Error("Consent unavailable");
-        rows = ((await response.json()) as { grants: unknown }).grants;
-      } else rows = await privateJson(path, stamp);
+      rows = remote ? await readNativeConsent(remote) : await privateJson(path, stamp);
     } catch (error) {
       cache.delete(path);
       throw error;
@@ -172,7 +262,7 @@ export async function forwardGrant(
     !g ||
     g.enabled !== true ||
     !Number.isFinite(g.expiresAt) ||
-    g.expiresAt <= now ||
+    g.expiresAt <= (now ?? Date.now()) ||
     !g.binding ||
     !localMacId ||
     g.binding.mac !== localMacId ||
@@ -192,7 +282,11 @@ export async function forwardGrant(
     throw new Error("Owner consent required");
   }
   if (!remote && rows !== saved?.rows) {
-    setCachedGrantRows(path, { until: now + FORWARD_GRANT_CACHE_TTL_MS, stamp, rows });
+    setCachedGrantRows(path, {
+      until: (now ?? Date.now()) + FORWARD_GRANT_CACHE_TTL_MS,
+      stamp,
+      rows,
+    });
   }
   return g;
 }
@@ -202,9 +296,10 @@ export async function admitForwardSession(
   path: string,
   metadata: string,
   force = false,
+  options?: NativeConsentOptions,
 ): Promise<ForwardGrant> {
   const saved = JSON.parse(metadata) as ForwardGrant;
-  const fresh = await forwardGrant(path, saved.clientId, Date.now(), force);
+  const fresh = await forwardGrant(path, saved.clientId, undefined, force, options);
   if (consentFingerprint(saved) !== consentFingerprint(fresh)) {
     cache.delete(path);
     throw new Error("Consent changed; reapprove");

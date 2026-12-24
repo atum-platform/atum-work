@@ -1,9 +1,11 @@
 import {
   consentFingerprint,
+  DESKTOP_CONNECTOR_UNRESPONSIVE_CODE,
   ForwardAdmissionError,
   forwardGrantsFile,
   forwardGrant,
-  isAtumClient,
+  lookupAtumClient,
+  isDesktopConnectorUnresponsiveError,
   serializeForwardGrant,
 } from "../mcp/toolkits/atum/forwardAdmission.ts";
 import {
@@ -39,7 +41,8 @@ import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
-import { HttpServerRequest } from "effect/http";
+import { HttpServerRequest, HttpServerResponse } from "effect/http";
+import * as HttpEffect from "effect/http/HttpEffect";
 
 import { hostedAppUrlConfig } from "../cloud/publicConfig.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -456,28 +459,67 @@ const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => undefined),
     );
 
+  // Keep OAuth's typed service errors, but distinguish native admission failures on the wire.
+  const checkConsent = <A, E>(
+    request: HttpServerRequest.HttpServerRequest,
+    phase: "oauth_approve" | "oauth_mint_code" | "oauth_exchange_code",
+    check: () => Promise<A>,
+    denied: E,
+  ) =>
+    Effect.tryPromise({
+      try: check,
+      catch: (error) =>
+        isDesktopConnectorUnresponsiveError(error)
+          ? error
+          : new ForwardAdmissionError({ message: "Consent unavailable" }),
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.gen(function* () {
+          const unavailable = isDesktopConnectorUnresponsiveError(error);
+          if (unavailable) {
+            yield* Effect.logWarning(DESKTOP_CONNECTOR_UNRESPONSIVE_CODE).pipe(
+              Effect.annotateLogs({ phase, reason: error.causeReason, elapsedMs: error.elapsedMs }),
+            );
+          }
+          yield* HttpEffect.appendPreResponseHandler((_request, response) =>
+            Effect.succeed(
+              unavailable
+                ? McpHttpServer.desktopConnectorUnresponsiveResponse
+                : HttpServerResponse.setStatus(response, 403),
+            ),
+          ).pipe(Effect.provideService(HttpServerRequest.HttpServerRequest, request));
+          return yield* Effect.fail(denied);
+        }),
+      ),
+    );
+
   const mintCode = Effect.fn("McpOAuth.mintCode")(function* (
     authorization: AuthorizationRequest,
     access: AuthMcpClientAccess,
     approvedAtRevocationCount: number,
+    request: HttpServerRequest.HttpServerRequest,
+    forwardConsent: string | undefined,
   ) {
     const now = yield* Clock.currentTimeMillis;
     const code = Buffer.from(yield* random.randomBytes(32)).toString("base64url");
-    const atumClient =
-      forwardGrantsFile &&
-      !authorization.client.peerLink &&
-      (yield* Effect.promise(() =>
-        isAtumClient(forwardGrantsFile!, authorization.client.clientId),
-      ));
-    const forwardConsent = atumClient
-      ? consentFingerprint(
-          yield* Effect.tryPromise({
-            try: () => forwardGrant(forwardGrantsFile!, authorization.client.clientId),
-            catch: () =>
-              new McpOAuthPageError({ description: "Owner consent changed. Reapprove this Mac." }),
-          }),
-        )
-      : undefined;
+    if (forwardGrantsFile && !authorization.client.peerLink) {
+      // Never downgrade a known native client to ordinary OAuth if it disappears during approval.
+      const path = forwardGrantsFile;
+      yield* checkConsent(
+        request,
+        "oauth_mint_code",
+        async () => {
+          const { clientId } = authorization.client;
+          if (forwardConsent === undefined) {
+            if (await lookupAtumClient(path, clientId)) throw new Error("Consent changed");
+            return;
+          }
+          const current = await forwardGrant(path, clientId);
+          if (consentFingerprint(current) !== forwardConsent) throw new Error("Consent changed");
+        },
+        new McpOAuthPageError({ description: "Owner consent changed. Reapprove this Mac." }),
+      );
+    }
     yield* Ref.update(codes, (current) => {
       const next = new Map(Array.from(current).filter(([, pending]) => pending.expiresAtMs > now));
       next.set(code, {
@@ -501,23 +543,20 @@ const make = Effect.gen(function* () {
     if (input.authorization.client.peerLink && linksDisabled !== undefined) {
       return yield* new McpOAuthPageError({ description: linksDisabled });
     }
-    if (
-      forwardGrantsFile &&
-      !input.authorization.client.peerLink &&
-      (yield* Effect.promise(() =>
-        isAtumClient(forwardGrantsFile!, input.authorization.client.clientId),
-      ))
-    ) {
-      yield* Effect.tryPromise({
-        try: () => forwardGrant(forwardGrantsFile!, input.authorization.client.clientId),
-        catch: () => new ForwardAdmissionError({ message: "Consent unavailable" }),
-      }).pipe(
-        Effect.mapError(
-          () =>
+    const path = forwardGrantsFile;
+    const { clientId, peerLink } = input.authorization.client;
+    const forwardConsent =
+      path && !peerLink
+        ? yield* checkConsent(
+            input.request,
+            "oauth_approve",
+            async () =>
+              (await lookupAtumClient(path, clientId))
+                ? consentFingerprint(await forwardGrant(path, clientId))
+                : undefined,
             new McpOAuthPageError({ description: "Owner consent required. Reapprove this Mac." }),
-        ),
-      );
-    }
+          )
+        : undefined;
     const { decision } = input;
     // Read before the approver is checked: "revoke all others" then ends this sign-in whether
     // it lands before the check or after the code is handed out.
@@ -557,7 +596,13 @@ const make = Effect.gen(function* () {
         });
       }
     }
-    const code = yield* mintCode(input.authorization, access, approvedAtRevocationCount);
+    const code = yield* mintCode(
+      input.authorization,
+      access,
+      approvedAtRevocationCount,
+      input.request,
+      forwardConsent,
+    );
     yield* Effect.logInfo("Approved an MCP client sign-in.", {
       client: input.authorization.client.name,
       access,
@@ -619,13 +664,18 @@ const make = Effect.gen(function* () {
       }
       let nativeForwardConsent: string | undefined;
       if (forwardGrantsFile && pending.forwardConsent) {
-        const currentConsent = yield* Effect.tryPromise({
-          try: () => forwardGrant(forwardGrantsFile!, clientId),
-          catch: () => new ForwardAdmissionError({ message: "Consent unavailable" }),
-        }).pipe(Effect.mapError(() => fail("invalid_grant", "Owner consent required.")));
-        if (consentFingerprint(currentConsent) !== pending.forwardConsent)
-          return yield* fail("invalid_grant", "Consent changed since approval.");
-        nativeForwardConsent = serializeForwardGrant(currentConsent);
+        const path = forwardGrantsFile;
+        nativeForwardConsent = yield* checkConsent(
+          request,
+          "oauth_exchange_code",
+          async () => {
+            const current = await forwardGrant(path, clientId);
+            if (consentFingerprint(current) !== pending.forwardConsent)
+              throw new Error("Consent changed");
+            return serializeForwardGrant(current);
+          },
+          fail("invalid_grant", "Owner consent required."),
+        );
       }
       const issued = yield* environmentAuth
         .issueMcpClientSession({

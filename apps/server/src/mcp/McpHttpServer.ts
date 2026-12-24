@@ -1,7 +1,9 @@
 import {
-  ForwardAdmissionError,
   forwardGrantsFile,
+  DESKTOP_CONNECTOR_UNRESPONSIVE_CODE,
+  ForwardAdmissionError,
   admitForwardSession,
+  isDesktopConnectorUnresponsiveError,
 } from "./toolkits/atum/forwardAdmission.ts";
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
@@ -344,6 +346,17 @@ const withLinkLabel = (
 const FORGE_LOOKUP_WAIT = Duration.seconds(1);
 const FORGE_LOOKUP_WAIT_NANOS = Duration.toNanosUnsafe(FORGE_LOOKUP_WAIT);
 
+export const desktopConnectorUnresponsiveResponse = HttpServerResponse.jsonUnsafe(
+  { error: DESKTOP_CONNECTOR_UNRESPONSIVE_CODE },
+  {
+    status: 503,
+    headers: {
+      "cache-control": "no-store",
+      "x-atum-admission-error": DESKTOP_CONNECTOR_UNRESPONSIVE_CODE,
+    },
+  },
+);
+
 const makeMcpAuthMiddleware = Effect.gen(function* () {
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
   const clients = yield* Effect.serviceOption(McpClientAuthenticator);
@@ -354,6 +367,27 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   );
   const managedWork =
     atumConnectorConfigured() || forwardGrantsFile !== undefined || threadMcpServers !== undefined;
+  const admitForwardConsent = (grantsPath: string, metadata: string, phase: "pre" | "post") =>
+    Effect.tryPromise({
+      try: () => admitForwardSession(grantsPath, metadata, phase === "post"),
+      catch: (error) =>
+        isDesktopConnectorUnresponsiveError(error)
+          ? error
+          : new ForwardAdmissionError({ message: "Consent unavailable" }),
+    }).pipe(
+      Effect.catch((error) =>
+        isDesktopConnectorUnresponsiveError(error)
+          ? Effect.logWarning(DESKTOP_CONNECTOR_UNRESPONSIVE_CODE).pipe(
+              Effect.annotateLogs({
+                phase,
+                reason: error.causeReason,
+                elapsedMs: error.elapsedMs,
+              }),
+              Effect.as(desktopConnectorUnresponsiveResponse),
+            )
+          : Effect.succeed(HttpServerResponse.empty({ status: 403 })),
+      ),
+    );
   const linksDisabled = managedCapabilityDenial(serverSettings.managedPolicy, "linkedEnvironments");
   // A managed policy turns links off here: they wait until it no longer does.
   const linkedEnvironmentsOff = HttpServerResponse.jsonUnsafe(
@@ -521,13 +555,14 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
         offerOAuth: Option.isSome(clients) && !looksLikeProviderToken(token),
       });
     }
-    if (forwardGrantsFile && invocation.client?.nativeForwardConsent) {
-      const nativeConsent = yield* Effect.tryPromise({
-        try: () =>
-          admitForwardSession(forwardGrantsFile!, invocation!.client!.nativeForwardConsent!),
-        catch: () => new ForwardAdmissionError({ message: "Consent unavailable" }),
-      }).pipe(Effect.orElseSucceed(() => undefined));
-      if (!nativeConsent) return HttpServerResponse.empty({ status: 403 });
+    if (invocation.client?.nativeForwardConsent !== undefined) {
+      if (!forwardGrantsFile) return HttpServerResponse.empty({ status: 403 });
+      const nativeConsent = yield* admitForwardConsent(
+        forwardGrantsFile,
+        invocation.client.nativeForwardConsent,
+        "pre",
+      );
+      if (HttpServerResponse.isHttpServerResponse(nativeConsent)) return nativeConsent;
       invocation = { ...invocation, client: { ...invocation.client, nativeConsent } };
     }
     const asked = withModeLimit(
@@ -600,20 +635,14 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       Effect.provideService(McpInvocationContext.McpInvocationContext, admitted),
       Effect.flatMap((response) =>
         Effect.gen(function* () {
-          if (forwardGrantsFile && admitted.client?.nativeForwardConsent) {
-            const valid = yield* Effect.tryPromise({
-              try: () =>
-                admitForwardSession(
-                  forwardGrantsFile!,
-                  admitted.client!.nativeForwardConsent!,
-                  true,
-                ),
-              catch: () => new ForwardAdmissionError({ message: "Consent unavailable" }),
-            }).pipe(
-              Effect.as(true),
-              Effect.orElseSucceed(() => false),
+          if (admitted.client?.nativeForwardConsent !== undefined) {
+            if (!forwardGrantsFile) return HttpServerResponse.empty({ status: 403 });
+            const postConsent = yield* admitForwardConsent(
+              forwardGrantsFile,
+              admitted.client.nativeForwardConsent,
+              "post",
             );
-            if (!valid) return HttpServerResponse.empty({ status: 403 });
+            if (HttpServerResponse.isHttpServerResponse(postConsent)) return postConsent;
           }
           return response;
         }),

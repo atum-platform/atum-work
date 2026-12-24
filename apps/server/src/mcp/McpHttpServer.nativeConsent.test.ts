@@ -1,0 +1,337 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Loopback connector fixture.
+import * as NodeHttp from "node:http";
+import { NodeHttpServer } from "@effect/platform-node";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { expect, it } from "@effect/vitest";
+import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
+import * as References from "effect/References";
+import * as Schema from "effect/Schema";
+import { Tool, Toolkit } from "effect/ai";
+import { HttpBody, HttpClient } from "effect/http";
+import { vi } from "vite-plus/test";
+import { descriptorOf, servePeer } from "../peer/PeerLinks.testkit.ts";
+import * as McpHttpServer from "./McpHttpServer.ts";
+import * as McpInvocationContext from "./McpInvocationContext.ts";
+import * as McpToolAccess from "./McpToolAccess.ts";
+import * as Admission from "./toolkits/atum/forwardAdmission.ts";
+import * as Connector from "./toolkits/atum/config.ts";
+
+vi.hoisted(() => {
+  vi.stubEnv("ATUM_WORK_MAC_ID", "mac-test");
+});
+
+it.live(
+  "returns 503 desktop_connector_unresponsive when /native-consent hangs or returns 5xx in pre-call or post-call, and keeps 403 for revoked consent",
+  () => {
+    const capturedLogs: Array<{
+      readonly logLevel: string;
+      readonly message: unknown;
+      readonly annotations: Readonly<Record<string, unknown>>;
+    }> = [];
+    const logger = Logger.make(({ fiber, logLevel, message }) => {
+      capturedLogs.push({
+        logLevel,
+        message,
+        annotations: fiber.getRef(References.CurrentLogAnnotations),
+      });
+    });
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-mcp-native-consent-" });
+        const grantsPath = `${tempDir}/grants.json`;
+        const grant: Admission.ForwardGrant = {
+          clientId: "native-http-client",
+          binding: {
+            owner: "owner-1",
+            agent: "agent-1",
+            generation: "1",
+            mac: "mac-test",
+            consent_revision: 1,
+          },
+          actor: "owner-1",
+          audience: "owner_dm",
+          expiresAt: 9_999_999_999_999,
+          enabled: true,
+        };
+        type ConsentAction =
+          | "valid"
+          | "hang"
+          | "body"
+          | "503"
+          | "revoked"
+          | "missing"
+          | "expired"
+          | "changed"
+          | "malformed"
+          | "401"
+          | "redirect";
+        let consentQueue: Array<ConsentAction> = [];
+        const openSockets = new Set<import("node:net").Socket>();
+        const consentServer = NodeHttp.createServer((_req, res) => {
+          const action = consentQueue.shift() ?? "valid";
+          if (action === "body") {
+            res.writeHead(200, { "content-type": "application/json" });
+            res.write('{"grants":');
+            return;
+          }
+          if (action === "malformed") {
+            res.end('{"grants":');
+            return;
+          }
+          if (action === "401" || action === "redirect") {
+            res.writeHead(action === "401" ? 401 : 302, { location: "/ask" });
+            res.end();
+            return;
+          }
+          if (action === "hang") {
+            return;
+          }
+          if (action === "503") {
+            res.writeHead(503, { "content-type": "application/json" });
+            res.end('{"error":"unavailable"}');
+            return;
+          }
+          const current = { ...grant };
+          if (action === "revoked") current.enabled = false;
+          if (action === "expired") current.expiresAt = 1;
+          if (action === "changed") current.binding = { ...grant.binding, consent_revision: 2 };
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ grants: action === "missing" ? [] : [current] }));
+        });
+        consentServer.on("connection", (socket) => {
+          openSockets.add(socket);
+          socket.on("close", () => openSockets.delete(socket));
+        });
+        yield* Effect.acquireRelease(
+          Effect.promise(
+            () =>
+              new Promise<void>((resolve) => {
+                consentServer.listen(0, "127.0.0.1", () => resolve());
+              }),
+          ),
+          () =>
+            Effect.promise(
+              () =>
+                new Promise<void>((resolve) => {
+                  for (const socket of openSockets) socket.destroy();
+                  consentServer.close(() => resolve());
+                }),
+            ),
+        );
+        const address = consentServer.address();
+        if (address === null || typeof address === "string") {
+          throw new Error("Expected loopback TCP server address");
+        }
+        yield* Effect.addFinalizer(() => Effect.sync(() => vi.restoreAllMocks()));
+        vi.spyOn(Admission, "forwardGrantsFile", "get").mockReturnValue(grantsPath);
+        vi.spyOn(Connector, "toolsEndpoint", "get").mockReturnValue(
+          `http://127.0.0.1:${address.port}/ask`,
+        );
+        vi.spyOn(Connector, "token", "get").mockReturnValue("connector-test-token");
+        let probeCalls = 0;
+        const ProbeToolkit = Toolkit.make(
+          Tool.make("probe", {
+            description: "Counts admitted invocations.",
+            success: Schema.Struct({ ok: Schema.Boolean }),
+            failure: OrchestratorMcpFailure,
+            failureMode: "return",
+            dependencies: [McpInvocationContext.McpInvocationContext],
+          }),
+        );
+        const peer = yield* servePeer(
+          descriptorOf("env-native", "Work"),
+          McpHttpServer.toolkitRegistration(
+            ProbeToolkit,
+            McpToolAccess.toLayer(ProbeToolkit, {
+              probe: McpToolAccess.reads(() =>
+                Effect.sync(() => {
+                  probeCalls += 1;
+                  return { ok: true };
+                }),
+              ),
+            }),
+          ),
+        );
+        const httpClient = yield* HttpClient.HttpClient;
+        const postJson = (path: string, value: unknown) =>
+          httpClient.post(path, { body: HttpBody.text(JSON.stringify(value), "application/json") });
+        const redirect = "http://localhost:51234/callback";
+        const registration = yield* postJson("/oauth/mcp/register", {
+          client_name: "Native",
+          redirect_uris: [redirect],
+        });
+        const { client_id } = (yield* registration.json) as { client_id: string };
+        grant.clientId = client_id;
+        yield* fs.writeFileString(grantsPath, "[]");
+        yield* fs.chmod(grantsPath, 0o600);
+        const approve = () =>
+          Effect.gen(function* () {
+            const pairing = yield* peer.auth.issuePairingCredential();
+            return yield* postJson("/oauth/mcp/decision", {
+              authorization: {
+                response_type: "code",
+                client_id,
+                redirect_uri: redirect,
+                code_challenge: "DeB41nTVkPwpbbYecrnqtVq7VXLezustdHAK4SWt13c",
+                code_challenge_method: "S256",
+              },
+              decision: { _tag: "pairing-code", access: "auto", code: pairing.credential },
+            });
+          });
+        const exchange = () =>
+          Effect.gen(function* () {
+            const approved = yield* approve();
+            expect(approved.status).toBe(200);
+            const { redirectTo } = (yield* approved.json) as { redirectTo: string };
+            return yield* httpClient.post("/oauth/mcp/token", {
+              body: HttpBody.text(
+                new URLSearchParams({
+                  grant_type: "authorization_code",
+                  code: new URL(redirectTo).searchParams.get("code")!,
+                  client_id,
+                  redirect_uri: redirect,
+                  code_verifier: "a".repeat(43) + "-verifier-for-tests",
+                }).toString(),
+                "application/x-www-form-urlencoded",
+              ),
+            });
+          });
+
+        // A failed cold lookup must never mint an ordinary, unbound token.
+        consentQueue = ["503"];
+        const cold = yield* approve();
+        expect(cold.status).toBe(503);
+        expect(cold.headers["x-atum-admission-error"]).toBe("desktop_connector_unresponsive");
+        expect(yield* cold.json).toEqual({ error: "desktop_connector_unresponsive" });
+        // A client that appears or disappears mid-approval cannot receive an unbound code.
+        consentQueue = ["missing", "valid"];
+        expect((yield* approve()).status).toBe(403);
+        consentQueue = ["valid", "valid", "missing"];
+        expect((yield* approve()).status).toBe(403);
+        yield* fs.writeFileString(grantsPath, JSON.stringify([grant]));
+        consentQueue = ["valid", "changed"];
+        expect((yield* approve()).status).toBe(403);
+        consentQueue = ["valid", "valid", "changed"];
+        expect((yield* exchange()).status).toBe(403);
+        for (const action of ["503", "revoked"] as const) {
+          for (const phase of ["approve", "mint", "exchange"] as const) {
+            consentQueue =
+              phase === "approve"
+                ? [action]
+                : phase === "mint"
+                  ? ["valid", action]
+                  : ["valid", "valid", action];
+            const refused = phase === "exchange" ? yield* exchange() : yield* approve();
+            expect(refused.status).toBe(action === "503" ? 503 : 403);
+            if (action === "503") {
+              expect(refused.headers["x-atum-admission-error"]).toBe(
+                "desktop_connector_unresponsive",
+              );
+              expect(yield* refused.json).toEqual({ error: "desktop_connector_unresponsive" });
+            } else {
+              expect(refused.headers["x-atum-admission-error"]).toBeUndefined();
+            }
+          }
+        }
+        const token = yield* exchange();
+        expect(token.status).toBe(200);
+        const { access_token: clientToken } = (yield* token.json) as { access_token: string };
+        const headers = {
+          accept: "application/json, text/event-stream",
+          authorization: `Bearer ${clientToken}`,
+        };
+
+        // Initialize one valid MCP session first (pre + post consent both succeed).
+        consentQueue = ["valid", "valid"];
+        const initResponse = yield* httpClient.post("/mcp", {
+          headers,
+          body: HttpBody.text(
+            `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1.0.0"}}}`,
+            "application/json",
+          ),
+        });
+        expect(initResponse.status).toBe(200);
+        const sessionId = initResponse.headers["mcp-session-id"]!;
+
+        const callProbe = (id: number) =>
+          httpClient.post("/mcp", {
+            headers: {
+              ...headers,
+              "mcp-session-id": sessionId,
+              "mcp-protocol-version": "2025-06-18",
+            },
+            body: HttpBody.text(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id,
+                method: "tools/call",
+                params: { name: "probe", arguments: {} },
+              }),
+              "application/json",
+            ),
+          });
+
+        let id = 2;
+        let expectedCalls = 0;
+        for (const action of [
+          "hang",
+          "body",
+          "503",
+          "revoked",
+          "missing",
+          "expired",
+          "changed",
+          "malformed",
+          "401",
+          "redirect",
+        ] as const) {
+          for (const phase of ["pre", "post"] as const) {
+            // Exercise one real deadline each before headers and mid-body.
+            if ((action === "hang" && phase === "post") || (action === "body" && phase === "pre"))
+              continue;
+            capturedLogs.length = 0;
+            consentQueue = phase === "post" ? ["valid", action] : [action];
+            const response = yield* callProbe(id++);
+            if (phase === "post") expectedCalls += 1;
+            expect(probeCalls).toBe(expectedCalls);
+            if (action === "hang" || action === "body" || action === "503") {
+              expect(response.status).toBe(503);
+              expect(response.headers["x-atum-admission-error"]).toBe(
+                "desktop_connector_unresponsive",
+              );
+              expect(yield* response.json).toEqual({ error: "desktop_connector_unresponsive" });
+              expect(capturedLogs).toContainEqual(
+                expect.objectContaining({
+                  logLevel: "Warn",
+                  message: ["desktop_connector_unresponsive"],
+                  annotations: expect.objectContaining({
+                    phase,
+                    reason: action === "503" ? "http_503" : "timeout",
+                    elapsedMs: expect.any(Number),
+                  }),
+                }),
+              );
+            } else {
+              expect(response.status).toBe(403);
+              expect(response.headers["x-atum-admission-error"]).toBeUndefined();
+              expect(yield* response.text).toBe("");
+            }
+          }
+        }
+      }),
+    ).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          NodeHttpServer.layerTest,
+          NodeServices.layer,
+          Logger.layer([logger], { mergeWithExisting: false }),
+        ),
+      ),
+    );
+  },
+);

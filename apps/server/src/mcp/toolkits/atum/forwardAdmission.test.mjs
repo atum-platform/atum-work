@@ -1,6 +1,7 @@
 import * as NodeTest from "node:test";
 import * as NodeAssert from "node:assert/strict";
 import * as NodeFSP from "node:fs/promises";
+import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import {
@@ -8,6 +9,10 @@ import {
   admitForwardSession,
   consentFingerprint,
   isAtumClient,
+  lookupAtumClient,
+  DesktopConnectorUnresponsiveError,
+  isDesktopConnectorUnresponsiveError,
+  NATIVE_CONSENT_TIMEOUT_MS,
   FORWARD_GRANT_CACHE_TTL_MS,
   FORWARD_GRANT_CACHE_MAX_ENTRIES,
   forwardGrantCacheSize,
@@ -204,6 +209,178 @@ NodeTest.test(
       );
     } finally {
       invalidateForwardGrantCache();
+      await NodeFSP.rm(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+NodeTest.test(
+  "native-consent loopback timeout, 5xx, network errors classify as DesktopConnectorUnresponsiveError while 200 revoked/empty and 4xx stay fail-closed",
+  { timeout: 5_000 },
+  async () => {
+    NodeAssert.equal(NATIVE_CONSENT_TIMEOUT_MS, 2_500);
+
+    const dir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "atum-forward-native-"));
+    const file = NodePath.join(dir, "consent.json");
+    const grant = {
+      clientId: "native-client",
+      binding: { owner: "o", agent: "a", generation: "1", mac: "mac", consent_revision: 1 },
+      actor: "o",
+      audience: "owner_dm",
+      expiresAt: 9999999999999,
+      enabled: true,
+    };
+    await NodeFSP.writeFile(file, JSON.stringify([grant]), { mode: 0o600 });
+
+    const openSockets = new Set();
+    let mode = "valid";
+    const server = NodeHttp.createServer((request, response) => {
+      NodeAssert.equal(request.url, "/native-consent");
+      NodeAssert.equal(request.headers.authorization, "Bearer connector-secret");
+      if (mode === "hang") {
+        // Intentionally never respond so AbortSignal.timeout triggers.
+        return;
+      }
+      if (mode === "503") {
+        response.writeHead(503, { "content-type": "application/json" });
+        response.end('{"error":"unavailable"}');
+        return;
+      }
+      if (mode === "500") {
+        response.writeHead(500, { "content-type": "text/plain" });
+        response.end("internal error");
+        return;
+      }
+      if (mode === "401") {
+        response.writeHead(401, { "content-type": "application/json" });
+        response.end('{"error":"unauthorized"}');
+        return;
+      }
+      if (mode === "revoked") {
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({ grants: [{ ...grant, enabled: false }] }));
+        return;
+      }
+      if (mode === "empty") {
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({ grants: [] }));
+        return;
+      }
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ grants: [grant] }));
+    });
+    server.on("connection", (socket) => {
+      openSockets.add(socket);
+      socket.on("close", () => openSockets.delete(socket));
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = server.address().port;
+    const options = {
+      endpoint: `http://127.0.0.1:${port}/ask`,
+      token: "connector-secret",
+      timeoutMs: 80,
+    };
+
+    try {
+      // Valid 200 live grant succeeds.
+      mode = "valid";
+      const admitted = await forwardGrant(file, grant.clientId, undefined, false, options);
+      NodeAssert.deepEqual(admitted, grant);
+
+      // Hanging /native-consent rejects fast with DesktopConnectorUnresponsiveError.
+      mode = "hang";
+      await NodeAssert.rejects(
+        forwardGrant(file, grant.clientId, undefined, false, options),
+        (err) => {
+          NodeAssert.equal(err instanceof DesktopConnectorUnresponsiveError, true);
+          NodeAssert.equal(isDesktopConnectorUnresponsiveError(err), true);
+          NodeAssert.equal(err.code, "desktop_connector_unresponsive");
+          NodeAssert.equal(err.causeReason, "timeout");
+          NodeAssert.equal(typeof err.elapsedMs, "number");
+          NodeAssert.equal(err.elapsedMs >= 50 && err.elapsedMs < 2_000, true);
+          return true;
+        },
+      );
+
+      // isAtumClient also uses bounded timeout and preserves its boolean contract on hang.
+      const unknownFile = NodePath.join(dir, "empty-snapshot.json");
+      await NodeFSP.writeFile(unknownFile, JSON.stringify([]), { mode: 0o600 });
+      NodeAssert.equal(await isAtumClient(unknownFile, grant.clientId, options), false);
+      await NodeAssert.rejects(
+        lookupAtumClient(unknownFile, grant.clientId, options),
+        isDesktopConnectorUnresponsiveError,
+      );
+      for (const endpoint of [
+        "invalid",
+        "https://127.0.0.1/ask",
+        "http://localhost/ask",
+        "http://127.0.0.1/ask?query",
+      ]) {
+        const invalid = { ...options, endpoint };
+        NodeAssert.equal(await isAtumClient(unknownFile, grant.clientId, invalid), false);
+        await NodeAssert.rejects(
+          forwardGrant(file, grant.clientId, undefined, false, invalid),
+          (err) => !isDesktopConnectorUnresponsiveError(err),
+        );
+      }
+
+      // 503 and 500 from /native-consent classify as DesktopConnectorUnresponsiveError.
+      for (const [statusMode, expectedReason] of [
+        ["503", "http_503"],
+        ["500", "http_500"],
+      ]) {
+        mode = statusMode;
+        await NodeAssert.rejects(
+          admitForwardSession(file, JSON.stringify(grant), false, options),
+          (err) => {
+            NodeAssert.equal(isDesktopConnectorUnresponsiveError(err), true);
+            NodeAssert.equal(err.code, "desktop_connector_unresponsive");
+            NodeAssert.equal(err.causeReason, expectedReason);
+            return true;
+          },
+        );
+      }
+
+      // 401 from /native-consent stays normal fail-closed "Consent unavailable".
+      mode = "401";
+      await NodeAssert.rejects(
+        forwardGrant(file, grant.clientId, undefined, false, options),
+        (err) => {
+          NodeAssert.equal(isDesktopConnectorUnresponsiveError(err), false);
+          NodeAssert.match(err.message, /Consent unavailable/);
+          return true;
+        },
+      );
+
+      // 200 with revoked or empty grants stays normal "Owner consent required".
+      for (const consentMode of ["revoked", "empty"]) {
+        mode = consentMode;
+        await NodeAssert.rejects(
+          forwardGrant(file, grant.clientId, undefined, false, options),
+          (err) => {
+            NodeAssert.equal(isDesktopConnectorUnresponsiveError(err), false);
+            NodeAssert.match(err.message, /Owner consent required/);
+            return true;
+          },
+        );
+      }
+
+      // Destroy hanging connections, close server, and verify connection-refused classifies as unresponsive.
+      for (const socket of openSockets) socket.destroy();
+      await new Promise((resolve) => server.close(resolve));
+      await NodeAssert.rejects(
+        forwardGrant(file, grant.clientId, undefined, false, options),
+        (err) => {
+          NodeAssert.equal(isDesktopConnectorUnresponsiveError(err), true);
+          NodeAssert.equal(err.code, "desktop_connector_unresponsive");
+          return true;
+        },
+      );
+    } finally {
+      for (const socket of openSockets) socket.destroy();
+      if (server.listening) {
+        await new Promise((resolve) => server.close(resolve));
+      }
       await NodeFSP.rm(dir, { recursive: true, force: true });
     }
   },
