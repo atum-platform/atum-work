@@ -1,5 +1,5 @@
 import {
-  activeForwardGrantsFile,
+  forwardGrantsFile,
   DESKTOP_CONNECTOR_UNRESPONSIVE_CODE,
   ForwardAdmissionError,
   admitForwardSession,
@@ -346,6 +346,17 @@ const withLinkLabel = (
 const FORGE_LOOKUP_WAIT = Duration.seconds(1);
 const FORGE_LOOKUP_WAIT_NANOS = Duration.toNanosUnsafe(FORGE_LOOKUP_WAIT);
 
+export const desktopConnectorUnresponsiveResponse = HttpServerResponse.jsonUnsafe(
+  { error: DESKTOP_CONNECTOR_UNRESPONSIVE_CODE },
+  {
+    status: 503,
+    headers: {
+      "cache-control": "no-store",
+      "x-atum-admission-error": DESKTOP_CONNECTOR_UNRESPONSIVE_CODE,
+    },
+  },
+);
+
 const makeMcpAuthMiddleware = Effect.gen(function* () {
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
   const clients = yield* Effect.serviceOption(McpClientAuthenticator);
@@ -355,19 +366,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     yield* Effect.serviceOption(ThreadMcpServers.ThreadMcpServers),
   );
   const managedWork =
-    atumConnectorConfigured() ||
-    activeForwardGrantsFile() !== undefined ||
-    threadMcpServers !== undefined;
-  const desktopConnectorUnresponsiveResponse = HttpServerResponse.jsonUnsafe(
-    { error: DESKTOP_CONNECTOR_UNRESPONSIVE_CODE },
-    {
-      status: 503,
-      headers: {
-        "cache-control": "no-store",
-        "x-atum-admission-error": DESKTOP_CONNECTOR_UNRESPONSIVE_CODE,
-      },
-    },
-  );
+    atumConnectorConfigured() || forwardGrantsFile !== undefined || threadMcpServers !== undefined;
   const admitForwardConsent = (grantsPath: string, metadata: string, phase: "pre" | "post") =>
     Effect.tryPromise({
       try: () => admitForwardSession(grantsPath, metadata, phase === "post"),
@@ -556,10 +555,10 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
         offerOAuth: Option.isSome(clients) && !looksLikeProviderToken(token),
       });
     }
-    const grantsPath = activeForwardGrantsFile();
-    if (grantsPath && invocation.client?.nativeForwardConsent) {
+    if (invocation.client?.nativeForwardConsent !== undefined) {
+      if (!forwardGrantsFile) return HttpServerResponse.empty({ status: 403 });
       const nativeConsent = yield* admitForwardConsent(
-        grantsPath,
+        forwardGrantsFile,
         invocation.client.nativeForwardConsent,
         "pre",
       );
@@ -636,10 +635,10 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       Effect.provideService(McpInvocationContext.McpInvocationContext, admitted),
       Effect.flatMap((response) =>
         Effect.gen(function* () {
-          const grantsPath = activeForwardGrantsFile();
-          if (grantsPath && admitted.client?.nativeForwardConsent) {
+          if (admitted.client?.nativeForwardConsent !== undefined) {
+            if (!forwardGrantsFile) return HttpServerResponse.empty({ status: 403 });
             const postConsent = yield* admitForwardConsent(
-              grantsPath,
+              forwardGrantsFile,
               admitted.client.nativeForwardConsent,
               "post",
             );

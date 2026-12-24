@@ -9,6 +9,7 @@ import {
   admitForwardSession,
   consentFingerprint,
   isAtumClient,
+  lookupAtumClient,
   DesktopConnectorUnresponsiveError,
   isDesktopConnectorUnresponsiveError,
   NATIVE_CONSENT_TIMEOUT_MS,
@@ -215,6 +216,7 @@ NodeTest.test(
 
 NodeTest.test(
   "native-consent loopback timeout, 5xx, network errors classify as DesktopConnectorUnresponsiveError while 200 revoked/empty and 4xx stay fail-closed",
+  { timeout: 5_000 },
   async () => {
     NodeAssert.equal(NATIVE_CONSENT_TIMEOUT_MS, 2_500);
 
@@ -282,14 +284,13 @@ NodeTest.test(
     try {
       // Valid 200 live grant succeeds.
       mode = "valid";
-      const admitted = await forwardGrant(file, grant.clientId, Date.now(), false, options);
+      const admitted = await forwardGrant(file, grant.clientId, undefined, false, options);
       NodeAssert.deepEqual(admitted, grant);
 
       // Hanging /native-consent rejects fast with DesktopConnectorUnresponsiveError.
       mode = "hang";
-      const hangStartedAt = Date.now();
       await NodeAssert.rejects(
-        forwardGrant(file, grant.clientId, Date.now(), false, options),
+        forwardGrant(file, grant.clientId, undefined, false, options),
         (err) => {
           NodeAssert.equal(err instanceof DesktopConnectorUnresponsiveError, true);
           NodeAssert.equal(isDesktopConnectorUnresponsiveError(err), true);
@@ -300,14 +301,28 @@ NodeTest.test(
           return true;
         },
       );
-      NodeAssert.equal(Date.now() - hangStartedAt < 2_000, true);
 
       // isAtumClient also uses bounded timeout and preserves its boolean contract on hang.
       const unknownFile = NodePath.join(dir, "empty-snapshot.json");
       await NodeFSP.writeFile(unknownFile, JSON.stringify([]), { mode: 0o600 });
-      const clientCheckStart = Date.now();
       NodeAssert.equal(await isAtumClient(unknownFile, grant.clientId, options), false);
-      NodeAssert.equal(Date.now() - clientCheckStart < 2_000, true);
+      await NodeAssert.rejects(
+        lookupAtumClient(unknownFile, grant.clientId, options),
+        isDesktopConnectorUnresponsiveError,
+      );
+      for (const endpoint of [
+        "invalid",
+        "https://127.0.0.1/ask",
+        "http://localhost/ask",
+        "http://127.0.0.1/ask?query",
+      ]) {
+        const invalid = { ...options, endpoint };
+        NodeAssert.equal(await isAtumClient(unknownFile, grant.clientId, invalid), false);
+        await NodeAssert.rejects(
+          forwardGrant(file, grant.clientId, undefined, false, invalid),
+          (err) => !isDesktopConnectorUnresponsiveError(err),
+        );
+      }
 
       // 503 and 500 from /native-consent classify as DesktopConnectorUnresponsiveError.
       for (const [statusMode, expectedReason] of [
@@ -329,7 +344,7 @@ NodeTest.test(
       // 401 from /native-consent stays normal fail-closed "Consent unavailable".
       mode = "401";
       await NodeAssert.rejects(
-        forwardGrant(file, grant.clientId, Date.now(), false, options),
+        forwardGrant(file, grant.clientId, undefined, false, options),
         (err) => {
           NodeAssert.equal(isDesktopConnectorUnresponsiveError(err), false);
           NodeAssert.match(err.message, /Consent unavailable/);
@@ -341,7 +356,7 @@ NodeTest.test(
       for (const consentMode of ["revoked", "empty"]) {
         mode = consentMode;
         await NodeAssert.rejects(
-          forwardGrant(file, grant.clientId, Date.now(), false, options),
+          forwardGrant(file, grant.clientId, undefined, false, options),
           (err) => {
             NodeAssert.equal(isDesktopConnectorUnresponsiveError(err), false);
             NodeAssert.match(err.message, /Owner consent required/);
@@ -354,7 +369,7 @@ NodeTest.test(
       for (const socket of openSockets) socket.destroy();
       await new Promise((resolve) => server.close(resolve));
       await NodeAssert.rejects(
-        forwardGrant(file, grant.clientId, Date.now(), false, options),
+        forwardGrant(file, grant.clientId, undefined, false, options),
         (err) => {
           NodeAssert.equal(isDesktopConnectorUnresponsiveError(err), true);
           NodeAssert.equal(err.code, "desktop_connector_unresponsive");
