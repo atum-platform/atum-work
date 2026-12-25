@@ -91,8 +91,8 @@ import {
   browserApiCorsExposedHeaders,
   DESKTOP_RENDERER_ORIGINS,
   MCP_HTTP_PATH,
-  WORK_AGENT_MCP_PATH,
 } from "./httpCors.ts";
+import { WORK_AGENT_MCP_PATH } from "./mcp/WorkToolView.ts";
 import { matchesConditionalHeaders, matchesIfNoneMatch, weakFileEtag } from "./httpConditional.ts";
 import { allowLongUpload } from "./httpResponseErrorGuard.ts";
 import { requestUrl } from "./requestUrl.ts";

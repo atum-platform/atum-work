@@ -70,7 +70,21 @@ NodeTest.test(
       undo();
       NodeAssert.equal(NodeFS.readFileSync(file, "utf8"), "<title>T3 Code</title>");
       NodeAssert.equal(NodeFS.readFileSync(settings, "utf8"), original);
-      const outside = { file: "../server/src/x.ts", from: "T3", to: "Atum", count: 1 };
+      const serverFile = NodePath.join(tmp, "apps/server/src/x.ts");
+      NodeFS.writeFileSync(serverFile, 'const msg = "T3 Code service";');
+      const serverEntry = {
+        file: "../server/src/x.ts",
+        from: "T3 Code service",
+        to: "Atum Work service",
+        count: 1,
+      };
+      const serverUndo = applyBrand(
+        planBrand(tmp, { directory: tmp, data: { strings: [serverEntry], assets: [] } }),
+      );
+      NodeAssert.equal(NodeFS.readFileSync(serverFile, "utf8"), 'const msg = "Atum Work service";');
+      serverUndo();
+      NodeAssert.equal(NodeFS.readFileSync(serverFile, "utf8"), 'const msg = "T3 Code service";');
+      const outside = { file: "../../infra/relay/x.ts", from: "T3", to: "Atum", count: 1 };
       NodeAssert.throws(
         () => planBrand(tmp, { directory: tmp, data: { strings: [outside], assets: [] } }),
         /Brand target is outside/,

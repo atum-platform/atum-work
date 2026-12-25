@@ -67,7 +67,6 @@ import {
   refuseAgentModePick,
   resolveRuntimeMode,
 } from "../../delegatedTaskModes.ts";
-import { sameLinkOrigin } from "../../linkOrigin.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as ThreadMcpServers from "../../ThreadMcpServers.ts";
@@ -653,7 +652,11 @@ const launchesThread = McpToolAccess.startsThreads(
           code: "invalid_request",
           message: "A launch retry must use the original project.",
         });
-      if (launched !== null && replaying && !sameLinkOrigin(launched.linkOrigin, linkOrigin))
+      if (
+        launched !== null &&
+        replaying &&
+        launched.linkOrigin?.sessionId !== linkOrigin?.sessionId
+      )
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
           message: "A launch retry must use the original link origin.",
@@ -666,6 +669,9 @@ const launchesThread = McpToolAccess.startsThreads(
             catch: () =>
               new ForwardAdmissionError({ message: "Native thread binding unavailable" }),
           }).pipe(
+            Effect.tapError((cause) =>
+              Effect.logWarning("Native thread binding check failed.", { cause }),
+            ),
             Effect.mapError(
               () =>
                 new OrchestratorMcpFailure({
@@ -981,6 +987,9 @@ const launchesThread = McpToolAccess.startsThreads(
             catch: () =>
               new ForwardAdmissionError({ message: "Native thread binding unavailable" }),
           }).pipe(
+            Effect.tapError((cause) =>
+              Effect.logWarning("Native thread binding write failed.", { cause }),
+            ),
             Effect.mapError(
               () =>
                 new OrchestratorMcpFailure({

@@ -141,6 +141,9 @@ export function hasCloudPublicConfig(config = resolveCloudPublicConfig()): boole
 }
 
 export function resolveRelayClerkTokenOptions() {
+  if (import.meta.env.VITE_ATUM_WORK_BUILD === "1") {
+    return undefined as unknown as ReturnType<typeof relayClerkTokenOptions>;
+  }
   const { clerkJwtTemplate } = resolveCloudPublicConfig();
   if (!clerkJwtTemplate) {
     throw new CloudPublicConfigMissingError({ key: "T3CODE_CLERK_JWT_TEMPLATE" });

@@ -88,9 +88,21 @@
   --ak-ink-2: #c9ccd2;
   --ak-line-2: rgba(255, 255, 255, 0.14);
 }
-.ak-spinner.ak-spinner--lg {
+.ak-spinner.ak-spinner--lg,
+.ak-spinner.size-5 {
   width: 22px;
   height: 22px;
+}
+
+/* Atum notices are neutral hairline cards with no hue tint behind glass. */
+[data-slot="alert"] {
+  border-color: var(--border);
+  --alert-glass-tint: transparent !important;
+}
+
+/* Names the banner lane as an anchor so the empty thread's composer starts below it. */
+.chat-banner-lane {
+  anchor-name: --atum-banner-lane;
 }
 @keyframes ak-spin {
   to {

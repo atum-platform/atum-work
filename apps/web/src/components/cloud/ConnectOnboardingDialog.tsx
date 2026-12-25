@@ -1,4 +1,4 @@
-import { useConnectAuth as useAuth } from "~/cloud/connectAuth";
+import { useAuth } from "@clerk/react";
 import { useAtomValue } from "@effect/atom-react";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import {

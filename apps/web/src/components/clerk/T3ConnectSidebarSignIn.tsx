@@ -1,5 +1,4 @@
-import { UserButton } from "@clerk/react";
-import { useConnectAuth as useAuth } from "../../cloud/connectAuth";
+import { UserButton, useAuth } from "@clerk/react";
 import { T, useMessages } from "gt-react";
 import { LogInIcon, RotateCwIcon } from "lucide-react";
 
@@ -16,7 +15,7 @@ export function T3ConnectSidebarSignIn() {
 }
 
 export function T3ConnectSidebarAvatar() {
-  if (import.meta.env.VITE_ATUM_WORK_BUILD === "1" || !hasCloudPublicConfig()) return null;
+  if (!hasCloudPublicConfig()) return null;
 
   return <ConfiguredT3ConnectSidebarAvatar />;
 }

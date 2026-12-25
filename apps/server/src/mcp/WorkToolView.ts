@@ -8,6 +8,8 @@ import * as Context from "effect/Context";
 
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 
+export const WORK_AGENT_MCP_PATH = "/mcp/agent";
+
 export class WorkToolView extends Context.Reference<boolean>("atum/work/WorkToolView", {
   defaultValue: () => false,
 }) {}

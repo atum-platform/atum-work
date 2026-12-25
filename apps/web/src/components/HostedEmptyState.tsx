@@ -1,4 +1,4 @@
-import { useConnectAuth as useAuth } from "~/cloud/connectAuth";
+import { useAuth } from "@clerk/react";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
 import { T } from "gt-react";
@@ -50,7 +50,7 @@ export function HostedEmptyState() {
             </EmptyDescription>
           </EmptyHeader>
           <EmptyContent>
-            {localEnvironmentOff || import.meta.env.VITE_ATUM_WORK_BUILD === "1" ? (
+            {localEnvironmentOff ? (
               <Button render={<Link to="/settings/connections" />} size="sm">
                 <T>Open Environments</T>
               </Button>

@@ -15636,7 +15636,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 );
             }
             if (existing.threadMcpKey !== threadMcpKey) {
-              if (yield* existing.query.setMcpServers(mcpServers)) {
+              if (
+                existing.query.setMcpServers !== undefined &&
+                (yield* existing.query.setMcpServers(mcpServers))
+              ) {
                 existing.threadMcpKey = threadMcpKey;
               } else {
                 if (turnInput.appThread.cloudBrowserRelay)

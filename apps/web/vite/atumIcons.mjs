@@ -53,10 +53,22 @@ export function checkAtumIconDirectory(
 export function atumIconsPlugin() {
   return {
     name: "atum-icons",
+    enforce: "pre",
     async buildStart() {
       if (!NodeFS.existsSync(shimPath)) {
         await import("../scripts/build-atum-icons.mjs");
       }
+    },
+    resolveId(source, importer) {
+      if (source !== "lucide-react") return null;
+      if (
+        importer &&
+        (importer.endsWith("/lib/lucideIconByName.ts") ||
+          importer.endsWith("/atum/lucide-phosphor.tsx"))
+      ) {
+        return null;
+      }
+      return shimPath;
     },
   };
 }

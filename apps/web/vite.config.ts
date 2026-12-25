@@ -1,6 +1,7 @@
 import * as NodeZlib from "node:zlib";
 
-import { atumIconAlias, atumIconsPlugin } from "./vite/atumIcons.mjs";
+import { atumIconsPlugin } from "./vite/atumIcons.mjs";
+import { atumClerkPlugin } from "./vite/atumClerk.mjs";
 import { atumI18nPlugin } from "./vite/atumI18n.mjs";
 import react from "@vitejs/plugin-react";
 import { tanstackRouter } from "@tanstack/router-plugin/vite";
@@ -624,6 +625,7 @@ export default defineConfig(({ command, mode }) => {
     assetsInclude: ["**/*.wasm"],
     plugins: [
       process.env.VITE_ATUM_WORK_BUILD === "1" ? atumIconsPlugin() : undefined,
+      process.env.VITE_ATUM_WORK_BUILD === "1" ? atumClerkPlugin() : undefined,
       process.env.VITE_ATUM_WORK_BUILD === "1" ? atumI18nPlugin() : undefined,
       bootstrapTitlePlugin(),
       devCompressionPlugin(),
@@ -699,7 +701,6 @@ export default defineConfig(({ command, mode }) => {
     },
     resolve: {
       tsconfigPaths: true,
-      alias: process.env.VITE_ATUM_WORK_BUILD === "1" ? [atumIconAlias] : [],
       dedupe: ["react", "react-dom"],
     },
     // Dev transforms default to esnext, so Safari gets `using` it cannot parse.

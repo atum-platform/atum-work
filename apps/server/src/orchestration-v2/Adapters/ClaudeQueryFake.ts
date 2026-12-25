@@ -894,7 +894,6 @@ export const makeFakeClaudeQueryRunner = Effect.fn("ClaudeQueryFake.make")(funct
               options.onSetModel?.(nextModel, controller, processIndex) ?? Effect.void,
             ),
           ),
-        setMcpServers: () => Effect.succeed(true),
         applyFlagSettings: (settings) =>
           Effect.sync(() => {
             flagSettingsWrites.push(settings);
