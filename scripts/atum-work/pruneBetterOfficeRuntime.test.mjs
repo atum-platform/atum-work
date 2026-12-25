@@ -57,6 +57,10 @@ test("prunes browser engines and shares identical whole fonts without breaking n
     await write("unrelated-pkg/CHANGELOG.markdown", "## 1.0.0");
     await write("unrelated-pkg/LICENSE.md", "MIT License");
     await write("unrelated-pkg/NOTICE.md", "Third-party notice");
+    await write("unrelated-pkg/COPYING.markdown", "Copyright");
+    await write("unrelated-pkg/ThirdPartyNotices.md", "Notice");
+    await write("playwright-core/lib/tools/skills/playwright-cli/SKILL.md", "Skill");
+    await write("playwright-core/lib/tools/skills/playwright-cli/references/tracing.md", "Trace");
 
     const result = await pruneBetterOfficeServerDuplicates(nm, { linkClientFonts: true });
     NodeAssert.deepEqual(result.removedDirs, ["@betteroffice/fonts-cjk/assets/NotoSerifSC"]);
@@ -126,6 +130,16 @@ test("prunes browser engines and shares identical whole fonts without breaking n
     NodeAssert.equal(await exists("unrelated-pkg/CHANGELOG.markdown"), false);
     NodeAssert.equal(await exists("unrelated-pkg/LICENSE.md"), true);
     NodeAssert.equal(await exists("unrelated-pkg/NOTICE.md"), true);
+    NodeAssert.equal(await exists("unrelated-pkg/COPYING.markdown"), true);
+    NodeAssert.equal(await exists("unrelated-pkg/ThirdPartyNotices.md"), true);
+    NodeAssert.equal(
+      await exists("playwright-core/lib/tools/skills/playwright-cli/SKILL.md"),
+      true,
+    );
+    NodeAssert.equal(
+      await exists("playwright-core/lib/tools/skills/playwright-cli/references/tracing.md"),
+      true,
+    );
   } finally {
     await NodeFSP.rm(root, { recursive: true, force: true });
   }
@@ -157,7 +171,7 @@ test("BETTEROFFICE_RUNTIME_FONT_OVERRIDES stays aligned with apps/web font pins"
   }
 });
 
-test("filterAtumWorkRuntimeExternals omits optional dictation/speech/electron-passkeys while keeping Playwright, native addons, BetterOffice, and provider SDKs", () => {
+test("slim externals keep dictation and read-aloud alongside Playwright, native addons, BetterOffice, and provider SDKs", () => {
   const input = {
     "playwright-core": "1.52.0",
     "node-pty": "1.2.0",
@@ -181,12 +195,15 @@ test("filterAtumWorkRuntimeExternals omits optional dictation/speech/electron-pa
   const filtered = filterAtumWorkRuntimeExternals(input);
   NodeAssert.deepEqual(Object.keys(filtered).toSorted(), [
     "@betteroffice/agents",
+    "@breezystack/lamejs",
     "@cursor/sdk",
     "@ff-labs/fff-node",
     "@napi-rs/keyring",
+    "@transcribe-cpp/darwin-arm64-metal",
     "ffi-rs",
     "koffi",
     "node-pty",
     "playwright-core",
+    "transcribe-cpp",
   ]);
 });

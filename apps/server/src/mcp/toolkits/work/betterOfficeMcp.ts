@@ -195,6 +195,7 @@ export function createOfficeSessionPool<S>(
       }
       sessions.delete(threadId);
       await closeSessionBounded(existing.session);
+      if (shutdown) throw new Error("BetterOffice session pool is closed.");
     }
     let timedOut = false;
     const createPromise = options.createSession(canonicalRoot);
@@ -225,9 +226,9 @@ export function createOfficeSessionPool<S>(
 
   const evictSession = async (threadId: ThreadId, session: S): Promise<void> => {
     const current = sessions.get(threadId);
-    if (current?.session === session) {
-      sessions.delete(threadId);
-    }
+    // Shutdown may already have taken ownership while the tool call was in flight.
+    if (current === undefined || current.session !== session) return;
+    sessions.delete(threadId);
     await closeSessionBounded(session);
   };
 

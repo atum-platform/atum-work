@@ -3,26 +3,20 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
 const NON_RUNTIME_NODE_MODULES_SUFFIXES = [".d.ts", ".d.mts", ".d.cts", ".map"] as const;
-const NON_RUNTIME_DOC_SUFFIXES = [".md", ".markdown"] as const;
-const PRESERVED_LEGAL_FILENAME =
-  /^(?:licen[sc]e|copying|copyright|notice|patents|unlicense)(?:[._-]|$)/iu;
+// Playwright installs Markdown skills and references at runtime. Prune only known package docs.
+const NON_RUNTIME_DOC = /^(?:readme|changelog|history|contributing)\.(?:md|markdown)$/iu;
 
 /**
- * Upstream dictation/speech/Electron-only packages omitted from Atum Work's slim macOS runtime
- * archive (`--atum-work-slim`). Atum Desktop provides dictation natively, and `apps/server/src/speech`
- * handles their absence gracefully. Playwright, native addons (`node-pty`, `@ff-labs/*`, `koffi`,
- * `ffi-rs`, `@napi-rs/keyring`), `@betteroffice/agents`, and provider SDKs stay intact.
+ * Speech cleanup and math narration fall back to word lists and TeX. The Voice settings still
+ * offer local dictation and read-aloud, so their transcription and MP3 workers must stay staged.
  */
 export const ATUM_WORK_SLIM_OMITTED_EXTERNALS = [
   "onnxruntime-node",
   "onnxruntime-common",
-  "transcribe-cpp",
-  "@transcribe-cpp/",
   "speech-rule-engine",
   "@xmldom/xmldom",
   "commander",
   "wicked-good-xpath",
-  "@breezystack/lamejs",
   "@clerk/electron-passkeys",
 ] as const;
 
@@ -31,10 +25,7 @@ export function filterAtumWorkRuntimeExternals(
 ): Record<string, string> {
   return Object.fromEntries(
     Object.entries(dependencies).filter(
-      ([name]) =>
-        !ATUM_WORK_SLIM_OMITTED_EXTERNALS.some((omitted) =>
-          omitted.endsWith("/") ? name.startsWith(omitted) : name === omitted,
-        ),
+      ([name]) => !ATUM_WORK_SLIM_OMITTED_EXTERNALS.some((omitted) => name === omitted),
     ),
   );
 }
@@ -66,12 +57,7 @@ function isPrunableNonRuntimeFile(name: string, insideBetterOffice: boolean): bo
   if (NON_RUNTIME_NODE_MODULES_SUFFIXES.some((suffix) => lower.endsWith(suffix))) {
     return true;
   }
-  if (
-    NON_RUNTIME_DOC_SUFFIXES.some((suffix) => lower.endsWith(suffix)) &&
-    !PRESERVED_LEGAL_FILENAME.test(name)
-  ) {
-    return true;
-  }
+  if (NON_RUNTIME_DOC.test(name)) return true;
   if (insideBetterOffice && lower.endsWith(".wasm") && lower !== "fontpack.wasm") {
     return true;
   }

@@ -75,7 +75,6 @@ const toBinding = (row: BindingRow): DesktopPeerBinding => ({
 
 /** A subagent's parent chain is short; the bound only stops a corrupt loop. */
 const MAX_THREAD_ANCESTORS = 64;
-const MAX_REMOVED_CACHE_ENTRIES = 2048;
 
 /**
  * Binds each peer grant and the session it becomes to the verified caller and epochs, and asks this
@@ -136,17 +135,8 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const connector = yield* CurrentDesktopPeerConnector;
   const scope = yield* Effect.scope;
-  // Confirmed removals stay refused even while the database cannot record them.
+  // These are pending writes. Only successful persistence can retire a confirmed removal.
   const removed = new Map<string, DesktopPeerRevokeReason>();
-  const rememberRemoved = (assertionId: string, reason: DesktopPeerRevokeReason) => {
-    removed.delete(assertionId);
-    removed.set(assertionId, reason);
-    while (removed.size > MAX_REMOVED_CACHE_ENTRIES) {
-      const oldest = removed.keys().next().value;
-      if (oldest === undefined) break;
-      removed.delete(oldest);
-    }
-  };
   // Notices that may still name an assertion verified before them and not yet bound.
   let notices: ReadonlyArray<DesktopPeerRevocation> = [];
   // CLI commands may run against pre-008 databases before server startup applies Atum migrations.
@@ -207,7 +197,7 @@ const make = Effect.gen(function* () {
         return { status: "revoked", reason: ended, assertionId } satisfies DesktopPeerRefAdmission;
       }
       if (answer.status !== "revoked") return answer;
-      rememberRemoved(assertionId, answer.reason);
+      removed.set(assertionId, answer.reason);
       return { ...answer, assertionId } satisfies DesktopPeerRefAdmission;
     },
     Effect.catchCause((cause) =>
@@ -319,7 +309,7 @@ const make = Effect.gen(function* () {
   const revoke: DesktopPeerAuthority["Service"]["revoke"] = Effect.fn(
     "DesktopPeerAuthority.revoke",
   )(function* (assertionId, reason) {
-    rememberRemoved(assertionId, reason);
+    removed.set(assertionId, reason);
     if (!(yield* hasTable("atum_desktop_peer_bindings"))) {
       removed.delete(assertionId);
       return Option.none();

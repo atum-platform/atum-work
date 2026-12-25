@@ -1410,6 +1410,7 @@ describe("W2b-Core Work MCP & BetterOffice Suite", () => {
 
         // 4. closeAll() does not deadlock when an in-flight call hangs past the drain timeout.
         const hungStarted = Promise.withResolvers<void>();
+        const lateFailure = Promise.withResolvers<never>();
         const hangClosed: Array<number> = [];
         const shutdownPool = createOfficeSessionPool<{ readonly id: number }>({
           createSessionTimeoutMs: 50,
@@ -1423,16 +1424,19 @@ describe("W2b-Core Work MCP & BetterOffice Suite", () => {
         const hungCall = shutdownPool
           .useSession(ThreadId.make("t-hang-shutdown"), "/ws/hang", async () => {
             hungStarted.resolve();
-            return new Promise<never>(() => undefined);
+            return lateFailure.promise;
           })
-          .catch(() => undefined);
+          .catch((error: unknown) => error);
         await hungStarted.promise;
 
-        // closeAll() resolves after closeAllTimeoutMs even though hungCall never settles.
+        // Closing the transport may reject the pending call after the drain deadline.
         await shutdownPool.closeAll();
-        expect(hangClosed).toContain(77);
+        expect(hangClosed).toEqual([77]);
         expect(shutdownPool.size()).toBe(0);
-        void hungCall;
+        const disconnected = new Error("transport closed");
+        lateFailure.reject(disconnected);
+        expect(await hungCall).toBe(disconnected);
+        expect(hangClosed).toEqual([77]);
 
         await pool.closeAll();
         await slowCreatePool.closeAll();

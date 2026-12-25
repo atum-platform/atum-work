@@ -141,7 +141,7 @@ const requireInput = Effect.fn("requireInput")(function* (inputPath: string, hin
 });
 
 /** Installed runtimes cannot rely on pnpm's store layout surviving archival. */
-const stageRuntimeExternals = Effect.fn("stageRuntimeExternals")(function* (input: {
+export const stageRuntimeExternals = Effect.fn("stageRuntimeExternals")(function* (input: {
   readonly repoRoot: string;
   readonly stageDir: string;
   readonly platform: BuildPlatform;
@@ -219,7 +219,9 @@ const stageRuntimeExternals = Effect.fn("stageRuntimeExternals")(function* (inpu
     "vp install --prod (cli archive runtime externals)",
   );
 
-  yield* pruneOnnxBindings(input.stageDir, input.platform, input.arch);
+  if ("onnxruntime-node" in dependencies) {
+    yield* pruneOnnxBindings(input.stageDir, input.platform, input.arch);
+  }
   const platformKey = cliArchivePlatformKey(input.platform, input.arch);
   const prebuildsDir = path.join(input.stageDir, "node_modules/node-pty/prebuilds");
   const foreignPrebuilds = (yield* fs
@@ -791,7 +793,7 @@ const command = Command.make(
     atumWorkSlim: Flag.Boolean("atum-work-slim").pipe(
       Flag.withDefault(false),
       Flag.withDescription(
-        "Omit optional local-dictation/speech/Electron-only externals not used by Atum Work.",
+        "Omit optional cleanup, math narration and Electron-only externals from Atum Work.",
       ),
     ),
   },

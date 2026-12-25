@@ -1,9 +1,10 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Coordinates artifact settlement identity and scans workspace root for default starter files.
+// oxlint-disable effecttsgo/node-builtin-import -- Coordinates artifact settlement identity and scans workspace root for default starter files.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 
 import type { ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
 import { buildStarterRenamedRelativePath, isDefaultStarterFileName } from "./workNamingGate.ts";
@@ -112,6 +113,11 @@ export function resetWorkArtifactRegistryForTests(): void {
   artifactIdByThreadPath.clear();
 }
 
+class WorkStarterScanError extends Schema.TaggedError<WorkStarterScanError>()(
+  "WorkStarterScanError",
+  { cause: Schema.Defect() },
+) {}
+
 /**
  * Atomically renames any remaining default starter file in the thread workspace to
  * `<Session Title>.<ext>` via `WorkFileWriter.renameStarter`. No-replace and idempotent.
@@ -122,11 +128,14 @@ export const renameWorkStarterForTitle = Effect.fn("Work.renameStarterForTitle")
   readonly sessionTitle: string;
   readonly workFileWriter: WorkFileWriter.WorkFileWriter["Service"];
   readonly workPanel?: WorkPanelService.WorkPanelService["Service"] | undefined;
-}): Effect.fn.Return<WorkFileWriter.WorkFileRenameStarterResult | null> {
+}): Effect.fn.Return<
+  WorkFileWriter.WorkFileRenameStarterResult | null,
+  WorkStarterScanError | WorkFileWriter.WorkFileWriteError
+> {
   const entries = yield* Effect.tryPromise({
     try: () => NodeFSP.readdir(input.workspaceRoot, { withFileTypes: true }),
-    catch: () => [],
-  }).pipe(Effect.orElseSucceed(() => []));
+    catch: (cause) => new WorkStarterScanError({ cause }),
+  });
 
   for (const entry of entries) {
     if (!entry.isFile() || entry.isSymbolicLink()) continue;
@@ -136,16 +145,13 @@ export const renameWorkStarterForTitle = Effect.fn("Work.renameStarterForTitle")
       sessionTitle: input.sessionTitle,
     });
     if (toRelativePath === undefined) return null;
-    const result = yield* input.workFileWriter
-      .renameStarter({
-        threadId: input.threadId,
-        workspaceRoot: input.workspaceRoot,
-        fromRelativePath: entry.name,
-        toRelativePath,
-        workPanel: input.workPanel,
-      })
-      .pipe(Effect.orElseSucceed(() => null));
-    if (result !== null) return result;
+    return yield* input.workFileWriter.renameStarter({
+      threadId: input.threadId,
+      workspaceRoot: input.workspaceRoot,
+      fromRelativePath: entry.name,
+      toRelativePath,
+      workPanel: input.workPanel,
+    });
   }
   return null;
 });

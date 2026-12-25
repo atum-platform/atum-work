@@ -415,6 +415,13 @@ it.layer(layerPlatform)("desktop peer online check", (it) => {
       const admit = sessions.admitDesktopPeer({ sessionId: peer.sessionId }, "http");
       desktop.answer = { status: "revoked", reason: "signed_out" };
       expect((yield* admit).status).toBe("revoked");
+      // Later removal notices during the same write outage must never displace this one.
+      const authority = yield* DesktopPeerAuthority.DesktopPeerAuthority;
+      yield* sql`PRAGMA query_only = ON`;
+      for (let i = 0; i < 2048; i++) {
+        yield* authority.revoke(`pending-${i}`, "signed_out").pipe(Effect.flip);
+      }
+      yield* sql`PRAGMA query_only = OFF`;
       desktop.answer = { status: "current" };
       expect((yield* admit).status).toBe("revoked");
       expect(yield* isLive(peer.sessionId)).toBe(true);

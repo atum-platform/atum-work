@@ -693,6 +693,7 @@ export class WorkPanelService extends Context.Service<
     readonly subscribeState: (
       threadId: ThreadId,
       afterRevision?: number,
+      onSubscribed?: Effect.Effect<void>,
     ) => Stream.Stream<ThreadWorkspaceState>;
     readonly disconnectConnection: (connectionId: string) => Effect.Effect<void>;
     readonly getPresence: (
@@ -1060,13 +1061,15 @@ const make = Effect.fn("WorkPanelService.make")(function* (sql: SqlClient.SqlCli
   return WorkPanelService.of({
     getState,
     reportState,
-    subscribeState: (threadId, afterRevision) =>
+    subscribeState: (threadId, afterRevision, onSubscribed) =>
       Stream.unwrap(
         Effect.gen(function* () {
           // Subscribe before the catch-up read so no write slips between snapshot and live tail.
           const subscription = yield* PubSub.subscribe(statePubSub);
           const latest =
             afterRevision === undefined ? undefined : yield* readPersistedState(threadId);
+          // Only live events carry the rename needed to transfer unsaved editor state.
+          if (onSubscribed) yield* onSubscribed;
           const live = Stream.fromSubscription(subscription).pipe(
             Stream.filter(
               (event) =>
