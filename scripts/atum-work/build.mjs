@@ -194,6 +194,7 @@ try {
     monitor,
     "--notice-dir",
     licenses,
+    "--atum-work-slim",
     "--output-dir",
     temp,
   ]);

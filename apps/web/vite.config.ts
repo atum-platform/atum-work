@@ -490,7 +490,7 @@ function dropUnreferencedAssetsPlugin(): Plugin {
         .filter(
           (file) =>
             file.type === "asset" &&
-            /\.(?:wasm|m?js)$/.test(file.fileName) &&
+            /\.(?:wasm|m?js|glb)$/.test(file.fileName) &&
             !file.names.some((name) => file.fileName.endsWith(`/${name}`)),
         )
         .map(({ fileName }) => ({
@@ -523,7 +523,7 @@ function dropUnreferencedAssetsPlugin(): Plugin {
           continue;
 
         const source = typeof content === "string" ? content : decoder.decode(content);
-        for (const match of source.matchAll(/\.(?:wasm|m?js)/g)) {
+        for (const match of source.matchAll(/\.(?:wasm|m?js|glb)/g)) {
           const end = match.index + match[0].length;
           const matches = candidatesBySuffix.get(source.substring(end - suffixLength, end));
           for (const candidate of matches ?? []) {

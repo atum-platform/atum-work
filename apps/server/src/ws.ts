@@ -1537,6 +1537,11 @@ export interface SubscribeOrchestrationV2ThreadInput {
   readonly acceptPrunedOffWindowMessages?: boolean;
 }
 
+const checkedWorkStarterRenameThreadsByWriter = new WeakMap<
+  WorkFileWriter.WorkFileWriter["Service"],
+  Set<ThreadId>
+>();
+
 export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subscribeThread")(
   function* (
     input: {
@@ -1681,30 +1686,48 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
     });
 
     // Pre-W2 titled Work sessions rename any remaining default starter file on first open after W2 (§4.3 item 1).
+    // Fork in the background and memoize per writer+thread so thread open never blocks on filesystem stat/rename I/O.
     if (Option.isSome(workFileWriter) && Option.isSome(serverSettings)) {
-      yield* Effect.gen(function* () {
-        const shell = yield* threadManagement.getThreadShell(input.threadId);
-        if (shell === null || shell.deletedAt !== null || isUntitledThreadTitle(shell.title))
-          return;
-        const settings = resolveProjectSettings(
-          yield* serverSettings.value.getSettings,
-          shell.projectId,
-        ).settings;
-        if (settings.atumSurfaceMode !== "work") return;
-        let workspaceRoot = shell.worktreePath;
-        if (workspaceRoot === null && Option.isSome(projectsService)) {
-          const project = yield* projectsService.value.getById(shell.projectId);
-          workspaceRoot = Option.isSome(project) ? project.value.workspaceRoot : null;
+      let checkedThreads = checkedWorkStarterRenameThreadsByWriter.get(workFileWriter.value);
+      if (checkedThreads === undefined) {
+        checkedThreads = new Set<ThreadId>();
+        checkedWorkStarterRenameThreadsByWriter.set(workFileWriter.value, checkedThreads);
+      }
+      if (!checkedThreads.has(input.threadId)) {
+        if (checkedThreads.size >= 512) {
+          checkedThreads.clear();
         }
-        if (workspaceRoot === null) return;
-        yield* renameWorkStarterForTitle({
-          threadId: input.threadId,
-          workspaceRoot,
-          sessionTitle: shell.title,
-          workFileWriter: workFileWriter.value,
-          workPanel: Option.getOrUndefined(workPanelService),
-        });
-      }).pipe(Effect.ignore);
+        checkedThreads.add(input.threadId);
+        const trackedThreads = checkedThreads;
+        yield* Effect.gen(function* () {
+          const shell = yield* threadManagement.getThreadShell(input.threadId);
+          if (shell === null || shell.deletedAt !== null || isUntitledThreadTitle(shell.title)) {
+            // Re-check later once an untitled thread receives its title.
+            if (shell !== null && shell.deletedAt === null) {
+              trackedThreads.delete(input.threadId);
+            }
+            return;
+          }
+          const settings = resolveProjectSettings(
+            yield* serverSettings.value.getSettings,
+            shell.projectId,
+          ).settings;
+          if (settings.atumSurfaceMode !== "work") return;
+          let workspaceRoot = shell.worktreePath;
+          if (workspaceRoot === null && Option.isSome(projectsService)) {
+            const project = yield* projectsService.value.getById(shell.projectId);
+            workspaceRoot = Option.isSome(project) ? project.value.workspaceRoot : null;
+          }
+          if (workspaceRoot === null) return;
+          yield* renameWorkStarterForTitle({
+            threadId: input.threadId,
+            workspaceRoot,
+            sessionTitle: shell.title,
+            workFileWriter: workFileWriter.value,
+            workPanel: Option.getOrUndefined(workPanelService),
+          });
+        }).pipe(Effect.ignore, Effect.forkDetach, Effect.asVoid);
+      }
     }
 
     const initialWorkPanelState = Option.isSome(workPanelService)

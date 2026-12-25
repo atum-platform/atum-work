@@ -36,6 +36,7 @@ import { windowsSystemTar } from "./lib/windows-tar.ts";
 import { resolveCatalogDependencies } from "./lib/resolve-catalog.ts";
 import {
   BETTEROFFICE_RUNTIME_FONT_OVERRIDES,
+  filterAtumWorkRuntimeExternals,
   pruneBetterOfficeServerDuplicates,
 } from "./atum-work/pruneBetterOfficeRuntime.ts";
 import { writeRuntimeNotices } from "./atum-work/runtimeNotices.ts";
@@ -146,6 +147,7 @@ const stageRuntimeExternals = Effect.fn("stageRuntimeExternals")(function* (inpu
   readonly platform: BuildPlatform;
   readonly arch: BuildArch;
   readonly version: string;
+  readonly atumWorkSlim?: boolean;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -165,8 +167,9 @@ const stageRuntimeExternals = Effect.fn("stageRuntimeExternals")(function* (inpu
       hint: "The archive stages fff's platform binary from this version.",
     });
   }
+  const selectedExternals = selectCliRuntimeExternalDependencies(serverDependencies);
   const dependencies = {
-    ...selectCliRuntimeExternalDependencies(serverDependencies),
+    ...(input.atumWorkSlim ? filterAtumWorkRuntimeExternals(selectedExternals) : selectedExternals),
     ...resolveFffNativeDependencies(input.platform, input.arch, fffNodeVersion),
     "@betteroffice/agents": "0.4.0",
   };
@@ -615,6 +618,7 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
   readonly resourceMonitorDir: Option.Option<string>;
   readonly noticeDir: Option.Option<string>;
   readonly notarySubmissionFile: Option.Option<string>;
+  readonly atumWorkSlim?: boolean;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -666,6 +670,7 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
     platform: input.platform,
     arch: input.arch,
     version: input.version,
+    atumWorkSlim: input.atumWorkSlim ?? false,
   });
 
   const pruned = yield* Effect.promise(() =>
@@ -782,6 +787,12 @@ const command = Command.make(
         "macOS: submit for notarization without waiting and write the submission id here. Publish only after await-notarization succeeds.",
       ),
       Flag.optional,
+    ),
+    atumWorkSlim: Flag.Boolean("atum-work-slim").pipe(
+      Flag.withDefault(false),
+      Flag.withDescription(
+        "Omit optional local-dictation/speech/Electron-only externals not used by Atum Work.",
+      ),
     ),
   },
   (input) => buildCliArchive(input).pipe(Effect.scoped),

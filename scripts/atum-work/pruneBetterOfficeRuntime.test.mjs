@@ -6,6 +6,7 @@ import * as NodeTest from "node:test";
 
 import {
   BETTEROFFICE_RUNTIME_FONT_OVERRIDES,
+  filterAtumWorkRuntimeExternals,
   pruneBetterOfficeServerDuplicates,
 } from "./pruneBetterOfficeRuntime.ts";
 
@@ -23,6 +24,7 @@ test("prunes browser engines and shares identical whole fonts without breaking n
 
     await write("../client/assets/NotoSerifSC.otf-a1b2c3.zst", "x".repeat(4000));
     await write("../client/assets/NotoArabic.ttf-a1b2c3.zst", "z".repeat(1000));
+    await write("../client/assets/Carlito.ttf-a1b2c3.zst", "latin-font-same");
     await write("@betteroffice/fonts-cjk/assets/NotoSerifSC/core.zst", "slice");
     await write("@betteroffice/fonts/dist/decoder/fontpack.wasm", "decoder");
     await write("@betteroffice/fonts-cjk/assets/NotoSerifSC.otf.zst", "x".repeat(4000));
@@ -44,15 +46,21 @@ test("prunes browser engines and shares identical whole fonts without breaking n
       "@betteroffice/docx-native-darwin-arm64/package.json",
       '{"name":"@betteroffice/docx-native-darwin-arm64"}',
     );
-    await write("@betteroffice/fonts-latin/assets/Carlito.ttf.zst", "latin-font");
+    await write("@betteroffice/fonts-latin/assets/Carlito.ttf.zst", "latin-font-same");
     await write("@betteroffice/fonts-latin/LICENSE", "OFL-1.1");
     await write("@betteroffice/agents/dist/mcp.js", "export const ok = true;");
     await write("@betteroffice/agents/LICENSE", "Apache-2.0");
     await write("unrelated-pkg/dist/keep.wasm", "keep-me");
+    await write("unrelated-pkg/dist/types.d.ts", "export type X = 1;");
+    await write("unrelated-pkg/dist/index.js.map", '{"version":3}');
+    await write("unrelated-pkg/README.md", "# Unrelated Package Docs");
+    await write("unrelated-pkg/CHANGELOG.markdown", "## 1.0.0");
+    await write("unrelated-pkg/LICENSE.md", "MIT License");
+    await write("unrelated-pkg/NOTICE.md", "Third-party notice");
 
     const result = await pruneBetterOfficeServerDuplicates(nm, { linkClientFonts: true });
     NodeAssert.deepEqual(result.removedDirs, ["@betteroffice/fonts-cjk/assets/NotoSerifSC"]);
-    NodeAssert.equal(result.removedFiles, 8);
+    NodeAssert.equal(result.removedFiles, 13);
     NodeAssert.ok(result.bytesReclaimed > 8700);
 
     const exists = async (rel) => {
@@ -72,6 +80,14 @@ test("prunes browser engines and shares identical whole fonts without breaking n
     );
     NodeAssert.ok(server.isFile());
     NodeAssert.equal(server.ino, client.ino);
+    const clientLatin = await NodeFSP.stat(
+      NodePath.join(root, "client/assets/Carlito.ttf-a1b2c3.zst"),
+    );
+    const serverLatin = await NodeFSP.lstat(
+      NodePath.join(nm, "@betteroffice/fonts-latin/assets/Carlito.ttf.zst"),
+    );
+    NodeAssert.ok(serverLatin.isFile());
+    NodeAssert.equal(serverLatin.ino, clientLatin.ino);
     NodeAssert.equal(await exists("@betteroffice/fonts-cjk/assets/NotoSerifSC"), false);
     NodeAssert.equal(await exists("@betteroffice/fonts-cjk/package.json"), true);
     NodeAssert.equal(await exists("@betteroffice/fonts/dist/decoder/fontpack.wasm"), true);
@@ -104,6 +120,12 @@ test("prunes browser engines and shares identical whole fonts without breaking n
     NodeAssert.equal(await exists("@betteroffice/agents/dist/mcp.js"), true);
     NodeAssert.equal(await exists("@betteroffice/agents/LICENSE"), true);
     NodeAssert.equal(await exists("unrelated-pkg/dist/keep.wasm"), true);
+    NodeAssert.equal(await exists("unrelated-pkg/dist/types.d.ts"), false);
+    NodeAssert.equal(await exists("unrelated-pkg/dist/index.js.map"), false);
+    NodeAssert.equal(await exists("unrelated-pkg/README.md"), false);
+    NodeAssert.equal(await exists("unrelated-pkg/CHANGELOG.markdown"), false);
+    NodeAssert.equal(await exists("unrelated-pkg/LICENSE.md"), true);
+    NodeAssert.equal(await exists("unrelated-pkg/NOTICE.md"), true);
   } finally {
     await NodeFSP.rm(root, { recursive: true, force: true });
   }
@@ -133,4 +155,38 @@ test("BETTEROFFICE_RUNTIME_FONT_OVERRIDES stays aligned with apps/web font pins"
   ]) {
     NodeAssert.equal(BETTEROFFICE_RUNTIME_FONT_OVERRIDES[pkg], expected);
   }
+});
+
+test("filterAtumWorkRuntimeExternals omits optional dictation/speech/electron-passkeys while keeping Playwright, native addons, BetterOffice, and provider SDKs", () => {
+  const input = {
+    "playwright-core": "1.52.0",
+    "node-pty": "1.2.0",
+    "@ff-labs/fff-node": "0.11.0",
+    "@betteroffice/agents": "0.4.0",
+    "@cursor/sdk": "1.5.5",
+    koffi: "2.9.0",
+    "ffi-rs": "1.0.0",
+    "@napi-rs/keyring": "1.2.0",
+    "onnxruntime-node": "1.31.1",
+    "onnxruntime-common": "1.31.1",
+    "transcribe-cpp": "0.1.0",
+    "@transcribe-cpp/darwin-arm64-metal": "0.1.0",
+    "speech-rule-engine": "4.0.0",
+    "@xmldom/xmldom": "0.9.0",
+    commander: "12.0.0",
+    "wicked-good-xpath": "1.3.0",
+    "@breezystack/lamejs": "1.2.1",
+    "@clerk/electron-passkeys": "0.0.3",
+  };
+  const filtered = filterAtumWorkRuntimeExternals(input);
+  NodeAssert.deepEqual(Object.keys(filtered).toSorted(), [
+    "@betteroffice/agents",
+    "@cursor/sdk",
+    "@ff-labs/fff-node",
+    "@napi-rs/keyring",
+    "ffi-rs",
+    "koffi",
+    "node-pty",
+    "playwright-core",
+  ]);
 });

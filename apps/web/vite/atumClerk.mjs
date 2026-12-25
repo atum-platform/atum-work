@@ -3,8 +3,9 @@ import * as NodeURL from "node:url";
 
 const webSrc = NodePath.resolve(NodeURL.fileURLToPath(new URL("../src", import.meta.url)));
 
-const clerkAuthBridgePath = NodePath.join(webSrc, "atum/clerkAuthBridge.ts");
+const connectAuthPath = NodePath.join(webSrc, "cloud/connectAuth.ts");
 const clerkRuntimeStubsPath = NodePath.join(webSrc, "atum/clerkRuntimeStubs.tsx");
+const CLERK_AUTH_BRIDGE_VIRTUAL_ID = "\0atum-clerk-auth-bridge";
 
 const CLERK_USE_AUTH_IMPORTERS = new Set([
   NodePath.join(webSrc, "components/cloud/ConnectOnboardingDialog.tsx"),
@@ -42,11 +43,11 @@ export function atumClerkPlugin() {
     async resolveId(source, importer, options) {
       if (!importer) return null;
       const cleanImporter = NodePath.resolve(stripQuery(importer));
-      if (cleanImporter === clerkAuthBridgePath || cleanImporter === clerkRuntimeStubsPath) {
+      if (cleanImporter === clerkRuntimeStubsPath) {
         return null;
       }
       if (source === "@clerk/react" && CLERK_USE_AUTH_IMPORTERS.has(cleanImporter)) {
-        return clerkAuthBridgePath;
+        return CLERK_AUTH_BRIDGE_VIRTUAL_ID;
       }
       if (
         !source.includes("clerkLoadFailure") &&
@@ -66,6 +67,12 @@ export function atumClerkPlugin() {
       const queryIndex = resolved.id.indexOf("?");
       const suffix = queryIndex === -1 ? "" : resolved.id.slice(queryIndex);
       return `${clerkRuntimeStubsPath}${suffix}`;
+    },
+    load(id) {
+      if (id === CLERK_AUTH_BRIDGE_VIRTUAL_ID) {
+        return `export * from "@clerk/react";\nexport { useConnectAuth as useAuth } from ${JSON.stringify(connectAuthPath)};\n`;
+      }
+      return null;
     },
   };
 }
