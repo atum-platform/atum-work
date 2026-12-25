@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off -- Resolves canonical thread workspace roots and tracks idle session timestamps for BetterOffice MCP scoping.
+// oxlint-disable effecttsgo/node-builtin-import effecttsgo/global-date -- Resolves canonical thread workspace roots and tracks idle session timestamps for BetterOffice MCP scoping.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -18,6 +18,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
 
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
@@ -29,6 +30,52 @@ export const BETTER_OFFICE_STATIC_TOOL_CATALOG: ReadonlyArray<BetterOfficeToolDe
 export const MAX_ACTIVE_SESSIONS = 12;
 export const IDLE_SESSION_TTL_MS = 5 * 60 * 1000;
 const IDLE_SWEEP_INTERVAL_MS = 60 * 1000;
+export const CREATE_SESSION_TIMEOUT_MS = 10_000;
+export const CALL_TOOL_TIMEOUT_MS = 60_000;
+export const CLOSE_ALL_DRAIN_TIMEOUT_MS = 5_000;
+
+export class OfficeSessionTimeoutError extends Schema.TaggedError<OfficeSessionTimeoutError>()(
+  "OfficeSessionTimeoutError",
+  {
+    code: Schema.Literal("ETIMEDOUT"),
+    label: Schema.String,
+    timeoutMs: Schema.Number,
+  },
+) {
+  override get message(): string {
+    return `${this.label} timed out after ${this.timeoutMs}ms.`;
+  }
+}
+
+function withTimeout<A>(
+  promise: Promise<A>,
+  timeoutMs: number,
+  label: string,
+  onTimeout?: () => void,
+): Promise<A> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
+    // oxlint-disable-next-line effecttsgo/global-timers -- Promise-based pool timeout runs outside Effect fibers.
+    timer = setTimeout(() => {
+      timedOut = true;
+      onTimeout?.();
+      reject(new OfficeSessionTimeoutError({ code: "ETIMEDOUT", label, timeoutMs }));
+    }, timeoutMs);
+    timer.unref?.();
+  });
+  // Suppress late rejections after timeout so timed-out promises never become unhandled.
+  const guarded = promise.then(
+    (value) => value,
+    (error: unknown) => {
+      if (timedOut) return undefined as unknown as A;
+      throw error;
+    },
+  );
+  return Promise.race([guarded, timeoutPromise]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
+}
 
 /** The session map is ordered by last use. A busy entry must retain its native handles. */
 export function oldestIdleOfficeThread(
@@ -50,6 +97,9 @@ export interface OfficeSessionEntry<S> {
 export interface OfficeSessionPoolOptions<S> {
   readonly maxSessions?: number;
   readonly idleTtlMs?: number;
+  readonly createSessionTimeoutMs?: number;
+  readonly callTimeoutMs?: number;
+  readonly closeAllTimeoutMs?: number;
   readonly now?: () => number;
   readonly createSession: (canonicalRoot: string) => Promise<S>;
   readonly closeSession: (session: S) => Promise<void>;
@@ -68,16 +118,19 @@ export interface OfficeSessionPool<S> {
 }
 
 /**
- * Race-free per-thread BetterOffice session pool with bounded LRU capacity (`MAX_ACTIVE_SESSIONS`)
- * and idle TTL eviction (`IDLE_SESSION_TTL_MS`). Entries are removed synchronously from the map
- * before asynchronous close so concurrent sweeps or evictions never double-close or drop an
- * in-flight session.
+ * Race-free per-thread BetterOffice session pool with bounded LRU capacity (`MAX_ACTIVE_SESSIONS`),
+ * idle TTL eviction (`IDLE_SESSION_TTL_MS`), hard create/call timeouts, poisoned-session eviction,
+ * and bounded shutdown drain. Entries are removed synchronously from the map before asynchronous
+ * close so concurrent sweeps or evictions never double-close or drop an in-flight session.
  */
 export function createOfficeSessionPool<S>(
   options: OfficeSessionPoolOptions<S>,
 ): OfficeSessionPool<S> {
   const maxSessions = options.maxSessions ?? MAX_ACTIVE_SESSIONS;
   const idleTtlMs = options.idleTtlMs ?? IDLE_SESSION_TTL_MS;
+  const createSessionTimeoutMs = options.createSessionTimeoutMs ?? CREATE_SESSION_TIMEOUT_MS;
+  const callTimeoutMs = options.callTimeoutMs ?? CALL_TOOL_TIMEOUT_MS;
+  const closeAllTimeoutMs = options.closeAllTimeoutMs ?? CLOSE_ALL_DRAIN_TIMEOUT_MS;
   const now = options.now ?? (() => Date.now());
   const sessions = new Map<ThreadId, OfficeSessionEntry<S>>();
   const pending = new Map<ThreadId, Promise<void>>();
@@ -109,9 +162,17 @@ export function createOfficeSessionPool<S>(
     return toClose;
   };
 
+  const closeSessionBounded = async (session: S): Promise<void> => {
+    await withTimeout(
+      options.closeSession(session).catch(() => undefined),
+      closeAllTimeoutMs,
+      "BetterOffice session close",
+    ).catch(() => undefined);
+  };
+
   const closeBatch = async (batch: ReadonlyArray<S>): Promise<void> => {
     if (batch.length === 0) return;
-    await Promise.all(batch.map((session) => options.closeSession(session).catch(() => undefined)));
+    await Promise.all(batch.map((session) => closeSessionBounded(session)));
   };
 
   const evictIdle = async (): Promise<number> => {
@@ -133,11 +194,25 @@ export function createOfficeSessionPool<S>(
         return existing.session;
       }
       sessions.delete(threadId);
-      await options.closeSession(existing.session).catch(() => undefined);
+      await closeSessionBounded(existing.session);
     }
-    const created = await options.createSession(canonicalRoot);
-    if (shutdown) {
-      await options.closeSession(created).catch(() => undefined);
+    let timedOut = false;
+    const createPromise = options.createSession(canonicalRoot);
+    const created = await withTimeout(
+      createPromise,
+      createSessionTimeoutMs,
+      "BetterOffice session startup",
+      () => {
+        timedOut = true;
+        // Close the late-resolving session if startup finishes after timeout so handles never leak.
+        void createPromise.then(
+          (lateSession) => closeSessionBounded(lateSession),
+          () => undefined,
+        );
+      },
+    );
+    if (timedOut || shutdown) {
+      await closeSessionBounded(created);
       throw new Error("BetterOffice session pool is closed.");
     }
     sessions.set(threadId, {
@@ -146,6 +221,14 @@ export function createOfficeSessionPool<S>(
       lastUsedAt: now(),
     });
     return created;
+  };
+
+  const evictSession = async (threadId: ThreadId, session: S): Promise<void> => {
+    const current = sessions.get(threadId);
+    if (current?.session === session) {
+      sessions.delete(threadId);
+    }
+    await closeSessionBounded(session);
   };
 
   const useSession = async <A>(
@@ -159,8 +242,15 @@ export function createOfficeSessionPool<S>(
     pending.set(threadId, done.promise);
     try {
       if (previous) await previous;
+      if (shutdown) throw new Error("BetterOffice session pool is closed.");
       const session = await getOrCreate(threadId, canonicalRoot);
-      return await fn(session);
+      try {
+        return await withTimeout(fn(session), callTimeoutMs, "BetterOffice tool call");
+      } catch (error) {
+        // Evict and close poisoned/timed-out sessions immediately instead of leaving them cached.
+        await evictSession(threadId, session);
+        throw error;
+      }
     } finally {
       const active = sessions.get(threadId);
       if (active !== undefined) {
@@ -178,11 +268,19 @@ export function createOfficeSessionPool<S>(
   };
 
   const closeAll = (): Promise<void> => {
-    shutdown ??= Promise.all(pending.values()).then(async () => {
+    shutdown ??= (async () => {
+      const inFlight = Array.from(pending.values());
+      if (inFlight.length > 0) {
+        await withTimeout(
+          Promise.all(inFlight),
+          closeAllTimeoutMs,
+          "BetterOffice shutdown drain",
+        ).catch(() => undefined);
+      }
       const active = Array.from(sessions.values(), (entry) => entry.session);
       sessions.clear();
       await closeBatch(active);
-    });
+    })();
     return shutdown;
   };
 
@@ -274,6 +372,9 @@ const resolveWorkThreadCanonicalWorkspace = Effect.fn(
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const projects = yield* ProjectService.ProjectService;
   const shell = yield* threads.getThreadShell(scope.thread.threadId).pipe(
+    Effect.tapError((cause) =>
+      Effect.logWarning("BetterOfficeMcp: failed to read calling thread.", { cause }),
+    ),
     Effect.mapError(
       () =>
         new OrchestratorMcpFailure({
@@ -291,6 +392,9 @@ const resolveWorkThreadCanonicalWorkspace = Effect.fn(
   let workspaceRoot = shell.worktreePath;
   if (workspaceRoot === null) {
     const project = yield* projects.getById(shell.projectId).pipe(
+      Effect.tapError((cause) =>
+        Effect.logWarning("BetterOfficeMcp: failed to read calling thread workspace.", { cause }),
+      ),
       Effect.mapError(
         () =>
           new OrchestratorMcpFailure({

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- End-to-end tests for W2b Work MCP tools, BetterOffice MCP, work_commit_file, and naming gate.
+// oxlint-disable effecttsgo/node-builtin-import -- End-to-end tests for W2b Work MCP tools, BetterOffice MCP, work_commit_file, and naming gate.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
@@ -45,11 +45,15 @@ import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
 import { WorkToolView } from "../../WorkToolView.ts";
 import {
   BETTER_OFFICE_STATIC_TOOL_CATALOG,
+  CALL_TOOL_TIMEOUT_MS,
+  CLOSE_ALL_DRAIN_TIMEOUT_MS,
+  CREATE_SESSION_TIMEOUT_MS,
   createOfficeSessionPool,
   IDLE_SESSION_TTL_MS,
   layerBetterOfficeToolkit,
   loadBetterOfficeToolCatalog,
   MAX_ACTIVE_SESSIONS,
+  OfficeSessionTimeoutError,
   oldestIdleOfficeThread,
 } from "./betterOfficeMcp.ts";
 import * as WorkHandlers from "./handlers.ts";
@@ -195,6 +199,7 @@ const makeW2bHarness = (input: {
     Layer.provideMerge(brokerLayer),
     Layer.provide(sqliteLayer),
   );
+  // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Minimal stub for W2b MCP handler unit test harness.
   const threadsLayer = Layer.mock(ThreadManagementService.ThreadManagementService)({
     dispatch: () => Effect.succeed({ sequence: 1, storedEvents: [] } as never),
     getThreadShell: (id) =>
@@ -207,6 +212,7 @@ const makeW2bHarness = (input: {
       ),
     getThreadRecords: () => Effect.succeed({ messages: [] } as never),
   });
+  // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Minimal stub for W2b MCP handler unit test harness.
   const projectsLayer = Layer.mock(ProjectService.ProjectService)({
     getById: (id) => Effect.succeed(id === projectId ? Option.some(project) : Option.none()),
   });
@@ -1313,6 +1319,7 @@ describe("W2b-Core Work MCP & BetterOffice Suite", () => {
           expect(count).toBe(1);
         }
         const same = ThreadId.make("concurrent");
+        // oxlint-disable-next-line effecttsgo/promise-all-in-effect -- Tests raw Promise pool concurrency directly.
         const sessions = await Promise.all(
           [1, 2].map(() => pool.useSession(same, "/ws", async (session) => session.id)),
         );
@@ -1333,6 +1340,102 @@ describe("W2b-Core Work MCP & BetterOffice Suite", () => {
         await Promise.all([use, shutdown]);
         expect(closeCount.get(nextId)).toBe(1);
         expect(pool.size()).toBe(0);
+      }),
+  );
+
+  it.effect(
+    "createOfficeSessionPool bounds create/call/shutdown timeouts and evicts poisoned sessions without leaking handles",
+    () =>
+      Effect.promise(async () => {
+        expect(CREATE_SESSION_TIMEOUT_MS).toBe(10_000);
+        expect(CALL_TOOL_TIMEOUT_MS).toBe(60_000);
+        expect(CLOSE_ALL_DRAIN_TIMEOUT_MS).toBe(5_000);
+
+        // 1. Poisoned / throwing session is immediately evicted & closed; next call gets a fresh session.
+        let nextId = 0;
+        const closed: Array<number> = [];
+        const pool = createOfficeSessionPool<{ readonly id: number }>({
+          createSessionTimeoutMs: 50,
+          callTimeoutMs: 50,
+          closeAllTimeoutMs: 60,
+          createSession: async () => ({ id: ++nextId }),
+          closeSession: async (session) => {
+            closed.push(session.id);
+          },
+        });
+
+        const t1 = ThreadId.make("t-poison");
+        await expect(
+          pool.useSession(t1, "/ws/1", async () => {
+            throw new Error("transport closed");
+          }),
+        ).rejects.toThrow("transport closed");
+        expect(pool.has(t1)).toBe(false);
+        expect(closed).toEqual([1]);
+
+        const recoveredId = await pool.useSession(t1, "/ws/1", async (session) => session.id);
+        expect(recoveredId).toBe(2);
+        expect(pool.has(t1)).toBe(true);
+
+        // 2. Hung tool call times out cleanly, evicts & closes session, and unblocks subsequent calls on the same thread.
+        await expect(
+          pool.useSession(t1, "/ws/1", async () => new Promise<never>(() => undefined)),
+        ).rejects.toBeInstanceOf(OfficeSessionTimeoutError);
+        expect(pool.has(t1)).toBe(false);
+        expect(closed).toEqual([1, 2]);
+
+        const afterTimeoutId = await pool.useSession(t1, "/ws/1", async (session) => session.id);
+        expect(afterTimeoutId).toBe(3);
+
+        // 3. Hung createSession times out and closes the late-resolving session to prevent handle leaks.
+        const lateSession = Promise.withResolvers<{ readonly id: number }>();
+        const lateClosedDone = Promise.withResolvers<void>();
+        const lateClosed: Array<number> = [];
+        const slowCreatePool = createOfficeSessionPool<{ readonly id: number }>({
+          createSessionTimeoutMs: 30,
+          callTimeoutMs: 50,
+          closeAllTimeoutMs: 60,
+          createSession: () => lateSession.promise,
+          closeSession: async (session) => {
+            lateClosed.push(session.id);
+            lateClosedDone.resolve();
+          },
+        });
+        await expect(
+          slowCreatePool.useSession(ThreadId.make("t-slow-create"), "/ws/slow", async () => "ok"),
+        ).rejects.toBeInstanceOf(OfficeSessionTimeoutError);
+        lateSession.resolve({ id: 99 });
+        await lateClosedDone.promise;
+        expect(lateClosed).toEqual([99]);
+
+        // 4. closeAll() does not deadlock when an in-flight call hangs past the drain timeout.
+        const hungStarted = Promise.withResolvers<void>();
+        const hangClosed: Array<number> = [];
+        const shutdownPool = createOfficeSessionPool<{ readonly id: number }>({
+          createSessionTimeoutMs: 50,
+          callTimeoutMs: 5_000,
+          closeAllTimeoutMs: 40,
+          createSession: async () => ({ id: 77 }),
+          closeSession: async (session) => {
+            hangClosed.push(session.id);
+          },
+        });
+        const hungCall = shutdownPool
+          .useSession(ThreadId.make("t-hang-shutdown"), "/ws/hang", async () => {
+            hungStarted.resolve();
+            return new Promise<never>(() => undefined);
+          })
+          .catch(() => undefined);
+        await hungStarted.promise;
+
+        // closeAll() resolves after closeAllTimeoutMs even though hungCall never settles.
+        await shutdownPool.closeAll();
+        expect(hangClosed).toContain(77);
+        expect(shutdownPool.size()).toBe(0);
+        void hungCall;
+
+        await pool.closeAll();
+        await slowCreatePool.closeAll();
       }),
   );
 });

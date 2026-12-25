@@ -385,3 +385,92 @@ NodeTest.test(
     }
   },
 );
+
+NodeTest.test(
+  "remote /native-consent does not misclassify missing local snapshot ENOENT as permanent 403 while preserving fail-closed security checks",
+  { timeout: 5_000 },
+  async () => {
+    const dir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "atum-forward-enoent-"));
+    const missingFile = NodePath.join(dir, "does-not-exist.json");
+    const grant = {
+      clientId: "native-client",
+      binding: { owner: "o", agent: "a", generation: "1", mac: "mac", consent_revision: 1 },
+      actor: "o",
+      audience: "owner_dm",
+      expiresAt: 9999999999999,
+      enabled: true,
+    };
+    const openSockets = new Set();
+    let mode = "valid";
+    const server = NodeHttp.createServer((_request, response) => {
+      if (mode === "hang") return;
+      if (mode === "503") {
+        response.writeHead(503, { "content-type": "application/json" });
+        response.end('{"error":"unavailable"}');
+        return;
+      }
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ grants: [grant] }));
+    });
+    server.on("connection", (socket) => {
+      openSockets.add(socket);
+      socket.on("close", () => openSockets.delete(socket));
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = server.address().port;
+    const options = {
+      endpoint: `http://127.0.0.1:${port}/ask`,
+      token: "connector-secret",
+      timeoutMs: 80,
+    };
+
+    try {
+      // 1. Healthy remote succeeds even when the local snapshot path does not exist (ENOENT).
+      mode = "valid";
+      const admitted = await forwardGrant(missingFile, grant.clientId, undefined, false, options);
+      NodeAssert.deepEqual(admitted, grant);
+      NodeAssert.equal(await lookupAtumClient(missingFile, grant.clientId, options), true);
+      NodeAssert.equal(await lookupAtumClient(missingFile, "other-client", options), false);
+
+      // 2. Hanging / 503 remote with ENOENT snapshot surfaces DesktopConnectorUnresponsiveError (503, not 403).
+      for (const failureMode of ["hang", "503"]) {
+        mode = failureMode;
+        await NodeAssert.rejects(
+          forwardGrant(missingFile, grant.clientId, undefined, false, options),
+          isDesktopConnectorUnresponsiveError,
+        );
+        await NodeAssert.rejects(
+          lookupAtumClient(missingFile, grant.clientId, options),
+          isDesktopConnectorUnresponsiveError,
+        );
+      }
+
+      // 3. Without remote connector, ENOENT still fails closed.
+      await NodeAssert.rejects(forwardGrant(missingFile, grant.clientId));
+      await NodeAssert.rejects(lookupAtumClient(missingFile, grant.clientId));
+
+      // 4. Security violations on an existing local snapshot (world-readable / symlink) still fail closed in lookupAtumClient.
+      mode = "valid";
+      const badPermFile = NodePath.join(dir, "world-readable.json");
+      await NodeFSP.writeFile(badPermFile, JSON.stringify([]), { mode: 0o644 });
+      await NodeAssert.rejects(
+        lookupAtumClient(badPermFile, grant.clientId, options),
+        /Invalid consent snapshot/,
+      );
+      const linkTarget = NodePath.join(dir, "target.json");
+      const linkFile = NodePath.join(dir, "symlink.json");
+      await NodeFSP.writeFile(linkTarget, JSON.stringify([]), { mode: 0o600 });
+      await NodeFSP.symlink(linkTarget, linkFile);
+      await NodeAssert.rejects(
+        lookupAtumClient(linkFile, grant.clientId, options),
+        /Invalid consent snapshot/,
+      );
+    } finally {
+      for (const socket of openSockets) socket.destroy();
+      if (server.listening) {
+        await new Promise((resolve) => server.close(resolve));
+      }
+      await NodeFSP.rm(dir, { recursive: true, force: true });
+    }
+  },
+);

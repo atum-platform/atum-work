@@ -704,6 +704,37 @@ it.layer(layerPlatform)("desktop peers across restarts", (it) => {
             // Also verify revokeUnbound({ all: true }) (company mode / managed policy) stays safe pre-008.
             expect(yield* authority.revokeUnbound({ all: true })).toEqual([]);
 
+            // All other DesktopPeerAuthority operations also fail closed cleanly pre-008 without SQLITE_ERROR.
+            expect(
+              yield* authority.admit({ sessionId: seeded.legacyPeerSession.sessionId }, "http"),
+            ).toEqual({ status: "denied" });
+            expect(
+              yield* authority.bindGrant(
+                makeBinding("pre-008-refused", (yield* DateTime.now).epochMilliseconds),
+                Effect.succeed({ id: "should-not-mint" }),
+              ),
+            ).toEqual(Option.none());
+            const bindSessionExit = yield* Effect.exit(
+              authority.bindSession("missing-grant", seeded.legacyPeerSession.sessionId),
+            );
+            expect(bindSessionExit._tag).toBe("Failure");
+            expect(yield* authority.revoke("pre-008-missing", "device_removed")).toEqual(
+              Option.none(),
+            );
+            expect(
+              yield* authority.revokeMatching({
+                owner: "0d9f3f1c-1111-4c1e-9d10-000000000001",
+                targetDeviceId: "0d9f3f1c-3333-4c1e-9d10-000000000003",
+                callerId: "0d9f3f1c-2222-4c1e-9d10-000000000002",
+                keep: {},
+                issuedBefore: (yield* DateTime.now).epochMilliseconds,
+                reason: "device_removed",
+              }),
+            ).toEqual([]);
+            expect(yield* authority.liveRefs).toEqual([]);
+            yield* authority.markThreads(["thread-pre-008"]);
+            expect(yield* authority.drivesThread("thread-pre-008")).toBe(false);
+
             // 4. Schema was NOT mutated prematurely before Desktop's pre-upgrade snapshot.
             expect(yield* hasDesktopPeerBindingsTable).toBe(false);
           }).pipe(

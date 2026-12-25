@@ -1,3 +1,7 @@
+// oxlint-disable effecttsgo/node-builtin-import -- recordedAtumMigrations reads atum_sql_migrations synchronously for service preflight.
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
 import * as Effect from "effect/Effect";
 import * as Migrator from "effect/sql/Migrator";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -220,14 +224,47 @@ function analyzeAtumForkHistory<Row extends MigrationRow>(
   return { status: "reconcile", forkRows };
 }
 
+/** Read the Atum migration ledger synchronously for service preflight. Returns null if unreadable. */
+export function recordedAtumMigrations(databasePath: string): ReadonlyMap<number, string> | null {
+  let db: NodeSqlite.DatabaseSync;
+  try {
+    db = new NodeSqlite.DatabaseSync(databasePath, { readOnly: true });
+  } catch {
+    if (NodeFS.existsSync(databasePath)) return null;
+    // Match recordedMigrations: the first V2 start imports state.sqlite before running migrations.
+    return NodePath.basename(databasePath) === "statev2.sqlite"
+      ? recordedAtumMigrations(NodePath.join(NodePath.dirname(databasePath), "state.sqlite"))
+      : new Map();
+  }
+  try {
+    const hasTable = db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
+      .get(ATUM_MIGRATIONS_TABLE);
+    if (hasTable === undefined) return new Map();
+    const rows = db
+      .prepare(`SELECT migration_id, name FROM ${ATUM_MIGRATIONS_TABLE} ORDER BY migration_id`)
+      .all();
+    return new Map(rows.map((row) => [Number(row.migration_id), String(row.name)]));
+  } catch {
+    return null;
+  } finally {
+    try {
+      db.close();
+    } catch {
+      // A read-only handle has nothing to flush; the result above already stands.
+    }
+  }
+}
+
 /** The upstream ledger history as startup's Atum fork reconciliation leaves it, or an error reason. */
 export function reconciledAtumForkHistory(
   history: ReadonlyArray<MigrationRow>,
+  existingAtumRows?: ReadonlyMap<number, string>,
 ):
   | { readonly ok: true; readonly history: ReadonlyArray<MigrationRow> }
   | { readonly ok: false; readonly reason: string } {
   const later = history.filter((row) => row.id >= ATUM_FORK_COLLISION_START_ID);
-  const analysis = analyzeAtumForkHistory(later);
+  const analysis = analyzeAtumForkHistory(later, existingAtumRows);
   if (analysis.status === "invalid") {
     return { ok: false, reason: analysis.reason };
   }

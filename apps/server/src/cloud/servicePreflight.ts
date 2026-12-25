@@ -3,7 +3,10 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import packageJson from "../../package.json" with { type: "json" };
-import { reconciledAtumForkHistory } from "../persistence/AtumMigrations/AtumMigrations.ts";
+import {
+  reconciledAtumForkHistory,
+  recordedAtumMigrations,
+} from "../persistence/AtumMigrations/AtumMigrations.ts";
 import { recordedMigrations } from "../persistence/databaseMigrationHead.ts";
 import { checkMigrationHistory } from "../persistence/Migrations.ts";
 import type * as ProcessRunner from "../processRunner.ts";
@@ -68,7 +71,15 @@ export function runServicePreflight(input: {
     };
   }
   if ("message" in recorded) return { status: "blocked", version, reason: recorded.message };
-  const atumReconciled = reconciledAtumForkHistory(recorded);
+  const recordedAtum = recordedAtumMigrations(input.databasePath);
+  if (recordedAtum === null) {
+    return {
+      status: "blocked",
+      version,
+      reason: `Could not read this database to confirm t3@${version} supports it.`,
+    };
+  }
+  const atumReconciled = reconciledAtumForkHistory(recorded, recordedAtum);
   if (!atumReconciled.ok) {
     return {
       status: "blocked",

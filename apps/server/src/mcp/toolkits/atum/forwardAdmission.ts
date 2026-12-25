@@ -176,15 +176,31 @@ function includesClient(rows: unknown, clientId: string): boolean {
   return rows.some((row: ForwardGrant) => row.clientId === clientId);
 }
 
+function isTransientSnapshotError(error: unknown): boolean {
+  return (
+    (typeof error === "object" &&
+      error !== null &&
+      (error as NodeJS.ErrnoException).code === "ENOENT") ||
+    (error instanceof Error && error.message === "Consent snapshot changed")
+  );
+}
+
 /** A disabled client remains native. Only a successful lookup can establish non-membership. */
 export async function lookupAtumClient(
   path: string,
   clientId: string,
   options?: NativeConsentOptions,
 ): Promise<boolean> {
-  if (includesClient(await privateJson(path), clientId)) return true;
-  // Cold bootstrap may have associated the client since the last snapshot.
   const connector = nativeConnector(options);
+  try {
+    if (includesClient(await privateJson(path), clientId)) return true;
+  } catch (error) {
+    // On cold bootstrap or atomic rotation, consult /native-consent rather than misclassifying
+    // a transient missing/rotating local snapshot as permanent 403. Security/permission errors
+    // (symlink, world-readable, malformed JSON) still fail closed immediately.
+    if (connector === undefined || !isTransientSnapshotError(error)) throw error;
+  }
+  // Cold bootstrap may have associated the client since the last snapshot.
   return connector !== undefined && includesClient(await readNativeConsent(connector), clientId);
 }
 
@@ -228,27 +244,41 @@ export async function forwardGrant(
   force = false,
   options?: NativeConsentOptions,
 ): Promise<ForwardGrant> {
-  const stamp = await NodeFSP.lstat(path, { bigint: true })
-    .then(snapshotStamp)
-    .catch((error) => {
-      cache.delete(path);
-      throw error;
-    });
   // The host can revoke consent without rewriting the local snapshot.
+  // When the live Desktop /native-consent connector is configured, consult it directly without
+  // pre-statting the local snapshot file (which is unused in remote mode and can transiently
+  // ENOENT during cold boot or rotation, misclassifying healthy/503 states as permanent 403).
   const remote = nativeConnector(options);
-  const saved = cache.get(path);
+  let stamp = "";
+  let saved: { until: number; stamp: string; rows: unknown } | undefined;
   let rows: unknown;
-  if (!remote && !force && saved && saved.stamp === stamp && saved.until > (now ?? Date.now())) {
-    rows = saved.rows;
-    // Refresh LRU position on hit.
-    cache.delete(path);
-    cache.set(path, saved);
-  } else {
+  if (remote) {
     try {
-      rows = remote ? await readNativeConsent(remote) : await privateJson(path, stamp);
+      rows = await readNativeConsent(remote);
     } catch (error) {
       cache.delete(path);
       throw error;
+    }
+  } else {
+    stamp = await NodeFSP.lstat(path, { bigint: true })
+      .then(snapshotStamp)
+      .catch((error) => {
+        cache.delete(path);
+        throw error;
+      });
+    saved = cache.get(path);
+    if (!force && saved && saved.stamp === stamp && saved.until > (now ?? Date.now())) {
+      rows = saved.rows;
+      // Refresh LRU position on hit.
+      cache.delete(path);
+      cache.set(path, saved);
+    } else {
+      try {
+        rows = await privateJson(path, stamp);
+      } catch (error) {
+        cache.delete(path);
+        throw error;
+      }
     }
   }
   if (!Array.isArray(rows)) {
