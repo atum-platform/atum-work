@@ -20,7 +20,13 @@
     "/src/atum/pet-kit/",
     "routeTree\\.gen\\.ts$"
   ],
-  "extensions": [".ts", ".tsx", ".html", ".json", ".webmanifest"],
+  "extensions": [
+    ".ts",
+    ".tsx",
+    ".html",
+    ".json",
+    ".webmanifest"
+  ],
   "files": [
     {
       "file": "gt.config.json",
@@ -330,11 +336,6 @@
       "to": "Atum Work"
     },
     {
-      "file": "../server/src/mcp/toolkits/feedback/tools.ts",
-      "from": "Send feedback to the T3 team: a T3 tool or `t3` command that misbehaved, a confusing instruction, a missing capability, or anything about T3 Code the user asks you to send. Not the user's own code. Use your own words; never quote the user's messages, code, files, or names. A report the user asks for opens a card where they approve it and choose whether to include the conversation of the `turns` you set, so call this when asked without asking first, and never paste the conversation into it.",
-      "to": "Report T3 Code tool or CLI problems, confusing guidance, missing features, or other product feedback. Paraphrase. Exclude user code and never quote messages, code, files, or names. When asked, open the approval card now. The user chooses whether to include the selected `turns`. Keep conversation text out of the report."
-    },
-    {
       "file": "../server/src/orchestration-v2/PullRequestWatchReactor.ts",
       "from": "the T3 Code server cannot use the host:",
       "to": "the Work server cannot use the host:"
@@ -423,7 +424,9 @@
     {
       "from": "T3 ",
       "to": "Atum ",
-      "skip": ["../../packages/client-runtime/src/errors/transport.ts"],
+      "skip": [
+        "../../packages/client-runtime/src/errors/transport.ts"
+      ],
       "why": "Last: catches the remaining prose (T3 server, T3 home, T3 process, T3 could not ...). The transport regex matches legacy server text and must stay."
     }
   ],
