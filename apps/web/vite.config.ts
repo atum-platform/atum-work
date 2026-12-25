@@ -1,6 +1,7 @@
 import * as NodeZlib from "node:zlib";
 
-import { atumIconAlias, atumIconsPlugin } from "./vite/atumIcons.mjs";
+import { atumIconsPlugin } from "./vite/atumIcons.mjs";
+import { atumClerkPlugin } from "./vite/atumClerk.mjs";
 import { atumI18nPlugin } from "./vite/atumI18n.mjs";
 import react from "@vitejs/plugin-react";
 import { tanstackRouter } from "@tanstack/router-plugin/vite";
@@ -489,7 +490,7 @@ function dropUnreferencedAssetsPlugin(): Plugin {
         .filter(
           (file) =>
             file.type === "asset" &&
-            /\.(?:wasm|m?js)$/.test(file.fileName) &&
+            /\.(?:wasm|m?js|glb)$/.test(file.fileName) &&
             !file.names.some((name) => file.fileName.endsWith(`/${name}`)),
         )
         .map(({ fileName }) => ({
@@ -522,7 +523,7 @@ function dropUnreferencedAssetsPlugin(): Plugin {
           continue;
 
         const source = typeof content === "string" ? content : decoder.decode(content);
-        for (const match of source.matchAll(/\.(?:wasm|m?js)/g)) {
+        for (const match of source.matchAll(/\.(?:wasm|m?js|glb)/g)) {
           const end = match.index + match[0].length;
           const matches = candidatesBySuffix.get(source.substring(end - suffixLength, end));
           for (const candidate of matches ?? []) {
@@ -624,6 +625,7 @@ export default defineConfig(({ command, mode }) => {
     assetsInclude: ["**/*.wasm"],
     plugins: [
       process.env.VITE_ATUM_WORK_BUILD === "1" ? atumIconsPlugin() : undefined,
+      process.env.VITE_ATUM_WORK_BUILD === "1" ? atumClerkPlugin() : undefined,
       process.env.VITE_ATUM_WORK_BUILD === "1" ? atumI18nPlugin() : undefined,
       bootstrapTitlePlugin(),
       devCompressionPlugin(),
@@ -699,7 +701,6 @@ export default defineConfig(({ command, mode }) => {
     },
     resolve: {
       tsconfigPaths: true,
-      alias: process.env.VITE_ATUM_WORK_BUILD === "1" ? [atumIconAlias] : [],
       dedupe: ["react", "react-dom"],
     },
     // Dev transforms default to esnext, so Safari gets `using` it cannot parse.

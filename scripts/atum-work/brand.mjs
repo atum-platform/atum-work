@@ -23,10 +23,16 @@ function resolveBelow(root, file) {
   return path;
 }
 
-// Map paths are relative to apps/web. The web bundle also compiles these packages' copy.
-// brand-map.mjs runs tokens only over web, shared and client-runtime; contracts takes explicit
-// message-text entries, never schema shapes or literals.
-const brandRoots = ["apps/web", "packages/shared", "packages/client-runtime", "packages/contracts"];
+// Map paths are relative to apps/web. The web bundle also compiles these packages' copy, and
+// explicit server entries own brand-only server/CLI copy while assertProviderIdentity guards
+// upstream provider-facing identity literals.
+const brandRoots = [
+  "apps/web",
+  "apps/server/src",
+  "packages/shared",
+  "packages/client-runtime",
+  "packages/contracts",
+];
 
 function resolveBrandTarget(repo, file) {
   const path = NodePath.resolve(repo, "apps/web", file);

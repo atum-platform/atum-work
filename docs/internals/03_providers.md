@@ -74,9 +74,6 @@ and permission claims match what the protocol can enforce.
   bypass a provider's sandbox or approval rules.
 - **T3 MCP tools.** Inject the thread's authenticated MCP server so agents can reach T3 tools, and
   keep turns working if that server is unreachable.
-- **Unattended Claude attachments.** Safe mode suppresses startup MCP configuration. Keep it
-  enabled and register the one authorized Hermes server over the SDK control stream before
-  submitting the first prompt. The required attachment must register before the run can proceed.
 
 ## Model manifest
 
@@ -116,7 +113,3 @@ Traps that have broken multiple adapters:
   available) rather than generic failures.
 - **Symlinked workspaces.** Test symlinked paths (such as macOS `/tmp`); providers that compare
   canonical paths break if cwd handling disagrees.
-
-### Antigravity sign-in in embedded Work
-
-The Work settings panel uses the owner preload's optional `copyAntigravitySignIn` action when available. The trusted host validates the active owner's provider authorization link and writes it during a user-initiated copy. The standalone page and older hosts continue to use the web copy helper. The Antigravity code flow submits the code to the provider driver, and the driver owns cancellation and authentication status. Sign-in methods that require browser consent still use the existing consent response.

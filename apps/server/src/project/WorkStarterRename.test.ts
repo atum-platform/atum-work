@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Tests atomic starter rename, dual-path locks, in-flight settlement waiting, and pre-W2 trigger.
+// oxlint-disable effecttsgo/node-builtin-import -- Tests atomic starter rename, dual-path locks, in-flight settlement waiting, and pre-W2 trigger.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -464,16 +464,19 @@ describe("Atomic Starter Rename (W2b §4.3 item 1, §5.6)", () => {
             const writer = yield* WorkFileWriter.WorkFileWriter;
             const panel = yield* WorkPanelService.WorkPanelService;
 
-            // First open after W2 triggers starter rename.
-            const first = yield* renameWorkStarterForTitle({
+            // Even a rename that finishes before the live stream is pulled must carry the
+            // path transition, which is absent from the persisted catch-up snapshot.
+            const rename = renameWorkStarterForTitle({
               threadId,
               workspaceRoot: workspace,
               sessionTitle: "Annual Budget Forecast",
               workFileWriter: writer,
               workPanel: panel,
             });
-            expect(first).toMatchObject({
-              status: "renamed",
+            const [first] = yield* panel
+              .subscribeState(threadId, 0, rename.pipe(Effect.orDie, Effect.asVoid))
+              .pipe(Stream.take(1), Stream.runCollect);
+            expect(first?.renamed).toMatchObject({
               from: "Workbook.xlsx",
               to: "Annual Budget Forecast.xlsx",
             });

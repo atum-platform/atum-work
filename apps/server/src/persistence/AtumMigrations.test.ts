@@ -1226,4 +1226,76 @@ describe("AtumMigrations", () => {
         }
       }),
   );
+
+  it.effect(
+    "servicePreflight validates atum_sql_migrations and blocks unknown, conflicting, or non-contiguous Atum ledgers",
+    () =>
+      Effect.gen(function* () {
+        const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "atum-preflight-"));
+        const dbPath = NodePath.join(tempDir, "state.sqlite");
+        const v2DbPath = NodePath.join(tempDir, "statev2.sqlite");
+        const preflight = (target = dbPath) =>
+          runServicePreflight({
+            databasePath: target,
+            launcherProtocol: SERVICE_LAUNCHER_PROTOCOL,
+          });
+        try {
+          yield* runMigrations().pipe(
+            Effect.provide(layerFromPath(dbPath).pipe(Layer.provide(NodeServices.layer))),
+          );
+
+          // Valid upstream + Atum ledgers pass preflight.
+          assert.strictEqual(preflight().status, "ready");
+
+          // 1. Unknown newer Atum migration id blocks preflight (and statev2 fallback inherits the block).
+          yield* Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            yield* sql`
+              INSERT INTO ${sql(ATUM_MIGRATIONS_TABLE)} (migration_id, name)
+              VALUES (99, 'FutureAtumMigration')
+            `;
+          }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
+          const newerBlocked = preflight();
+          assert.strictEqual(newerBlocked.status, "blocked");
+          if (newerBlocked.status === "blocked") {
+            assert.include(newerBlocked.reason, "99_FutureAtumMigration");
+          }
+          assert.deepStrictEqual(preflight(v2DbPath), newerBlocked);
+
+          // 2. Conflicting Atum migration name blocks preflight.
+          yield* Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            yield* sql`DELETE FROM ${sql(ATUM_MIGRATIONS_TABLE)} WHERE migration_id = 99`;
+            yield* sql`
+              UPDATE ${sql(ATUM_MIGRATIONS_TABLE)}
+              SET name = 'CorruptedAtumName'
+              WHERE migration_id = 8
+            `;
+          }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
+          const nameConflict = preflight();
+          assert.strictEqual(nameConflict.status, "blocked");
+          if (nameConflict.status === "blocked") {
+            assert.include(nameConflict.reason, "8_CorruptedAtumName");
+          }
+
+          // 3. Non-contiguous Atum migration ledger blocks preflight.
+          yield* Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            yield* sql`
+              UPDATE ${sql(ATUM_MIGRATIONS_TABLE)}
+              SET name = 'DesktopPeerBindings'
+              WHERE migration_id = 8
+            `;
+            yield* sql`DELETE FROM ${sql(ATUM_MIGRATIONS_TABLE)} WHERE migration_id = 7`;
+          }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
+          const gapBlocked = preflight();
+          assert.strictEqual(gapBlocked.status, "blocked");
+          if (gapBlocked.status === "blocked") {
+            assert.include(gapBlocked.reason, "7_CompanyDoor");
+          }
+        } finally {
+          NodeFS.rmSync(tempDir, { recursive: true, force: true });
+        }
+      }),
+  );
 });

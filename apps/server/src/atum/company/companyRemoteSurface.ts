@@ -1,5 +1,5 @@
 /** Company-mode remote surface isolation: 404 non-company tunnel routes, no /mcp or phone door (§4.3). */
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Dedicated loopback tunnel ingress server in company mode.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Dedicated loopback tunnel ingress server in company mode.
 import * as NodeHttp from "node:http";
 
 import * as Context from "effect/Context";
@@ -9,7 +9,8 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
-import { MCP_HTTP_PATH, WORK_AGENT_MCP_PATH } from "../../httpCors.ts";
+import { MCP_HTTP_PATH } from "../../httpCors.ts";
+import { WORK_AGENT_MCP_PATH } from "../../mcp/WorkToolView.ts";
 import { requestUrl } from "../../requestUrl.ts";
 import { DESKTOP_PEER_PAIRING_SUBJECT } from "../desktopPeer/protocol.ts";
 import { CompanyMode, isCompanyDoorMounted } from "./companyMode.ts";

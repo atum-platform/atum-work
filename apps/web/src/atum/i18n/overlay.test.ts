@@ -202,5 +202,27 @@ describe("Atum i18n overlay", () => {
       {},
     );
     expect(unrelated).toBeNull();
+
+    // Production builds stub unshipped non-Work locale catalogs while preserving shipped Work locales.
+    const configResolved = plugin.configResolved as (config: { command: string }) => void;
+    configResolved({ command: "build" });
+    const ruId = stockInitializeI18nPath.replace("initializeI18n.ts", "translations/ru.json");
+    const jaId = stockInitializeI18nPath.replace("initializeI18n.ts", "translations/ja.json");
+    const stubbedRu = await resolveId.call(
+      { resolve: async () => ({ id: ruId }) },
+      "../../i18n/translations/ru.json",
+      "/repo/apps/web/src/atum/i18n/overlay.ts",
+      {},
+    );
+    expect(stubbedRu).toBe("\0atum-work-empty-locale");
+    const keptJa = await resolveId.call(
+      { resolve: async () => ({ id: jaId }) },
+      "../../i18n/translations/ja.json",
+      "/repo/apps/web/src/atum/i18n/overlay.ts",
+      {},
+    );
+    expect(keptJa).toBeNull();
+    const load = plugin.load as (id: string) => string | null;
+    expect(load("\0atum-work-empty-locale")).toBe("export default {};");
   });
 });

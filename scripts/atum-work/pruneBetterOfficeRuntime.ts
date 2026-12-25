@@ -2,7 +2,33 @@
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
-const NON_RUNTIME_SERVER_SUFFIXES = [".d.ts", ".d.mts", ".map"] as const;
+const NON_RUNTIME_NODE_MODULES_SUFFIXES = [".d.ts", ".d.mts", ".d.cts", ".map"] as const;
+// Playwright installs Markdown skills and references at runtime. Prune only known package docs.
+const NON_RUNTIME_DOC = /^(?:readme|changelog|history|contributing)\.(?:md|markdown)$/iu;
+
+/**
+ * Speech cleanup and math narration fall back to word lists and TeX. The Voice settings still
+ * offer local dictation and read-aloud, so their transcription and MP3 workers must stay staged.
+ */
+export const ATUM_WORK_SLIM_OMITTED_EXTERNALS = [
+  "onnxruntime-node",
+  "onnxruntime-common",
+  "speech-rule-engine",
+  "@xmldom/xmldom",
+  "commander",
+  "wicked-good-xpath",
+  "@clerk/electron-passkeys",
+] as const;
+
+export function filterAtumWorkRuntimeExternals(
+  dependencies: Readonly<Record<string, string>>,
+): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(dependencies).filter(
+      ([name]) => !ATUM_WORK_SLIM_OMITTED_EXTERNALS.some((omitted) => name === omitted),
+    ),
+  );
+}
 
 /**
  * Pin BetterOffice font packages in the standalone CLI runtime stage to the exact version pinned
@@ -26,6 +52,18 @@ async function isDirectory(path: string) {
   return (await NodeFSP.lstat(path).catch(() => undefined))?.isDirectory() === true;
 }
 
+function isPrunableNonRuntimeFile(name: string, insideBetterOffice: boolean): boolean {
+  const lower = name.toLowerCase();
+  if (NON_RUNTIME_NODE_MODULES_SUFFIXES.some((suffix) => lower.endsWith(suffix))) {
+    return true;
+  }
+  if (NON_RUNTIME_DOC.test(name)) return true;
+  if (insideBetterOffice && lower.endsWith(".wasm") && lower !== "fontpack.wasm") {
+    return true;
+  }
+  return false;
+}
+
 async function clientFonts(nodeModulesDir: string) {
   const client = NodePath.join(NodePath.dirname(nodeModulesDir), "client");
   const assets = NodePath.join(client, "assets");
@@ -47,11 +85,12 @@ export async function pruneBetterOfficeServerDuplicates(
   nodeModulesDir: string,
   options: { readonly linkClientFonts: boolean } = { linkClientFonts: false },
 ): Promise<BetterOfficePruneResult> {
-  const scopeDir = NodePath.join(nodeModulesDir, "@betteroffice");
-  if (!(await isDirectory(nodeModulesDir)) || !(await isDirectory(scopeDir))) {
+  if (!(await isDirectory(nodeModulesDir))) {
     return { removedDirs: [], removedFiles: 0, bytesReclaimed: 0 };
   }
 
+  const scopeDir = NodePath.join(nodeModulesDir, "@betteroffice");
+  const hasBetterOffice = await isDirectory(scopeDir);
   const removedDirs: Array<string> = [];
   let removedFiles = 0;
   let bytesReclaimed = 0;
@@ -65,60 +104,59 @@ export async function pruneBetterOfficeServerDuplicates(
 
   // Only the standalone Mac tar preserves hardlinks. npm and Windows ZIP need regular files.
   // Native engines probe package-relative paths even when the browser ships identical fonts.
-  const fonts = options.linkClientFonts ? await clientFonts(nodeModulesDir) : undefined;
-  for (const pkg of ["fonts-cjk", "fonts-intl"]) {
-    const root = NodePath.join(scopeDir, pkg);
-    const assets = NodePath.join(root, "assets");
-    if (!(await isDirectory(root)) || !(await isDirectory(assets))) continue;
-    const entries = await NodeFSP.readdir(assets, { withFileTypes: true });
-    for (const entry of entries) {
-      const file = NodePath.join(assets, entry.name);
-      // Like wholeCjkFontsOnlyPlugin, the native renderers load whole faces, never slices.
-      if (
-        pkg === "fonts-cjk" &&
-        entry.isDirectory() &&
-        entries.some((face) => face.isFile() && face.name === `${entry.name}.otf.zst`)
-      ) {
-        const slices = await NodeFSP.readdir(file, { withFileTypes: true });
+  if (hasBetterOffice) {
+    const fonts = options.linkClientFonts ? await clientFonts(nodeModulesDir) : undefined;
+    for (const pkg of ["fonts-cjk", "fonts-intl", "fonts-latin"]) {
+      const root = NodePath.join(scopeDir, pkg);
+      const assets = NodePath.join(root, "assets");
+      if (!(await isDirectory(root)) || !(await isDirectory(assets))) continue;
+      const entries = await NodeFSP.readdir(assets, { withFileTypes: true });
+      for (const entry of entries) {
+        const file = NodePath.join(assets, entry.name);
+        // Like wholeCjkFontsOnlyPlugin, the native renderers load whole faces, never slices.
         if (
-          !slices.every(
-            (slice) =>
-              slice.isFile() && (slice.name === "slices.json" || slice.name.endsWith(".zst")),
+          pkg === "fonts-cjk" &&
+          entry.isDirectory() &&
+          entries.some((face) => face.isFile() && face.name === `${entry.name}.otf.zst`)
+        ) {
+          const slices = await NodeFSP.readdir(file, { withFileTypes: true });
+          if (
+            !slices.every(
+              (slice) =>
+                slice.isFile() && (slice.name === "slices.json" || slice.name.endsWith(".zst")),
+            )
           )
-        )
-          continue;
-        for (const slice of slices) await removeFile(NodePath.join(file, slice.name));
-        await NodeFSP.rmdir(file);
-        removedDirs.push(`@betteroffice/${pkg}/assets/${entry.name}`);
-      } else if (fonts && entry.isFile() && entry.name.endsWith(".zst")) {
-        const stat = await NodeFSP.lstat(file);
-        for (const match of fonts.get(stat.size) ?? []) {
-          const client = await NodeFSP.lstat(match);
-          if (client.ino === stat.ino && client.dev === stat.dev) break;
-          if (!(await NodeFSP.readFile(file)).equals(await NodeFSP.readFile(match))) continue;
-          await removeFile(file);
-          await NodeFSP.link(match, file);
-          break;
+            continue;
+          for (const slice of slices) await removeFile(NodePath.join(file, slice.name));
+          await NodeFSP.rmdir(file);
+          removedDirs.push(`@betteroffice/${pkg}/assets/${entry.name}`);
+        } else if (fonts && entry.isFile() && entry.name.endsWith(".zst")) {
+          const stat = await NodeFSP.lstat(file);
+          for (const match of fonts.get(stat.size) ?? []) {
+            const client = await NodeFSP.lstat(match);
+            if (client.ino === stat.ino && client.dev === stat.dev) break;
+            if (!(await NodeFSP.readFile(file)).equals(await NodeFSP.readFile(match))) continue;
+            await removeFile(file);
+            await NodeFSP.link(match, file);
+            break;
+          }
         }
       }
     }
   }
 
-  async function walkAndPrune(dir: string): Promise<void> {
+  async function walkAndPrune(dir: string, insideBetterOffice: boolean): Promise<void> {
     for (const entry of await NodeFSP.readdir(dir, { withFileTypes: true })) {
+      if (entry.isSymbolicLink()) continue;
       const child = NodePath.join(dir, entry.name);
       if (entry.isDirectory()) {
-        await walkAndPrune(child);
-      } else if (
-        entry.isFile() &&
-        (NON_RUNTIME_SERVER_SUFFIXES.some((suffix) => entry.name.endsWith(suffix)) ||
-          (entry.name.endsWith(".wasm") && entry.name !== "fontpack.wasm"))
-      ) {
+        await walkAndPrune(child, insideBetterOffice || child === scopeDir);
+      } else if (entry.isFile() && isPrunableNonRuntimeFile(entry.name, insideBetterOffice)) {
         await removeFile(child);
       }
     }
   }
 
-  await walkAndPrune(scopeDir);
+  await walkAndPrune(nodeModulesDir, false);
   return { removedDirs, removedFiles, bytesReclaimed };
 }

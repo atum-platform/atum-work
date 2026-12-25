@@ -137,8 +137,8 @@ import {
   delegatedTaskRuns,
   runOutcome,
 } from "../orchestration-v2/RestartBackgroundNote.ts";
-import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import type * as ThreadMessageIntake from "../orchestration-v2/ThreadMessageIntake.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as AttachmentClaims from "../orchestration-v2/AttachmentClaims.ts";
 import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
@@ -212,8 +212,6 @@ const THREAD_PULL_REQUEST_PREVIEW_LIMIT = 5;
 const THREAD_RESULT_MAX_BYTES = 30_000;
 const MAX_INLINE_FINAL_MESSAGE_BYTES = 65_536;
 const MAX_WAIT_INLINE_INTERIMS = 16;
-
-const titleGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 function promptTitle(prompt: string): string {
   const line = firstLineTitle(prompt) ?? "";

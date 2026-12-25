@@ -1,5 +1,5 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { useConnectAuth as useAuth } from "~/cloud/connectAuth";
+import { useAuth } from "@clerk/react";
 import { useAtomValue } from "@effect/atom-react";
 import {
   managedCapabilityDenial,
@@ -479,15 +479,7 @@ function GateScreen({
             <p className="text-sm text-muted-foreground">{turnOnHere.reason}</p>
           ) : (
             <div className="space-y-2 text-sm">
-              {import.meta.env.VITE_ATUM_WORK_BUILD === "1" ? (
-                <p>
-                  <T>
-                    Open Sharing & access on <Var>{name}</Var> to connect this environment.
-                  </T>
-                </p>
-              ) : (
-                <CommandBlock command="t3 connect link" />
-              )}
+              <CommandBlock command="t3 connect link" />
               <p>
                 <T>
                   Restart T3 Code on <Var>{name}</Var>.

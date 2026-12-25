@@ -11,6 +11,14 @@ keeps its managed provider isolation, relay wait and error handling, and desktop
 Docs, Sheets, Slides and Design studios remain opt-in. Preserve the `0.5.0` font overrides
 when validating BetterOffice pruning in the staged CLI archive.
 
+The Work archive passes `--atum-work-slim`. Its Voice settings still use the server for
+local transcription and MP3 encoding, so keep `transcribe-cpp` and `@breezystack/lamejs`.
+Without ONNX or Speech Rule Engine, transcript cleanup uses word lists and formulas use
+TeX. Only run the ONNX binding cleanup when the staged manifest includes the package.
+Playwright installs skills from Markdown, so limit Markdown removal to known package docs.
+Run `cd scripts && vp test run atum-work/slimArchive.test.ts` for a small staging check
+with a substitute installer. The macOS archive smoke test still verifies installed binaries.
+
 The preview panel reads binary write support directly from the selected environment's config.
 The enabled-environment catalog can be empty while a draft already has its own config. Verify
 the HTML editor in Work and the unchanged preview in Code with the browser parity gate.

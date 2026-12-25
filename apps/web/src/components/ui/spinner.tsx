@@ -11,8 +11,7 @@ const spinnerVariants = cva("motion-safe:visible-animate-spin", {
       xs: "size-3",
       sm: "size-3.5",
       md: "size-4",
-      // ak-spinner--lg: a Work build's Kit spinner takes its large size (22px) for an area wait.
-      lg: "size-5 ak-spinner--lg",
+      lg: "size-5",
     },
     tone: {
       current: "",

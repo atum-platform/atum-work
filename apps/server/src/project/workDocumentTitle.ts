@@ -1,9 +1,9 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Reads bounded workspace deliverable files to extract human document titles.
+// oxlint-disable effecttsgo/node-builtin-import -- Reads bounded workspace deliverable files to extract human document titles.
 import * as NodePath from "node:path";
+import type * as NodeStream from "node:stream";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-
-import { openZipArchive } from "../zipArchive.ts";
+import * as Yauzl from "yauzl";
 
 class DocumentTitleReadError extends Schema.TaggedError<DocumentTitleReadError>()(
   "DocumentTitleReadError",
@@ -211,10 +211,96 @@ const extractXlsxFirstSheetTitle = (xml: string): string | undefined => {
   return undefined;
 };
 
+const openZipBuffer = Effect.fn("workDocumentTitle.openZipBuffer")(function* <E>(
+  source: Buffer,
+  makeError: (detail: string, cause: unknown) => E,
+) {
+  const opened = yield* Effect.acquireRelease(
+    Effect.callback<
+      {
+        readonly zip: Yauzl.ZipFile;
+        readonly error: () => E | undefined;
+        readonly close: Effect.Effect<void>;
+      },
+      E
+    >((resume) => {
+      Yauzl.fromBuffer(
+        source,
+        {
+          lazyEntries: true,
+          autoClose: false,
+          validateEntrySizes: true,
+          strictFileNames: true,
+        },
+        (error, zip) => {
+          if (error || !zip) {
+            resume(Effect.fail(makeError("Could not open the verified archive.", error)));
+            return;
+          }
+          let archiveError: E | undefined;
+          zip.on("error", (cause: unknown) => {
+            archiveError = makeError("The archive could not be read.", cause);
+          });
+          resume(
+            Effect.succeed({
+              zip,
+              error: () => archiveError,
+              close: Effect.sync(() => zip.close()),
+            }),
+          );
+        },
+      );
+    }),
+    (entry) => entry.close,
+  );
+
+  const next = Effect.callback<Yauzl.Entry | null, E>((resume) => {
+    const existingError = opened.error();
+    if (existingError !== undefined) {
+      resume(Effect.fail(existingError));
+      return;
+    }
+    const onEntry = (entry: Yauzl.Entry) => {
+      cleanup();
+      resume(Effect.succeed(entry));
+    };
+    const onEnd = () => {
+      cleanup();
+      resume(Effect.succeed(null));
+    };
+    const onError = (cause: unknown) => {
+      cleanup();
+      resume(Effect.fail(makeError("The archive could not be read.", cause)));
+    };
+    const cleanup = () => {
+      opened.zip.removeListener("entry", onEntry);
+      opened.zip.removeListener("end", onEnd);
+      opened.zip.removeListener("error", onError);
+    };
+    opened.zip.once("entry", onEntry);
+    opened.zip.once("end", onEnd);
+    opened.zip.once("error", onError);
+    opened.zip.readEntry();
+  });
+
+  const streamEntry = (entry: Yauzl.Entry) =>
+    Effect.callback<NodeStream.Readable, E>((resume) => {
+      opened.zip.openReadStream(entry, (error, stream) => {
+        if (error || !stream) {
+          resume(Effect.fail(makeError(`Could not read ${entry.fileName}.`, error)));
+          return;
+        }
+        resume(Effect.succeed(stream));
+      });
+    });
+
+  return { next, streamEntry };
+});
+
 const readOoxmlTitleEntries = (bytes: Uint8Array, wantedEntries: ReadonlySet<string>) =>
   Effect.scoped(
     Effect.gen(function* () {
-      const archive = yield* openZipArchive(
+      const archive = yield* openZipBuffer(
         Buffer.from(bytes),
         (detail, cause) => new DocumentTitleReadError({ detail, cause }),
       );

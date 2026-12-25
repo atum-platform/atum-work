@@ -1537,6 +1537,11 @@ export interface SubscribeOrchestrationV2ThreadInput {
   readonly acceptPrunedOffWindowMessages?: boolean;
 }
 
+const checkedWorkStarterRenameThreadsByWriter = new WeakMap<
+  WorkFileWriter.WorkFileWriter["Service"],
+  { readonly pending: Set<ThreadId>; readonly checked: Set<ThreadId> }
+>();
+
 export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subscribeThread")(
   function* (
     input: {
@@ -1589,7 +1594,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
                 ),
               ),
               workPanelService.value
-                .subscribeState(input.threadId, initialWorkPanelState?.revision ?? 0)
+                .subscribeState(input.threadId, initialWorkPanelState?.revision ?? 0, startRename)
                 .pipe(
                   Stream.map((state): OrchestrationV2ThreadStreamItem => ({
                     kind: "work-panel-state",
@@ -1681,11 +1686,23 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
     });
 
     // Pre-W2 titled Work sessions rename any remaining default starter file on first open after W2 (§4.3 item 1).
-    if (Option.isSome(workFileWriter) && Option.isSome(serverSettings)) {
+    // Fork in the background and memoize per writer+thread so thread open never blocks on filesystem stat/rename I/O.
+    const startRename = Effect.gen(function* () {
+      if (Option.isNone(workFileWriter) || Option.isNone(serverSettings)) return;
+      const writer = workFileWriter.value;
+      const checks = checkedWorkStarterRenameThreadsByWriter.get(writer) ?? {
+        pending: new Set<ThreadId>(),
+        checked: new Set<ThreadId>(),
+      };
+      checkedWorkStarterRenameThreadsByWriter.set(writer, checks);
+      const { pending, checked } = checks;
+      if (pending.has(input.threadId) || checked.has(input.threadId)) return;
+      pending.add(input.threadId);
       yield* Effect.gen(function* () {
         const shell = yield* threadManagement.getThreadShell(input.threadId);
-        if (shell === null || shell.deletedAt !== null || isUntitledThreadTitle(shell.title))
+        if (shell === null || shell.deletedAt !== null || isUntitledThreadTitle(shell.title)) {
           return;
+        }
         const settings = resolveProjectSettings(
           yield* serverSettings.value.getSettings,
           shell.projectId,
@@ -1701,11 +1718,21 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
           threadId: input.threadId,
           workspaceRoot,
           sessionTitle: shell.title,
-          workFileWriter: workFileWriter.value,
+          workFileWriter: writer,
           workPanel: Option.getOrUndefined(workPanelService),
         });
-      }).pipe(Effect.ignore);
-    }
+        if (checked.size >= 512) checked.clear();
+        checked.add(input.threadId);
+      }).pipe(
+        Effect.catchCause(() =>
+          Effect.logWarning("Work starter rename failed. The next open will retry.", {
+            threadId: input.threadId,
+          }),
+        ),
+        Effect.ensuring(Effect.sync(() => pending.delete(input.threadId))),
+      );
+    }).pipe(Effect.forkDetach, Effect.asVoid);
+    if (Option.isNone(workPanelService)) yield* startRename;
 
     const initialWorkPanelState = Option.isSome(workPanelService)
       ? yield* workPanelService.value.getState(input.threadId)
