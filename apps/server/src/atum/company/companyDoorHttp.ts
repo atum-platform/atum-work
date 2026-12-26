@@ -665,37 +665,33 @@ export function makeCompanyDoorRawHandler(door: CompanyDoorServiceShape): Compan
           return;
         }
       }
+      // A drained IncomingMessage also emits close while its response is still live.
+      if (res.writableEnded || res.destroyed || (req.destroyed && !req.complete)) return;
       const ac = new AbortController();
-      const onClose = () => {
-        if (!res.writableEnded) {
-          ac.abort();
-        }
+      const onRequestClose = () => {
+        if (!req.complete) ac.abort();
       };
-      req.on("close", onClose);
-      res.on("close", onClose);
-      if (req.destroyed || res.destroyed) {
-        ac.abort();
-      }
+      const onResponseClose = () => ac.abort();
+      req.on("close", onRequestClose);
+      res.on("close", onResponseClose);
       try {
-        sendJson(
-          res,
-          await Effect.runPromise(
-            door.pollThreadEvents({
-              admitted,
-              threadId: decodeParam(parts[1]),
-              after: searchParams.get("after"),
-              waitSeconds,
-            }),
-            { signal: ac.signal },
-          ),
+        const response = await Effect.runPromise(
+          door.pollThreadEvents({
+            admitted,
+            threadId: decodeParam(parts[1]),
+            after: searchParams.get("after"),
+            waitSeconds,
+          }),
+          { signal: ac.signal },
         );
+        if (!ac.signal.aborted) sendJson(res, response);
       } catch (error) {
         if (!ac.signal.aborted) {
           throw error;
         }
       } finally {
-        req.off("close", onClose);
-        res.off("close", onClose);
+        req.off("close", onRequestClose);
+        res.off("close", onResponseClose);
       }
       return;
     }

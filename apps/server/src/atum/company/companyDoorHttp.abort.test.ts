@@ -49,6 +49,7 @@ function makeStubDoor(
 }
 
 class FakeIncomingMessage extends NodeEvents.EventEmitter {
+  complete = false;
   method = "GET";
   url = `${COMPANY_WORK_DOOR_PREFIX}/threads/t1/events?wait=25`;
   headers: Record<string, string> = {
@@ -83,38 +84,79 @@ class FakeServerResponse extends NodeEvents.EventEmitter {
   }
 }
 
-it.effect("interrupts long-poll fiber when tunnel client closes connection mid-poll", () =>
+it.effect.each(["request", "response"] as const)(
+  "interrupts a long poll on %s disconnect",
+  (side) =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>();
+      const interrupted = yield* Deferred.make<void>();
+
+      const door = makeStubDoor(() =>
+        Effect.gen(function* () {
+          yield* Deferred.succeed(started, undefined);
+          return yield* Effect.never.pipe(
+            Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined).pipe(Effect.asVoid)),
+          );
+        }),
+      );
+
+      const handler = makeCompanyDoorRawHandler(door);
+      const req = new FakeIncomingMessage();
+      const res = new FakeServerResponse();
+
+      const handlerPromise = handler(
+        req as unknown as NodeHttp.IncomingMessage,
+        res as unknown as NodeHttp.ServerResponse,
+        `${COMPANY_WORK_DOOR_PREFIX}/threads/t1/events`,
+      );
+
+      yield* Deferred.await(started);
+      if (side === "request") {
+        req.destroyed = true;
+        req.emit("close");
+      } else {
+        req.complete = true;
+        res.destroyed = true;
+        res.emit("close");
+      }
+
+      yield* Deferred.await(interrupted);
+      yield* Effect.promise(() => Promise.resolve(handlerPromise));
+      assert.strictEqual(res.endCalls, 0);
+      assert.strictEqual(req.listenerCount("close"), 0);
+      assert.strictEqual(res.listenerCount("close"), 0);
+    }),
+);
+
+it.effect("answers a completed request when its response is still open", () =>
   Effect.gen(function* () {
     const started = yield* Deferred.make<void>();
-    const interrupted = yield* Deferred.make<void>();
-
-    const door = makeStubDoor(() =>
-      Effect.gen(function* () {
-        yield* Deferred.succeed(started, undefined);
-        return yield* Effect.never.pipe(
-          Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined).pipe(Effect.asVoid)),
-        );
-      }),
+    const finish = yield* Deferred.make<void>();
+    const handler = makeCompanyDoorRawHandler(
+      makeStubDoor(() =>
+        Effect.gen(function* () {
+          yield* Deferred.succeed(started, undefined);
+          yield* Deferred.await(finish);
+          return { status: 200, body: { events: [] } };
+        }),
+      ),
     );
-
-    const handler = makeCompanyDoorRawHandler(door);
     const req = new FakeIncomingMessage();
     const res = new FakeServerResponse();
-
-    const handlerPromise = handler(
+    const done = handler(
       req as unknown as NodeHttp.IncomingMessage,
       res as unknown as NodeHttp.ServerResponse,
       `${COMPANY_WORK_DOOR_PREFIX}/threads/t1/events`,
     );
-
     yield* Deferred.await(started);
+    req.complete = true;
     req.destroyed = true;
-    res.destroyed = true;
     req.emit("close");
-
-    yield* Deferred.await(interrupted);
-    yield* Effect.promise(() => Promise.resolve(handlerPromise));
-    assert.strictEqual(res.endCalls, 0);
+    yield* Deferred.succeed(finish, undefined);
+    yield* Effect.promise(() => Promise.resolve(done));
+    assert.strictEqual(res.endCalls, 1);
+    assert.strictEqual(req.listenerCount("close"), 0);
+    assert.strictEqual(res.listenerCount("close"), 0);
   }),
 );
 
