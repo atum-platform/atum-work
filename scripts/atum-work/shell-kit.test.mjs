@@ -3,7 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import * as NodeTest from "node:test";
+import * as WorkTest from "./testRunner.mjs";
 
 import { checkShellKit, checkStandaloneBundle, shellKitDir } from "./shell-kit.mjs";
 
@@ -14,14 +14,14 @@ const JSON_SHA256 = "92eeb103e33b504967a5acb7d83477b3e1e2b040098658ab2f01dabd37d
 
 function scratchCopy(t) {
   const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "atum-shell-kit-"));
-  t.after(() => NodeFS.rmSync(dir, { recursive: true, force: true }));
+  WorkTest.afterTest(t, () => NodeFS.rmSync(dir, { recursive: true, force: true }));
   for (const file of NodeFS.readdirSync(shellKitDir)) {
     NodeFS.copyFileSync(NodePath.join(shellKitDir, file), NodePath.join(dir, file));
   }
   return dir;
 }
 
-NodeTest.test("the vendored shell sheet is the merged Kit's, byte for byte", () => {
+WorkTest.test("the vendored shell sheet is the merged Kit's, byte for byte", () => {
   const { commit, version, files } = checkShellKit();
   NodeAssert.equal(commit, KIT_COMMIT);
   NodeAssert.equal(version, 1);
@@ -29,7 +29,7 @@ NodeTest.test("the vendored shell sheet is the merged Kit's, byte for byte", () 
   NodeAssert.equal(files["atum-shell.json"].sha256, JSON_SHA256);
 });
 
-NodeTest.test("one changed byte in the sheet fails the check", (t) => {
+WorkTest.test("one changed byte in the sheet fails the check", (t) => {
   const dir = scratchCopy(t);
   const css = NodePath.join(dir, "atum-shell.css");
   const bytes = NodeFS.readFileSync(css);
@@ -38,7 +38,7 @@ NodeTest.test("one changed byte in the sheet fails the check", (t) => {
   NodeAssert.throws(() => checkShellKit(dir), /SHA-256 mismatch in vendored atum-shell\.css/);
 });
 
-NodeTest.test(
+WorkTest.test(
   "provenance rewritten to a hand edit still fails against the Kit's own manifest",
   (t) => {
     const dir = scratchCopy(t);
@@ -57,9 +57,9 @@ NodeTest.test(
   },
 );
 
-NodeTest.test("the standalone bundle guard catches shell code", (t) => {
+WorkTest.test("the standalone bundle guard catches shell code", (t) => {
   const dist = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "atum-shell-dist-"));
-  t.after(() => NodeFS.rmSync(dist, { recursive: true, force: true }));
+  WorkTest.afterTest(t, () => NodeFS.rmSync(dist, { recursive: true, force: true }));
   NodeFS.writeFileSync(NodePath.join(dist, "index.css"), ".sidebar{color:red}");
   checkStandaloneBundle(dist);
   NodeFS.writeFileSync(NodePath.join(dist, "leak.css"), ":root{--ak-shell-roster-bg:#fff}");

@@ -1,0 +1,108 @@
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
+
+import { TRANSFORM_PATCHES } from "./atumWorkPatches.mjs";
+
+const webSrc = NodePath.resolve(NodeURL.fileURLToPath(new URL("../src", import.meta.url)));
+
+const toSrcPath = (rel) => NodePath.join(webSrc, rel);
+
+/** Redirected ONLY when `VITE_ATUM_WORK_BUILD=1` (e.g. entry point that eagerly boots Work shell CSS). */
+const WORK_ONLY_RESOLVE_OVERRIDES = new Map([
+  [toSrcPath("main.tsx"), toSrcPath("atum/overrides/main.tsx")],
+]);
+
+/** Thin fork-owned wrappers & small-file overrides that handle both Work and standalone modes at runtime. */
+const RESOLVE_OVERRIDES = new Map([
+  [toSrcPath("appInit.tsx"), toSrcPath("atum/overrides/appInit.ts")],
+  [toSrcPath("navigationHistory.ts"), toSrcPath("atum/overrides/navigationHistory.ts")],
+  [
+    toSrcPath("components/chat/TimelinePendingApprovalRow.tsx"),
+    toSrcPath("atum/overrides/TimelinePendingApprovalRow.tsx"),
+  ],
+  [
+    toSrcPath("components/settings/LinkAccessPicker.tsx"),
+    toSrcPath("atum/overrides/LinkAccessPicker.tsx"),
+  ],
+  [
+    toSrcPath("components/settings/SettingsBreadcrumb.tsx"),
+    toSrcPath("atum/overrides/SettingsBreadcrumb.tsx"),
+  ],
+  [
+    toSrcPath("components/threadSidebarWidth.ts"),
+    toSrcPath("atum/overrides/threadSidebarWidth.ts"),
+  ],
+]);
+
+const BASENAME_HINTS = new Set(
+  [...WORK_ONLY_RESOLVE_OVERRIDES.keys(), ...RESOLVE_OVERRIDES.keys()].map((filePath) =>
+    NodePath.basename(filePath, NodePath.extname(filePath)),
+  ),
+);
+
+const TRANSFORM_BY_PATH = new Map(
+  Object.entries(TRANSFORM_PATCHES).map(([rel, edits]) => [toSrcPath(rel), { rel, edits }]),
+);
+
+const stripQuery = (id) => {
+  const queryIndex = id.indexOf("?");
+  return queryIndex === -1 ? id : id.slice(0, queryIndex);
+};
+
+function matchesAnyHint(source) {
+  for (const hint of BASENAME_HINTS) {
+    if (source.includes(hint)) return true;
+  }
+  return false;
+}
+
+/**
+ * Applies Atum Work web overrides via Vite `resolveId` (thin wrappers in `src/atum/overrides/*`)
+ * and strict anchor-verified `transform` seam hooks, keeping upstream `apps/web/src/*` files
+ * byte-identical to `v0.1.17`.
+ */
+export function atumWorkOverridesPlugin({ workBuild = false } = {}) {
+  return {
+    name: "atum-work-overrides",
+    enforce: "pre",
+    async resolveId(source, importer, options) {
+      if (!importer || !matchesAnyHint(source)) return null;
+      const cleanImporter = NodePath.resolve(stripQuery(importer));
+      if (/[?&]atum-upstream(?:&|$)/u.test(source)) return null;
+      const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
+      if (!resolved) return null;
+      const cleanId = NodePath.resolve(stripQuery(resolved.id));
+      const override =
+        (workBuild ? WORK_ONLY_RESOLVE_OVERRIDES.get(cleanId) : undefined) ??
+        RESOLVE_OVERRIDES.get(cleanId);
+      if (!override) return null;
+      const queryIndex = resolved.id.indexOf("?");
+      const suffix = queryIndex === -1 ? "" : resolved.id.slice(queryIndex);
+      // Vite can resolve a cached module URL again with index.html as the importer.
+      // Keep a wrapper's original implementation distinct even after that context is lost.
+      if (cleanImporter === override) {
+        return `${resolved.id}${suffix ? "&" : "?"}atum-upstream`;
+      }
+      return `${override}${suffix}`;
+    },
+    load(id) {
+      if (id.includes("?")) return null;
+      const cleanId = NodePath.resolve(id);
+      const entry = TRANSFORM_BY_PATH.get(cleanId);
+      if (!entry) return null;
+      let next = NodeFS.readFileSync(cleanId, "utf8");
+      for (let i = 0; i < entry.edits.length; i += 1) {
+        const [target, replacement] = entry.edits[i];
+        const offset = next.indexOf(target);
+        if (offset < 0 || next.indexOf(target, offset + target.length) >= 0) {
+          this.error(
+            `[atum-work-overrides] Anchor #${i + 1} must match exactly once in ${entry.rel}: ${JSON.stringify(target.slice(0, 80))}`,
+          );
+        }
+        next = next.replace(target, () => replacement);
+      }
+      return { code: next, map: null };
+    },
+  };
+}

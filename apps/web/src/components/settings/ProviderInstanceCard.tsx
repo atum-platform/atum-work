@@ -1,4 +1,3 @@
-import { atumProviderName } from "@t3tools/shared/atumModels";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { Spinner } from "~/components/ui/spinner";
 
@@ -931,9 +930,8 @@ export function ProviderInstanceCard({
       ? onInstallRecommended
       : onRunUpdate;
   const urlAuthAction = liveProvider?.auth.action;
-  const managedName = atumProviderName(instanceId, instance.driver);
   const displayName =
-    managedName ?? (instance.displayName?.trim() || driverOption?.label || String(instance.driver));
+    instance.displayName?.trim() || driverOption?.label || String(instance.driver);
   const accentColor = normalizeProviderAccentColor(instance.accentColor);
   const managedPolicy = useManagedPolicy(environmentId);
   const instanceLocks = managedInstanceLocks(managedPolicy, instance.driver, m);
@@ -1464,8 +1462,7 @@ export function ProviderInstanceCard({
                 dir="auto"
                 size="sm"
                 className="min-w-0 flex-1 @min-[32rem]/settings-row:w-56"
-                value={managedName ?? instance.displayName ?? ""}
-                readOnly={managedName !== undefined}
+                value={instance.displayName ?? ""}
                 onCommit={updateDisplayName}
                 placeholder={driverOption?.label ?? gt`Instance label`}
                 spellCheck={false}

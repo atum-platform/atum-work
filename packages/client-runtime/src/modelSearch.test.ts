@@ -35,14 +35,6 @@ describe("scoreModelPickerSearch", () => {
       scoreModelPickerSearch({ ...model, name: "Cafe\u0301 Pro" }, "Caf\u00e9 Pro"),
     ).not.toBeNull();
   });
-
-  it("finds a model by its slug when its display name differs", () => {
-    const model = { driverKind: "acpRegistry", providerDisplayName: "Atum", name: "GPT-6 Luna" };
-    expect(scoreModelPickerSearch(model, "nguyet")).toBeNull();
-    expect(
-      scoreModelPickerSearch({ ...model, slug: "atum-managed:nguyet-thuc" }, "nguyet"),
-    ).not.toBeNull();
-  });
 });
 
 type CatalogModel = {
@@ -149,20 +141,6 @@ describe("rankModelPickerSearch", () => {
     expect(search("gpt-6 sol").slice(0, 2)).toEqual(["GPT-6 Sol", "GPT-6.1 Sol"]);
     expect(search("claude opus 5").slice(0, 2)).toEqual(["Claude Opus 5", "Claude Opus 5.5"]);
     expect(search("Grok 4.6")[0]).toBe("Grok 4.6");
-  });
-  it("matches the provider when the name does not", () => {
-    expect(search("moonshot")).toEqual(["Kimi K3", "Kimi K2.5", "Kimi K2"]);
-  });
-
-  it("ranks a favorite above newer models in the same family", () => {
-    const models = catalog.map((model) =>
-      model.name === "Claude Opus 4.5" ? { ...model, isFavorite: true } : model,
-    );
-    expect(search("opus", models).slice(0, 3)).toEqual([
-      "Claude Opus 4.5",
-      "Claude Opus 5.5",
-      "Claude Opus 5",
-    ]);
   });
 
   it("weighs provider matches the same whether or not a model has a sub-provider", () => {

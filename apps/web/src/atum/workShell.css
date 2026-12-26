@@ -3,6 +3,36 @@
    (./shell-kit/atum-shell.css, its --ak-shell-* tokens and the --atum-* names its T3 bridge defines under
    :root[data-atum-mode]); nothing here restates them. */
 
+:root {
+  /* The narrowest chat lane ChatCanvas keeps beside a preview or the details card. */
+  --chat-content-min-width: 40rem;
+}
+
+/* The panels sidebar sits on the host's own frame; !important beats the boot script's inline colour. */
+html:has([data-slot="sidebar"][data-variant="panels"]),
+html:has([data-slot="sidebar"][data-variant="panels"]) body {
+  background-color: transparent !important;
+}
+
+/* The Atum build is flat like the desktop's Chats: no grain on the body or any surface-grain card.
+   data-atum-mode exists only in the Atum build. */
+:root[data-atum-mode] {
+  --surface-grain: none;
+}
+
+/* Atum Work mode reads at Chats' column (atum-desktop styles.css `--composer-width: 38.75rem`); Code
+   mode keeps 46rem for diffs and logs, and Wide and Full stay what the person chose. Its lane may then
+   narrow to the column itself. data-atum-mode exists only in the Atum build. */
+:root[data-atum-mode="work"]:not([data-chat-width="wide"], [data-chat-width="full"]) {
+  --chat-content-max-width: 38.75rem;
+  --chat-content-min-width: 38.75rem;
+}
+
+/* Override ChatCanvas's width probe min-w-[40rem] in the Atum build without touching ChatCanvas.tsx. */
+:root[data-atum-mode] [aria-hidden].min-w-\[40rem\] {
+  min-width: var(--chat-content-min-width, 40rem);
+}
+
 /* The Kit bridge points T3's sidebar variables at the shell's materials on the panels sidebar, but T3
    redeclares them on [data-app-sidebar] (index.css), one element further in, which would shadow the
    bridge for every row, field and nested surface. Inherit them there so the bridge reaches the list. */
@@ -41,7 +71,7 @@
     background: transparent;
   }
   [data-atum-panel-split] > [data-chat-column],
-  [data-atum-panel-split] > [data-preview-panel-mode="inline"] [data-preview-panel-card] {
+  [data-atum-panel-split] > [data-preview-panel-mode="inline"] > div > div {
     overflow: hidden;
     border-radius: var(--atum-r-panel);
     background-color: var(--background);
@@ -51,9 +81,14 @@
      the right edge, so the leading --atum-panel-gap stays frame; while it opens or closes the shell's
      clip slides the card in and out. Maximized, the card meets the list's gutter directly. */
   [data-atum-panel-split] > [data-preview-panel-mode="inline"] {
-    --preview-panel-leading-edge: var(--atum-panel-gap);
     border-left-width: 0;
     background: transparent;
+  }
+  [data-atum-panel-split]
+    > [data-preview-panel-mode="inline"][data-preview-panel-maximized="false"]
+    > div
+    > div {
+    width: calc(var(--resizable-width) - var(--atum-panel-gap)) !important;
   }
   /* The resize handle fills the gutter, its hover line centred in it. */
   [data-atum-panel-split] > [data-preview-panel-mode="inline"] > [role="separator"] {

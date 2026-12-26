@@ -18,9 +18,15 @@ import type {
   WorkPanelBrokerLiveEditResponse,
 } from "@t3tools/contracts";
 
-import * as Schema from "effect/Schema";
-
-import type { ArtifactFileSync } from "../../components/files/artifactFileSync";
+import {
+  asPayload,
+  liveApplied,
+  LiveRefusal,
+  runOfficeLiveEdit,
+  stringField,
+  type LivePayload as Payload,
+  type OfficeLiveSync,
+} from "./officeLiveEditsCore";
 
 type ProposalEdit = Record<string, unknown> & { readonly type: string };
 
@@ -41,17 +47,7 @@ export interface SlidesLiveEditorApi {
     | undefined;
 }
 
-export type SlidesLiveSync = Pick<
-  ArtifactFileSync,
-  | "hasConflict"
-  | "pendingLiveRequestIds"
-  | "flush"
-  | "baseSha256"
-  | "editorVersion"
-  | "executeLiveRequest"
-  | "recordLiveRequestNotApplied"
-  | "lookupLiveRequest"
->;
+export type SlidesLiveSync = OfficeLiveSync;
 
 export interface SlidesSelectedTarget {
   readonly slideId: string;
@@ -136,27 +132,10 @@ const MAX_READ_SHAPES = 400;
 const MAX_TEXT = 4_000;
 const MAX_PROPOSAL_EDITS = 200;
 
-class LiveRefusal extends Schema.TaggedError<LiveRefusal>()("LiveRefusal", {
-  code: Schema.String,
-}) {}
-const isLiveRefusal = Schema.is(LiveRefusal);
-
-type Payload = Record<string, unknown>;
 type ReadOk = Extract<PptxReadResult, { ok: true }>;
 type ReadSlide = ReadOk["slides"][number];
 type ReadShape = ReadSlide["shapes"][number];
 type ReadStory = ReadOk["stories"][number];
-
-function asPayload(value: unknown): Payload {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Payload)
-    : {};
-}
-
-function stringField(payload: Payload, key: string): string | undefined {
-  const value = payload[key];
-  return typeof value === "string" && value.length > 0 ? value : undefined;
-}
 
 // A malformed explicit target must never turn into "use the selection" or "replace everything".
 function targetField(payload: Payload, key: string): string | undefined {
@@ -164,44 +143,6 @@ function targetField(payload: Payload, key: string): string | undefined {
   if (payload[key] !== undefined && value === undefined)
     throw new LiveRefusal({ code: "invalid-step" });
   return value;
-}
-
-function stale(
-  event: WorkPanelBrokerLiveEditRequest,
-  reason: string,
-  sync: SlidesLiveSync | null,
-): WorkPanelBrokerLiveEditResponse {
-  if (sync !== null && MUTATING_OPERATIONS.has(event.operation)) {
-    sync.recordLiveRequestNotApplied(event.requestId);
-  }
-  return {
-    kind: "live_edit",
-    requestId: event.requestId,
-    status: "stale_target",
-    reason,
-    ...(sync === null ? {} : { editorVersion: sync.editorVersion, currentSha256: sync.baseSha256 }),
-  };
-}
-
-function failed(
-  event: WorkPanelBrokerLiveEditRequest,
-  reason: string,
-): WorkPanelBrokerLiveEditResponse {
-  return { kind: "live_edit", requestId: event.requestId, status: "failed", reason };
-}
-
-function applied(
-  event: WorkPanelBrokerLiveEditRequest,
-  editorVersion: number,
-  result: unknown,
-): WorkPanelBrokerLiveEditResponse {
-  return {
-    kind: "live_edit",
-    requestId: event.requestId,
-    status: "applied",
-    editorVersion,
-    result: JSON.parse(JSON.stringify(result ?? null)) as never,
-  };
 }
 
 async function readDeck(api: SlidesLiveEditorApi): Promise<ReadOk> {
@@ -574,192 +515,134 @@ async function runRead(
 }
 
 /** Answers one broker `live_edit` request against the open Slides studio. */
-export async function answerSlidesLiveEdit(
+export function answerSlidesLiveEdit(
   context: SlidesLiveEditContext,
   event: WorkPanelBrokerLiveEditRequest,
 ): Promise<WorkPanelBrokerLiveEditResponse> {
-  const sync = context.sync();
-  const api = context.api();
-  // Nothing can have been applied in either case, so the request settles as not applied.
-  if (sync === null || api === null) return stale(event, "editor_not_ready", null);
-
-  const remembered = sync.lookupLiveRequest(event.requestId);
-  if (remembered.found) {
-    return remembered.outcome === "applied"
-      ? applied(event, remembered.editorVersion, remembered.result)
-      : stale(event, "not_applied", null);
-  }
-
   const { operation } = event;
-  if (
-    !READ_OPERATIONS.has(operation) &&
-    !RENDER_OPERATIONS.has(operation) &&
-    !NAVIGATION_OPERATIONS.has(operation) &&
-    !MUTATING_OPERATIONS.has(operation)
-  ) {
-    return stale(event, "unsupported_operation", null);
-  }
-  // Bound to the file and the exact bytes this editor loaded.
-  if (event.relativePath !== context.relativePath()) return stale(event, "path", sync);
-  if (event.baseSha256 !== sync.baseSha256) return stale(event, "base", sync);
-  if (event.expectedVersion !== sync.editorVersion) return stale(event, "version", sync);
-  if (event.selection !== undefined && event.selection !== context.selection())
-    return stale(event, "selection", sync);
-  // The 0.6.1 editor has no slide-image export on its API: the file-backed render tools do it.
-  if (RENDER_OPERATIONS.has(operation)) return stale(event, "unsupported", null);
-
-  const payload = asPayload(event.payload);
-  try {
-    if (READ_OPERATIONS.has(operation)) {
-      const result = await runRead(api, event, context);
-      if ("ok" in result && result.ok === false)
-        throw new LiveRefusal({ code: result.failure?.code ?? "invalid-step" });
-      return applied(event, sync.editorVersion, result);
-    }
-    if (NAVIGATION_OPERATIONS.has(operation)) {
-      const deck = await readDeck(api);
-      let target: { slide: ReadSlide; number: number; shape?: ReadShape };
-      if (operation === "goToSlide") {
-        target = resolveSlide(deck, payload, context);
-      } else if (
-        operation === "highlight" &&
-        payload.shapeId === undefined &&
-        payload.shape === undefined &&
-        stringField(payload, "text") !== undefined
-      ) {
-        const { slide } = resolveSlide(deck, payload, context);
-        const found = await api.findText({
-          text: stringField(payload, "text")!,
-          within: { slideId: slide.id },
-          limit: 1,
+  return runOfficeLiveEdit(
+    {
+      api: context.api,
+      sync: context.sync,
+      relativePath: context.relativePath,
+      selection: context.selection,
+      isReadOnlyForApply: context.readOnly,
+    },
+    event,
+    {
+      readOps: READ_OPERATIONS,
+      renderOps: RENDER_OPERATIONS,
+      navOps: NAVIGATION_OPERATIONS,
+      mutatingOps: MUTATING_OPERATIONS,
+      bindVersionOnRead: true,
+      mapReadOnlyRefusal: true,
+      isMutationSupported: (api, op) => op !== "proposeChanges" || api.propose !== undefined,
+      runRead: (api) => runRead(api, event, context),
+      runNavigate: async (api, payload) => {
+        const deck = await readDeck(api);
+        let target: { slide: ReadSlide; number: number; shape?: ReadShape };
+        if (operation === "goToSlide") {
+          target = resolveSlide(deck, payload, context);
+        } else if (
+          operation === "highlight" &&
+          payload.shapeId === undefined &&
+          payload.shape === undefined &&
+          stringField(payload, "text") !== undefined
+        ) {
+          const { slide } = resolveSlide(deck, payload, context);
+          const found = await api.findText({
+            text: stringField(payload, "text")!,
+            within: { slideId: slide.id },
+            limit: 1,
+          });
+          const match = found.ok ? found.matches[0] : undefined;
+          if (match === undefined) throw new LiveRefusal({ code: "missing-target" });
+          target = resolveShape(deck, { shapeId: match.range.shapeId }, context);
+        } else if (
+          operation === "highlight" &&
+          payload.shapeId === undefined &&
+          payload.shape === undefined
+        ) {
+          target = resolveSlide(deck, payload, context);
+        } else {
+          target = resolveShape(deck, payload, context);
+        }
+        const shown = await context.navigate({
+          slideId: target.slide.id,
+          shapeId: target.shape?.id,
+          highlight: operation === "highlight",
         });
-        const match = found.ok ? found.matches[0] : undefined;
-        if (match === undefined) throw new LiveRefusal({ code: "missing-target" });
-        target = resolveShape(deck, { shapeId: match.range.shapeId }, context);
-      } else if (
-        operation === "highlight" &&
-        payload.shapeId === undefined &&
-        payload.shape === undefined
-      ) {
-        target = resolveSlide(deck, payload, context);
-      } else {
-        target = resolveShape(deck, payload, context);
-      }
-      const shown = await context.navigate({
-        slideId: target.slide.id,
-        shapeId: target.shape?.id,
-        highlight: operation === "highlight",
-      });
-      if (!shown) throw new LiveRefusal({ code: "missing-target" });
-      return applied(event, sync.editorVersion, {
-        slide: target.number,
-        slideId: target.slide.id,
-        ...(target.shape === undefined
-          ? {}
-          : { shapeId: target.shape.id, name: target.shape.name }),
-      });
-    }
+        if (!shown) throw new LiveRefusal({ code: "missing-target" });
+        return {
+          slide: target.number,
+          slideId: target.slide.id,
+          ...(target.shape === undefined
+            ? {}
+            : { shapeId: target.shape.id, name: target.shape.name }),
+        };
+      },
+      runMutate: async ({ api, sync, payload, expectVersion, checkTarget }) => {
+        // Resolve the agent's targets before the transaction; a refusal here applies nothing.
+        const deck = await readDeck(api);
+        if (deck.version !== expectVersion) throw new LiveRefusal({ code: "stale-version" });
+        const steps = operation === "applyEdits" ? editSteps(deck, payload, context) : null;
+        const proposal =
+          operation === "proposeChanges" ? proposalEdits(deck, payload, context) : null;
+        checkTarget();
 
-    // Recheck after every await: autosave, reads or the person may have moved on.
-    const checkTarget = () => {
-      if (
-        context.sync() !== sync ||
-        context.api() !== api ||
-        context.relativePath() !== event.relativePath
-      )
-        throw new LiveRefusal({ code: "path" });
-      if (sync.hasConflict || event.baseSha256 !== sync.baseSha256)
-        throw new LiveRefusal({ code: "base" });
-      if (event.expectedVersion !== sync.editorVersion) throw new LiveRefusal({ code: "version" });
-      if (event.selection !== undefined && event.selection !== context.selection())
-        throw new LiveRefusal({ code: "selection" });
-      if (context.readOnly() && operation === "applyEdits")
-        throw new LiveRefusal({ code: "viewing" });
-    };
-    checkTarget();
-    // ProjectWriteFileInput accepts at most 64 live ids: drain this batch before taking more.
-    if (sync.pendingLiveRequestIds.length >= 64) {
-      if ((await sync.flush()).status !== "clean") throw new LiveRefusal({ code: "save_pending" });
-      checkTarget();
-    }
-    const expectVersion = stringField(payload, "expectVersion");
-    if (operation === "proposeChanges" && api.propose === undefined)
-      throw new LiveRefusal({ code: "unsupported" });
-    if (expectVersion === undefined) throw new LiveRefusal({ code: "invalid-step" });
-
-    // Resolve the agent's targets before the transaction; a refusal here applies nothing.
-    const deck = await readDeck(api);
-    if (deck.version !== expectVersion) throw new LiveRefusal({ code: "stale-version" });
-    const steps = operation === "applyEdits" ? editSteps(deck, payload, context) : null;
-    const proposal = operation === "proposeChanges" ? proposalEdits(deck, payload, context) : null;
-    checkTarget();
-
-    const outcome = await sync.executeLiveRequest(
-      event.requestId,
-      () =>
-        context.asLiveMutation(async () => {
-          checkTarget();
-          if (steps !== null) {
-            const result = await api.applyEdits({
-              expectVersion,
-              source: "agent",
-              history: "separate",
-              steps,
-            });
-            if (!result.ok) throw new LiveRefusal({ code: result.failure.code });
-            return {
-              version: result.version,
-              applied: result.applied,
-              changedSlides: result.changedSlides,
-              changedStories: result.changedStories,
-            };
-          }
-          // Proposals take no engine version; bind them to the one the agent read.
-          if ((await api.version()) !== expectVersion)
-            throw new LiveRefusal({ code: "stale-version" });
-          checkTarget();
-          const staged = await api.propose!(
-            context.assistantId,
-            stringField(payload, "note") ?? null,
-            proposal!.edits,
-          );
-          return {
-            proposalId: staged.id,
-            slide: proposal!.slide,
-            changes: staged.changes.length,
-            applied: false,
-          };
-        }),
-      operation === "proposeChanges" ? "staged" : "applied",
-    );
-    const result = outcome.result as { applied?: boolean; proposalId?: string; slide?: number };
-    if (result.proposalId !== undefined && !outcome.deduplicated) {
-      context.onProposed?.({
-        id: result.proposalId,
-        requestId: event.requestId,
-        slide: result.slide ?? 1,
-        count: proposal?.edits.length ?? 0,
-      });
-    }
-    context.onApplied?.({
-      operation,
-      undoable: operation === "applyEdits" && result.applied === true,
-    });
-    return applied(event, outcome.editorVersion, outcome.result);
-  } catch (error) {
-    if (isLiveRefusal(error)) {
-      // `stale-version` is the engine's own refusal of a changed deck.
-      const reason =
-        error.code === "stale-version"
-          ? "version"
-          : error.code === "read-only"
-            ? "viewing"
-            : error.code;
-      return stale(event, reason, sync);
-    }
-    const reason = error instanceof Error ? error.message.slice(0, 200) : "failed";
-    if (!MUTATING_OPERATIONS.has(operation)) return stale(event, reason, null);
-    // A worker failure is ambiguous. Never offer "not_applied" as reconciliation proof.
-    return failed(event, reason);
-  }
+        const outcome = await sync.executeLiveRequest(
+          event.requestId,
+          () =>
+            context.asLiveMutation(async () => {
+              checkTarget();
+              if (steps !== null) {
+                const result = await api.applyEdits({
+                  expectVersion,
+                  source: "agent",
+                  history: "separate",
+                  steps,
+                });
+                if (!result.ok) throw new LiveRefusal({ code: result.failure.code });
+                return {
+                  version: result.version,
+                  applied: result.applied,
+                  changedSlides: result.changedSlides,
+                  changedStories: result.changedStories,
+                };
+              }
+              // Proposals take no engine version; bind them to the one the agent read.
+              if ((await api.version()) !== expectVersion)
+                throw new LiveRefusal({ code: "stale-version" });
+              checkTarget();
+              const staged = await api.propose!(
+                context.assistantId,
+                stringField(payload, "note") ?? null,
+                proposal!.edits,
+              );
+              return {
+                proposalId: staged.id,
+                slide: proposal!.slide,
+                changes: staged.changes.length,
+                applied: false,
+              };
+            }),
+          operation === "proposeChanges" ? "staged" : "applied",
+        );
+        const result = outcome.result as { applied?: boolean; proposalId?: string; slide?: number };
+        if (result.proposalId !== undefined && !outcome.deduplicated) {
+          context.onProposed?.({
+            id: result.proposalId,
+            requestId: event.requestId,
+            slide: result.slide ?? 1,
+            count: proposal?.edits.length ?? 0,
+          });
+        }
+        context.onApplied?.({
+          operation,
+          undoable: operation === "applyEdits" && result.applied === true,
+        });
+        return liveApplied(event, outcome.editorVersion, outcome.result);
+      },
+    },
+  );
 }

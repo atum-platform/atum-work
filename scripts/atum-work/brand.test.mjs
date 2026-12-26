@@ -2,11 +2,20 @@ import * as NodeAssert from "node:assert/strict";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import * as NodeTest from "node:test";
+import * as WorkTest from "./testRunner.mjs";
 import { assertWorkBrandText } from "../../packages/shared/src/workBrandCheck.ts";
-import { applyBrand, assertProviderIdentity, assertWorkMark, planBrand } from "./brand.mjs";
+import * as NodeURL from "node:url";
+import { atumWorkOverridesPlugin } from "../../apps/web/vite/atumWorkOverrides.mjs";
+import { TRANSFORM_PATCHES } from "../../apps/web/vite/atumWorkPatches.mjs";
+import {
+  readBrandMap,
+  applyBrand,
+  assertProviderIdentity,
+  assertWorkMark,
+  planBrand,
+} from "./brand.mjs";
 
-NodeTest.test("the presentation gate rejects hidden and encoded legacy text", () => {
+WorkTest.test("the presentation gate rejects hidden and encoded legacy text", () => {
   assertWorkBrandText("model", "Use the Work browser panel.");
   for (const text of [
     "T3 Code",
@@ -23,7 +32,7 @@ NodeTest.test("the presentation gate rejects hidden and encoded legacy text", ()
   NodeAssert.throws(() => assertWorkBrandText("UI", "Read T3_ACP_MCP_NODE"), /Legacy product text/);
 });
 
-NodeTest.test("the Work tool mark gate catches a replaced eclipse shape", () => {
+WorkTest.test("the Work tool mark gate catches a replaced eclipse shape", () => {
   const asset = NodeFS.readFileSync(
     new URL("../../atum-work/assets/T3Wordmark.tsx", import.meta.url),
     "utf8",
@@ -32,7 +41,7 @@ NodeTest.test("the Work tool mark gate catches a replaced eclipse shape", () => 
   NodeAssert.throws(() => assertWorkMark(asset.replace('r="28.5"', 'r="30"')));
 });
 
-NodeTest.test(
+WorkTest.test(
   "the source map changes only asserted occurrences and restores the original bytes",
   () => {
     const tmp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "atum-work-brand-test-"));
@@ -98,3 +107,36 @@ NodeTest.test(
     }
   },
 );
+
+WorkTest.test("the branded release sources still match each Work patch exactly once", () => {
+  const root = NodePath.resolve(NodeURL.fileURLToPath(new URL("../../", import.meta.url)));
+  const writes = planBrand(root, readBrandMap(NodePath.join(root, "atum-work/brand.json")));
+  for (const [file, edits] of Object.entries(TRANSFORM_PATCHES)) {
+    const branded = writes.get(NodePath.resolve(root, "apps/web/src", file));
+    if (!branded) continue;
+    let code = branded.after;
+    for (const [target, replacement] of edits) {
+      NodeAssert.equal(code.split(target).length, 2, file);
+      code = code.replace(target, () => replacement);
+    }
+  }
+});
+
+WorkTest.test("a cached upstream URL cannot redirect a Work wrapper to itself", async () => {
+  const webSrc = NodeURL.fileURLToPath(new URL("../../apps/web/src/", import.meta.url));
+  const original = NodePath.join(webSrc, "components/threadSidebarWidth.ts");
+  const wrapper = NodePath.join(webSrc, "atum/overrides/threadSidebarWidth.ts");
+  const plugin = {
+    ...atumWorkOverridesPlugin({ workBuild: true }),
+    resolve: async () => ({ id: original }),
+  };
+  const request = "../../components/threadSidebarWidth";
+  NodeAssert.equal(await plugin.resolveId(request, NodePath.join(webSrc, "main.tsx"), {}), wrapper);
+  const upstream = await plugin.resolveId(request, wrapper, {});
+  NodeAssert.ok(upstream);
+  const cachedUrl = upstream.replace(webSrc, "/src/");
+  NodeAssert.equal(
+    await plugin.resolveId(cachedUrl, NodePath.join(webSrc, "../index.html"), {}),
+    null,
+  );
+});

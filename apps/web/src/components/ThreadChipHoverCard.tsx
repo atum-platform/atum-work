@@ -8,8 +8,8 @@ import { useGT } from "gt-react";
 import { useSupportsMultiplePullRequests } from "~/hooks/useSupportsMultiplePullRequests";
 import { useQuietThreadShell, type useProject } from "~/state/entities";
 import { EMPTY_SERVER_PROVIDERS, providersIgnoringCheckedAtAtom } from "~/state/server";
-import { getThreadModelLabel } from "./chat/providerIconUtils";
 import { textDirection } from "~/textDirection";
+import { getTriggerDisplayModelName } from "./chat/providerIconUtils";
 import { ProviderInstanceIcon } from "./chat/ProviderInstanceIcon";
 import { ProjectFavicon } from "./ProjectFavicon";
 import { ThreadHoverCard } from "./ThreadHoverCard";
@@ -44,15 +44,12 @@ export function ThreadChipHoverCard(props: {
     (providers) =>
       instanceId ? (providers.find((entry) => entry.instanceId === instanceId) ?? null) : null,
   );
-  const modelLabel =
-    shell && instanceId
-      ? getThreadModelLabel({
-          model: shell.modelSelection.model,
-          instanceId,
-          models: provider?.models,
-          driverKind: provider?.driver,
-        })
-      : undefined;
+  const model = shell
+    ? provider?.models.find((entry) => entry.slug === shell.modelSelection.model)
+    : undefined;
+  const modelLabel = model
+    ? getTriggerDisplayModelName(model, provider?.driver)
+    : shell?.modelSelection.model.trim();
   return (
     <ThreadHoverCard
       title={props.title}

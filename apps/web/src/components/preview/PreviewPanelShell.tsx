@@ -227,19 +227,14 @@ function PreviewPanelShellFrame(
           collapsible && !maximized && "flex justify-end [--resizable-width:inherit]",
         )}
       >
-        {/* The panel's own surface. Its width leaves the shell's leading edge free: the 1px border,
-            or the frame gutter where the panel is its own card (index.css, "Atum panels"). */}
         <div
           className={cn(
             "flex h-full min-h-0 min-w-0 flex-col",
             collapsible && !maximized && "shrink-0 [--resizable-width:inherit]",
           )}
-          data-preview-panel-card=""
           style={
             collapsible && !maximized
-              ? {
-                  width: `calc(var(${RESIZABLE_WIDTH_PROPERTY}) - var(--preview-panel-leading-edge, 1px))`,
-                }
+              ? { width: `calc(var(${RESIZABLE_WIDTH_PROPERTY}) - 1px)` }
               : undefined
           }
         >

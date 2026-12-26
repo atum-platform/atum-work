@@ -7,13 +7,13 @@ import {
 import { MenuCheckboxItem, MenuGroup, MenuGroupLabel, MenuItem, MenuSeparator } from "../ui/menu";
 import {
   isDefaultThreadDetailsOrder,
-  isDefaultThreadDetailsVisibility,
   resolveThreadDetailsOrder,
   resolveThreadDetailsVisibility,
   RESET_THREAD_DETAILS_ITEMS,
   setThreadDetailsItem,
   THREAD_DETAILS_ITEMS,
 } from "./threadDetailsItems";
+import { isDefaultThreadDetailsVisibilityForItems } from "../../atum/workThreadDetails";
 
 /** Menu body that shows and hides thread details items. The card's context menu and Settings share it. */
 export function ThreadDetailsItemsMenuItems({
@@ -71,7 +71,7 @@ export function ThreadDetailsItemsMenuItems({
       <MenuSeparator />
       <MenuItem
         disabled={
-          isDefaultThreadDetailsVisibility(visibility, items) &&
+          isDefaultThreadDetailsVisibilityForItems(visibility, items) &&
           (items !== THREAD_DETAILS_ITEMS || isDefaultThreadDetailsOrder(order))
         }
         onClick={resetItems}

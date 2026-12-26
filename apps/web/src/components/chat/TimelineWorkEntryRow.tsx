@@ -546,23 +546,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       >
         {!warning ? (
           <p className="ms-7.5 whitespace-pre-wrap break-words py-1 text-sm leading-relaxed text-foreground/80">
-            {item.failure.message?.endsWith("https://openrouter.ai/settings/privacy") ? (
-              <>
-                {item.failure.message
-                  .replace(/\s+https:\/\/openrouter\.ai\/settings\/privacy$/u, "")
-                  .trimEnd()}{" "}
-                <a
-                  className="underline"
-                  href="https://openrouter.ai/settings/privacy"
-                  rel="noreferrer"
-                  target="_blank"
-                >
-                  {gt`Open settings`}
-                </a>
-              </>
-            ) : (
-              item.failure.message
-            )}
+            {item.failure.message}
           </p>
         ) : null}
         {verificationUrl !== undefined ? (

@@ -103,6 +103,17 @@ describe("atum seams (S-1) Code-mode identity defaults", () => {
     expect(isEditableWorkXlsx("Budget.csv")).toBe(false);
   });
 
+  it("lazily renders WorkSlidesStudio inside Suspense for .pptx in Work mode and returns null in Code mode", () => {
+    const deck = { ...sampleDocxInput, relativePath: "Deck.pptx", targetSlide: 2 };
+    expect(filePreviewRenderer(deck, "code")).toBeNull();
+    expect(filePreviewRenderer({ ...deck, canEdit: false }, "work")).toBeNull();
+    expect(filePreviewRenderer(deck, "work")).toMatchObject({
+      props: {
+        children: { props: { threadRef: sampleRef, relativePath: "Deck.pptx", targetSlide: 2 } },
+      },
+    });
+  });
+
   it("keeps every right-panel surface visible in Code mode and hides code-only surfaces in Work mode", () => {
     const surfaces = [
       { kind: "diff" as const },

@@ -2,7 +2,19 @@
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
-const NON_RUNTIME_NODE_MODULES_SUFFIXES = [".d.ts", ".d.mts", ".d.cts", ".map"] as const;
+const NON_RUNTIME_NODE_MODULES_SUFFIXES = [
+  ".d.ts",
+  ".d.mts",
+  ".d.cts",
+  ".map",
+  ".c",
+  ".cc",
+  ".cpp",
+  ".h",
+  ".hh",
+  ".gyp",
+  ".gypi",
+] as const;
 // Playwright installs Markdown skills and references at runtime. Prune only known package docs.
 const NON_RUNTIME_DOC = /^(?:readme|changelog|history|contributing)\.(?:md|markdown)$/iu;
 
@@ -20,13 +32,29 @@ export const ATUM_WORK_SLIM_OMITTED_EXTERNALS = [
   "@clerk/electron-passkeys",
 ] as const;
 
+// macOS uses Koffi for speech and ffi-rs for CheckoutCloner's clonefile(2).
+const isForeignMacBinding = (name: string) =>
+  (name.startsWith("@koromix/koffi-") && !name.startsWith("@koromix/koffi-darwin-")) ||
+  (name.startsWith("@yuuang/ffi-rs-") && !name.startsWith("@yuuang/ffi-rs-darwin-"));
+
+export interface FilterAtumWorkExternalsOptions {
+  readonly platform?: "mac" | "linux" | "win" | undefined;
+}
+
 export function filterAtumWorkRuntimeExternals(
   dependencies: Readonly<Record<string, string>>,
+  options?: FilterAtumWorkExternalsOptions,
 ): Record<string, string> {
   return Object.fromEntries(
-    Object.entries(dependencies).filter(
-      ([name]) => !ATUM_WORK_SLIM_OMITTED_EXTERNALS.some((omitted) => name === omitted),
-    ),
+    Object.entries(dependencies).filter(([name]) => {
+      if (ATUM_WORK_SLIM_OMITTED_EXTERNALS.some((omitted) => name === omitted)) {
+        return false;
+      }
+      if (options?.platform === "mac" && isForeignMacBinding(name)) {
+        return false;
+      }
+      return true;
+    }),
   );
 }
 
@@ -47,6 +75,28 @@ export interface BetterOfficePruneResult {
   readonly removedFiles: number;
   readonly bytesReclaimed: number;
 }
+
+export interface PruneServerDuplicatesOptions {
+  readonly linkClientFonts?: boolean | undefined;
+  readonly platform?: "mac" | "linux" | "win" | undefined;
+  readonly atumWorkSlim?: boolean | undefined;
+}
+
+/** Non-runtime package subtrees pruned from every staged CLI runtime archive. */
+const PRUNABLE_SUBTREES: ReadonlyArray<string> = [
+  // Playwright UI/dev bundles; coreBundle.js, utilsBundle.js, browsers.json, and skills/** stay intact.
+  "playwright-core/lib/vite/traceViewer",
+  "playwright-core/lib/vite/dashboard",
+  "playwright-core/lib/vite/recorder",
+  "playwright-core/lib/vite/htmlReport",
+  // TypeScript sources shipped alongside compiled JS in zod.
+  "zod/src",
+];
+
+const MAC_ONLY_PRUNABLE_SUBTREES: ReadonlyArray<string> = [
+  "node-pty/third_party/conpty",
+  "node-pty/src",
+];
 
 async function isDirectory(path: string) {
   return (await NodeFSP.lstat(path).catch(() => undefined))?.isDirectory() === true;
@@ -83,7 +133,7 @@ async function clientFonts(nodeModulesDir: string) {
 /** Only the staged hoisted tree is mutable. Other installations may share pnpm store inodes. */
 export async function pruneBetterOfficeServerDuplicates(
   nodeModulesDir: string,
-  options: { readonly linkClientFonts: boolean } = { linkClientFonts: false },
+  options: PruneServerDuplicatesOptions = { linkClientFonts: false },
 ): Promise<BetterOfficePruneResult> {
   if (!(await isDirectory(nodeModulesDir))) {
     return { removedDirs: [], removedFiles: 0, bytesReclaimed: 0 };
@@ -102,9 +152,31 @@ export async function pruneBetterOfficeServerDuplicates(
     removedFiles += 1;
   }
 
+  async function removeTree(relPath: string): Promise<void> {
+    const full = NodePath.join(nodeModulesDir, relPath);
+    if (!(await isDirectory(full))) return;
+    async function countTree(dir: string): Promise<void> {
+      for (const entry of await NodeFSP.readdir(dir, { withFileTypes: true })) {
+        const child = NodePath.join(dir, entry.name);
+        if (entry.isSymbolicLink()) {
+          await NodeFSP.rm(child, { force: true });
+          removedFiles += 1;
+        } else if (entry.isDirectory()) {
+          await countTree(child);
+        } else if (entry.isFile()) {
+          await removeFile(child);
+        }
+      }
+    }
+    await countTree(full);
+    await NodeFSP.rm(full, { recursive: true, force: true });
+    removedDirs.push(relPath);
+  }
+
   // Only the standalone Mac tar preserves hardlinks. npm and Windows ZIP need regular files.
   // Native engines probe package-relative paths even when the browser ships identical fonts.
   if (hasBetterOffice) {
+    // Each whole face has its own encoded length and decoded SHA-256 in @betteroffice/fonts.
     const fonts = options.linkClientFonts ? await clientFonts(nodeModulesDir) : undefined;
     for (const pkg of ["fonts-cjk", "fonts-intl", "fonts-latin"]) {
       const root = NodePath.join(scopeDir, pkg);
@@ -140,6 +212,25 @@ export async function pruneBetterOfficeServerDuplicates(
             await NodeFSP.link(match, file);
             break;
           }
+        }
+      }
+    }
+  }
+
+  for (const subtree of PRUNABLE_SUBTREES) {
+    await removeTree(subtree);
+  }
+  if (options.platform === "mac") {
+    for (const subtree of MAC_ONLY_PRUNABLE_SUBTREES) {
+      await removeTree(subtree);
+    }
+    if (options.atumWorkSlim) {
+      for (const scope of ["@yuuang", "@koromix"]) {
+        const dir = NodePath.join(nodeModulesDir, scope);
+        if (!(await isDirectory(dir))) continue;
+        for (const pkg of await NodeFSP.readdir(dir)) {
+          const name = `${scope}/${pkg}`;
+          if (isForeignMacBinding(name)) await removeTree(name);
         }
       }
     }

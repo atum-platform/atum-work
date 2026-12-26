@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Uses temporary on-disk SQLite files to verify durability across DB reopen/restart.
+// oxlint-disable effecttsgo/node-builtin-import -- Uses temporary on-disk SQLite files to verify durability across DB reopen/restart.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -533,5 +533,29 @@ describe("WorkPanelService (W1b SQLite-backed durable state & presence)", () => 
           tmp.cleanup();
         }
       }),
+  );
+
+  it.effect(
+    "bounds activeTurnConnectionByThreadId and evicts disconnected leases before live ones",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* WorkPanelService.WorkPanelService;
+        const staleThread = ThreadId.make("thread-turn-stale-0");
+        yield* service.recordTurnConnection(staleThread, "conn-stale-0");
+        yield* service.disconnectConnection("conn-stale-0");
+        // Still retained immediately after disconnect for in-flight turn lease isolation.
+        assert.equal(yield* service.getTurnConnection(staleThread), "conn-stale-0");
+
+        // Exceeding MAX_TRACKED_THREADS (512) evicts disconnected leases first while keeping live ones.
+        const liveThread = ThreadId.make("thread-turn-live-first");
+        yield* service.recordTurnConnection(liveThread, "conn-live");
+        for (let i = 0; i < 520; i += 1) {
+          yield* service.recordTurnConnection(
+            ThreadId.make(`thread-turn-fill-${i}`),
+            `conn-fill-${i}`,
+          );
+        }
+        assert.isUndefined(yield* service.getTurnConnection(staleThread));
+      }).pipe(Effect.provide(WorkPanelService.layer)),
   );
 });

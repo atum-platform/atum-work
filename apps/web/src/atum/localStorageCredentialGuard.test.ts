@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - a plain test that scans the source tree once.
+// oxlint-disable effecttsgo/node-builtin-import -- This test reads the web source tree to audit storage keys.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
@@ -22,6 +22,7 @@ const NON_LOCAL_STORAGE_T3CODE_IDENTIFIERS: ReadonlySet<string> = new Set([
   "t3code:project-favicons",
   // `sessionStorage` keys (tab-lifetime only).
   "t3code:boot-failed-at",
+  "t3code:browser-traces:unsent",
   "t3code:chunk-load-reloaded",
   "t3code:work-window-id:v1",
   // CustomEvent / BroadcastChannel names.
@@ -46,14 +47,14 @@ const PINNED_T3CODE_LOCAL_STORAGE_KEYS: ReadonlyArray<string> = [
   "t3code:connect-onboarding-opt-out:v1",
   "t3code:default-appearance-applied:v1:",
   "t3code:default-theme-applied:v2:",
+  "t3code:desktop-welcome-sign-in-skipped:v1",
   "t3code:diff-file-tree-width",
   "t3code:diff-panel-state:v1",
   "t3code:dismissed-app-modal-entries",
+  "t3code:dismissed-manual-update",
   "t3code:environment-themes:v1",
   "t3code:fallback-notice-dismissed:",
   "t3code:github-routing:",
-  "t3code:github-star-prompt:dismissed",
-  "t3code:github-star-prompt:sent",
   "t3code:host-pressure-dismissals",
   "t3code:issue-panel-width",
   "t3code:last-editor",
@@ -79,6 +80,7 @@ const PINNED_T3CODE_LOCAL_STORAGE_KEYS: ReadonlyArray<string> = [
   "t3code:renderer-state:v8",
   "t3code:resume-compaction-dismissed:",
   "t3code:right-panel-state:v2",
+  "t3code:sidebar:collapsed-groups",
   "t3code:sidebar:settled-expanded",
   "t3code:sidebar:snoozed-expanded",
   "t3code:sidebar:working-expanded",
@@ -90,6 +92,7 @@ const PINNED_T3CODE_LOCAL_STORAGE_KEYS: ReadonlyArray<string> = [
   "t3code:theme-halves:v1",
   "t3code:themes:v1",
   "t3code:thread-details-expanded:v1:",
+  "t3code:thread-details:collapsed-limits:",
   "t3code:thread-search-history:v1",
   "t3code:thread-triage-outbox",
   "t3code:typography-advanced",
@@ -98,8 +101,8 @@ const PINNED_T3CODE_LOCAL_STORAGE_KEYS: ReadonlyArray<string> = [
   "t3code:usage-page-preferences:v1",
   "t3code:version-mismatch-dismissals:v1",
   "t3code:view-state-import-pending:v1",
-  "t3code:voice-audio-grant:v1",
   "t3code:voice-cleanup-grant:v1",
+  "t3code:voice-raw-audio:v1",
   "t3code:welcome-import-selection:",
   "t3code:worktree-repository-choices:v1",
 ];

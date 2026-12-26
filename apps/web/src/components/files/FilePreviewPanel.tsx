@@ -97,11 +97,8 @@ import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
 import { type DraftId, useComposerDraftStore } from "~/composerDraftStore";
-import {
-  buildFileReviewComment,
-  buildSlideReviewComment,
-  type ReviewCommentContext,
-} from "~/reviewCommentContext";
+import { buildFileReviewComment, type ReviewCommentContext } from "~/reviewCommentContext";
+import { buildSlideReviewComment } from "~/atum/workSlideReviewComment";
 import { extractDocumentTitleFromText } from "~/atum/documentTitle";
 import { filePreviewRenderer, missingFileRenderer, workFileNotices } from "~/atum/seams";
 import {

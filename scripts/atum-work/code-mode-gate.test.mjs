@@ -1,5 +1,5 @@
 import * as NodeAssert from "node:assert/strict";
-import * as NodeTest from "node:test";
+import * as WorkTest from "./testRunner.mjs";
 
 import {
   diffCodeModeResults,
@@ -29,12 +29,12 @@ function makePassingReport(files) {
   };
 }
 
-NodeTest.test("verifySeamsSurface confirms all 6 S-1 extension points are exported", () => {
+WorkTest.test("verifySeamsSurface confirms all 6 S-1 extension points are exported", () => {
   const seams = verifySeamsSurface();
   NodeAssert.deepEqual(seams, REQUIRED_SEAMS);
 });
 
-NodeTest.test(
+WorkTest.test(
   "verifyUpstreamPinnedSuites confirms every STOCK_CODE_MODE_SUITES file is byte-identical to v0.1.17",
   () => {
     const result = verifyUpstreamPinnedSuites();
@@ -43,14 +43,14 @@ NodeTest.test(
   },
 );
 
-NodeTest.test("verifyUpstreamPinnedSuites rejects fork-modified upstream test files", () => {
+WorkTest.test("verifyUpstreamPinnedSuites rejects fork-modified upstream test files", () => {
   NodeAssert.throws(
-    () => verifyUpstreamPinnedSuites({ suites: ["src/threadRoutes.test.ts"] }),
+    () => verifyUpstreamPinnedSuites({ suites: ["src/reactCompilerCoverage.test.ts"] }),
     /differs from pinned v0\.1\.17/u,
   );
 });
 
-NodeTest.test(
+WorkTest.test(
   "diffCodeModeResults catches unallowlisted regressions and honors reviewed allowlist",
   () => {
     const stock = new Map([
@@ -81,7 +81,7 @@ NodeTest.test(
   },
 );
 
-NodeTest.test(
+WorkTest.test(
   "runCodeModeGate FAILS when a runner exits 1 even after writing passing JSON assertions",
   () => {
     const stockSuites = ["src/rightPanelStore.test.ts"];
@@ -155,7 +155,7 @@ NodeTest.test(
   },
 );
 
-NodeTest.test("validateVitestRun rejects signals, missing suites, and 0 executed tests", () => {
+WorkTest.test("validateVitestRun rejects signals, missing suites, and 0 executed tests", () => {
   const signaled = validateVitestRun(
     "fork-upstream",
     {

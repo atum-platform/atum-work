@@ -2,8 +2,8 @@
  * Company Door core service (`/atum/company/v1/*`) and loopback-only host control operations
  * (`identity`, `countersign`, `member-erased`), enforcing `G-ACP` HOLD (`allowOnce: false`).
  */
-// @effect-diagnostics globalDate:off
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Per-process UUID epoch for view tokens.
+// oxlint-disable effecttsgo/global-date -- View-token issuance uses wall-clock timestamps.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Per-process UUID epoch for view tokens.
 import * as NodeCrypto from "node:crypto";
 import {
   CommandId,
@@ -20,6 +20,7 @@ import {
   type OrchestrationV2TurnItem,
   type ProjectId,
 } from "@t3tools/contracts";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -355,9 +356,8 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
     deps.active.mountDoor ? { desktopScopeLongPoll: deps.connector.scopeLongPoll } : {},
   );
 
-  // Per-action-key serialization semaphore for idempotency & recovery.
-  // Ref-counted eviction removes idle entries immediately after release without ever clearing active locks.
-  const keyLock = makeRefCountedKeyLock();
+  // Per-action-key serialization lock for idempotency & recovery (shared @t3tools/shared/KeyedLock).
+  const keyLock = yield* KeyedLock.make<string>();
   const withKeyLock = <A>(key: string, effect: Effect.Effect<A>): Effect.Effect<A> =>
     keyLock.withLock(key, effect);
 
@@ -418,11 +418,17 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
         .listActiveThreads(boundProjectId ?? undefined)
         .pipe(Effect.orElseSucceed(() => []));
 
-      for (const entry of activeEntries) {
-        if (boundProjectId !== null && entry.projectId !== boundProjectId) continue;
-        const thread = yield* deps.projectionStore
-          .findThread(entry.id)
-          .pipe(Effect.orElseSucceed(() => null));
+      const candidateEntries =
+        boundProjectId !== null
+          ? activeEntries.filter((entry) => entry.projectId === boundProjectId)
+          : activeEntries;
+      const loadedThreads = yield* Effect.forEach(
+        candidateEntries,
+        (entry) => deps.projectionStore.findThread(entry.id).pipe(Effect.orElseSucceed(() => null)),
+        { concurrency: 16 },
+      );
+
+      for (const thread of loadedThreads) {
         if (thread === null) continue;
         if (thread.archivedAt !== null || thread.deletedAt !== null) continue;
         if (!companyBindingMatches(thread.companyBinding, deps.active)) continue;

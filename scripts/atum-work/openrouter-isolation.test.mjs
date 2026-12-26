@@ -3,7 +3,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import * as NodeTest from "node:test";
+import * as WorkTest from "./testRunner.mjs";
 import * as NodeUtil from "node:util";
 import {
   supportsOpenRouterFreeVersion,
@@ -27,7 +27,7 @@ function nativeReleaseAvailable() {
   }
 }
 
-NodeTest.test(
+WorkTest.test(
   "isolates the OpenRouter credential and model list from ordinary OpenCode",
   { skip: nativeReleaseAvailable() ? false : "Requires OpenCode 2.3.x" },
   async () => {

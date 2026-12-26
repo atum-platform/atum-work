@@ -14,8 +14,6 @@ import { ApprovalText } from "./ApprovalText";
 import { ComposerPendingApprovalActions } from "./ComposerPendingApprovalActions";
 import { PushHooksApprovalDetails } from "./PushHooksApprovalDetails";
 import { TimelineRowCtx } from "./timelineRowContext";
-import { useActiveAtumSurfaceMode } from "../../atum/surfaceMode";
-import { WorkApprovalRow } from "../../atum/WorkPresentation";
 
 const APPROVAL_PRESENTATION = {
   command: {
@@ -42,27 +40,6 @@ export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalR
   const { pushHooks } = approval;
   const label = pushHooks ? PUSH_HOOKS_APPROVAL_LABEL : presentation.label;
   const canRespond = approval.responseCapability === "live";
-  const workMode = useActiveAtumSurfaceMode() === "work";
-  if (workMode) {
-    return (
-      <WorkApprovalRow
-        approval={approval}
-        actions={
-          onRespondToApproval ? (
-            <ComposerPendingApprovalActions
-              environmentId={activeThreadEnvironmentId}
-              requestId={approval.requestId}
-              disabled={!canOperateThread}
-              isResponding={respondingRequestIds.includes(approval.requestId)}
-              canRespond={canRespond}
-              options={approval.options}
-              onRespondToApproval={onRespondToApproval}
-            />
-          ) : null
-        }
-      />
-    );
-  }
   return (
     <div
       role="group"

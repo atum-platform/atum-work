@@ -23,7 +23,6 @@ import {
   isWorkSheetsStudioEnabled,
   isWorkSlidesStudioEnabled,
 } from "./studios/workStudioFlag";
-import WorkSlidesStudio from "./studios/WorkSlidesStudio";
 import {
   isEditableWorkHtml,
   isWorkDesignStudioEnabled,
@@ -31,6 +30,7 @@ import {
 
 const LazyWorkDocsStudio = lazy(() => import("./studios/WorkDocsStudio"));
 const LazyWorkSheetsStudio = lazy(() => import("./studios/WorkSheetsStudio"));
+const LazyWorkSlidesStudio = lazy(() => import("./studios/WorkSlidesStudio"));
 const LazyWorkDesignStudio = lazy(() => import("./design-studio/WorkDesignStudio"));
 
 export interface FilePreviewSeamInput {
@@ -179,12 +179,15 @@ export function filePreviewRenderer(
   };
   if (slides) {
     const { initialPage: _page, targetPage: _target, ...slidesProps } = editorProps;
-    // Keep the refusal boundary outside the lazy editor chunk so a failed import is counted too.
-    return createElement(WorkSlidesStudio, {
-      ...slidesProps,
-      targetSlide: file.targetSlide,
-      loadingFallback: file.loadingFallback,
-    });
+    return createElement(
+      Suspense,
+      { fallback: file.loadingFallback ?? null },
+      createElement(LazyWorkSlidesStudio, {
+        ...slidesProps,
+        targetSlide: file.targetSlide,
+        loadingFallback: file.loadingFallback,
+      }),
+    );
   }
   if (sheets) {
     const { initialPage: _page, targetPage: _target, ...sheetsProps } = editorProps;

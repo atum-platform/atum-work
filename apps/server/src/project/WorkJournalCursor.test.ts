@@ -1,5 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-// @effect-diagnostics nodeBuiltinImport:off -- Exercises SQLite journal cursor & turn-start snapshot across RunExecutionService turns.
+// oxlint-disable effecttsgo/node-builtin-import -- Exercises SQLite journal cursor & turn-start snapshot across RunExecutionService turns.
+// oxlint-disable t3code/no-mock-soup-in-tests -- Existing test isolates RunExecutionService dependencies.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -55,7 +56,7 @@ import { writeWorkFileViaRpc } from "./workRpcHelpers.ts";
 import { formatActivePanelAppContext } from "./workDeliverable.ts";
 
 describe("Work typed userEdits journal, overflow collapse, and RunExecutionService journal cursor (§5.2, §5.5)", () => {
-  it("formats all 6 typed edit kinds (text, cells, format, layout, structure, opaque) and collapses overflow at 200 entries & 16 KiB", () => {
+  it("formats all 6 typed edit kinds (text, cells, format, layout, structure, opaque) and collapses overflow at 200 entries & 16 KiB", async () => {
     const sampleEdits = [
       {
         seq: 1,
@@ -117,7 +118,7 @@ describe("Work typed userEdits journal, overflow collapse, and RunExecutionServi
       },
     ];
 
-    const appCtx = formatActivePanelAppContext(
+    const appCtx = await formatActivePanelAppContext(
       {
         isOpen: true,
         activeSurfaceId: "file:Memo.docx",
@@ -232,7 +233,9 @@ describe("Work typed userEdits journal, overflow collapse, and RunExecutionServi
                   writeIfRunCurrent: () => Effect.succeed({ committed: true, storedEvents: [] }),
                 }),
                 IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layer)),
-                ThreadCommandExecutor.layer.pipe(Layer.provide(ProviderInstanceRegistry.layerEmpty)),
+                ThreadCommandExecutor.layer.pipe(
+                  Layer.provide(ProviderInstanceRegistry.layerEmpty),
+                ),
                 Layer.mock(ProviderEventIngestor.ProviderEventIngestorV2)({
                   ingestNormalized: () => Effect.succeed([]),
                 }),

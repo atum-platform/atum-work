@@ -38,20 +38,6 @@ export const THREAD_DETAILS_ITEMS = [
   },
 ] as const;
 
-// Work's summary keeps every section that is not about code: no environment or worktree, scripts,
-// branch, Git, changes or servers. It calls lineage "Models & helpers", as its section does.
-const WORK_ITEM_IDS = new Set([
-  "openIn",
-  "automations",
-  "lineage",
-  "sideChats",
-  "usage",
-  "context",
-]);
-export const WORK_THREAD_DETAILS_ITEMS = THREAD_DETAILS_ITEMS.filter((item) =>
-  WORK_ITEM_IDS.has(item.id),
-).map((item) => (item.id === "lineage" ? { ...item, label: msg("Models & helpers") } : item));
-
 export type ThreadDetailsItemId = (typeof THREAD_DETAILS_ITEMS)[number]["id"];
 export type ThreadDetailsVisibility = Readonly<Record<ThreadDetailsItemId, boolean>>;
 
@@ -98,11 +84,8 @@ export function setThreadDetailsItem(
     : next;
 }
 
-export function isDefaultThreadDetailsVisibility(
-  visibility: ThreadDetailsVisibility,
-  items: ReadonlyArray<ThreadDetailsItem> = THREAD_DETAILS_ITEMS,
-) {
-  return items.every((item) => visibility[item.id] === item.defaultVisible);
+export function isDefaultThreadDetailsVisibility(visibility: ThreadDetailsVisibility) {
+  return THREAD_DETAILS_ITEMS.every((item) => visibility[item.id] === item.defaultVisible);
 }
 
 // The card's movable blocks. A block in a group shares one section with group neighbors next to it.

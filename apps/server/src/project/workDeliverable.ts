@@ -596,16 +596,17 @@ export function maxBytesForWorkDeliverableFormat(format: WorkDeliverableFormat):
   }
 }
 
-export function resolveWorkspaceFileSafe(
+export async function resolveWorkspaceFileSafe(
   workspaceRoot: string,
   relativePath: string,
-):
+): Promise<
   | { readonly relativePath: string; readonly absolutePath: string; readonly canonicalRoot: string }
-  | undefined {
+  | undefined
+> {
   const resolvedRoot = NodePath.resolve(workspaceRoot);
-  const canonicalRoot = canonicalRealPath(resolvedRoot);
+  const canonicalRoot = await canonicalRealPath(resolvedRoot);
   if (canonicalRoot === undefined) return undefined;
-  const resolved = resolvePanelFileWithinWorkspace(resolvedRoot, canonicalRoot, relativePath);
+  const resolved = await resolvePanelFileWithinWorkspace(resolvedRoot, canonicalRoot, relativePath);
   if (resolved === undefined || resolved.absolutePath === undefined) return undefined;
   return {
     relativePath: resolved.relativePath,
@@ -1088,7 +1089,7 @@ export async function readBoundedRegularWorkspaceFile(
     }
   | { readonly ok: false; readonly reason: string }
 > {
-  const resolved = resolveWorkspaceFileSafe(workspaceRoot, relativePath);
+  const resolved = await resolveWorkspaceFileSafe(workspaceRoot, relativePath);
   if (resolved === undefined) {
     return {
       ok: false,
@@ -1116,7 +1117,7 @@ export async function readBoundedRegularWorkspaceFile(
       reason: `File size ${candidate.size} bytes exceeds limit of ${maxBytes} bytes.`,
     };
   }
-  const realFile = canonicalRealPath(resolved.absolutePath);
+  const realFile = await canonicalRealPath(resolved.absolutePath);
   if (realFile === undefined || !isWithinCanonicalRoot(resolved.canonicalRoot, realFile)) {
     return {
       ok: false,
@@ -1510,9 +1511,9 @@ const fileExtensionFormat = (filePath: string): string | undefined => {
   return ext;
 };
 
-const canonicalRealPath = (targetPath: string): string | undefined => {
+const canonicalRealPath = async (targetPath: string): Promise<string | undefined> => {
   try {
-    return NodeFS.realpathSync(targetPath);
+    return await NodeFSP.realpath(targetPath);
   } catch {
     return undefined;
   }
@@ -1534,11 +1535,11 @@ interface ResolvedPanelFilePath {
   readonly absolutePath?: string;
 }
 
-const resolvePanelFileWithinWorkspace = (
+const resolvePanelFileWithinWorkspace = async (
   resolvedRoot: string | null,
   canonicalRoot: string | undefined,
   relativePath: string,
-): ResolvedPanelFilePath | undefined => {
+): Promise<ResolvedPanelFilePath | undefined> => {
   const virtualRoot = resolvedRoot ?? NodePath.sep;
   const resolved = resolveRelativePathWithinWorkspaceRoot(NodePath, virtualRoot, relativePath);
   if (resolved === undefined) return undefined;
@@ -1549,7 +1550,7 @@ const resolvePanelFileWithinWorkspace = (
     let probe = resolved.absolutePath;
     const missingSegments: string[] = [];
     while (true) {
-      const realProbe = canonicalRealPath(probe);
+      const realProbe = await canonicalRealPath(probe);
       if (realProbe !== undefined) {
         const canonicalCandidate =
           missingSegments.length === 0
@@ -1618,14 +1619,14 @@ export function formatUserEditSummaryLine(entry: WorkUserEditEntry): string {
   }
 }
 
-export function formatActivePanelAppContext(
+export async function formatActivePanelAppContext(
   panel: ActivePanelContext | undefined,
   cwd: string | null,
   options?: {
     readonly pendingUserEdits?: ReadonlyArray<WorkUserEditEntry> | undefined;
     readonly onIncluded?: (seq: number) => void;
   },
-): { readonly key: "work_active_panel"; readonly text: string } | undefined {
+): Promise<{ readonly key: "work_active_panel"; readonly text: string } | undefined> {
   const pendingUserEdits = options?.pendingUserEdits ?? [];
   // The cursor describes a contiguous prefix. Reserve space before adding
   // optional tabs so a full panel cannot starve the journal indefinitely.
@@ -1643,17 +1644,25 @@ export function formatActivePanelAppContext(
   const panelBudget =
     WORK_APP_CONTEXT_MAX_BYTES - (journal.length ? utf8ByteLength(journal.join("\n")) + 1 : 0);
   const resolvedRoot = cwd ? NodePath.resolve(cwd) : null;
-  const canonicalRoot = resolvedRoot === null ? undefined : canonicalRealPath(resolvedRoot);
+  const canonicalRoot = resolvedRoot === null ? undefined : await canonicalRealPath(resolvedRoot);
   const resolvedActive =
     panel?.activeFile === undefined
       ? undefined
-      : resolvePanelFileWithinWorkspace(resolvedRoot, canonicalRoot, panel.activeFile.relativePath);
+      : await resolvePanelFileWithinWorkspace(
+          resolvedRoot,
+          canonicalRoot,
+          panel.activeFile.relativePath,
+        );
   const seenTabs = new Set<string>(
     resolvedActive === undefined ? [] : [resolvedActive.relativePath],
   );
   const otherFiles: ResolvedPanelFilePath[] = [];
   for (const filePath of panel?.openFilePaths ?? []) {
-    const resolvedTab = resolvePanelFileWithinWorkspace(resolvedRoot, canonicalRoot, filePath);
+    const resolvedTab = await resolvePanelFileWithinWorkspace(
+      resolvedRoot,
+      canonicalRoot,
+      filePath,
+    );
     if (resolvedTab === undefined || seenTabs.has(resolvedTab.relativePath)) continue;
     seenTabs.add(resolvedTab.relativePath);
     otherFiles.push(resolvedTab);

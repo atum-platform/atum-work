@@ -1,8 +1,8 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Uses node:path for basename/extension parsing.
+// oxlint-disable effecttsgo/node-builtin-import -- Uses node:path for basename/extension parsing.
 import * as NodePath from "node:path";
 import type { WorkDeliverableFormat } from "@t3tools/contracts";
 
-import { isUntitledThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
+import { isUntitledThreadTitle } from "../orchestration-v2/workUntitledThreadTitle.ts";
 
 /**
  * §4.3 item 2 generic filename blocklist (applied to basename excluding extension).

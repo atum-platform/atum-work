@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- The credential injector listens on a separate loopback socket.
+// oxlint-disable effecttsgo/node-builtin-import -- The credential injector listens on a separate loopback socket.
 import * as NodeHttp from "node:http";
 import * as NodeHttps from "node:https";
 import * as NodeCrypto from "node:crypto";
@@ -94,6 +94,7 @@ export class ThreadMcpServers extends Context.Service<
       dispatch: Effect.Effect<A, E, R>,
       beforeUpdate?: (topologyChanged: boolean) => Effect.Effect<void, E, R>,
     ) => Effect.Effect<A, E | OrchestratorMcpFailure, R>;
+    readonly deleteThread: (threadId: ThreadId) => Effect.Effect<void>;
   }
 >()("t3/mcp/ThreadMcpServers") {}
 
@@ -326,6 +327,9 @@ function forwardInspectedResponse(
   });
 }
 
+const DEFAULT_POST_PROXY_TIMEOUT_MS = 180_000;
+const DEFAULT_DELETE_PROXY_TIMEOUT_MS = 30_000;
+
 // Only MCP transport headers cross this boundary. In particular, redirects never reach the client.
 function forward(
   request: NodeHttp.IncomingMessage,
@@ -335,13 +339,22 @@ function forward(
 ) {
   const inspected = entry.provider.unattendedAgentTools === true;
   const transport = entry.target.protocol === "https:" ? NodeHttps : NodeHttp;
+  const clientAbort = new AbortController();
+  const timeoutMs =
+    request.method === "POST"
+      ? (entry.provider.toolTimeoutMs ?? DEFAULT_POST_PROXY_TIMEOUT_MS)
+      : request.method === "DELETE"
+        ? DEFAULT_DELETE_PROXY_TIMEOUT_MS
+        : undefined;
+  const signal =
+    timeoutMs !== undefined
+      ? AbortSignal.any([clientAbort.signal, AbortSignal.timeout(timeoutMs)])
+      : clientAbort.signal;
   const upstream = transport.request(
     entry.target,
     {
       method: request.method,
-      ...(request.method === "POST" && entry.provider.toolTimeoutMs !== undefined
-        ? { signal: AbortSignal.timeout(entry.provider.toolTimeoutMs) }
-        : {}),
+      signal,
       headers: {
         ...pickHeaders(request.headers, [
           "accept",
@@ -382,10 +395,21 @@ function forward(
     if (response.headersSent) response.destroy();
     else response.writeHead(502).end();
   });
+  const abortUpstream = () => {
+    if (!clientAbort.signal.aborted) {
+      clientAbort.abort();
+    }
+    request.unpipe(upstream);
+    upstream.destroy();
+  };
+  request.once("close", () => {
+    if (!request.complete) {
+      abortUpstream();
+    }
+  });
   response.once("close", () => {
     if (!response.writableFinished) {
-      request.unpipe(upstream);
-      upstream.destroy();
+      abortUpstream();
     }
   });
   if (body === undefined) request.pipe(upstream);
@@ -467,6 +491,14 @@ export const layer = (origins: ReadonlySet<string>) =>
       return ThreadMcpServers.of({
         read: Effect.fn("ThreadMcpServers.read")((threadId: ThreadId) =>
           Effect.sync(() => (threads.get(threadId)?.servers ?? []).map(({ provider }) => provider)),
+        ),
+        deleteThread: Effect.fn("ThreadMcpServers.deleteThread")((threadId: ThreadId) =>
+          lock.withLock(
+            threadId,
+            Effect.sync(() => {
+              replace(threadId, undefined);
+            }),
+          ),
         ),
         aroundStandalone: Effect.fn("ThreadMcpServers.aroundStandalone")(
           <A, E, R, CheckError>(

@@ -2,8 +2,10 @@
  * Frozen `atum.company-work/1` protocol helpers for the Company Door (`/atum/company/v1/*`).
  * Pinned `spec/company-work/v1/PINNED-SHA256`: `ea76cb7fee5e2e4ba2ffccdc61c5922f15fee125c747ab65e9235985fb525ffc` (`allowOnce: false`).
  */
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Cryptographic hashing, HMAC cursors, Ed25519 & P-256 verification.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Cryptographic hashing, HMAC cursors, Ed25519 & P-256 verification.
 import * as NodeCrypto from "node:crypto";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
 export const COMPANY_WORK_CONTRACT = "atum.company-work/1" as const;
 export const COMPANY_WORK_CONTRACT_HEADER = "x-atum-company-work-contract" as const;
@@ -454,268 +456,140 @@ export interface CompanyWorkReservedAnswerAction extends CompanyWorkActionCommon
   readonly answersSha256: string;
 }
 
-function hasExactKeys(obj: Record<string, unknown>, allowed: ReadonlySet<string>): boolean {
-  const keys = Object.keys(obj);
-  if (keys.length !== allowed.size) return false;
-  return keys.every((k) => allowed.has(k));
+const SafeNonNegInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+const SafePosInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
+const CompanyUuidSchema = Schema.String.check(Schema.isPattern(COMPANY_WORK_UUID_RE));
+const CompanySha256Schema = Schema.String.check(Schema.isPattern(COMPANY_WORK_SHA256_HEX_RE));
+const CompanyOpaqueIdSchema = Schema.String.check(Schema.isPattern(COMPANY_WORK_OPAQUE_ID_RE));
+const CompanyKeyIdSchema = Schema.String.check(Schema.isPattern(COMPANY_WORK_KEY_ID_RE));
+
+const DesignationRefSchema = Schema.Struct({
+  id: CompanyUuidSchema,
+  epoch: SafePosInt,
+  agen: SafeNonNegInt,
+});
+
+const HostRefSchema = Schema.Struct({
+  id: CompanyUuidSchema,
+  epoch: SafePosInt,
+  link: SafePosInt,
+});
+
+const makeActionClientSchema = <P extends "identity" | "approval">(purpose: P) =>
+  Schema.Struct({
+    id: CompanyUuidSchema,
+    epoch: SafePosInt,
+    keyPurpose: Schema.Literal(purpose),
+    jkt: CompanyKeyIdSchema,
+  });
+
+const makeActionSchema = <P extends "identity" | "approval", Extra extends Schema.Struct.Fields>(
+  purpose: P,
+  extra: Extra,
+) =>
+  Schema.Struct({
+    actionId: CompanyUuidSchema,
+    company: CompanyUuidSchema,
+    designation: DesignationRefSchema,
+    host: HostRefSchema,
+    env: CompanyUuidSchema,
+    cgen: SafeNonNegInt,
+    inc: SafePosInt,
+    client: makeActionClientSchema(purpose),
+    thread: CompanyOpaqueIdSchema,
+    iat: SafeNonNegInt,
+    exp: SafeNonNegInt,
+    ...extra,
+  });
+
+const STRICT_OPTS = { onExcessProperty: "error" } as const;
+
+function decodeStrictAction<A>(
+  decoder: (value: unknown) => Option.Option<A & { readonly iat: number; readonly exp: number }>,
+  value: unknown,
+): A | null {
+  if (
+    !isPlainObject(value) ||
+    !isPlainObject(value.designation) ||
+    !isPlainObject(value.host) ||
+    !isPlainObject(value.client)
+  )
+    return null;
+  const decoded = decoder(value);
+  if (Option.isNone(decoded)) return null;
+  const action = decoded.value;
+  if (action.exp !== action.iat + COMPANY_WORK_LIMITS.ticketLifetimeSeconds) return null;
+  return action;
 }
 
+const decodeDesignationRefOpt = Schema.decodeUnknownOption(DesignationRefSchema, STRICT_OPTS);
+const decodeHostRefOpt = Schema.decodeUnknownOption(HostRefSchema, STRICT_OPTS);
+
 function parseDesignationRef(value: unknown): CompanyWorkDesignationRef | null {
-  if (!isPlainObject(value) || !hasExactKeys(value, new Set(["id", "epoch", "agen"]))) return null;
-  if (
-    !isCompanyUuid(value.id) ||
-    !isSafePositiveInt(value.epoch) ||
-    !isSafeNonNegativeInt(value.agen)
-  ) {
-    return null;
-  }
-  return { id: value.id, epoch: value.epoch, agen: value.agen };
+  if (!isPlainObject(value)) return null;
+  return Option.getOrNull(decodeDesignationRefOpt(value));
 }
 
 function parseHostRef(value: unknown): CompanyWorkHostRef | null {
-  if (!isPlainObject(value) || !hasExactKeys(value, new Set(["id", "epoch", "link"]))) return null;
-  if (
-    !isCompanyUuid(value.id) ||
-    !isSafePositiveInt(value.epoch) ||
-    !isSafePositiveInt(value.link)
-  ) {
-    return null;
-  }
-  return { id: value.id, epoch: value.epoch, link: value.link };
+  if (!isPlainObject(value)) return null;
+  return Option.getOrNull(decodeHostRefOpt(value));
 }
 
-function parseActionClient(
-  value: unknown,
-  expectedPurpose: "identity" | "approval",
-): (CompanyWorkActionClient & { readonly keyPurpose: typeof expectedPurpose }) | null {
-  if (
-    !isPlainObject(value) ||
-    !hasExactKeys(value, new Set(["id", "epoch", "keyPurpose", "jkt"]))
-  ) {
-    return null;
-  }
-  if (
-    !isCompanyUuid(value.id) ||
-    !isSafePositiveInt(value.epoch) ||
-    value.keyPurpose !== expectedPurpose ||
-    typeof value.jkt !== "string" ||
-    !COMPANY_WORK_KEY_ID_RE.test(value.jkt)
-  ) {
-    return null;
-  }
-  return {
-    id: value.id,
-    epoch: value.epoch,
-    keyPurpose: expectedPurpose,
-    jkt: value.jkt,
-  };
-}
-
-function parseActionCommon(
-  value: Record<string, unknown>,
-  expectedKeyPurpose: "identity" | "approval",
-): CompanyWorkActionCommon | null {
-  const designation = parseDesignationRef(value.designation);
-  const host = parseHostRef(value.host);
-  const client = parseActionClient(value.client, expectedKeyPurpose);
-  if (
-    designation === null ||
-    host === null ||
-    client === null ||
-    !isCompanyUuid(value.actionId) ||
-    !isCompanyUuid(value.company) ||
-    !isCompanyUuid(value.env) ||
-    !isSafeNonNegativeInt(value.cgen) ||
-    !isSafePositiveInt(value.inc) ||
-    !isCompanyOpaqueId(value.thread) ||
-    !isSafeNonNegativeInt(value.iat) ||
-    !isSafeNonNegativeInt(value.exp) ||
-    value.exp !== value.iat + COMPANY_WORK_LIMITS.ticketLifetimeSeconds
-  ) {
-    return null;
-  }
-  return {
-    actionId: value.actionId,
-    company: value.company,
-    designation,
-    host,
-    env: value.env,
-    cgen: value.cgen,
-    inc: value.inc,
-    client,
-    thread: value.thread,
-    iat: value.iat,
-    exp: value.exp,
-  };
-}
-
-const REPLY_ACTION_KEYS = new Set([
-  "actionId",
-  "company",
-  "designation",
-  "host",
-  "env",
-  "cgen",
-  "inc",
-  "client",
-  "thread",
-  "messageId",
-  "textSha256",
-  "iat",
-  "exp",
-]);
-
-const DENY_ACTION_KEYS = new Set([
-  "actionId",
-  "company",
-  "designation",
-  "host",
-  "env",
-  "cgen",
-  "inc",
-  "client",
-  "thread",
-  "request",
-  "evidenceSha256",
-  "cause",
-  "iat",
-  "exp",
-]);
-
-const STOP_ACTION_KEYS = new Set([
-  "actionId",
-  "company",
-  "designation",
-  "host",
-  "env",
-  "cgen",
-  "inc",
-  "client",
-  "thread",
-  "run",
-  "iat",
-  "exp",
-]);
-
-const ALLOW_ONCE_ACTION_KEYS = new Set([
-  "actionId",
-  "company",
-  "designation",
-  "host",
-  "env",
-  "cgen",
-  "inc",
-  "client",
-  "thread",
-  "request",
-  "evidenceSha256",
-  "cause",
-  "iat",
-  "exp",
-]);
-
-const ANSWER_ACTION_KEYS = new Set([
-  "actionId",
-  "company",
-  "designation",
-  "host",
-  "env",
-  "cgen",
-  "inc",
-  "client",
-  "thread",
-  "request",
-  "answersSha256",
-  "iat",
-  "exp",
-]);
+const decodeReplyActionOpt = Schema.decodeUnknownOption(
+  makeActionSchema("identity", {
+    messageId: CompanyUuidSchema,
+    textSha256: CompanySha256Schema,
+  }),
+  STRICT_OPTS,
+);
+const decodeDenyActionOpt = Schema.decodeUnknownOption(
+  makeActionSchema("identity", {
+    request: CompanyOpaqueIdSchema,
+    evidenceSha256: Schema.NullOr(CompanySha256Schema),
+    cause: Schema.NullOr(Schema.Literals(["user", "prompt_cancelled"])),
+  }),
+  STRICT_OPTS,
+);
+const decodeStopActionOpt = Schema.decodeUnknownOption(
+  makeActionSchema("identity", { run: CompanyOpaqueIdSchema }),
+  STRICT_OPTS,
+);
+const decodeAllowOnceActionOpt = Schema.decodeUnknownOption(
+  makeActionSchema("approval", {
+    request: CompanyOpaqueIdSchema,
+    evidenceSha256: CompanySha256Schema,
+    cause: Schema.NullOr(Schema.Literal("user")),
+  }),
+  STRICT_OPTS,
+);
+const decodeAnswerActionOpt = Schema.decodeUnknownOption(
+  makeActionSchema("identity", {
+    request: CompanyOpaqueIdSchema,
+    answersSha256: CompanySha256Schema,
+  }),
+  STRICT_OPTS,
+);
 
 export function parseReplyAction(value: unknown): CompanyWorkReplyAction | null {
-  if (!isPlainObject(value) || !hasExactKeys(value, REPLY_ACTION_KEYS)) return null;
-  const common = parseActionCommon(value, "identity");
-  if (common === null || !isCompanyUuid(value.messageId) || !isCompanySha256Hex(value.textSha256)) {
-    return null;
-  }
-  return {
-    ...common,
-    client: common.client as CompanyWorkReplyAction["client"],
-    messageId: value.messageId,
-    textSha256: value.textSha256,
-  };
+  return decodeStrictAction(decodeReplyActionOpt, value);
 }
 
 export function parseDenyAction(value: unknown): CompanyWorkDenyAction | null {
-  if (!isPlainObject(value) || !hasExactKeys(value, DENY_ACTION_KEYS)) return null;
-  const common = parseActionCommon(value, "identity");
-  const evidence = value.evidenceSha256;
-  const cause = value.cause;
-  if (
-    common === null ||
-    !isCompanyOpaqueId(value.request) ||
-    (evidence !== null && !isCompanySha256Hex(evidence)) ||
-    (cause !== null && cause !== "user" && cause !== "prompt_cancelled")
-  ) {
-    return null;
-  }
-  return {
-    ...common,
-    client: common.client as CompanyWorkDenyAction["client"],
-    request: value.request,
-    evidenceSha256: evidence,
-    cause,
-  };
+  return decodeStrictAction(decodeDenyActionOpt, value);
 }
 
 export function parseStopAction(value: unknown): CompanyWorkStopAction | null {
-  if (!isPlainObject(value) || !hasExactKeys(value, STOP_ACTION_KEYS)) return null;
-  const common = parseActionCommon(value, "identity");
-  if (common === null || !isCompanyOpaqueId(value.run)) return null;
-  return {
-    ...common,
-    client: common.client as CompanyWorkStopAction["client"],
-    run: value.run,
-  };
+  return decodeStrictAction(decodeStopActionOpt, value);
 }
 
 export function parseReservedAllowOnceAction(
   value: unknown,
 ): CompanyWorkReservedAllowOnceAction | null {
-  if (!isPlainObject(value) || !hasExactKeys(value, ALLOW_ONCE_ACTION_KEYS)) return null;
-  const common = parseActionCommon(value, "approval");
-  const cause = value.cause;
-  if (
-    common === null ||
-    !isCompanyOpaqueId(value.request) ||
-    !isCompanySha256Hex(value.evidenceSha256) ||
-    (cause !== null && cause !== "user")
-  ) {
-    return null;
-  }
-  return {
-    ...common,
-    client: common.client as CompanyWorkReservedAllowOnceAction["client"],
-    request: value.request,
-    evidenceSha256: value.evidenceSha256,
-    cause,
-  };
+  return decodeStrictAction(decodeAllowOnceActionOpt, value);
 }
 
 export function parseReservedAnswerAction(value: unknown): CompanyWorkReservedAnswerAction | null {
-  if (!isPlainObject(value) || !hasExactKeys(value, ANSWER_ACTION_KEYS)) return null;
-  const common = parseActionCommon(value, "identity");
-  if (
-    common === null ||
-    !isCompanyOpaqueId(value.request) ||
-    !isCompanySha256Hex(value.answersSha256)
-  ) {
-    return null;
-  }
-  return {
-    ...common,
-    client: common.client as CompanyWorkReservedAnswerAction["client"],
-    request: value.request,
-    answersSha256: value.answersSha256,
-  };
+  return decodeStrictAction(decodeAnswerActionOpt, value);
 }
 
 export function buildCompanyActionBytes(
@@ -1127,30 +1001,45 @@ export interface CompanyCursorSigner {
   ) => CompanyCursorVerifyResult;
 }
 
-function parseViewRevision(value: unknown): CompanyWorkViewRevision | null {
-  if (
-    !isPlainObject(value) ||
-    !hasExactKeys(value, new Set(["processEpoch", "settingsGen", "scopeGen", "chainDigest", "rev"]))
-  ) {
-    return null;
-  }
-  if (
-    !isCompanyUuid(value.processEpoch) ||
-    !isSafeNonNegativeInt(value.settingsGen) ||
-    !isSafeNonNegativeInt(value.scopeGen) ||
-    !isCompanySha256Hex(value.chainDigest) ||
-    !isSafeNonNegativeInt(value.rev)
-  ) {
-    return null;
-  }
-  return {
-    processEpoch: value.processEpoch,
-    settingsGen: value.settingsGen,
-    scopeGen: value.scopeGen,
-    chainDigest: value.chainDigest,
-    rev: value.rev,
-  };
-}
+const ViewRevisionSchema = Schema.Struct({
+  processEpoch: CompanyUuidSchema,
+  settingsGen: SafeNonNegInt,
+  scopeGen: SafeNonNegInt,
+  chainDigest: CompanySha256Schema,
+  rev: SafeNonNegInt,
+});
+
+const CursorBaseFields = {
+  contract: Schema.Literal(COMPANY_WORK_CONTRACT),
+  company: Schema.String,
+  actorRef: Schema.String,
+  inc: SafePosInt,
+  host: Schema.String,
+  designation: DesignationRefSchema,
+  view: ViewRevisionSchema,
+};
+
+const CompanyCursorPayloadSchema = Schema.Union([
+  Schema.Struct({
+    ...CursorBaseFields,
+    kind: Schema.Literal("list"),
+    group: Schema.Literals(["needs_you", "running", "recent"]),
+    offset: SafeNonNegInt,
+  }),
+  Schema.Struct({
+    ...CursorBaseFields,
+    kind: Schema.Literal("history"),
+    thread: CompanyOpaqueIdSchema,
+    beforeSeq: SafePosInt,
+  }),
+  Schema.Struct({
+    ...CursorBaseFields,
+    kind: Schema.Literal("events"),
+    thread: CompanyOpaqueIdSchema,
+    afterSeq: SafeNonNegInt,
+  }),
+]);
+const decodeCursorPayloadOpt = Schema.decodeUnknownOption(CompanyCursorPayloadSchema, STRICT_OPTS);
 
 export function makeCompanyCursorSigner(
   doorKey: Uint8Array = NodeCrypto.randomBytes(32),
@@ -1186,156 +1075,44 @@ export function makeCompanyCursorSigner(
 
       const payloadBytes = decodeStrictBase64Url(encodedPayload);
       if (payloadBytes === null) return stale;
-      let parsed: unknown;
+      let raw: unknown;
       try {
-        parsed = JSON.parse(payloadBytes.toString("utf8"));
+        raw = JSON.parse(payloadBytes.toString("utf8"));
       } catch {
         return stale;
       }
-      if (!isPlainObject(parsed)) return stale;
-
-      const designation = parseDesignationRef(parsed.designation);
-      const view = parseViewRevision(parsed.view);
+      if (!isPlainObject(raw)) return stale;
+      const decoded = decodeCursorPayloadOpt(raw);
+      if (Option.isNone(decoded)) return stale;
+      const payload = decoded.value;
       if (
-        parsed.kind !== context.expectedKind ||
-        parsed.contract !== COMPANY_WORK_CONTRACT ||
-        parsed.company !== context.company ||
-        parsed.actorRef !== context.actorRef ||
-        parsed.inc !== context.inc ||
-        parsed.host !== context.host ||
-        designation === null ||
-        designation.id !== context.designation.id ||
-        designation.epoch !== context.designation.epoch ||
-        designation.agen !== context.designation.agen ||
-        view === null ||
-        !companyViewsEqual(view, context.currentView)
+        payload.kind !== context.expectedKind ||
+        payload.company !== context.company ||
+        payload.actorRef !== context.actorRef ||
+        payload.inc !== context.inc ||
+        payload.host !== context.host ||
+        payload.designation.id !== context.designation.id ||
+        payload.designation.epoch !== context.designation.epoch ||
+        payload.designation.agen !== context.designation.agen ||
+        !companyViewsEqual(payload.view, context.currentView)
       ) {
         return stale;
       }
-
-      if (parsed.kind === "list") {
-        if (
-          !hasExactKeys(
-            parsed,
-            new Set([
-              "kind",
-              "contract",
-              "company",
-              "actorRef",
-              "inc",
-              "host",
-              "designation",
-              "view",
-              "group",
-              "offset",
-            ]),
-          ) ||
-          (parsed.group !== "needs_you" &&
-            parsed.group !== "running" &&
-            parsed.group !== "recent") ||
-          (context.group !== undefined && parsed.group !== context.group) ||
-          !isSafeNonNegativeInt(parsed.offset)
-        ) {
-          return stale;
-        }
-        return {
-          ok: true,
-          payload: {
-            kind: "list",
-            contract: COMPANY_WORK_CONTRACT,
-            company: parsed.company as string,
-            actorRef: parsed.actorRef as string,
-            inc: parsed.inc as number,
-            host: parsed.host as string,
-            designation,
-            view,
-            group: parsed.group,
-            offset: parsed.offset,
-          },
-        };
+      if (
+        payload.kind === "list" &&
+        context.group !== undefined &&
+        payload.group !== context.group
+      ) {
+        return stale;
       }
-
-      if (parsed.kind === "history") {
-        if (
-          !hasExactKeys(
-            parsed,
-            new Set([
-              "kind",
-              "contract",
-              "company",
-              "actorRef",
-              "inc",
-              "host",
-              "designation",
-              "view",
-              "thread",
-              "beforeSeq",
-            ]),
-          ) ||
-          !isCompanyOpaqueId(parsed.thread) ||
-          (context.thread !== undefined && parsed.thread !== context.thread) ||
-          !isSafePositiveInt(parsed.beforeSeq)
-        ) {
-          return stale;
-        }
-        return {
-          ok: true,
-          payload: {
-            kind: "history",
-            contract: COMPANY_WORK_CONTRACT,
-            company: parsed.company as string,
-            actorRef: parsed.actorRef as string,
-            inc: parsed.inc as number,
-            host: parsed.host as string,
-            designation,
-            view,
-            thread: parsed.thread,
-            beforeSeq: parsed.beforeSeq,
-          },
-        };
+      if (
+        (payload.kind === "history" || payload.kind === "events") &&
+        context.thread !== undefined &&
+        payload.thread !== context.thread
+      ) {
+        return stale;
       }
-
-      if (parsed.kind === "events") {
-        if (
-          !hasExactKeys(
-            parsed,
-            new Set([
-              "kind",
-              "contract",
-              "company",
-              "actorRef",
-              "inc",
-              "host",
-              "designation",
-              "view",
-              "thread",
-              "afterSeq",
-            ]),
-          ) ||
-          !isCompanyOpaqueId(parsed.thread) ||
-          (context.thread !== undefined && parsed.thread !== context.thread) ||
-          !isSafeNonNegativeInt(parsed.afterSeq)
-        ) {
-          return stale;
-        }
-        return {
-          ok: true,
-          payload: {
-            kind: "events",
-            contract: COMPANY_WORK_CONTRACT,
-            company: parsed.company as string,
-            actorRef: parsed.actorRef as string,
-            inc: parsed.inc as number,
-            host: parsed.host as string,
-            designation,
-            view,
-            thread: parsed.thread,
-            afterSeq: parsed.afterSeq,
-          },
-        };
-      }
-
-      return stale;
+      return { ok: true, payload };
     },
   };
 }

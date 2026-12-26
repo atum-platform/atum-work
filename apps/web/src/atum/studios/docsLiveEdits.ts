@@ -15,9 +15,15 @@ import type {
   WorkPanelBrokerLiveEditResponse,
 } from "@t3tools/contracts";
 
-import * as Schema from "effect/Schema";
-
-import type { ArtifactFileSync } from "../../components/files/artifactFileSync";
+import {
+  asPayload,
+  liveApplied,
+  LiveRefusal,
+  runOfficeLiveEdit,
+  stringField,
+  type LivePayload as Payload,
+  type OfficeLiveSync,
+} from "./officeLiveEditsCore";
 
 export type DocsStudioMode = "editing" | "suggesting" | "viewing";
 
@@ -82,17 +88,7 @@ export interface DocsLiveEditorApi {
   ) => Promise<boolean>;
 }
 
-export type DocsLiveSync = Pick<
-  ArtifactFileSync,
-  | "hasConflict"
-  | "pendingLiveRequestIds"
-  | "flush"
-  | "baseSha256"
-  | "editorVersion"
-  | "executeLiveRequest"
-  | "recordLiveRequestNotApplied"
-  | "lookupLiveRequest"
->;
+export type DocsLiveSync = OfficeLiveSync;
 
 export interface DocsLiveEditContext {
   readonly api: () => DocsLiveEditorApi | null;
@@ -121,64 +117,8 @@ const MUTATING_OPERATIONS = new Set(["applyEdits", "proposeChanges"]);
 const MAX_READ_PARAGRAPHS = 2_000;
 const MAX_PARAGRAPH_CHARS = 4_000;
 
-class LiveRefusal extends Schema.TaggedError<LiveRefusal>()("LiveRefusal", {
-  code: Schema.String,
-}) {}
-const isLiveRefusal = Schema.is(LiveRefusal);
-
-type Payload = Record<string, unknown>;
-
-function asPayload(value: unknown): Payload {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Payload)
-    : {};
-}
-
-function stringField(payload: Payload, key: string): string | undefined {
-  const value = payload[key];
-  return typeof value === "string" && value.length > 0 ? value : undefined;
-}
-
 function viewOf(payload: Payload): DocxTextView {
   return payload.view === "original" ? "original" : "accepted";
-}
-
-function stale(
-  event: WorkPanelBrokerLiveEditRequest,
-  reason: string,
-  sync: DocsLiveSync | null,
-): WorkPanelBrokerLiveEditResponse {
-  if (sync !== null && MUTATING_OPERATIONS.has(event.operation)) {
-    sync.recordLiveRequestNotApplied(event.requestId);
-  }
-  return {
-    kind: "live_edit",
-    requestId: event.requestId,
-    status: "stale_target",
-    reason,
-    ...(sync === null ? {} : { editorVersion: sync.editorVersion, currentSha256: sync.baseSha256 }),
-  };
-}
-
-function failed(
-  event: WorkPanelBrokerLiveEditRequest,
-  reason: string,
-): WorkPanelBrokerLiveEditResponse {
-  return { kind: "live_edit", requestId: event.requestId, status: "failed", reason };
-}
-
-function applied(
-  event: WorkPanelBrokerLiveEditRequest,
-  editorVersion: number,
-  result: unknown,
-): WorkPanelBrokerLiveEditResponse {
-  return {
-    kind: "live_edit",
-    requestId: event.requestId,
-    status: "applied",
-    editorVersion,
-    result: JSON.parse(JSON.stringify(result ?? null)) as never,
-  };
 }
 
 function suggestionStamp(context: DocsLiveEditContext) {
@@ -308,115 +248,66 @@ async function runRead(
 }
 
 /** Answers one broker `live_edit` request against the open Docs studio. */
-export async function answerDocsLiveEdit(
+export function answerDocsLiveEdit(
   context: DocsLiveEditContext,
   event: WorkPanelBrokerLiveEditRequest,
 ): Promise<WorkPanelBrokerLiveEditResponse> {
-  const sync = context.sync();
-  const api = context.api();
-  // Nothing can have been applied in either case, so the request settles as not applied.
-  if (sync === null || api === null) return stale(event, "editor_not_ready", null);
-
-  const remembered = sync.lookupLiveRequest(event.requestId);
-  if (remembered.found) {
-    return remembered.outcome === "applied"
-      ? applied(event, remembered.editorVersion, remembered.result)
-      : stale(event, "not_applied", null);
-  }
-
   const { operation } = event;
-  if (
-    !READ_OPERATIONS.has(operation) &&
-    !NAVIGATION_OPERATIONS.has(operation) &&
-    !MUTATING_OPERATIONS.has(operation)
-  ) {
-    return stale(event, "unsupported_operation", null);
-  }
-  // Bound to the file and the exact bytes this editor loaded.
-  if (event.relativePath !== context.relativePath()) return stale(event, "path", sync);
-  if (event.baseSha256 !== sync.baseSha256) return stale(event, "base", sync);
-
-  const payload = asPayload(event.payload);
-  try {
-    if (READ_OPERATIONS.has(operation)) {
-      const result = await runRead(api, event, context);
-      if ("ok" in result && !result.ok)
-        throw new LiveRefusal({ code: result.failure?.code ?? "invalid-step" });
-      return applied(event, sync.editorVersion, result);
-    }
-    if (NAVIGATION_OPERATIONS.has(operation)) {
-      const paraId = await resolveParagraph(api, payload);
-      const shown = await api.scrollToParagraph(
-        paraId,
-        operation === "highlight" ? { highlight: { durationMs: 1_600 } } : undefined,
-      );
-      if (!shown) throw new LiveRefusal({ code: "missing-target" });
-      return applied(event, sync.editorVersion, { paraId });
-    }
-
-    // Recheck after awaiting autosave, manual journal snapshots or proposal anchors.
-    const checkTarget = () => {
-      if (
-        context.sync() !== sync ||
-        context.api() !== api ||
-        context.relativePath() !== event.relativePath
-      )
-        throw new LiveRefusal({ code: "path" });
-      if (sync.hasConflict || event.baseSha256 !== sync.baseSha256)
-        throw new LiveRefusal({ code: "base" });
-      if (event.expectedVersion !== sync.editorVersion) throw new LiveRefusal({ code: "version" });
-      if (event.selection !== undefined && event.selection !== context.selection())
-        throw new LiveRefusal({ code: "selection" });
-      if (context.mode() === "viewing" && operation === "applyEdits")
-        throw new LiveRefusal({ code: "viewing" });
-    };
-    checkTarget();
-    // ProjectWriteFileInput accepts at most 64 live ids. Drain this batch before
-    // accepting any more, even if a steady stream of edits keeps resetting autosave.
-    if (sync.pendingLiveRequestIds.length >= 64) {
-      if ((await sync.flush()).status !== "clean") throw new LiveRefusal({ code: "save_pending" });
-      checkTarget();
-    }
-    const expectVersion = stringField(payload, "expectVersion");
-    if (expectVersion === undefined) throw new LiveRefusal({ code: "invalid-step" });
-
-    const outcome = await sync.executeLiveRequest(event.requestId, () =>
-      context.asLiveMutation(async () => {
-        if (operation === "applyEdits") {
-          checkTarget();
-          const result = await api.applyEdits({
-            expectVersion,
-            source: "agent",
-            history: "separate",
-            steps: editSteps(payload, context),
-          });
-          if (!result.ok) throw new LiveRefusal({ code: result.failure.code });
-          return { version: result.version, applied: result.applied };
-        }
-        const changes = await proposals(api, payload, context, event.requestId);
-        checkTarget();
-        const result = await api.proposeChanges({ expectVersion, proposals: changes });
-        if (!result.ok) throw new LiveRefusal({ code: result.failure.code });
-        return { snapshot: result.snapshot };
-      }),
-    );
-    context.onApplied?.({
-      operation,
-      undoable:
-        operation === "applyEdits" &&
-        "applied" in outcome.result &&
-        outcome.result.applied &&
-        context.mode() === "editing",
-    });
-    return applied(event, outcome.editorVersion, outcome.result);
-  } catch (error) {
-    if (isLiveRefusal(error)) {
-      // `stale-version` is the engine's own refusal of a changed document.
-      return stale(event, error.code === "stale-version" ? "version" : error.code, sync);
-    }
-    const reason = error instanceof Error ? error.message.slice(0, 200) : "failed";
-    if (!MUTATING_OPERATIONS.has(operation)) return stale(event, reason, null);
-    // A worker failure is ambiguous. Never offer "not_applied" as reconciliation proof.
-    return failed(event, reason);
-  }
+  return runOfficeLiveEdit(
+    {
+      api: context.api,
+      sync: context.sync,
+      relativePath: context.relativePath,
+      selection: context.selection,
+      isReadOnlyForApply: () => context.mode() === "viewing",
+    },
+    event,
+    {
+      readOps: READ_OPERATIONS,
+      navOps: NAVIGATION_OPERATIONS,
+      mutatingOps: MUTATING_OPERATIONS,
+      bindVersionOnRead: false,
+      runRead: (api) => runRead(api, event, context),
+      runNavigate: async (api, payload) => {
+        const paraId = await resolveParagraph(api, payload);
+        const shown = await api.scrollToParagraph(
+          paraId,
+          operation === "highlight" ? { highlight: { durationMs: 1_600 } } : undefined,
+        );
+        if (!shown) throw new LiveRefusal({ code: "missing-target" });
+        return { paraId };
+      },
+      runMutate: async ({ api, sync, payload, expectVersion, checkTarget }) => {
+        const outcome = await sync.executeLiveRequest(event.requestId, () =>
+          context.asLiveMutation(async () => {
+            if (operation === "applyEdits") {
+              checkTarget();
+              const result = await api.applyEdits({
+                expectVersion,
+                source: "agent",
+                history: "separate",
+                steps: editSteps(payload, context),
+              });
+              if (!result.ok) throw new LiveRefusal({ code: result.failure.code });
+              return { version: result.version, applied: result.applied };
+            }
+            const changes = await proposals(api, payload, context, event.requestId);
+            checkTarget();
+            const result = await api.proposeChanges({ expectVersion, proposals: changes });
+            if (!result.ok) throw new LiveRefusal({ code: result.failure.code });
+            return { snapshot: result.snapshot };
+          }),
+        );
+        context.onApplied?.({
+          operation,
+          undoable:
+            operation === "applyEdits" &&
+            "applied" in outcome.result &&
+            outcome.result.applied &&
+            context.mode() === "editing",
+        });
+        return liveApplied(event, outcome.editorVersion, outcome.result);
+      },
+    },
+  );
 }

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Verify workspace file metadata and write bounded preview images.
+// oxlint-disable effecttsgo/node-builtin-import -- Verify workspace file metadata and write bounded preview images.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -84,7 +84,7 @@ const extractLiveEditAppliedFlag = (result: unknown): boolean => {
 
 const resolveExistingLiveEditTarget = Effect.fn("WorkToolkit.resolveExistingLiveEditTarget")(
   function* (workspaceRoot: string, relativePath: string) {
-    const safe = resolveWorkspaceFileSafe(workspaceRoot, relativePath);
+    const safe = yield* Effect.promise(() => resolveWorkspaceFileSafe(workspaceRoot, relativePath));
     if (safe === undefined) {
       return yield* new OrchestratorMcpFailure({
         code: "invalid_request",
@@ -164,6 +164,7 @@ const resolveCallerThreadAndWorkspace = Effect.fn("WorkToolkit.resolveCallerThre
     const shell = yield* threads.getThreadShell(scope.thread.threadId).pipe(
       Effect.mapError(
         () =>
+          // oxlint-disable-next-line t3code/require-error-cause -- OrchestratorMcpFailure wire schema intentionally omits internal cause.
           new OrchestratorMcpFailure({
             code: "orchestration_error",
             message: "Could not read the calling thread.",
@@ -181,6 +182,7 @@ const resolveCallerThreadAndWorkspace = Effect.fn("WorkToolkit.resolveCallerThre
       const project = yield* projects.getById(shell.projectId).pipe(
         Effect.mapError(
           () =>
+            // oxlint-disable-next-line t3code/require-error-cause -- OrchestratorMcpFailure wire schema intentionally omits internal cause.
             new OrchestratorMcpFailure({
               code: "orchestration_error",
               message: "Could not read the calling thread's workspace.",
@@ -202,7 +204,9 @@ const resolveCallerThreadAndWorkspace = Effect.fn("WorkToolkit.resolveCallerThre
 const verifyExistingRegularWorkspaceFile = Effect.fn(
   "WorkToolkit.verifyExistingRegularWorkspaceFile",
 )(function* (workspaceRoot: string, relativePath: string) {
-  const resolved = resolveWorkspaceFileSafe(workspaceRoot, relativePath);
+  const resolved = yield* Effect.promise(() =>
+    resolveWorkspaceFileSafe(workspaceRoot, relativePath),
+  );
   if (resolved === undefined) {
     return yield* new OrchestratorMcpFailure({
       code: "invalid_request",

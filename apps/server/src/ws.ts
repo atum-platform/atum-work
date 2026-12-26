@@ -28,7 +28,7 @@ import * as WorkFileWriter from "./project/WorkFileWriter.ts";
 import * as WorkPanelBroker from "./project/WorkPanelBroker.ts";
 import * as WorkPanelService from "./project/WorkPanelService.ts";
 import { renameWorkStarterForTitle } from "./project/workStarterRename.ts";
-import { isUntitledThreadTitle } from "./orchestration-v2/placeholderThreadTitle.ts";
+import { isUntitledThreadTitle } from "./orchestration-v2/workUntitledThreadTitle.ts";
 import {
   filterHiddenWorkHistoryEntries,
   isHiddenWorkHistoryPath,
@@ -3436,6 +3436,9 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                                 : Effect.void,
                               Option.isSome(workFileWriter)
                                 ? workFileWriter.value.deleteThreadLog(commandToDispatch.threadId)
+                                : Effect.void,
+                              Option.isSome(threadMcp)
+                                ? threadMcp.value.deleteThread(commandToDispatch.threadId)
                                 : Effect.void,
                             ],
                             { discard: true },

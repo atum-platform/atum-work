@@ -14,7 +14,6 @@ import {
   ProviderInstanceId,
   ServerSettingsError,
 } from "@t3tools/contracts";
-import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveProjectScripts } from "@t3tools/shared/projectScripts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -30,7 +29,6 @@ import { TestClock } from "effect/testing";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../config.ts";
-import * as ProcessRunner from "../processRunner.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as LegacyV1ThreadImporter from "../orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
@@ -1090,59 +1088,4 @@ it.effect(
       });
       assert.equal(yield* service.topologyRevision, 3);
     }).pipe(Effect.provide(layerProjectServiceDependencies)),
-);
-
-it.effect("defaults projects to Work and keeps the owner's later Code choice", () =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const runner = yield* ProcessRunner.ProcessRunner.pipe(Effect.provide(ProcessRunner.layer));
-    const service = yield* ProjectService.make;
-    const settings = yield* ServerSettings.ServerSettingsService;
-    const root = yield* fs.makeTempDirectoryScoped({ prefix: "atum-mode-" });
-    yield* runner.run({ command: "git", args: ["init", root] });
-    const projectId = ProjectId.make("atum-mode-repo");
-    const input = {
-      projectId,
-      commandId: CommandId.make("atum-mode-create"),
-      workspaceRoot: root,
-      title: "Repository",
-    };
-    yield* service.create(input);
-    assert.equal(
-      resolveProjectSettings(yield* settings.getSettings, projectId).settings.atumSurfaceMode,
-      "work",
-    );
-    yield* settings.updateSettings({
-      projectSettingsOverrides: { [projectId]: { atumSurfaceMode: "code" } },
-    });
-    yield* service.create(input);
-    assert.equal(
-      resolveProjectSettings(yield* settings.getSettings, projectId).settings.atumSurfaceMode,
-      "code",
-    );
-    const docs = `${root}/documents`;
-    yield* fs.makeDirectory(docs);
-    const nested = ProjectId.make("atum-mode-nested");
-    yield* service.create({
-      projectId: nested,
-      commandId: CommandId.make("atum-mode-nested-create"),
-      workspaceRoot: docs,
-      title: "Nested",
-    });
-    assert.equal(
-      resolveProjectSettings(yield* settings.getSettings, nested).settings.atumSurfaceMode,
-      "work",
-    );
-    const scratchRoot = yield* fs.makeTempDirectoryScoped({ prefix: "atum-mode-scratch-" });
-    const { project: scratch } = yield* service.bootstrap({
-      projectId: ProjectId.make("atum-mode-scratch"),
-      commandId: CommandId.make("atum-mode-scratch-create"),
-      workspaceRoot: scratchRoot,
-      title: "No project",
-    });
-    assert.equal(
-      resolveProjectSettings(yield* settings.getSettings, scratch.id).settings.atumSurfaceMode,
-      "work",
-    );
-  }).pipe(Effect.scoped, Effect.provide(layerProjectServiceDependencies)),
 );

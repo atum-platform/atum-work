@@ -22,7 +22,6 @@ import {
 } from "@betteroffice/pptx-react";
 import type { WorkPanelBrokerLiveEditRequest } from "@t3tools/contracts";
 import {
-  CheckIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   CopyIcon,
@@ -31,7 +30,6 @@ import {
   PlayIcon,
   PresentationIcon,
   Trash2Icon,
-  XIcon,
 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 
@@ -66,8 +64,11 @@ import {
   StudioConflictBanner,
   StudioLiveUndoHint,
   StudioLoading,
+  StudioProposalBar,
   StudioSaveStatus,
   StudioWorkerHost,
+  createFlashOverlayStore,
+  type FlashOverlayStore,
   type WorkOfficeStudioBaseProps,
 } from "./WorkOfficeStudioShell";
 import { useBindWorkStudioHandlers, useWorkStudioSession } from "./useWorkStudioSession";
@@ -110,22 +111,8 @@ interface TrackedSelection extends SlidesSelectedTarget {
   readonly name?: string | undefined;
 }
 
-function createOverlayStore() {
-  let flash: { readonly slideId: string; readonly shapeId: string } | null = null;
-  const listeners = new Set<() => void>();
-  return {
-    get: () => flash,
-    set(next: typeof flash) {
-      flash = next;
-      for (const listener of listeners) listener();
-    },
-    subscribe(listener: () => void) {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-  };
-}
-type OverlayStore = ReturnType<typeof createOverlayStore>;
+type SlidesFlashTarget = { readonly slideId: string; readonly shapeId: string };
+type OverlayStore = FlashOverlayStore<SlidesFlashTarget>;
 
 function FlashOverlay(props: {
   readonly store: OverlayStore;
@@ -202,7 +189,7 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
   const accessRef = useRef<PptxAsyncEditorAccess | null>(null);
   const readOnlyRef = useRef(readOnly);
   const contextRef = useRef<PptxPluginContext<null> | null>(null);
-  const [overlay] = useState(createOverlayStore);
+  const [overlay] = useState(createFlashOverlayStore<SlidesFlashTarget>);
   const selectionRef = useRef<TrackedSelection | null>(null);
   const rawSelectionRef = useRef<PptxPluginSelection>(null);
   const restoredRef = useRef(false);
@@ -596,7 +583,7 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
           void readOutline(editor)
             .then(async (outline) => {
               if (outline === null) return;
-              baselineRef.current ??= outline;
+              if (baselineRef.current === null) baselineRef.current = outline;
               setSlide((previous) => ({ ...previous, count: Math.max(outline.length, 1) }));
               if (!restoredRef.current) {
                 await restoreView().catch(() => {
@@ -895,19 +882,15 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
         {...session.conflict}
       />
       {proposals.length > 0 ? (
-        <div
-          role="region"
-          aria-label={copy("work.cowork.w3.slides.proposalBannerTitle")}
-          className="flex shrink-0 flex-wrap items-center gap-2 border-b border-info/20 bg-info/6 px-3 py-1.5 text-xs"
-          data-work-slides-proposal-bar=""
-        >
-          <span className="font-medium">{copy("work.cowork.w3.slides.proposalBannerTitle")}</span>
-          {proposalSlides.map((number) => (
+        <StudioProposalBar
+          kind="slides"
+          title={copy("work.cowork.w3.slides.proposalBannerTitle")}
+          details={proposalSlides.map((number) => (
             <span key={number} className="text-muted-foreground">
               {copy("work.cowork.w3.slides.proposalBannerSlide", number)}
             </span>
           ))}
-          <div className="ms-auto flex items-center gap-1">
+          extraActions={
             <Button
               size="xs"
               variant="ghost"
@@ -916,28 +899,14 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
             >
               {copy("work.cowork.w3.common.reviewChangesToggle")}
             </Button>
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={readOnly || deciding}
-              onClick={() => decideProposals("accept")}
-              data-work-slides-accept=""
-            >
-              <CheckIcon />
-              {copy("work.cowork.w3.slides.acceptProposalAction")}
-            </Button>
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={readOnly || deciding}
-              onClick={() => decideProposals("reject")}
-              data-work-slides-reject=""
-            >
-              <XIcon />
-              {copy("work.cowork.w3.slides.rejectProposalAction")}
-            </Button>
-          </div>
-        </div>
+          }
+          acceptLabel={copy("work.cowork.w3.slides.acceptProposalAction")}
+          rejectLabel={copy("work.cowork.w3.slides.rejectProposalAction")}
+          acceptDisabled={readOnly || deciding}
+          rejectDisabled={readOnly || deciding}
+          onAccept={() => decideProposals("accept")}
+          onReject={() => decideProposals("reject")}
+        />
       ) : null}
       {session.liveUndoHint ? (
         <StudioLiveUndoHint kind="slides" undoChord={undoChord} copy={copy} />

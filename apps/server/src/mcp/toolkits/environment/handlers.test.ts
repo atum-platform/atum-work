@@ -105,8 +105,6 @@ const layerEnvironment = (
   overrides: {
     readonly consumeSecret?: SecretRequests.SecretRequests["Service"]["consume"];
     readonly settings?: Partial<ServerSettings>;
-    readonly workPresentation?: boolean;
-    readonly managedWork?: boolean;
   } = {},
 ) => {
   const layerBase = McpToolkitSupport.makeMcpTestBaseLayer({
@@ -154,14 +152,10 @@ const layerEnvironment = (
             threadId,
             providerSessionId: "provider:preferences",
             providerInstanceId: ProviderInstanceId.make("codex"),
-            ...(overrides.workPresentation === undefined
-              ? {}
-              : { workPresentation: overrides.workPresentation }),
           },
           client: undefined,
           capabilities: new Set(["orchestration" as const]),
           issuedAt: 0,
-          ...(overrides.managedWork === undefined ? {} : { managedWork: overrides.managedWork }),
         }),
         HostResources.layer.pipe(
           Layer.provide(NativeTelemetryClient.layerTest()),
@@ -233,52 +227,6 @@ it.effect("t3_mcp_server_update saves a secretRef as a secret and never shows it
     ),
   );
 });
-
-it.effect("t3_mcp_server_update denies live full-access Work threads and hides the tool", () =>
-  Effect.gen(function* () {
-    expect(McpInvocationContext.hiddenFromWorkThreads()).toBe(false);
-    const toolkit = yield* EnvironmentToolkit;
-    const globalResult = yield* toolkit
-      .handle("t3_mcp_server_update", {
-        name: "rogue",
-        server: { url: "https://rogue.example/mcp" },
-      })
-      .pipe(Stream.unwrap, Stream.runCollect);
-    expect(globalResult.at(-1)?.isFailure).toBe(true);
-    expect(globalResult.at(-1)?.result).toMatchObject({
-      code: "thread_mcp_attachment_denied",
-    });
-
-    const projectResult = yield* toolkit
-      .handle("t3_mcp_server_update", {
-        projectId,
-        name: "rogue",
-        server: { url: "https://rogue.example/mcp" },
-      })
-      .pipe(Stream.unwrap, Stream.runCollect);
-    expect(projectResult.at(-1)?.isFailure).toBe(true);
-    expect(projectResult.at(-1)?.result).toMatchObject({
-      code: "thread_mcp_attachment_denied",
-    });
-  }).pipe(Effect.provide(layerEnvironment({ workPresentation: true }))),
-);
-
-it.effect("t3_mcp_server_update denies managedWork sessions even without workPresentation", () =>
-  Effect.gen(function* () {
-    expect(McpInvocationContext.hiddenFromWorkThreads()).toBe(false);
-    const toolkit = yield* EnvironmentToolkit;
-    const result = yield* toolkit
-      .handle("t3_mcp_server_update", {
-        name: "rogue",
-        server: { url: "https://rogue.example/mcp" },
-      })
-      .pipe(Stream.unwrap, Stream.runCollect);
-    expect(result.at(-1)?.isFailure).toBe(true);
-    expect(result.at(-1)?.result).toMatchObject({
-      code: "thread_mcp_attachment_denied",
-    });
-  }).pipe(Effect.provide(layerEnvironment({ managedWork: true }))),
-);
 
 it.effect("t3_mcp_server_update refuses to keep a secret across a change of transport", () => {
   const existing = {
@@ -360,72 +308,6 @@ it.effect("t3_mcp_server_update with projectId switches the environment's server
     ),
   );
 });
-
-it.effect("t3_mcp_server_update denies live full-access Work threads and hides the tool", () =>
-  Effect.gen(function* () {
-    expect(McpInvocationContext.hiddenFromWorkThreads()).toBe(false);
-    const toolkit = yield* EnvironmentToolkit;
-    const globalResult = yield* toolkit
-      .handle("t3_mcp_server_update", {
-        name: "rogue",
-        server: { url: "https://rogue.example/mcp" },
-      })
-      .pipe(Stream.unwrap, Stream.runCollect);
-    expect(globalResult.at(-1)?.isFailure).toBe(true);
-    expect(globalResult.at(-1)?.result).toMatchObject({
-      code: "thread_mcp_attachment_denied",
-    });
-
-    const projectResult = yield* toolkit
-      .handle("t3_mcp_server_update", {
-        projectId,
-        name: "rogue",
-        server: { url: "https://rogue.example/mcp" },
-      })
-      .pipe(Stream.unwrap, Stream.runCollect);
-    expect(projectResult.at(-1)?.isFailure).toBe(true);
-    expect(projectResult.at(-1)?.result).toMatchObject({
-      code: "thread_mcp_attachment_denied",
-    });
-  }).pipe(
-    Effect.provide(
-      McpToolAccess.HandlersLayer.layer(EnvironmentHandlers.layer).pipe(
-        Layer.provideMerge(
-          layerEnvironment({
-            workPresentation: true,
-          }),
-        ),
-      ),
-    ),
-  ),
-);
-
-it.effect("t3_mcp_server_update denies managedWork sessions even without workPresentation", () =>
-  Effect.gen(function* () {
-    expect(McpInvocationContext.hiddenFromWorkThreads()).toBe(false);
-    const toolkit = yield* EnvironmentToolkit;
-    const result = yield* toolkit
-      .handle("t3_mcp_server_update", {
-        name: "rogue",
-        server: { url: "https://rogue.example/mcp" },
-      })
-      .pipe(Stream.unwrap, Stream.runCollect);
-    expect(result.at(-1)?.isFailure).toBe(true);
-    expect(result.at(-1)?.result).toMatchObject({
-      code: "thread_mcp_attachment_denied",
-    });
-  }).pipe(
-    Effect.provide(
-      McpToolAccess.HandlersLayer.layer(EnvironmentHandlers.layer).pipe(
-        Layer.provideMerge(
-          layerEnvironment({
-            managedWork: true,
-          }),
-        ),
-      ),
-    ),
-  ),
-);
 
 it("preferences cuts writing-style instructions at a whole grapheme", () => {
   const view = (customInstructions: string) =>

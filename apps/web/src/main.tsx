@@ -24,20 +24,11 @@ const { clerkPublishableKey } = cloudConfig;
 const app = <AppRoot router={router} />;
 
 // Split by runtime to keep Clerk out of local startup and clerk-js out of browser builds.
-const managedAuthShellModule =
-  import.meta.env.VITE_ATUM_WORK_BUILD === "1"
-    ? import("./atum/ConnectAuthShell")
-    : hasCloudPublicConfig(cloudConfig)
-      ? isElectron
-        ? import("./components/clerk/ElectronManagedAuthShell")
-        : import("./components/clerk/BrowserManagedAuthShell")
-      : null;
-
-// The Kit's shell sheet and Work's own Atum rules; awaited so the first paint already has the host's material.
-const atumShell =
-  import.meta.env.VITE_ATUM_WORK_BUILD === "1"
-    ? import("./atum/shellKit").then((module) => module.bootAtumShell())
-    : null;
+const managedAuthShellModule = hasCloudPublicConfig(cloudConfig)
+  ? isElectron
+    ? import("./components/clerk/ElectronManagedAuthShell")
+    : import("./components/clerk/BrowserManagedAuthShell")
+  : null;
 
 const initialRouteLoad = router.load();
 if (isElectron) {
@@ -51,7 +42,6 @@ if (isElectron) {
 
 export const startup = Promise.all([
   managedAuthShellModule?.then((module) => module.default) ?? null,
-  atumShell,
   // Chained so settings have usually hydrated; English resolves without a chunk load.
   initialRouteLoad.then(whenLocaleReady),
 ])
@@ -60,8 +50,8 @@ export const startup = Promise.all([
     if (chunkLoadState.reloadScheduled) return;
     ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
       <React.StrictMode>
-        {ManagedAuthShell ? (
-          <ManagedAuthShell publishableKey={clerkPublishableKey ?? ""}>{app}</ManagedAuthShell>
+        {ManagedAuthShell && clerkPublishableKey ? (
+          <ManagedAuthShell publishableKey={clerkPublishableKey}>{app}</ManagedAuthShell>
         ) : (
           app
         )}

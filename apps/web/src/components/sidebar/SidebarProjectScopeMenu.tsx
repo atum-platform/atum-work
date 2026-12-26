@@ -1,5 +1,3 @@
-import { cn } from "~/lib/utils";
-import { isAtumWorkBuild } from "~/atum/surfaceMode";
 import { Combobox as ComboboxPrimitive } from "@base-ui/react/combobox";
 import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-grouping";
 import type {
@@ -8,14 +6,7 @@ import type {
   ResolvedKeybindingsConfig,
 } from "@t3tools/contracts";
 import { part, plural, T, useGT } from "gt-react";
-import {
-  CheckIcon,
-  FolderIcon,
-  FolderPlusIcon,
-  FunnelIcon,
-  ListFilterIcon,
-  SettingsIcon,
-} from "lucide-react";
+import { CheckIcon, FolderIcon, FolderPlusIcon, ListFilterIcon, SettingsIcon } from "lucide-react";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
@@ -288,12 +279,7 @@ export function SidebarProjectScopeMenu({
           />
         }
       >
-        {isAtumWorkBuild ? (
-          <FunnelIcon
-            className={cn("size-4", scopedProjectGroups.length > 0 && "fill-current")}
-            data-atum-project-filter={scopedProjectGroups.length > 0 ? "on" : "off"}
-          />
-        ) : scopedProjectGroups.length > 1 ? (
+        {scopedProjectGroups.length > 1 ? (
           <span className="flex shrink-0">
             {scopedProjectGroups.slice(0, 2).map((project, index) => (
               <span

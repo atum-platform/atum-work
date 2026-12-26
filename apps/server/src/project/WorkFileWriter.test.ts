@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Exercises real disk atomic rename, fsync, CoW clones, symlinks, and SQLite recovery.
+// oxlint-disable effecttsgo/node-builtin-import -- Exercises real disk atomic rename, fsync, CoW clones, symlinks, and SQLite recovery.
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
@@ -1417,6 +1417,69 @@ describe("WorkFileWriter (§5.4 Write & Recovery Contract C1-C7)", () => {
               });
               assert.strictEqual(restoreRes.status, "committed");
               assert.strictEqual(NodeFS.readFileSync(filePath, "utf8"), "initial-content");
+            }),
+          );
+        } finally {
+          fx.cleanup();
+        }
+      }),
+  );
+
+  it.effect(
+    "serializes explicit recover() through recoveryGate and clears running state on exit",
+    () =>
+      Effect.gen(function* () {
+        const fx = makeWorkspaceFixture();
+        const threadId = ThreadId.make("thread-recovery-gate");
+        try {
+          yield* withDb(
+            fx.dbPath,
+            Effect.gen(function* () {
+              const sql = yield* SqlClient.SqlClient;
+              yield* seedThreadRow(threadId, fx.workspaceRoot);
+              let inFlight = 0;
+              let maxConcurrent = 0;
+              const writer = yield* makeWorkFileWriter({
+                sql,
+                hooks: {
+                  onRecoveryStep: () =>
+                    Effect.sync(() => {
+                      inFlight += 1;
+                      maxConcurrent = Math.max(maxConcurrent, inFlight);
+                    }).pipe(
+                      Effect.andThen(Effect.yieldNow),
+                      Effect.ensuring(
+                        Effect.sync(() => {
+                          inFlight -= 1;
+                        }),
+                      ),
+                    ),
+                },
+              });
+              // Drop an orphan temp file so onRecoveryStep fires during recovery.
+              NodeFS.writeFileSync(
+                NodePath.join(fx.workspaceRoot, ".atum-tmp-orphan-gate.tmp"),
+                "orphan",
+              );
+              const [r1, r2] = yield* Effect.all(
+                [
+                  writer.recover({ knownWorkspaceRoots: [fx.workspaceRoot] }),
+                  writer.recover({ knownWorkspaceRoots: [fx.workspaceRoot] }),
+                ],
+                { concurrency: "unbounded" },
+              );
+              assert.strictEqual(maxConcurrent, 1);
+              assert.strictEqual(r1.removedOrphanTemps + r2.removedOrphanTemps, 1);
+              const writeRes = yield* writer.write({
+                threadId,
+                workspaceRoot: fx.workspaceRoot,
+                relativePath: "AfterRecover.txt",
+                baseSha256: null,
+                contents: enc("ok"),
+                writer: "user",
+                requestId: "req-after-recover",
+              });
+              assert.strictEqual(writeRes.status, "committed");
             }),
           );
         } finally {

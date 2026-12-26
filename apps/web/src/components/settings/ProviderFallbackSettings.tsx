@@ -25,7 +25,6 @@ import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { Button } from "../ui/button";
 import { Switch } from "../ui/switch";
 import { FoldedSettingsSection } from "./FoldedSettingsSection";
-import { useSearchableSetting } from "./settingsSearch";
 
 /**
  * "When a plan runs out": the account's opt-in provider order. Off by default; an empty order is
@@ -39,20 +38,18 @@ export function ProviderFallbackSettings(props: {
   readonly onSignIn: (instanceId: ProviderInstanceId) => void;
 }) {
   const gt = useGT();
-  const searchableSetting = useSearchableSetting();
   const { order, providers, onChange } = props;
   const enabled = order.length > 0;
   const rows = fallbackOrderRows(order, providers);
   const connected = rows.filter((row) => row.connected);
   // One connected plan has nothing to switch to.
   const canEnable = connected.length > 1;
-  const { id, title } = searchableSetting("provider-fallback");
   if (rows.length === 0) return null;
 
   return (
     <FoldedSettingsSection
-      id={id}
-      title={title}
+      id="provider-fallback"
+      title={gt`When a plan runs out`}
       summary={
         enabled
           ? connected.map((row) => row.name).join(" → ")

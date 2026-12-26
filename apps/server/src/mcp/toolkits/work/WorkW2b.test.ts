@@ -456,7 +456,7 @@ describe("W2b-Core Work MCP & BetterOffice Suite", () => {
   it.effect(
     "work_active_panel includes selection and caps journal to 10 lines within ~1.5 KiB",
     () =>
-      Effect.sync(() => {
+      Effect.gen(function* () {
         const edits = Array.from({ length: 15 }, (_, idx) => ({
           seq: idx + 1,
           path: "Project Brief.docx",
@@ -469,19 +469,21 @@ describe("W2b-Core Work MCP & BetterOffice Suite", () => {
           },
         }));
         const included: number[] = [];
-        const ctx = formatActivePanelAppContext(
-          {
-            isOpen: true,
-            activeSurfaceId: "file:Project Brief.docx",
-            activeFile: { relativePath: "Project Brief.docx", selection: "Summary heading" },
-            openFilePaths: ["Project Brief.docx"],
-            selection: "Summary heading",
-          },
-          "/tmp/ws",
-          {
-            pendingUserEdits: edits,
-            onIncluded: (seq) => included.push(seq),
-          },
+        const ctx = yield* Effect.promise(() =>
+          formatActivePanelAppContext(
+            {
+              isOpen: true,
+              activeSurfaceId: "file:Project Brief.docx",
+              activeFile: { relativePath: "Project Brief.docx", selection: "Summary heading" },
+              openFilePaths: ["Project Brief.docx"],
+              selection: "Summary heading",
+            },
+            "/tmp/ws",
+            {
+              pendingUserEdits: edits,
+              onIncluded: (seq) => included.push(seq),
+            },
+          ),
         );
         expect(ctx).toBeDefined();
         expect(ctx!.text).toContain("Selection: Summary heading");

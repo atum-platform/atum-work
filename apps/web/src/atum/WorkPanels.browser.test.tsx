@@ -1,3 +1,4 @@
+// oxlint-disable t3code/no-mock-soup-in-tests -- Existing browser test stubs panel stores to verify Work card layout.
 import { createMemoryHistory } from "@tanstack/react-router";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
@@ -54,7 +55,7 @@ const box = (selector: string) => {
 const LIST = '[data-app-sidebar] [data-slot="sidebar-inner"]';
 const MAIN = "[data-atum-panel-split] > [data-chat-column]";
 const PANEL = '[data-atum-panel-split] > [data-preview-panel-mode="inline"]';
-const PANEL_CARD = `${PANEL} [data-preview-panel-card]`;
+const PANEL_CARD = `${PANEL} > div > div`;
 
 it("keeps the pet chunk and host reads out of Code mode in the Work build", async () => {
   await commands.blockExternalNetwork();

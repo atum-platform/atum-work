@@ -456,7 +456,9 @@ export const layer: Layer.Layer<
           const steerWorkspaceCwd = loaded.session.value.providerSession?.cwd ?? null;
           const activePanelAppContext =
             workPresentation && message.activePanelContext !== undefined
-              ? formatActivePanelAppContext(message.activePanelContext, steerWorkspaceCwd)
+              ? yield* Effect.promise(() =>
+                  formatActivePanelAppContext(message.activePanelContext, steerWorkspaceCwd),
+                )
               : undefined;
           const workAuthoringContext = workPresentation
             ? yield* prepareWorkAuthoringContext({

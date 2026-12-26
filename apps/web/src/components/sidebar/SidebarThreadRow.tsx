@@ -1,3 +1,4 @@
+import { formatModelSlugName } from "@t3tools/shared/model";
 import { useSharedThreadPullRequestBadge } from "~/state/pullRequests";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { asLaunchingThread } from "@t3tools/client-runtime/state/thread-inbox";
@@ -147,9 +148,7 @@ import { ProjectFavicon, type ProjectFaviconProject } from "../ProjectFavicon";
 import { ThreadSearchMatchExcerpt } from "../ThreadSearchMatch";
 import { makeWorkspaceFileDropHandlers } from "../chat/workspaceFileDrop";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
-import { getThreadModelLabel } from "../chat/providerIconUtils";
-import { sidebarRowFilter } from "~/atum/seams";
-import { isAtumWorkBuild, useActiveAtumSurfaceMode } from "~/atum/surfaceMode";
+import { getTriggerDisplayModelName } from "../chat/providerIconUtils";
 import { shouldShowInstanceBadge, type ProviderInstanceEntry } from "../../providerInstances";
 import { useThreadRunningTerminalIds } from "../../state/terminalSessions";
 import { InlineButton } from "../ui/button";
@@ -359,9 +358,7 @@ function SidebarThreadTooltip({
   terminalProcessCount: number;
 }) {
   const driverKind = providerEntry?.driverKind ?? null;
-  const atumSurfaceMode = useActiveAtumSurfaceMode();
-  const codeDetails = !(isAtumWorkBuild && sidebarRowFilter(atumSurfaceMode)?.hideCodeBadges);
-  const worktreePath = codeDetails ? thread.worktreePath?.trim() : undefined;
+  const worktreePath = thread.worktreePath?.trim();
   const previousProviderNames = thread.providerInstanceHistory
     .filter((instanceId) => instanceId !== modelInstanceId)
     .map((instanceId) => providerEntryByInstanceId.get(instanceId)?.displayName ?? instanceId);
@@ -373,7 +370,7 @@ function SidebarThreadTooltip({
       <ThreadHoverCard
         title={thread.title}
         footer={
-          codeDetails && supportsMultiplePullRequests && thread.pullRequests.length > 0 ? (
+          supportsMultiplePullRequests && thread.pullRequests.length > 0 ? (
             <div className="border-t border-border/60 pt-2 pl-0.5 text-xs text-muted-foreground">
               <ThreadPullRequestsMiniList
                 environmentId={thread.environmentId}
@@ -415,7 +412,7 @@ function SidebarThreadTooltip({
             </div>
           </div>
         ) : null}
-        {codeDetails && thread.branch ? (
+        {thread.branch ? (
           <div className="flex min-w-0 items-center gap-2">
             <GitBranchIcon className="size-3 shrink-0 stroke-muted-foreground" />
             <MiddleTruncate value={thread.branch} className="flex" />
@@ -428,7 +425,7 @@ function SidebarThreadTooltip({
           </div>
         ) : null}
         <SidebarThreadHostPressureLine environmentId={thread.environmentId} threadId={thread.id} />
-        {codeDetails && branchMismatch ? (
+        {branchMismatch ? (
           <div className="flex min-w-0 items-start gap-2 text-warning">
             <CircleAlertIcon aria-hidden className="mt-0.5 size-3 shrink-0 stroke-current" />
             <div className="min-w-0 flex-1 wrap-break-word">
@@ -468,7 +465,7 @@ function SidebarThreadTooltip({
             </div>
           </div>
         ) : null}
-        {codeDetails && terminalStatus ? (
+        {terminalStatus ? (
           <div className="flex min-w-0 items-center gap-2">
             <TerminalIcon
               aria-hidden
@@ -1025,8 +1022,6 @@ const NO_INTENT_PREFETCH = {
 export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowProps) {
   const gt = useGT();
   const messages = useMessages();
-  const atumSurfaceMode = useActiveAtumSurfaceMode();
-  const codeBadges = !(isAtumWorkBuild && sidebarRowFilter(atumSurfaceMode)?.hideCodeBadges);
   const {
     isRenaming,
     onCancelRename,
@@ -1098,7 +1093,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const linkedPullRequestStatus = useLinkedThreadPullRequestWithSupport(
     thread.environmentId,
     thread.linkedPullRequest,
-    leaseLiveStatus && codeBadges,
+    leaseLiveStatus,
     thread.pullRequests,
     thread.branchPullRequest,
     thread.projectId,
@@ -1156,12 +1151,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const showInstanceBadge =
     providerEntry !== null &&
     shouldShowInstanceBadge(providerEntry, props.providerEntryByInstanceId.values());
-  const modelLabel = getThreadModelLabel({
-    model: thread.modelSelection.model,
-    instanceId: modelInstanceId,
-    models: providerEntry?.models,
-    driverKind: providerEntry?.driverKind,
-  });
+  const selectedModel = providerEntry?.models.find(
+    (model) => model.slug === thread.modelSelection.model,
+  );
+  const modelLabel = selectedModel
+    ? getTriggerDisplayModelName(selectedModel, providerEntry?.driverKind)
+    : formatModelSlugName(thread.modelSelection.model);
 
   const projectIconFallbacks = props.projectIconFallbacks ?? [];
   const detailsTooltip = (
@@ -1451,7 +1446,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     if (!props.isRouteThread) onThreadActivate(threadRef);
   };
   const prBadge =
-    codeBadges && (prBadgeShape?.kind === "stack" || pr || currentLinkedPr) ? (
+    prBadgeShape?.kind === "stack" || pr || currentLinkedPr ? (
       <ThreadPullRequestBadgeControl
         render={<InlineButton />}
         badge={prBadgeShape}
@@ -1468,7 +1463,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     ) : null;
   // The line folds on rows with no issues, so the badge must stay null outside the component.
   const issueBadge =
-    codeBadges && (thread.issues?.length ?? 0) > 0 ? (
+    (thread.issues?.length ?? 0) > 0 ? (
       <ThreadLinkedIssueBadgeControl
         render={
           <InlineButton
@@ -1686,7 +1681,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           </span>
         );
       case "branch":
-        if (!codeBadges || !checkoutThread.branch) return null;
+        if (!checkoutThread.branch) return null;
         return token.form === "compact" ? (
           compactBranch
         ) : (
@@ -1701,7 +1696,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           </span>
         );
       case "terminals":
-        return codeBadges && runningTerminalIds.length > 0 ? terminalStatusIcon : null;
+        return runningTerminalIds.length > 0 ? terminalStatusIcon : null;
       case "subagents":
         return subagentsBadge;
       case "pullRequest":
@@ -2394,8 +2389,6 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
   onFileDropThreads: (threadRef: ScopedThreadRef, files: File[]) => void;
 }) {
   const messages = useMessages();
-  const atumSurfaceMode = useActiveAtumSurfaceMode();
-  const codeBadges = !(isAtumWorkBuild && sidebarRowFilter(atumSurfaceMode)?.hideCodeBadges);
   const thread =
     useQuietThreadShell(scopeThreadRef(props.thread.environmentId, props.thread.id)) ??
     props.thread;
@@ -2449,12 +2442,12 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
   const showInstanceBadge =
     providerEntry !== null &&
     shouldShowInstanceBadge(providerEntry, props.providerEntryByInstanceId.values());
-  const modelLabel = getThreadModelLabel({
-    model: thread.modelSelection.model,
-    instanceId: modelInstanceId,
-    models: providerEntry?.models,
-    driverKind: providerEntry?.driverKind,
-  });
+  const selectedModel = providerEntry?.models.find(
+    (model) => model.slug === thread.modelSelection.model,
+  );
+  const modelLabel = selectedModel
+    ? getTriggerDisplayModelName(selectedModel, providerEntry?.driverKind)
+    : thread.modelSelection.model;
   const runningTerminalIds = useThreadRunningTerminalIds({
     environmentId: thread.environmentId,
     threadId: thread.id,
@@ -2504,7 +2497,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
             tabIndex={-1}
             aria-selected={props.isHighlighted}
             aria-current={accessibility.current}
-            aria-describedby={codeBadges ? `${props.resultId}-pr` : undefined}
+            aria-describedby={`${props.resultId}-pr`}
             aria-label={accessibility.label}
             {...dragListeners}
             onMouseMove={props.onHighlight}
@@ -2571,16 +2564,14 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
                 <ActivityShimmerOverlay className="truncate">{thread.title}</ActivityShimmerOverlay>
               ) : null}
             </span>
-            {codeBadges ? (
-              <span id={`${props.resultId}-pr`} className="contents">
-                <ThreadSearchPullRequestNumber
-                  thread={thread}
-                  query={props.searchQuery}
-                  enabled={leaseLiveStatus}
-                  settled={props.isSettled}
-                />
-              </span>
-            ) : null}
+            <span id={`${props.resultId}-pr`} className="contents">
+              <ThreadSearchPullRequestNumber
+                thread={thread}
+                query={props.searchQuery}
+                enabled={leaseLiveStatus}
+                settled={props.isSettled}
+              />
+            </span>
             <span className="min-w-8 shrink-0 text-right text-xs text-muted-foreground/55 tabular-nums">
               <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />
             </span>

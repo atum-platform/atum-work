@@ -1,9 +1,9 @@
 import * as NodeAssert from "node:assert/strict";
-import * as NodeTest from "node:test";
+import * as WorkTest from "./testRunner.mjs";
 
 import { countMergeTreeConflicts } from "./fork-check.mjs";
 
-NodeTest.test("countMergeTreeConflicts degrades gracefully when nextTag ref is absent", () => {
+WorkTest.test("countMergeTreeConflicts degrades gracefully when nextTag ref is absent", () => {
   const result = countMergeTreeConflicts({
     headRef: "HEAD",
     nextTag: "refs/tags/__nonexistent_upstream_tag_for_test__",

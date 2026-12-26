@@ -86,7 +86,7 @@ import * as PullRequestReviewGuides from "./persistence/PullRequestReviewGuides.
 import * as McpLaunchReceipts from "./persistence/McpLaunchReceipts.ts";
 import * as PullRequestReviewGuideService from "./pullRequest/PullRequestReviewGuideService.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
-import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
+import { layerAtumAnalytics } from "./telemetry/atumAnalytics.ts";
 import * as DelegatedTaskAnalytics from "./telemetry/DelegatedTaskAnalytics.ts";
 import * as ProviderUsageAnalytics from "./telemetry/ProviderUsageAnalytics.ts";
 import * as ModelManifest from "./provider/ModelManifest.ts";
@@ -110,6 +110,8 @@ import * as TextGeneration from "./textGeneration/TextGeneration.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
 import * as SecretResolver from "./secrets/SecretResolver.ts";
 import * as ProviderInstanceRegistryHydration from "./provider/ProviderInstanceRegistryHydration.ts";
+import { BUILT_IN_DRIVERS } from "./provider/builtInDrivers.ts";
+import { installAtumKiroDriver } from "./provider/Drivers/AtumKiroDriver.ts";
 import * as ProviderHostPathWatcher from "./provider/ProviderHostPathWatcher.ts";
 import * as ProjectSettingsOverrideSweep from "./provider/ProjectSettingsOverrideSweep.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
@@ -924,6 +926,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       provideCompanyAcpLaunchGuardIfActive(
         Layer.unwrap(
           Effect.gen(function* () {
+            installAtumKiroDriver(BUILT_IN_DRIVERS);
             const companyMode = yield* CompanyMode.CompanyMode;
             const base = ProviderInstanceRegistryHydration.layer.pipe(
               Layer.provide(SqlitePersistence.layerConfig),
@@ -1018,7 +1021,7 @@ const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
   Layer.provideMerge(TraceDiagnostics.layer),
   Layer.provideMerge(TriageService.layer.pipe(Layer.provide(GitVcsDriver.layer))),
   // Layers memoize by reference, so this is the same policy the settings layer reads.
-  Layer.provideMerge(AnalyticsService.layer.pipe(Layer.provide(layerManagedPolicyAndCompanyMode))),
+  Layer.provideMerge(layerAtumAnalytics.pipe(Layer.provide(layerManagedPolicyAndCompanyMode))),
   Layer.provideMerge(layerExternalLauncher),
   Layer.provideMerge(RemoteOpenTargets.layer.pipe(Layer.provide(ProcessRunner.layer))),
   Layer.provideMerge(DirectEndpoints.layer.pipe(Layer.provide(layerServerEnvironment))),

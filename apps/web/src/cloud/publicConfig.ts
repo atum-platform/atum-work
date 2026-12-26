@@ -60,10 +60,7 @@ export function resolveCloudPublicConfig(): CloudPublicConfig {
   return {
     clerkPublishableKey,
     clerkJwtTemplate,
-    relayUrl: normalizeSecureRelayUrl(
-      relayUrl ??
-        (import.meta.env.VITE_ATUM_WORK_BUILD === "1" ? "https://relay.atumplatform.com" : ""),
-    ),
+    relayUrl: normalizeSecureRelayUrl(relayUrl ?? ""),
     relayTracing: {
       tracesUrl: normalizeSecureUrl(
         (import.meta.env.VITE_RELAY_OTLP_TRACES_URL as string | undefined) ?? "",
@@ -84,7 +81,6 @@ export function setServerRelayTelemetry(allowed: boolean | null): void {
 }
 
 export function relayTelemetryEnabled(): boolean | null {
-  if (import.meta.env.VITE_ATUM_WORK_BUILD === "1") return false;
   if (typeof window === "undefined") return true;
   if (window.desktopBridge) {
     desktopRelayTelemetry ??= window.desktopBridge.getRelayTelemetryEnabled();
@@ -109,7 +105,6 @@ export function resolveRelayTracingConfig() {
 }
 
 export function hasCloudPublicConfig(config = resolveCloudPublicConfig()): boolean {
-  if (import.meta.env.VITE_ATUM_WORK_BUILD === "1") return config.relayUrl !== null;
   if (!config.clerkPublishableKey || !config.clerkJwtTemplate || !config.relayUrl) {
     return false;
   }
@@ -141,9 +136,6 @@ export function hasCloudPublicConfig(config = resolveCloudPublicConfig()): boole
 }
 
 export function resolveRelayClerkTokenOptions() {
-  if (import.meta.env.VITE_ATUM_WORK_BUILD === "1") {
-    return undefined as unknown as ReturnType<typeof relayClerkTokenOptions>;
-  }
   const { clerkJwtTemplate } = resolveCloudPublicConfig();
   if (!clerkJwtTemplate) {
     throw new CloudPublicConfigMissingError({ key: "T3CODE_CLERK_JWT_TEMPLATE" });

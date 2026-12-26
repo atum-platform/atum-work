@@ -1,7 +1,7 @@
 import { ProviderDriverKind } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { getThreadModelLabel } from "./providerIconUtils";
+import { getThreadModelLabel } from "~/atum/threadModelLabel";
 
 const acp = ProviderDriverKind.make("acpRegistry");
 const claude = ProviderDriverKind.make("claudeAgent");

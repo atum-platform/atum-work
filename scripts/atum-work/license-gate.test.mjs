@@ -1,9 +1,9 @@
 import * as NodeAssert from "node:assert/strict";
-import * as NodeTest from "node:test";
+import * as WorkTest from "./testRunner.mjs";
 
 import { classifyLicense, evaluateLicenses } from "./license-gate.mjs";
 
-NodeTest.test("refuses AGPL, GPL-only, NOASSERTION and unknown licences but not LGPL", () => {
+WorkTest.test("refuses AGPL, GPL-only, NOASSERTION and unknown licences but not LGPL", () => {
   NodeAssert.equal(classifyLicense("x", "AGPL-3.0-only").status, "refused");
   NodeAssert.equal(classifyLicense("x", "GPL-3.0-or-later").status, "refused");
   NodeAssert.equal(classifyLicense("x", "NOASSERTION").status, "refused");
@@ -15,7 +15,7 @@ NodeTest.test("refuses AGPL, GPL-only, NOASSERTION and unknown licences but not 
   NodeAssert.equal(classifyLicense("x", "(MIT OR Apache-2.0)").status, "ok");
 });
 
-NodeTest.test("a dual licence with a GPL option passes only with a recorded election", () => {
+WorkTest.test("a dual licence with a GPL option passes only with a recorded election", () => {
   NodeAssert.deepEqual(classifyLicense("jszip", "(MIT OR GPL-3.0-or-later)"), {
     status: "elected",
     option: "MIT",
@@ -23,7 +23,7 @@ NodeTest.test("a dual licence with a GPL option passes only with a recorded elec
   NodeAssert.equal(classifyLicense("other-zip", "(MIT OR GPL-3.0-or-later)").status, "refused");
 });
 
-NodeTest.test("reviewed upstream packages are reported, new violations refused", () => {
+WorkTest.test("reviewed upstream packages are reported, new violations refused", () => {
   const result = evaluateLicenses({
     "Apache-2.0": [{ name: "@betteroffice/docx-react", versions: ["0.6.1"] }],
     "LGPL-3.0": [{ name: "heic-to", versions: ["1.5.2"] }],
@@ -45,7 +45,7 @@ NodeTest.test("reviewed upstream packages are reported, new violations refused",
   );
 });
 
-NodeTest.test(
+WorkTest.test(
   "vendored OpenDesign passes through its provenance, NOTICE and the web licence manifest",
   async () => {
     const { ATUM_CUSTOM_NOTICES, checkVendoredLicenses, renderAtumLicenseConfig } =
