@@ -27,8 +27,8 @@ it.layer(NodeServices.layer)("Work archive", (it) => {
           const manifest = yield* fs.readFileString(path.join(stageDir, "package.json"));
           const { dependencies } = JSON.parse(manifest);
           assert.notProperty(dependencies, "onnxruntime-node");
-          assert.notProperty(dependencies, "ffi-rs");
-          assert.notProperty(dependencies, "koffi");
+          assert.property(dependencies, "ffi-rs");
+          assert.property(dependencies, "koffi");
           assert.property(dependencies, "playwright-core");
           assert.property(dependencies, "transcribe-cpp");
           assert.property(dependencies, "@breezystack/lamejs");

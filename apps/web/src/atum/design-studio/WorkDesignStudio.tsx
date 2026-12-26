@@ -304,9 +304,8 @@ export default function WorkDesignStudio(props: WorkDesignStudioProps) {
       }
     } catch {
       outcome = { status: "failed" };
-    } finally {
-      setSaving(false);
     }
+    setSaving(false);
     const ref = current.threadRef;
     if (outcome.status === "saved" || outcome.status === "already_committed") {
       if (ref !== undefined && journal.length > 0) {
@@ -453,16 +452,7 @@ export default function WorkDesignStudio(props: WorkDesignStudioProps) {
     const current = latest.current.props;
     let unregisterReload: (() => void) | null = null;
     if (current.threadRef !== undefined) {
-      registration = attachWorkEditor(current.threadRef, current.relativePath, {
-        get dirty() {
-          return sync.dirty;
-        },
-        get editorInstanceId() {
-          return sync.editorInstanceId;
-        },
-        flush: () => sync.flush(),
-        lookupLiveRequest: (requestId: string) => sync.lookupLiveRequest(requestId),
-      });
+      registration = attachWorkEditor(current.threadRef, current.relativePath, sync);
       unregisterReload = registerWorkEditorReload(current.threadRef, current.relativePath, sync);
     }
     return () => {
@@ -557,11 +547,9 @@ export default function WorkDesignStudio(props: WorkDesignStudioProps) {
     });
     const next = new TextEncoder().encode(result.source);
     busyRef.current = true;
-    try {
-      await commitBytes({ bytes: next, summaries });
-    } finally {
+    await commitBytes({ bytes: next, summaries }).finally(() => {
       busyRef.current = false;
-    }
+    });
   };
 
   const step = async (direction: "undo" | "redo") => {
@@ -572,15 +560,13 @@ export default function WorkDesignStudio(props: WorkDesignStudioProps) {
     const expected = direction === "undo" ? entry.afterSha256 : entry.beforeSha256;
     if (revision.sha256 !== expected) return;
     busyRef.current = true;
-    try {
-      await commitBytes({
-        bytes: direction === "undo" ? entry.before : entry.after,
-        summaries: direction === "undo" ? reversed(entry.summaries) : entry.summaries,
-        historyIndex: direction === "undo" ? index - 1 : index + 1,
-      });
-    } finally {
+    await commitBytes({
+      bytes: direction === "undo" ? entry.before : entry.after,
+      summaries: direction === "undo" ? reversed(entry.summaries) : entry.summaries,
+      historyIndex: direction === "undo" ? index - 1 : index + 1,
+    }).finally(() => {
       busyRef.current = false;
-    }
+    });
   };
 
   const postToFrame = (message: unknown) => {

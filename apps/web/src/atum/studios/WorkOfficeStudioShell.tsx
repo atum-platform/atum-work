@@ -238,7 +238,8 @@ export function StudioWorkerHost({
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- The file sync owner releases this worker root after its final async flush.
   useLayoutEffect(() => {
     if (!host.current) return;
-    rootRef.current ??= createRoot(host.current, { onUncaughtError: onError });
+    if (rootRef.current === null)
+      rootRef.current = createRoot(host.current, { onUncaughtError: onError });
     rootRef.current.render(children);
   });
   return <div ref={host} className="flex min-h-0 flex-1 flex-col" />;

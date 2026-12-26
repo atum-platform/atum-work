@@ -16,6 +16,7 @@ describe("Work entry cold-start & Vite override anchors", () => {
     );
     expect(mainSource).toContain('import ConnectAuthShell from "../ConnectAuthShell"');
     expect(mainSource).toContain('import { bootAtumShell } from "../shellKit"');
+    expect(mainSource).toContain('import { startAppServices } from "./appInit"');
     expect(mainSource).toContain("bootAtumShell();");
     expect(mainSource).not.toMatch(/import\s*\(\s*["'][^"']*shellKit/u);
     expect(mainSource).not.toMatch(/import\s*\(\s*["'][^"']*ConnectAuthShell/u);
@@ -27,7 +28,9 @@ describe("Work entry cold-start & Vite override anchors", () => {
       expect(NodeFS.existsSync(fullPath), `Missing target file: ${relPath}`).toBe(true);
       let code = NodeFS.readFileSync(fullPath, "utf8");
       for (const [index, [target, replacement]] of edits.entries()) {
-        expect(code.includes(target), `${relPath} anchor #${index + 1} did not match`).toBe(true);
+        expect(code.split(target), `${relPath} anchor #${index + 1} must be unique`).toHaveLength(
+          2,
+        );
         code = code.replace(target, () => replacement);
       }
     }

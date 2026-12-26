@@ -35,11 +35,6 @@ const RESOLVE_OVERRIDES = new Map([
   ],
 ]);
 
-const OVERRIDE_PATHS = new Set([
-  ...WORK_ONLY_RESOLVE_OVERRIDES.values(),
-  ...RESOLVE_OVERRIDES.values(),
-]);
-
 const BASENAME_HINTS = new Set(
   [...WORK_ONLY_RESOLVE_OVERRIDES.keys(), ...RESOLVE_OVERRIDES.keys()].map((filePath) =>
     NodePath.basename(filePath, NodePath.extname(filePath)),
@@ -74,7 +69,7 @@ export function atumWorkOverridesPlugin({ workBuild = false } = {}) {
     async resolveId(source, importer, options) {
       if (!importer || !matchesAnyHint(source)) return null;
       const cleanImporter = NodePath.resolve(stripQuery(importer));
-      if (OVERRIDE_PATHS.has(cleanImporter)) return null;
+      if (/[?&]atum-upstream(?:&|$)/u.test(source)) return null;
       const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
       if (!resolved) return null;
       const cleanId = NodePath.resolve(stripQuery(resolved.id));
@@ -84,6 +79,11 @@ export function atumWorkOverridesPlugin({ workBuild = false } = {}) {
       if (!override) return null;
       const queryIndex = resolved.id.indexOf("?");
       const suffix = queryIndex === -1 ? "" : resolved.id.slice(queryIndex);
+      // Vite can resolve a cached module URL again with index.html as the importer.
+      // Keep a wrapper's original implementation distinct even after that context is lost.
+      if (cleanImporter === override) {
+        return `${resolved.id}${suffix ? "&" : "?"}atum-upstream`;
+      }
       return `${override}${suffix}`;
     },
     load(id) {
@@ -94,9 +94,10 @@ export function atumWorkOverridesPlugin({ workBuild = false } = {}) {
       let next = NodeFS.readFileSync(cleanId, "utf8");
       for (let i = 0; i < entry.edits.length; i += 1) {
         const [target, replacement] = entry.edits[i];
-        if (!next.includes(target)) {
+        const offset = next.indexOf(target);
+        if (offset < 0 || next.indexOf(target, offset + target.length) >= 0) {
           this.error(
-            `[atum-work-overrides] Anchor #${i + 1} did not match in ${entry.rel}: ${JSON.stringify(target.slice(0, 80))}`,
+            `[atum-work-overrides] Anchor #${i + 1} must match exactly once in ${entry.rel}: ${JSON.stringify(target.slice(0, 80))}`,
           );
         }
         next = next.replace(target, () => replacement);

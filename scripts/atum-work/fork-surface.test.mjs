@@ -1,9 +1,9 @@
 import * as NodeAssert from "node:assert/strict";
-import * as NodeTest from "node:test";
+import * as WorkTest from "./testRunner.mjs";
 
 import { evaluateRatchet, parseNameStatus } from "./fork-surface.mjs";
 
-NodeTest.test(
+WorkTest.test(
   "parseNameStatus separates fork-only added files from modified upstream files",
   () => {
     const sample = [
@@ -26,7 +26,7 @@ NodeTest.test(
   },
 );
 
-NodeTest.test(
+WorkTest.test(
   "evaluateRatchet passes when modified is at or below baseline even if added grows",
   () => {
     const baseline = {
@@ -54,7 +54,7 @@ NodeTest.test(
   },
 );
 
-NodeTest.test("evaluateRatchet fails when modified upstream files rise above baseline", () => {
+WorkTest.test("evaluateRatchet fails when modified upstream files rise above baseline", () => {
   const baseline = {
     upstreamTag: "v0.1.17",
     upstreamSha: "7d83e0cad934e53da313b1e4e410695d9706669d",

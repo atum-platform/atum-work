@@ -6,7 +6,7 @@ import "@fontsource-variable/inter";
 import "../../index.css";
 
 import { trackKeyboardLayout } from "@t3tools/shared/keyboardLayout";
-import { startAppServices } from "../../appInit";
+import { startAppServices } from "./appInit";
 import { AppRoot } from "../../AppRoot";
 import { isElectron } from "../../env";
 import { whenLocaleReady } from "../../i18n/runtime";

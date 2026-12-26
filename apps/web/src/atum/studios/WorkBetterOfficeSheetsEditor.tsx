@@ -138,7 +138,8 @@ function FlashOverlay(props: {
   readonly store: OverlayStore;
   readonly geometry: XlsxPluginGeometry;
 }) {
-  const flash = useSyncExternalStore(props.store.subscribe, props.store.get, props.store.get);
+  const { subscribe, get, setOrigin } = props.store;
+  const flash = useSyncExternalStore(subscribe, get, get);
   const rect =
     flash === null || flash.sheetId !== props.geometry.layout.sheetId
       ? null
@@ -146,7 +147,7 @@ function FlashOverlay(props: {
   return (
     <>
       <div
-        ref={props.store.setOrigin}
+        ref={setOrigin}
         aria-hidden
         style={{ position: "absolute", left: 0, top: 0, width: 1, height: 1, opacity: 0 }}
       />
@@ -687,7 +688,8 @@ export default function WorkBetterOfficeSheetsEditor(props: WorkSheetsEditorProp
           if (editor === null) return;
           void refreshCatalog(editor)
             .then(async (sheets) => {
-              baselineCatalogRef.current ??= sheets.map((sheet) => sheet.name);
+              if (baselineCatalogRef.current === null)
+                baselineCatalogRef.current = sheets.map((sheet) => sheet.name);
               if (!restoredRef.current) {
                 await restoreView().catch(() => {
                   restoredRef.current = true;

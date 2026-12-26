@@ -5,7 +5,9 @@ import { assert, it } from "@effect/vitest";
 import { ProviderSessionId, ThreadId } from "@t3tools/contracts";
 import { ProviderEventLoggers } from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
 
 import * as PortScanner from "../../preview/PortScanner.ts";
@@ -66,5 +68,39 @@ it.effect("registers a relay loopback URL only on the Claude control channel", (
     assert.isUndefined(query.mock.calls[0]?.[0].options?.mcpServers);
     assert.notInclude(JSON.stringify(query.mock.calls[0]?.[0].options), relay.url);
     assert.deepEqual(setMcpServers.mock.calls, [[{ relay }]]);
+  }).pipe(Effect.provide(makeTestQueryRunner({ query })));
+});
+
+it.effect("fails a stalled strict MCP attachment without starting an unbound query", () => {
+  const started = Promise.withResolvers<void>();
+  const query = vi.fn(
+    () =>
+      ({
+        initializationResult: async () => ({}),
+        setMcpServers: () => {
+          started.resolve();
+          return new Promise<ClaudeSdk.McpSetServersResult>(() => {});
+        },
+        close: () => {},
+        [Symbol.asyncDispose]: async () => {},
+      }) as unknown as ClaudeSdk.Query,
+  );
+  return Effect.gen(function* () {
+    const runner = yield* ClaudeAgentSdkQueryRunner;
+    const opening = yield* runner
+      .open({
+        ...resumedMcpQueryInput,
+        options: {
+          ...resumedMcpQueryInput.options,
+          strictMcpConfig: true,
+          mcpServers: { relay: { type: "http", url: "http://127.0.0.1:3774/fixture" } },
+        },
+      })
+      .pipe(Effect.flip, Effect.forkChild);
+    yield* Effect.promise(() => started.promise);
+    yield* TestClock.adjust("90 seconds");
+    const failure = yield* Fiber.join(opening);
+    assert.include(String(failure.cause), "required S2 browser attachment");
+    assert.equal(query.mock.calls.length, 1);
   }).pipe(Effect.provide(makeTestQueryRunner({ query })));
 });

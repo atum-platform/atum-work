@@ -2,7 +2,7 @@
  * REQ-SPACE-WORK-SPLIT-01 Phase 2 — Wave W1b test suite: loopback identity/countersign/erasure,
  * Company Door `/atum/company/v1/*`, G-ACP HOLD (`allowOnce: false`), iOS diff refusal, and frozen vectors.
  */
-// @effect-diagnostics nodeBuiltinImport:off globalFetchInEffect:off globalDate:off globalJsonInEffect:off
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-fetch-in-effect -- These fixtures sign requests and send them over real loopback HTTP.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
@@ -87,6 +87,7 @@ import {
   companyWorkSignedBytes,
   extractUnverifiedCompanyReadAssertion,
   normalizeCompanyEnvironmentKeyPem,
+  parseReplyAction,
   verifyCompanyEnvironmentSignature,
   verifyCompanyJwkSignature,
   type CompanyWorkAuthority,
@@ -1455,6 +1456,21 @@ describe("W1b Deliverable 1 — Durable company keypair (0600), mountDoor flag, 
 });
 
 describe("W1b Deliverable 2 — Company Door /atum/company/v1/* (reads, Reply, Stop, Deny, G-ACP HOLD, Diff, Erasure)", () => {
+  it("requires plain action records, exact nested fields and safe counters", () => {
+    const action = {
+      ...makeActionCommon(makeTestP256KeyPair()),
+      messageId: NodeCrypto.randomUUID(),
+      textSha256: companySha256Hex("Reply"),
+    };
+    expect(parseReplyAction(action)).toEqual(action);
+    for (const key of ["host", "client", "designation"] as const) {
+      const record = action[key];
+      expect(parseReplyAction({ ...action, [key]: Object.assign(new Map(), record) })).toBeNull();
+      expect(parseReplyAction({ ...action, [key]: { ...record, extra: true } })).toBeNull();
+      expect(parseReplyAction({ ...action, [key]: { ...record, epoch: 2 ** 53 } })).toBeNull();
+    }
+  });
+
   it.live(
     "enforces headers, cross-surface auth isolation, single-project isolation, member-erasure redaction, cursors, and Personal /atum/phone/v1/* 404",
     () =>

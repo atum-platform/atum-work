@@ -3,7 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import * as NodeTest from "node:test";
+import * as WorkTest from "./testRunner.mjs";
 import { checkVendoredLicenses, VENDORED_PROVENANCE } from "./license-gate.mjs";
 
 import {
@@ -16,14 +16,14 @@ import {
 
 function scratchCopy(t) {
   const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "atum-open-design-"));
-  t.after(() => NodeFS.rmSync(dir, { recursive: true, force: true }));
+  WorkTest.afterTest(t, () => NodeFS.rmSync(dir, { recursive: true, force: true }));
   for (const file of NodeFS.readdirSync(openDesignDir)) {
     NodeFS.copyFileSync(NodePath.join(openDesignDir, file), NodePath.join(dir, file));
   }
   return dir;
 }
 
-NodeTest.test("the vendored edit-mode files are the pinned upstream's, byte for byte", async () => {
+WorkTest.test("the vendored edit-mode files are the pinned upstream's, byte for byte", async () => {
   const kit = checkOpenDesignKit();
   NodeAssert.equal(kit.repository, "https://github.com/nexu-io/open-design");
   NodeAssert.equal(kit.tag, "open-design-v0.27.3");
@@ -33,7 +33,7 @@ NodeTest.test("the vendored edit-mode files are the pinned upstream's, byte for 
   await checkGeneratedBridge();
 });
 
-NodeTest.test("one changed byte in a vendored file fails the check", (t) => {
+WorkTest.test("one changed byte in a vendored file fails the check", (t) => {
   const dir = scratchCopy(t);
   const file = NodePath.join(dir, "source-patches.ts");
   const bytes = NodeFS.readFileSync(file);
@@ -45,15 +45,15 @@ NodeTest.test("one changed byte in a vendored file fails the check", (t) => {
   );
 });
 
-NodeTest.test("an extra file in the vendor dir fails the check", (t) => {
+WorkTest.test("an extra file in the vendor dir fails the check", (t) => {
   const dir = scratchCopy(t);
   NodeFS.writeFileSync(NodePath.join(dir, "adapter.ts"), "export {};\n");
   NodeAssert.throws(() => checkOpenDesignKit(dir), /Unexpected files in the vendor dir/);
 });
 
-NodeTest.test("the license gate rejects drift even with regenerated provenance", (t) => {
+WorkTest.test("the license gate rejects drift even with regenerated provenance", (t) => {
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "atum-licenses-"));
-  t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
+  WorkTest.afterTest(t, () => NodeFS.rmSync(root, { recursive: true, force: true }));
   const manifest = NodePath.join(root, VENDORED_PROVENANCE[0]);
   const dir = NodePath.dirname(manifest);
   NodeFS.cpSync(openDesignDir, dir, { recursive: true });
@@ -69,9 +69,9 @@ NodeTest.test("the license gate rejects drift even with regenerated provenance",
   NodeAssert.throws(() => checkVendoredLicenses(root), /LICENSE differs from the pinned digest/);
 });
 
-NodeTest.test("a hand edit to the generated server bridge fails the check", async (t) => {
+WorkTest.test("a hand edit to the generated server bridge fails the check", async (t) => {
   const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "atum-open-design-bridge-"));
-  t.after(() => NodeFS.rmSync(dir, { recursive: true, force: true }));
+  WorkTest.afterTest(t, () => NodeFS.rmSync(dir, { recursive: true, force: true }));
   const target = NodePath.join(dir, "bridge.generated.ts");
   NodeFS.writeFileSync(
     target,

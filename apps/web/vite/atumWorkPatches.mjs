@@ -70,44 +70,22 @@ export const TRANSFORM_PATCHES = {
   if (!workBuild) void resolveTriageCommand(bridge).then((value) => (command.textContent = value));`,
     ],
     [
-      `    ...(bridge
-      ? [
-          link(
-            nightly ? \`\${DOWNLOAD_URL}?channel=nightly\` : DOWNLOAD_URL,
-            nightly
-              ? "Download and reinstall the latest nightly build"
-              : "Download and reinstall T3 Code",
-          ),
-        ]
-      : []),
+      `  const nightly = environment.channel === "nightly";`,
+      `  const nightly = !workBuild && environment.channel === "nightly";`,
+    ],
+    [
+      `      : []),
     element("div", {}, [
-      element("p", {
-        textContent:
-          "Run this on the computer that runs T3 Code. Your agent can check the local logs and help you file a bug report.",
-      }),
-      element("div", { id: "boot-error-command" }, [command, copyCommand]),
+      element("p", {`,
+      `      : []),
+    ...(workBuild ? [] : [element("div", {}, [
+      element("p", {`,
+    ],
+    [
+      `      element("div", { id: "boot-error-command" }, [command, copyCommand]),
     ]),`,
-      `    ...(bridge
-      ? [
-          link(
-            nightly && !workBuild ? \`\${DOWNLOAD_URL}?channel=nightly\` : DOWNLOAD_URL,
-            nightly && !workBuild
-              ? "Download and reinstall the latest nightly build"
-              : "Download and reinstall T3 Code",
-          ),
-        ]
-      : []),
-    ...(!workBuild
-      ? [
-          element("div", {}, [
-            element("p", {
-              textContent:
-                "Run this on the computer that runs T3 Code. Your agent can check the local logs and help you file a bug report.",
-            }),
-            element("div", { id: "boot-error-command" }, [command, copyCommand]),
-          ]),
-        ]
-      : []),`,
+      `      element("div", { id: "boot-error-command" }, [command, copyCommand]),
+    ])]),`,
     ],
     [
       `        link(issue.href, "File a bug report on GitHub"),`,

@@ -32,9 +32,10 @@ export const ATUM_WORK_SLIM_OMITTED_EXTERNALS = [
   "@clerk/electron-passkeys",
 ] as const;
 
-/** Windows-only FFI externals omitted from macOS Atum Work slim runtime archives. */
-export const ATUM_WORK_MAC_SLIM_OMITTED_EXTERNALS = ["ffi-rs", "koffi"] as const;
-const ATUM_WORK_MAC_SLIM_OMITTED_SCOPES = ["@yuuang/", "@koromix/"] as const;
+// macOS uses Koffi for speech and ffi-rs for CheckoutCloner's clonefile(2).
+const isForeignMacBinding = (name: string) =>
+  (name.startsWith("@koromix/koffi-") && !name.startsWith("@koromix/koffi-darwin-")) ||
+  (name.startsWith("@yuuang/ffi-rs-") && !name.startsWith("@yuuang/ffi-rs-darwin-"));
 
 export interface FilterAtumWorkExternalsOptions {
   readonly platform?: "mac" | "linux" | "win" | undefined;
@@ -44,17 +45,12 @@ export function filterAtumWorkRuntimeExternals(
   dependencies: Readonly<Record<string, string>>,
   options?: FilterAtumWorkExternalsOptions,
 ): Record<string, string> {
-  const omitMacWindowsFfi = options?.platform === "mac";
   return Object.fromEntries(
     Object.entries(dependencies).filter(([name]) => {
       if (ATUM_WORK_SLIM_OMITTED_EXTERNALS.some((omitted) => name === omitted)) {
         return false;
       }
-      if (
-        omitMacWindowsFfi &&
-        (ATUM_WORK_MAC_SLIM_OMITTED_EXTERNALS.some((omitted) => name === omitted) ||
-          ATUM_WORK_MAC_SLIM_OMITTED_SCOPES.some((prefix) => name.startsWith(prefix)))
-      ) {
+      if (options?.platform === "mac" && isForeignMacBinding(name)) {
         return false;
       }
       return true;
@@ -88,10 +84,6 @@ export interface PruneServerDuplicatesOptions {
 
 /** Non-runtime package subtrees pruned from every staged CLI runtime archive. */
 const PRUNABLE_SUBTREES: ReadonlyArray<string> = [
-  // @cursor/sdk is loaded via NodeModule.createRequire (packages/provider-cursor/src/server/sdk.ts)
-  // which resolves the `"require": "./dist/cjs/..."` export; bun-only bundled and ESM trees are dead.
-  "@cursor/sdk/dist/bundled",
-  "@cursor/sdk/dist/esm",
   // Playwright UI/dev bundles; coreBundle.js, utilsBundle.js, browsers.json, and skills/** stay intact.
   "playwright-core/lib/vite/traceViewer",
   "playwright-core/lib/vite/dashboard",
@@ -104,13 +96,6 @@ const PRUNABLE_SUBTREES: ReadonlyArray<string> = [
 const MAC_ONLY_PRUNABLE_SUBTREES: ReadonlyArray<string> = [
   "node-pty/third_party/conpty",
   "node-pty/src",
-];
-
-const MAC_SLIM_PRUNABLE_SUBTREES: ReadonlyArray<string> = [
-  "ffi-rs",
-  "@yuuang",
-  "koffi",
-  "@koromix",
 ];
 
 async function isDirectory(path: string) {
@@ -191,33 +176,7 @@ export async function pruneBetterOfficeServerDuplicates(
   // Only the standalone Mac tar preserves hardlinks. npm and Windows ZIP need regular files.
   // Native engines probe package-relative paths even when the browser ships identical fonts.
   if (hasBetterOffice) {
-    // In Atum Work slim mode, drop NotoSansKR (ko is not a shipped locale) and alias
-    // NotoSerifSC -> NotoSansSC (hardlink) while keeping NotoSans{SC,TC,JP} 100% intact.
-    if (options.atumWorkSlim) {
-      const cjkAssets = NodePath.join(scopeDir, "fonts-cjk", "assets");
-      if (await isDirectory(cjkAssets)) {
-        const sansSC = NodePath.join(cjkAssets, "NotoSansSC-Regular.otf.zst");
-        const serifSC = NodePath.join(cjkAssets, "NotoSerifSC-Regular.otf.zst");
-        const sansKR = NodePath.join(cjkAssets, "NotoSansKR-Regular.otf.zst");
-        const krStat = await NodeFSP.lstat(sansKR).catch(() => undefined);
-        if (krStat?.isFile()) {
-          await removeFile(sansKR);
-        }
-        const [sansStat, serifStat] = await Promise.all([
-          NodeFSP.lstat(sansSC).catch(() => undefined),
-          NodeFSP.lstat(serifSC).catch(() => undefined),
-        ]);
-        if (
-          sansStat?.isFile() &&
-          serifStat?.isFile() &&
-          (sansStat.ino !== serifStat.ino || sansStat.dev !== serifStat.dev)
-        ) {
-          await removeFile(serifSC);
-          await NodeFSP.link(sansSC, serifSC);
-        }
-      }
-    }
-
+    // Each whole face has its own encoded length and decoded SHA-256 in @betteroffice/fonts.
     const fonts = options.linkClientFonts ? await clientFonts(nodeModulesDir) : undefined;
     for (const pkg of ["fonts-cjk", "fonts-intl", "fonts-latin"]) {
       const root = NodePath.join(scopeDir, pkg);
@@ -230,8 +189,7 @@ export async function pruneBetterOfficeServerDuplicates(
         if (
           pkg === "fonts-cjk" &&
           entry.isDirectory() &&
-          (entries.some((face) => face.isFile() && face.name === `${entry.name}.otf.zst`) ||
-            (options.atumWorkSlim && entry.name === "NotoSansKR-Regular"))
+          entries.some((face) => face.isFile() && face.name === `${entry.name}.otf.zst`)
         ) {
           const slices = await NodeFSP.readdir(file, { withFileTypes: true });
           if (
@@ -267,8 +225,13 @@ export async function pruneBetterOfficeServerDuplicates(
       await removeTree(subtree);
     }
     if (options.atumWorkSlim) {
-      for (const subtree of MAC_SLIM_PRUNABLE_SUBTREES) {
-        await removeTree(subtree);
+      for (const scope of ["@yuuang", "@koromix"]) {
+        const dir = NodePath.join(nodeModulesDir, scope);
+        if (!(await isDirectory(dir))) continue;
+        for (const pkg of await NodeFSP.readdir(dir)) {
+          const name = `${scope}/${pkg}`;
+          if (isForeignMacBinding(name)) await removeTree(name);
+        }
       }
     }
   }

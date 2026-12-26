@@ -62,6 +62,38 @@ function isStaleWrite(error: unknown): boolean {
   );
 }
 
+async function withCleanup<T>(
+  run: () => Promise<T>,
+  cleanup: () => void | Promise<void>,
+): Promise<T> {
+  try {
+    return await run();
+  } finally {
+    await cleanup();
+  }
+}
+
+function studioEditor(
+  sync: ArtifactFileSync,
+  handlers: Pick<
+    Parameters<typeof attachWorkEditor>[2],
+    "flush" | "liveEdit" | "lookupLiveRequest"
+  >,
+) {
+  return {
+    get dirty() {
+      return sync.dirty;
+    },
+    get editorInstanceId() {
+      return sync.editorInstanceId;
+    },
+    get editorVersion() {
+      return sync.editorVersion;
+    },
+    ...handlers,
+  };
+}
+
 export type WorkStudioInitialState<TJournalEntry> =
   | { readonly status: "loading" }
   | {
@@ -240,36 +272,37 @@ export function useWorkStudioSession<TEditor, TJournalEntry = WorkStudioQueuedJo
     liveDepthRef.current += 1;
     versionsDuringLiveRef.current = [];
     let resultVersion: string | undefined;
-    try {
-      const result = await mutation();
-      resultVersion = hooks?.extractVersion
-        ? hooks.extractVersion(result)
-        : typeof (result as { version?: unknown })?.version === "string"
-          ? (result as { version: string }).version
-          : undefined;
-      if (resultVersion !== undefined && !versionsDuringLiveRef.current.includes(resultVersion)) {
-        const recent = ownVersionsRef.current;
-        recent.add(resultVersion);
-        if (recent.size > 64) recent.delete(recent.values().next().value!);
-      }
-      return result;
-    } finally {
-      liveDepthRef.current -= 1;
-      const seen = versionsDuringLiveRef.current;
-      versionsDuringLiveRef.current = [];
-      if (seen.some((version) => version !== resultVersion)) markManualEdit();
-      if (hooks?.afterMutation) await hooks.afterMutation();
-    }
+    return withCleanup(
+      async () => {
+        const result = await mutation();
+        resultVersion = hooks?.extractVersion
+          ? hooks.extractVersion(result)
+          : typeof (result as { version?: unknown })?.version === "string"
+            ? (result as { version: string }).version
+            : undefined;
+        if (resultVersion !== undefined && !versionsDuringLiveRef.current.includes(resultVersion)) {
+          const recent = ownVersionsRef.current;
+          recent.add(resultVersion);
+          if (recent.size > 64) recent.delete(recent.values().next().value!);
+        }
+        return result;
+      },
+      async () => {
+        liveDepthRef.current -= 1;
+        const seen = versionsDuringLiveRef.current;
+        versionsDuringLiveRef.current = [];
+        if (seen.some((version) => version !== resultVersion)) markManualEdit();
+        if (hooks?.afterMutation) await hooks.afterMutation();
+      },
+    );
   };
 
   const runWithinLiveDepth = async <T>(fn: () => Promise<T>): Promise<T> => {
     liveDepthRef.current += 1;
-    try {
-      return await fn();
-    } finally {
+    return withCleanup(fn, () => {
       liveDepthRef.current -= 1;
       versionsDuringLiveRef.current = [];
-    }
+    });
   };
 
   const handleDocumentVersion = (
@@ -332,9 +365,8 @@ export function useWorkStudioSession<TEditor, TJournalEntry = WorkStudioQueuedJo
       }
     } catch {
       outcome = { status: "failed" };
-    } finally {
-      setSaving(false);
     }
+    setSaving(false);
     handlersRef.current?.afterWrite?.(outcome, writeToken);
     return outcome;
   };
@@ -471,23 +503,14 @@ export function useWorkStudioSession<TEditor, TJournalEntry = WorkStudioQueuedJo
     closingRef.current = false;
     const current = latest.current.props;
     if (current.threadRef !== undefined) {
-      const editor = {
-        get dirty() {
-          return sync.dirty;
-        },
-        get editorInstanceId() {
-          return sync.editorInstanceId;
-        },
-        get editorVersion() {
-          return sync.editorVersion;
-        },
+      const editor = studioEditor(sync, {
         flush: () =>
           handlersRef.current?.flushFromBroker
             ? handlersRef.current.flushFromBroker(sync)
             : sync.flush(),
         lookupLiveRequest: (requestId: string) => sync.lookupLiveRequest(requestId),
         liveEdit: (event: WorkPanelBrokerLiveEditRequest) => handlersRef.current!.liveEdit(event),
-      };
+      });
       registration = attachWorkEditor(current.threadRef, current.relativePath, editor);
       registrationRef.current = registration;
       reloadRegistrationRef.current = registerWorkEditorReload(

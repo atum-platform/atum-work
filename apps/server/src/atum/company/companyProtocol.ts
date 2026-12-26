@@ -508,7 +508,13 @@ function decodeStrictAction<A>(
   decoder: (value: unknown) => Option.Option<A & { readonly iat: number; readonly exp: number }>,
   value: unknown,
 ): A | null {
-  if (!isPlainObject(value)) return null;
+  if (
+    !isPlainObject(value) ||
+    !isPlainObject(value.designation) ||
+    !isPlainObject(value.host) ||
+    !isPlainObject(value.client)
+  )
+    return null;
   const decoded = decoder(value);
   if (Option.isNone(decoded)) return null;
   const action = decoded.value;

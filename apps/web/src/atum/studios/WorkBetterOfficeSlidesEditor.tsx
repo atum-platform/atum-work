@@ -583,7 +583,7 @@ export default function WorkBetterOfficeSlidesEditor(props: WorkSlidesEditorProp
           void readOutline(editor)
             .then(async (outline) => {
               if (outline === null) return;
-              baselineRef.current ??= outline;
+              if (baselineRef.current === null) baselineRef.current = outline;
               setSlide((previous) => ({ ...previous, count: Math.max(outline.length, 1) }));
               if (!restoredRef.current) {
                 await restoreView().catch(() => {

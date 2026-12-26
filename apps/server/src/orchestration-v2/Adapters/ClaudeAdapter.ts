@@ -1999,12 +1999,11 @@ export const makeClaudeQueryRunner = (
                     Effect.orElseSucceed(() => Object.keys(mcpServers)),
                     Effect.timeoutOrElse({
                       duration: CLAUDE_MCP_REGISTRATION_TIMEOUT,
-                      orElse: () =>
-                        Object.keys(mcpServers).some(
-                          (name) => name !== "t3-code" && name !== "atum-work",
-                        )
-                          ? Effect.succeed(Object.keys(mcpServers))
-                          : timedOut("setMcpServers")(),
+                      // A stalled CLI cannot accept the prompt. Reopen it for ordinary sessions,
+                      // but never retry a strict attachment with the required server removed.
+                      orElse: input.options.strictMcpConfig
+                        ? () => Effect.succeed(Object.keys(mcpServers))
+                        : timedOut("setMcpServers"),
                     }),
                     // A timed-out registration reopens the CLI, which boots before it registers again.
                     Effect.ensuring(Effect.suspend(() => onStartupPhase(undefined))),

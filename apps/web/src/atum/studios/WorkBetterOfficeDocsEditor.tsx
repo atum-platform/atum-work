@@ -801,7 +801,7 @@ export default function WorkBetterOfficeDocsEditor(props: WorkBetterOfficeDocsEd
             setTrackedCommands(trackCommands(ready.commands, recordFormat));
             void readSnapshot(ready)
               .then((snapshot) => {
-                baselineRef.current ??= snapshot;
+                if (baselineRef.current === null) baselineRef.current = snapshot;
               })
               .catch(() => undefined);
             void refreshReview().catch(() => undefined);

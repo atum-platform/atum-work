@@ -37,9 +37,6 @@ const stripQuery = (id) => {
   return queryIndex === -1 ? id : id.slice(0, queryIndex);
 };
 
-const CJK_KR_ENTRY =
-  /^[ \t]*"NotoSansKR-Regular\.otf\.zst": \(\) => new URL\([^\n]*\),?[ \t]*\r?\n?/gm;
-
 function transformBetterOfficeSlim(code, id) {
   if (/[/\\]@betteroffice[/\\](?:pptx|xlsx)[/\\]dist[/\\]/.test(id)) {
     if (code.includes("pptx_wasm_lean_bg.wasm") || code.includes("xlsx_wasm_lean_bg.wasm")) {
@@ -51,21 +48,12 @@ function transformBetterOfficeSlim(code, id) {
       };
     }
   }
-  if (/[/\\]@betteroffice[/\\]fonts-cjk[/\\]dist[/\\]index\.js$/.test(id)) {
-    const next = code
-      .replaceAll("../assets/NotoSerifSC-Regular.otf.zst", "../assets/NotoSansSC-Regular.otf.zst")
-      .replace(CJK_KR_ENTRY, "");
-    if (next !== code) {
-      return { code: next, map: null };
-    }
-  }
   return null;
 }
 
 /**
  * Worker-bundle slimming for `VITE_ATUM_WORK_BUILD=1` production builds: rewrites redundant
- * BetterOffice `*_wasm_lean_bg.wasm` URLs to their full counterparts and aliases/prunes
- * NotoSerifSC/NotoSansKR while keeping NotoSans{SC,TC,JP} intact.
+ * BetterOffice `*_wasm_lean_bg.wasm` URLs to their full counterparts.
  */
 export function atumSlimAssetsWorkerPlugin() {
   let isBuild = false;
@@ -81,7 +69,7 @@ export function atumSlimAssetsWorkerPlugin() {
   };
 }
 
-// Drops 3D device models/Three.js, lean BetterOffice WASMs, dead Clerk/SRE mathmaps, and NotoSerifSC/NotoSansKR in Work builds.
+// Drops 3D device models/Three.js, lean BetterOffice WASMs, and dead Clerk/SRE mathmaps in Work builds.
 export function atumSlimAssetsPlugin() {
   let isBuild = false;
   return {
