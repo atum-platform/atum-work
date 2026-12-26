@@ -1,9 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { acpCompatibilityKeys, assertWorkBrandText } from "@t3tools/shared/workBrandCheck";
-import { t3AcpPromptWithInstructions } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { WorkToolView } from "../mcp/WorkToolView.ts";
 import { ProviderInstanceId } from "@t3tools/contracts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as SecretResolverCore from "@t3tools/secret-provider-core/server/SecretResolver";
@@ -35,7 +32,6 @@ import * as IssueService from "../issue/IssueService.ts";
 import * as IssueTrackerConnections from "../issue/IssueTrackerConnections.ts";
 import * as IssueTrackerRegistry from "../issue/IssueTrackerRegistry.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
-import { McpSessionRegistry } from "../mcp/McpSessionRegistry.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
 import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
@@ -103,10 +99,7 @@ import * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
-import {
-  buildCodexAdditionalContext,
-  CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES,
-} from "./CodexDeveloperInstructions.ts";
+import { buildCodexAdditionalContext } from "./CodexDeveloperInstructions.ts";
 import * as DocumentText from "./DocumentText.ts";
 import * as ModelManifest from "./ModelManifest.ts";
 import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
@@ -319,33 +312,7 @@ const layerAdvertisedTools = McpHttpServer.layerTools.pipe(
 
 const utf8Bytes = (text: string) => Buffer.byteLength(text, "utf8");
 
-const toolListBytes = (
-  tools: ReadonlyArray<{
-    readonly tool: McpSchema.Tool;
-    readonly annotations: Context.Context<never>;
-  }>,
-) =>
-  utf8Bytes(
-    JSON.stringify(
-      // The model sees these fields. outputSchema and annotations are protocol metadata.
-      tools
-        // No agent in a thread is offered these, so they cost no agent any context.
-        .filter(({ annotations }) => {
-          const enabledWhen = Context.getOrUndefined(annotations, McpSchema.EnabledWhen);
-          return (
-            enabledWhen !== McpInvocationContext.hiddenFromThreads &&
-            enabledWhen !== McpInvocationContext.linkedCallersOnly
-          );
-        })
-        .map(({ tool }) => ({
-          name: tool.name,
-          description: tool.description,
-          inputSchema: tool.inputSchema,
-        })),
-    ),
-  );
-
-const claudeSystemAppend = (workPresentation = false) => {
+const claudeSystemAppend = () => {
   const { systemPrompt } = makeClaudeQueryOptions({
     modelSelection: {
       instanceId: ProviderInstanceId.make(CLAUDE_PROVIDER),
@@ -354,10 +321,7 @@ const claudeSystemAppend = (workPresentation = false) => {
     nativeThreadId: "context-budget",
     resume: false,
     cwd: null,
-    workPresentation,
-    mcpServers: {
-      [workPresentation ? "atum-work" : "t3-code"]: { type: "http", url: "http://127.0.0.1/mcp" },
-    },
+    mcpServers: { "t3-code": { type: "http", url: "http://127.0.0.1/mcp" } },
   });
   return typeof systemPrompt === "object" && "append" in systemPrompt ? systemPrompt.append : "";
 };
@@ -426,67 +390,3 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
     }),
   );
 });
-
-const layerAtumAdvertisedTools = McpHttpServer.layerTools.pipe(
-  Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-  Layer.provide(PullRequestSyncReactor.layer),
-  Layer.provide(layerPeersAndHandoff),
-  Layer.provide(Layer.succeed(WorkToolView, true)),
-);
-
-it.effect("advertises an Atum tool catalog and first-party instructions", () =>
-  Effect.gen(function* () {
-    const mcp = yield* McpServer.McpServer;
-    const names = mcp.tools.map(({ tool }) => tool.name);
-    expect(names).toEqual(
-      expect.arrayContaining(["thread_launch", "thread_wait", "delegate_task", "preview_open"]),
-    );
-    expect(new Set(names).size).toBe(names.length);
-    const visibleTools = mcp.tools.filter(({ annotations }) => {
-      const enabledWhen = Context.getOrUndefined(annotations, McpSchema.EnabledWhen);
-      return (
-        enabledWhen !== McpInvocationContext.hiddenFromThreads &&
-        enabledWhen !== McpInvocationContext.linkedCallersOnly
-      );
-    });
-    const listBytes = utf8Bytes(
-      JSON.stringify(
-        visibleTools.map(({ tool }) => ({
-          name: tool.name,
-          description: tool.description,
-          inputSchema: tool.inputSchema,
-        })),
-      ),
-    );
-    expect(listBytes).toBeLessThanOrEqual(budget.mcpToolListJsonBytes);
-    for (const { tool } of mcp.tools)
-      assertWorkBrandText("tool/" + tool.name, JSON.stringify(tool));
-    for (const isGitRepository of [true, false] as const) {
-      const codexContext = buildCodexAdditionalContext(
-        { model: "fixture", workPresentation: true, runtimePolicy: { isGitRepository } },
-        { browser: true, device: true },
-      );
-      for (const [key, entry] of Object.entries(codexContext)) {
-        expect(utf8Bytes(entry.value), `Codex Work entry ${key}`).toBeLessThanOrEqual(
-          CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES,
-        );
-      }
-      assertWorkBrandText(`Codex(${String(isGitRepository)})`, JSON.stringify(codexContext));
-    }
-    assertWorkBrandText("Claude", claudeSystemAppend(true));
-    assertWorkBrandText(
-      "ACP",
-      t3AcpPromptWithInstructions({
-        prompt: "Fixture message",
-        state: {
-          interactionMode: "default",
-          hasT3Mcp: true,
-          hasDeviceTools: true,
-          hasBrowserTools: true,
-          workPresentation: true,
-        },
-      }),
-      acpCompatibilityKeys,
-    );
-  }).pipe(Effect.provide(layerAtumAdvertisedTools)),
-);

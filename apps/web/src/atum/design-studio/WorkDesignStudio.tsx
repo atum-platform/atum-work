@@ -27,7 +27,7 @@ import {
   type ArtifactWriteOutcome,
   type ArtifactWriteRequest,
 } from "~/components/files/artifactFileSync";
-import { BrowserDocumentFrame } from "~/components/files/BrowserDocumentFrame";
+import { BrowserDocumentFrame } from "~/atum/overrides/patchedBrowserFrame";
 import { isMacPlatform } from "~/lib/utils";
 import { projectEnvironment } from "~/state/projects";
 import { useAtomCommand } from "~/state/use-atom-command";

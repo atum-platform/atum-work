@@ -5,9 +5,7 @@ import {
   MODEL_PICKER_JUMP_KEYBINDING_COMMANDS,
   type ScopedThreadRef,
   THREAD_JUMP_KEYBINDING_COMMANDS,
-  type WorkPanelHighlightTarget,
 } from "@t3tools/contracts";
-import { buildWorkHtmlHighlightMessage, flashWorkHighlightElement } from "~/atum/workHighlight";
 import {
   type FilePreviewScroll,
   filePreviewRestoreScrollMessage,
@@ -30,11 +28,6 @@ import {
   matchesKeybindingShortcut,
   normalizeEventKey,
 } from "@t3tools/shared/keybindings";
-import {
-  ATUM_DECK_MAX_SLIDES,
-  atumDeckGotoMessage,
-  readAtumDeckSlideMessage,
-} from "@t3tools/shared/workDeckTemplate";
 import {
   lazy,
   type ReactNode,
@@ -100,58 +93,19 @@ function PdfDocument(props: {
   isLocalFile: boolean;
   threadRef: ScopedThreadRef | undefined;
   actions?: ReactNode;
-  initialPage?: number | undefined;
-  initialZoom?: number | undefined;
-  initialScroll?: { readonly x: number; readonly y: number } | undefined;
-  onPdfViewChange?:
-    | ((view: {
-        readonly page: number;
-        readonly zoom?: number;
-        readonly scroll?: { readonly x: number; readonly y: number };
-      }) => void)
-    | undefined;
-  onDocumentTitle?: ((title: string) => void) | undefined;
-  targetPage?: number | undefined;
-  highlight?: WorkPanelHighlightTarget | undefined;
-  navigationRequestId?: number | undefined;
 }) {
-  const [view, setView] = useState<PdfViewState>(() => ({
-    page:
-      props.initialPage !== undefined &&
-      Number.isFinite(props.initialPage) &&
-      props.initialPage >= 1
-        ? Math.trunc(props.initialPage) - 1
-        : 0,
-    offset: props.initialScroll?.y ?? 0,
-    zoom:
-      props.initialZoom !== undefined && Number.isFinite(props.initialZoom) && props.initialZoom > 0
-        ? props.initialZoom
-        : null,
-    left: props.initialScroll?.x ?? 0,
-  }));
-  const handleViewChange = (next: PdfViewState) => {
-    setView(next);
-    props.onPdfViewChange?.({
-      page: next.page + 1,
-      ...(next.zoom !== null ? { zoom: next.zoom } : {}),
-      scroll: { x: next.left, y: next.offset },
-    });
-  };
+  const [view, setView] = useState<PdfViewState>({ page: 0, offset: 0, zoom: null, left: 0 });
   return (
     <PdfDocumentRevision
       key={props.documentKey}
       src={props.src}
       title={props.title}
       isLocalFile={props.isLocalFile}
-      positionKey={props.onPdfViewChange ? undefined : props.documentKey}
+      positionKey={props.documentKey}
       initialView={view}
-      onViewChange={handleViewChange}
-      onDocumentTitle={props.onDocumentTitle}
+      onViewChange={setView}
       threadRef={props.threadRef}
       actions={props.actions}
-      targetPage={props.targetPage}
-      highlight={props.highlight}
-      navigationRequestId={props.navigationRequestId}
     />
   );
 }
@@ -161,15 +115,11 @@ function PdfDocumentRevision(props: {
   src: string;
   title: string;
   isLocalFile: boolean;
-  positionKey: string | undefined;
+  positionKey: string;
   initialView: PdfViewState;
   onViewChange: (view: PdfViewState) => void;
-  onDocumentTitle?: ((title: string) => void) | undefined;
   threadRef: ScopedThreadRef | undefined;
   actions?: ReactNode;
-  targetPage?: number | undefined;
-  highlight?: WorkPanelHighlightTarget | undefined;
-  navigationRequestId?: number | undefined;
 }) {
   const [src] = useState(props.src);
   const openLink = useOpenLink(props.threadRef);
@@ -177,24 +127,14 @@ function PdfDocumentRevision(props: {
   // expose only the first page, even when pdfViewerEnabled reports support.
   const native =
     props.isLocalFile &&
-    props.positionKey !== undefined &&
     !isElectron &&
     navigator.pdfViewerEnabled &&
     !/iPad|iPhone|iPod/.test(navigator.userAgent) &&
     !(navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-  const nativeHash =
-    props.targetPage !== undefined && Number.isFinite(props.targetPage) && props.targetPage >= 1
-      ? `#page=${Math.trunc(props.targetPage)}&navpanes=0&view=FitH`
-      : "#navpanes=0&view=FitH";
   return native ? (
     // oxlint-disable-next-line react/iframe-missing-sandbox -- Chromium's PDF plugin requires an unsandboxed frame; src is an exact-file asset grant.
     <iframe
-      key={
-        props.targetPage === undefined
-          ? "default"
-          : `${props.navigationRequestId ?? 0}:${props.targetPage}`
-      }
-      src={`${src.split("#", 1)[0]}${nativeHash}`}
+      src={`${src.split("#", 1)[0]}#navpanes=0&view=FitH`}
       title={props.title}
       className="block h-full min-h-0 w-full flex-1 border-0 bg-white"
     />
@@ -204,17 +144,13 @@ function PdfDocumentRevision(props: {
         src={props.src}
         title={props.title}
         isLocalFile={props.isLocalFile}
-        {...(props.positionKey === undefined ? {} : { positionKey: props.positionKey })}
+        positionKey={props.positionKey}
         initialView={props.initialView}
         onViewChange={props.onViewChange}
-        onDocumentTitle={props.onDocumentTitle}
         onOpenLink={(url, event) => {
           void openLink(url, { event }).catch((cause: unknown) => console.error(cause));
         }}
         actions={props.actions}
-        targetPage={props.targetPage}
-        highlight={props.highlight}
-        navigationRequestId={props.navigationRequestId}
       />
     </Suspense>
   );
@@ -237,29 +173,6 @@ export function BrowserDocumentFrame(props: {
   readonly documentId?: string | undefined;
   /** Toolbar actions for the in-app PDF viewer; Chromium's own viewer brings its own. */
   readonly pdfActions?: ReactNode;
-  readonly initialPage?: number | undefined;
-  readonly initialZoom?: number | undefined;
-  readonly initialScroll?: { readonly x: number; readonly y: number } | undefined;
-  readonly onPdfViewChange?:
-    | ((view: {
-        readonly page: number;
-        readonly zoom?: number;
-        readonly scroll?: { readonly x: number; readonly y: number };
-      }) => void)
-    | undefined;
-  readonly onDocumentTitle?: ((title: string) => void) | undefined;
-  readonly targetPage?: number | undefined;
-  readonly initialSlide?: number | undefined;
-  readonly targetSlide?: number | undefined;
-  readonly highlight?: WorkPanelHighlightTarget | undefined;
-  readonly navigationRequestId?: number | undefined;
-  readonly onSlideChange?:
-    | ((slide: { readonly slideIndex: number; readonly slideCount: number }) => void)
-    | undefined;
-  /** Every message the window receives, with the frame on screen (Work's design editor checks its source). */
-  readonly onShownFrameMessage?:
-    | ((event: MessageEvent, shownFrame: HTMLIFrameElement | null) => void)
-    | undefined;
 }) {
   const key = props.documentKey ?? props.src;
   return props.pdf ? (
@@ -271,14 +184,6 @@ export function BrowserDocumentFrame(props: {
       title={props.title}
       threadRef={props.threadRef}
       actions={props.pdfActions}
-      initialPage={props.initialPage}
-      initialZoom={props.initialZoom}
-      initialScroll={props.initialScroll}
-      onPdfViewChange={props.onPdfViewChange}
-      onDocumentTitle={props.onDocumentTitle}
-      targetPage={props.targetPage}
-      highlight={props.highlight}
-      navigationRequestId={props.navigationRequestId}
     />
   ) : props.htmlRender ? (
     <HtmlRenderDocument
@@ -294,12 +199,6 @@ export function BrowserDocumentFrame(props: {
       documentKey={key}
       src={props.src}
       title={props.title}
-      initialSlide={props.initialSlide}
-      targetSlide={props.targetSlide}
-      highlight={props.highlight}
-      navigationRequestId={props.navigationRequestId}
-      onSlideChange={props.onSlideChange}
-      onShownFrameMessage={props.onShownFrameMessage}
     />
   );
 }
@@ -322,33 +221,6 @@ const showRevision =
 
 // A page whose load never fires (a stalled subresource) must not pin the previous revision.
 const FILE_DOCUMENT_SWAP_TIMEOUT_MS = 5_000;
-// Unmodified HTML decks can emit a post-goto IntersectionObserver bounce within the first few frames.
-const HTML_DECK_RESTORE_SETTLE_MS = 250;
-const HTML_DECK_MAX_RESTORE_RESYNCS = 2;
-
-function normalizeHtmlDeckSlide(value: number | undefined): number | undefined {
-  if (value === undefined || !Number.isFinite(value)) return undefined;
-  const normalized = Math.trunc(value);
-  if (normalized < 1 || normalized > ATUM_DECK_MAX_SLIDES) return undefined;
-  return normalized;
-}
-
-function postHtmlDeckGoto(
-  targetFrame: HTMLIFrameElement | null,
-  lastSentNavKey: string | null,
-  revisionKey: string,
-  navKind: "initial" | "reveal",
-  targetSlide: number | undefined,
-  navigationRequestId: number | undefined,
-): string | null {
-  const normalized = normalizeHtmlDeckSlide(targetSlide);
-  if (normalized === undefined) return null;
-  const navKey = `${revisionKey}:${navKind}:${navigationRequestId ?? 0}:${normalized}`;
-  if (lastSentNavKey === navKey) return null;
-  if (!targetFrame?.contentWindow) return null;
-  targetFrame.contentWindow.postMessage(atumDeckGotoMessage(normalized), "*");
-  return navKey;
-}
 
 const savedScrolls = createPositionMemory<FilePreviewScroll>();
 
@@ -384,16 +256,6 @@ function FileDocument(props: {
   readonly documentKey: string;
   readonly src: string;
   readonly title: string;
-  readonly initialSlide?: number | undefined;
-  readonly targetSlide?: number | undefined;
-  readonly highlight?: WorkPanelHighlightTarget | undefined;
-  readonly navigationRequestId?: number | undefined;
-  readonly onSlideChange?:
-    | ((slide: { readonly slideIndex: number; readonly slideCount: number }) => void)
-    | undefined;
-  readonly onShownFrameMessage?:
-    | ((event: MessageEvent, shownFrame: HTMLIFrameElement | null) => void)
-    | undefined;
 }) {
   const [frames, setFrames] = useState<FileDocumentFrames>(() => ({
     shown: { key: props.documentKey, src: props.src },
@@ -410,47 +272,6 @@ function FileDocument(props: {
   const { next } = frames;
   const shownFrame = useRef<HTMLIFrameElement>(null);
   const nextFrame = useRef<HTMLIFrameElement>(null);
-  const wrapperRef = useRef<HTMLDivElement>(null);
-  const loadedKeysRef = useRef<Set<string>>(new Set());
-  const lastSentNavKeyRef = useRef<string | null>(null);
-  const lastSentHighlightKeyRef = useRef<string | null>(null);
-  const initialRestoreSlide =
-    normalizeHtmlDeckSlide(props.targetSlide) ?? normalizeHtmlDeckSlide(props.initialSlide);
-  const initialRestoreSlideRef = useRef<number | undefined>(initialRestoreSlide);
-  const pendingInitialSlideRef = useRef<number | null>(
-    initialRestoreSlide !== undefined && initialRestoreSlide > 1 ? initialRestoreSlide : null,
-  );
-  const restoreSettleRef = useRef<{
-    expectedSlide: number;
-    until: number;
-    resyncs: number;
-  } | null>(null);
-  const lastReportedSlideRef = useRef<number | null>(null);
-  const sendHtmlDeckGoto = useEffectEvent(
-    (
-      targetFrame: HTMLIFrameElement | null,
-      revisionKey: string,
-      navKind: "initial" | "reveal",
-      targetSlide: number | undefined,
-      navigationRequestId: number | undefined,
-    ) => {
-      const sentKey = postHtmlDeckGoto(
-        targetFrame,
-        lastSentNavKeyRef.current,
-        revisionKey,
-        navKind,
-        targetSlide,
-        navigationRequestId,
-      );
-      if (sentKey !== null) {
-        lastSentNavKeyRef.current = sentKey;
-        if (navKind === "reveal") {
-          restoreSettleRef.current = null;
-          lastReportedSlideRef.current = null;
-        }
-      }
-    },
-  );
   const positionKey = useContext(PreviewPositionKey);
   // The page reports its scroll position (see FILE_PREVIEW_SCROLL_SCRIPT); the next revision
   // scrolls there before it is uncovered, and a remount scrolls there once its page loads.
@@ -463,7 +284,6 @@ function FileDocument(props: {
       view.requestAnimationFrame(() => setFrames(showRevision(revision))),
     );
   const onFrameMessage = useEffectEvent((event: MessageEvent) => {
-    props.onShownFrameMessage?.(event, shownFrame.current);
     const position = readFilePreviewScroll(event.data);
     if (position !== undefined) {
       if (event.source === shownFrame.current?.contentWindow) {
@@ -471,68 +291,7 @@ function FileDocument(props: {
         restoreOnLoad.current = null;
         savedScrolls.set(positionKey, position);
       }
-      return;
-    }
-    const deckSlide = readAtumDeckSlideMessage(event.data);
-    if (deckSlide !== undefined) {
-      if (event.source === shownFrame.current?.contentWindow) {
-        const pendingInitial = pendingInitialSlideRef.current;
-        if (pendingInitial !== null) {
-          const activeReveal = normalizeHtmlDeckSlide(props.targetSlide);
-          const activeTarget = activeReveal ?? pendingInitial;
-          const expectedSlide = Math.min(deckSlide.slideCount, Math.max(1, activeTarget));
-          if (deckSlide.slideIndex !== expectedSlide) {
-            if (deckSlide.slideIndex === 1) {
-              sendHtmlDeckGoto(
-                shownFrame.current,
-                frames.shown.key,
-                activeReveal !== undefined ? "reveal" : "initial",
-                activeTarget,
-                activeReveal !== undefined ? props.navigationRequestId : undefined,
-              );
-              return;
-            }
-            pendingInitialSlideRef.current = null;
-          } else {
-            pendingInitialSlideRef.current = null;
-            if (expectedSlide > 1) {
-              restoreSettleRef.current = {
-                expectedSlide,
-                until: Date.now() + HTML_DECK_RESTORE_SETTLE_MS,
-                resyncs: 0,
-              };
-            }
-          }
-        } else {
-          const settle = restoreSettleRef.current;
-          if (settle !== null) {
-            if (Date.now() >= settle.until) {
-              restoreSettleRef.current = null;
-            } else if (deckSlide.slideIndex === settle.expectedSlide) {
-              if (lastReportedSlideRef.current === deckSlide.slideIndex) return;
-            } else if (deckSlide.slideIndex < settle.expectedSlide) {
-              // Unmodified decks using `block: "nearest"` can briefly bounce back to slide 1 or
-              // an earlier visible slide before layout settles; absorb and re-sync the iframe.
-              if (settle.resyncs < HTML_DECK_MAX_RESTORE_RESYNCS) {
-                settle.resyncs += 1;
-                shownFrame.current?.contentWindow?.postMessage(
-                  atumDeckGotoMessage(settle.expectedSlide),
-                  "*",
-                );
-              }
-              return;
-            } else {
-              // Genuine forward movement (e.g. user scrolled from 7 -> 8) ends settling immediately.
-              restoreSettleRef.current = null;
-            }
-          }
-        }
-        lastReportedSlideRef.current = deckSlide.slideIndex;
-        props.onSlideChange?.(deckSlide);
-      }
-      return;
-    }
-    if (
+    } else if (
       next !== null &&
       event.source === nextFrame.current?.contentWindow &&
       isFilePreviewScrollRestored(event.data)
@@ -540,7 +299,7 @@ function FileDocument(props: {
       reveal(next);
     }
   });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- listens for the frames' scroll and HTML deck slide reports
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- listens for the frames' scroll reports
   useEffect(() => {
     const onMessage = (event: MessageEvent) => onFrameMessage(event);
     view.addEventListener("message", onMessage);
@@ -552,34 +311,9 @@ function FileDocument(props: {
     const timer = setTimeout(() => setFrames(showRevision(next)), FILE_DOCUMENT_SWAP_TIMEOUT_MS);
     return () => clearTimeout(timer);
   }, [next]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- forwards HTML deck slide navigation requests to the loaded iframe
-  useEffect(() => {
-    if (!loadedKeysRef.current.has(frames.shown.key)) return;
-    sendHtmlDeckGoto(
-      shownFrame.current,
-      frames.shown.key,
-      "reveal",
-      props.targetSlide,
-      props.navigationRequestId,
-    );
-  }, [frames.shown.key, props.targetSlide, props.navigationRequestId]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- forwards highlight requests to the HTML iframe and flashes the frame container
-  useEffect(() => {
-    if (!props.highlight) return;
-    const key = `${frames.shown.key}:${props.navigationRequestId ?? 0}:${JSON.stringify(props.highlight)}`;
-    if (lastSentHighlightKeyRef.current === key) return;
-    lastSentHighlightKeyRef.current = key;
-    const message = buildWorkHtmlHighlightMessage(props.highlight);
-    if (message !== null && loadedKeysRef.current.has(frames.shown.key)) {
-      shownFrame.current?.contentWindow?.postMessage(message, "*");
-    }
-    const wrapper = wrapperRef.current;
-    if (!wrapper) return;
-    return flashWorkHighlightElement(wrapper, { scroll: false });
-  }, [frames.shown.key, props.highlight, props.navigationRequestId]);
   // The shown frame stays last so it paints on top and is never moved, which would reload it.
   return (
-    <div ref={wrapperRef} className="relative min-h-0 flex-1">
+    <div className="relative min-h-0 flex-1">
       {[next, frames.shown].map((revision) =>
         revision === null ? null : (
           <iframe
@@ -593,53 +327,15 @@ function FileDocument(props: {
             inert={revision === next}
             aria-hidden={revision === next ? true : undefined}
             onLoad={(event) => {
-              loadedKeysRef.current.add(revision.key);
-              if (loadedKeysRef.current.size > 4) {
-                const oldest = loadedKeysRef.current.values().next().value;
-                if (oldest !== undefined) loadedKeysRef.current.delete(oldest);
-              }
               const restore = revision === next ? scroll.current : restoreOnLoad.current;
               restoreOnLoad.current = null;
-              if (revision === next) {
-                if (restore === null) {
-                  reveal(revision);
-                  return;
-                }
-                const page = event.currentTarget.contentWindow;
-                if (page !== null) {
-                  postMessageFrom(view, page, filePreviewRestoreScrollMessage(restore));
-                }
+              if (restore === null) {
+                if (revision === next) reveal(revision);
                 return;
               }
-              if (restore !== null) {
-                const page = event.currentTarget.contentWindow;
-                if (page !== null) {
-                  postMessageFrom(view, page, filePreviewRestoreScrollMessage(restore));
-                }
-              }
-              const revealSlide = normalizeHtmlDeckSlide(props.targetSlide);
-              if (revealSlide !== undefined) {
-                sendHtmlDeckGoto(
-                  event.currentTarget,
-                  revision.key,
-                  "reveal",
-                  revealSlide,
-                  props.navigationRequestId,
-                );
-              } else if (initialRestoreSlideRef.current !== undefined) {
-                sendHtmlDeckGoto(
-                  event.currentTarget,
-                  revision.key,
-                  "initial",
-                  initialRestoreSlideRef.current,
-                  undefined,
-                );
-              }
-              if (props.highlight) {
-                const message = buildWorkHtmlHighlightMessage(props.highlight);
-                if (message !== null) {
-                  event.currentTarget.contentWindow?.postMessage(message, "*");
-                }
+              const page = event.currentTarget.contentWindow;
+              if (page !== null) {
+                postMessageFrom(view, page, filePreviewRestoreScrollMessage(restore));
               }
             }}
           />

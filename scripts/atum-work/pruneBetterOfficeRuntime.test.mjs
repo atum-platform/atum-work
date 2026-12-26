@@ -351,3 +351,105 @@ test("slim macOS staging preserves checkout and speech bindings and manifest-mat
     await NodeFSP.rm(root, { recursive: true, force: true });
   }
 });
+
+test("macOS arch-aware pruning removes foreign node-pty prebuilds and koffi build files while preserving runtime bridges", async () => {
+  const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "atum-wave4-prune-"));
+  try {
+    const nm = NodePath.join(root, "node_modules");
+    const write = async (rel, content) => {
+      const full = NodePath.join(nm, rel);
+      await NodeFSP.mkdir(NodePath.dirname(full), { recursive: true });
+      await NodeFSP.writeFile(full, content);
+    };
+
+    // node-pty prebuilds across all platforms and arches
+    await write("node-pty/prebuilds/darwin-arm64/pty.node", "arm64-pty");
+    await write("node-pty/prebuilds/darwin-arm64/spawn-helper", "helper");
+    await write("node-pty/prebuilds/darwin-x64/pty.node", "x64-pty");
+    await write("node-pty/prebuilds/win32-x64/conpty.pdb", "x".repeat(5000));
+    await write("node-pty/prebuilds/win32-arm64/conpty.node", "win-arm64");
+    await write("node-pty/prebuilds/linux-x64/pty.node", "linux-x64");
+    await write("node-pty/prebuilds/linux-arm64/pty.node", "linux-arm64");
+
+    // koffi runtime JS vs build-from-source assets
+    await write("koffi/index.js", 'export * from "./src/koffi/index.js";');
+    await write("koffi/index.cjs", 'module.exports = require("./src/koffi/index.cjs");');
+    await write("koffi/lib/runtime-note.txt", "keep-lib-dir");
+    await write("koffi/src/koffi/index.js", 'import { loadStatic } from "./src/static.js";');
+    await write("koffi/src/koffi/index.cjs", 'const s = require("./src/static.cjs");');
+    await write("koffi/src/koffi/src/static.js", "export const loadStatic = () => null;");
+    await write("koffi/src/koffi/src/static.cjs", "exports.loadStatic = () => null;");
+    await write("koffi/src/koffi/src/ffi.cc", "// c++ source");
+    await write("koffi/src/koffi/src/ffi.hh", "// c++ header");
+    await write("koffi/src/koffi/src/trampolines.cjs", "// codegen");
+    await write("koffi/src/koffi/CMakeLists.txt", "cmake");
+    await write("koffi/vendor/node-addon-api/napi.h", "// header");
+    await write("koffi/doc/index.md", "# docs");
+    await write("koffi/cnoke.cjs", "// build tool");
+
+    // Native bindings (target darwin-arm64 vs foreign darwin-x64/win32)
+    await write("@koromix/koffi-darwin-arm64/koffi.node", "koffi-arm64");
+    await write("@koromix/koffi-darwin-x64/koffi.node", "koffi-x64");
+    await write("@yuuang/ffi-rs-darwin-arm64/index.node", "ffi-arm64");
+    await write("@yuuang/ffi-rs-darwin-x64/index.node", "ffi-x64");
+
+    // zod runtime files required by @cursor/sdk (zod/v3) and zod/v4/classic/external (locales)
+    await write("zod/v3/index.cjs", "module.exports = {};");
+    await write("zod/v4/locales/en.js", "export default () => ({});");
+    await write("zod/src/index.ts", "export {};");
+
+    const result = await pruneBetterOfficeServerDuplicates(nm, {
+      linkClientFonts: false,
+      platform: "mac",
+      arch: "arm64",
+      atumWorkSlim: true,
+    });
+
+    const exists = async (rel) =>
+      NodeFSP.access(NodePath.join(nm, rel)).then(
+        () => true,
+        () => false,
+      );
+
+    for (const keep of [
+      "node-pty/prebuilds/darwin-arm64/pty.node",
+      "node-pty/prebuilds/darwin-arm64/spawn-helper",
+      "koffi/index.js",
+      "koffi/index.cjs",
+      "koffi/lib/runtime-note.txt",
+      "koffi/src/koffi/index.js",
+      "koffi/src/koffi/index.cjs",
+      "koffi/src/koffi/src/static.js",
+      "koffi/src/koffi/src/static.cjs",
+      "@koromix/koffi-darwin-arm64/koffi.node",
+      "@yuuang/ffi-rs-darwin-arm64/index.node",
+      "zod/v3/index.cjs",
+      "zod/v4/locales/en.js",
+    ]) {
+      NodeAssert.equal(await exists(keep), true, `protected asset must stay: ${keep}`);
+    }
+
+    for (const gone of [
+      "node-pty/prebuilds/darwin-x64",
+      "node-pty/prebuilds/win32-x64",
+      "node-pty/prebuilds/win32-arm64",
+      "node-pty/prebuilds/linux-x64",
+      "node-pty/prebuilds/linux-arm64",
+      "koffi/vendor",
+      "koffi/doc",
+      "koffi/cnoke.cjs",
+      "koffi/src/koffi/CMakeLists.txt",
+      "koffi/src/koffi/src/ffi.cc",
+      "koffi/src/koffi/src/ffi.hh",
+      "koffi/src/koffi/src/trampolines.cjs",
+      "@koromix/koffi-darwin-x64",
+      "@yuuang/ffi-rs-darwin-x64",
+      "zod/src",
+    ]) {
+      NodeAssert.equal(await exists(gone), false, `prunable target must be removed: ${gone}`);
+    }
+    NodeAssert.ok(result.bytesReclaimed > 5000);
+  } finally {
+    await NodeFSP.rm(root, { recursive: true, force: true });
+  }
+});

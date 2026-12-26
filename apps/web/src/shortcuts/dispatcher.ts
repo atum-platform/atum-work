@@ -164,27 +164,14 @@ export function registerCommands(
   return pushScope(scopes, { commands, options });
 }
 
-export function runCommand(command: KeybindingCommand): boolean {
-  return runRegisteredCommand(command, new KeyboardEvent("keydown", { cancelable: true }), window);
-}
-
 /**
  * Runs this page's handler for an app-wide command whose key was pressed in a thread pop-out.
  * The caller names the command, so a key never reaches a command of the main window's own thread.
  */
 export function runMainWindowCommand(command: KeybindingCommand, event: KeyboardEvent): boolean {
-  return runRegisteredCommand(command, event);
-}
-
-function runRegisteredCommand(
-  command: KeybindingCommand,
-  event: KeyboardEvent,
-  view?: Window,
-): boolean {
   for (let index = globalScopes.length - 1; index >= 0; index -= 1) {
     const scope = globalScopes[index];
-    if (!scope || (view ? !hears(scope, view) : scope.options.view !== undefined)) continue;
-    const handler = scope.commands[command];
+    const handler = scope?.options.view === undefined ? scope?.commands[command] : undefined;
     if (!handler || (scope?.options.when && !scope.options.when(event))) continue;
     if (handler(event) !== false) return true;
   }

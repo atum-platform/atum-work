@@ -1,13 +1,5 @@
 import { useGT } from "gt-react";
-import {
-  FolderPlusIcon,
-  GitBranchIcon,
-  HistoryIcon,
-  PlusIcon,
-  SearchIcon,
-  SquarePenIcon,
-  XIcon,
-} from "lucide-react";
+import { SearchIcon, SquarePenIcon, XIcon } from "lucide-react";
 import {
   type ComponentProps,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -16,23 +8,10 @@ import {
   type RefObject,
 } from "react";
 
-import { isAtumWorkBuild } from "~/atum/surfaceMode";
-import { runAtumBandCommand } from "~/atum/workCommands";
-import { useWorkLanguage } from "~/atum/workProjects";
 import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
 import { SidebarInput, SidebarMenuButton } from "../ui/sidebar";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import {
-  Menu,
-  MenuTrigger,
-  MenuPopup,
-  MenuItem,
-  MenuItemLabel,
-  MenuSeparator,
-  MenuShortcut,
-} from "../ui/menu";
-import { useSearchQueryHistoryStore } from "../../searchQueryHistoryStore";
 import { textDirection } from "~/textDirection";
 
 export interface SidebarThreadHeaderProps {
@@ -73,8 +52,6 @@ export function SidebarThreadHeader({
   onClearSearch,
 }: SidebarThreadHeaderProps) {
   const gt = useGT();
-  const showProjectScope = hasProjects;
-  const history = useSearchQueryHistoryStore();
   const resultsVisible = searchResultCount > 0;
   // Shrinking results can remove the active option; never leave aria-activedescendant pointing at it.
   const activeResultExists =
@@ -84,15 +61,8 @@ export function SidebarThreadHeader({
     : gt`New thread`;
 
   return (
-    <div className={cn("isolate flex items-center", isAtumWorkBuild ? "mt-0.5 gap-1.5" : "gap-1")}>
-      <div
-        className={
-          isAtumWorkBuild
-            ? ATUM_PANEL_SEARCH_CLASS
-            : "flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-sm font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-within:bg-sidebar-row-hover focus-within:text-sidebar-foreground focus-within:ring-1 focus-within:ring-inset focus-within:ring-ring/70"
-        }
-        {...(isAtumWorkBuild ? { "data-atum-panel-search": "" } : {})}
-      >
+    <div className="isolate flex items-center gap-1">
+      <div className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-sm font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-within:bg-sidebar-row-hover focus-within:text-sidebar-foreground focus-within:ring-1 focus-within:ring-inset focus-within:ring-ring/70">
         <SearchIcon className="size-4 shrink-0 text-(--sidebar-icon-color)" />
         <SidebarInput
           ref={searchInputRef}
@@ -131,80 +101,32 @@ export function SidebarThreadHeader({
             <XIcon className="size-3" />
           </Button>
         ) : null}
-        {isAtumWorkBuild && showProjectScope ? projectScope : null}
       </div>
-      <div className={cn("flex shrink-0 items-center", isAtumWorkBuild && "gap-1.5")}>
-        {/* Work's search row is the search and its plus alone; its preferences sit in the panel foot. */}
-        {isAtumWorkBuild ? null : showProjectScope ? projectScope : null}
-        {isAtumWorkBuild ? (
-          <AtumNewMenu
-            newThreadShortcutLabel={newThreadShortcutLabel}
-            disabled={newThreadDisabled}
-          />
-        ) : (
-          <SidebarHeaderIconButton
-            data-sidebar-new-thread=""
-            label={gt`New thread`}
-            tooltip={
-              showNewThreadInProjectHint ? (
-                <span className="flex flex-col gap-0.5">
-                  <span>{newThreadLabel}</span>
-                  <span className="text-muted-foreground">
-                    {newThreadInProjectShortcutLabel
-                      ? gt`New thread in current project: Shift+click (${{ shortcut: newThreadInProjectShortcutLabel }})`
-                      : gt`New thread in current project: Shift+click`}
-                  </span>
+      <div className="flex shrink-0 items-center">
+        {hasProjects ? projectScope : null}
+        <SidebarHeaderIconButton
+          label={gt`New thread`}
+          tooltip={
+            showNewThreadInProjectHint ? (
+              <span className="flex flex-col gap-0.5">
+                <span>{newThreadLabel}</span>
+                <span className="text-muted-foreground">
+                  {newThreadInProjectShortcutLabel
+                    ? gt`New thread in current project: Shift+click (${{ shortcut: newThreadInProjectShortcutLabel }})`
+                    : gt`New thread in current project: Shift+click`}
                 </span>
-              ) : (
-                newThreadLabel
-              )
-            }
-            disabled={newThreadDisabled}
-            onClick={onNewThread}
-          >
-            <SquarePenIcon />
-          </SidebarHeaderIconButton>
-        )}
+              </span>
+            ) : (
+              newThreadLabel
+            )
+          }
+          disabled={newThreadDisabled}
+          onClick={onNewThread}
+        >
+          <SquarePenIcon />
+        </SidebarHeaderIconButton>
       </div>
     </div>
-  );
-}
-
-const ATUM_PANEL_SEARCH_CLASS =
-  "flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg bg-sidebar-control-surface px-2.5 text-sm text-sidebar-muted-foreground focus-within:text-sidebar-foreground focus-within:ring-1 focus-within:ring-inset focus-within:ring-ring/70";
-
-function AtumNewMenu({
-  newThreadShortcutLabel,
-  disabled,
-}: {
-  newThreadShortcutLabel: string | null | undefined;
-  disabled: boolean;
-}) {
-  const gt = useGT();
-  const work = useWorkLanguage();
-  return (
-    <Menu>
-      <MenuTrigger render={<SidebarHeaderIconButton data-atum-new-menu="" label={gt`New`} />}>
-        <PlusIcon />
-      </MenuTrigger>
-      <MenuPopup align="end" side="bottom">
-        <MenuItem disabled={disabled} onClick={() => void runAtumBandCommand("chat.new")}>
-          <SquarePenIcon />
-          {work ? gt`New session` : gt`New thread`}
-          {newThreadShortcutLabel ? <MenuShortcut>{newThreadShortcutLabel}</MenuShortcut> : null}
-        </MenuItem>
-        {work ? null : (
-          <MenuItem disabled={disabled} onClick={() => void runAtumBandCommand("chat.newWorktree")}>
-            <GitBranchIcon />
-            {gt`New thread in a worktree`}
-          </MenuItem>
-        )}
-        <MenuItem onClick={() => void runAtumBandCommand("project.add")}>
-          <FolderPlusIcon />
-          {gt`Add project`}
-        </MenuItem>
-      </MenuPopup>
-    </Menu>
   );
 }
 
@@ -226,22 +148,13 @@ export function SidebarHeaderIconButton({
   return (
     <SharedTooltipTrigger
       render={
-        isAtumWorkBuild ? (
-          <button
-            type="button"
-            aria-label={label}
-            {...(rest as ComponentProps<"button">)}
-            className={cn("atum-icon-btn relative size-8 shrink-0 [&>svg]:size-[18px]", className)}
-          />
-        ) : (
-          <SidebarMenuButton
-            size="icon"
-            type="button"
-            aria-label={label}
-            {...rest}
-            className={cn("relative size-7 shrink-0 not-pointer-fine:overflow-visible", className)}
-          />
-        )
+        <SidebarMenuButton
+          size="icon"
+          type="button"
+          aria-label={label}
+          {...rest}
+          className={cn("relative size-7 shrink-0 not-pointer-fine:overflow-visible", className)}
+        />
       }
       label={tooltip}
     >

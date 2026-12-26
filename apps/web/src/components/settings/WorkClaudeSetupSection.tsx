@@ -12,16 +12,15 @@ import { resolveOnboardingProviderLoginCommand } from "../../onboarding/provider
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useEnvironmentScope } from "../../state/session";
-import type { AgentTerminalSession } from "../onboarding/WelcomePage";
+import {
+  loadAgentInstallTerminal,
+  type AgentTerminalSession,
+} from "../../atum/overrides/patchedWelcomePage";
 import { Button } from "../ui/button";
 import { SettingsRow } from "./settingsLayout";
 import { openProviderSignIn } from "./workProviderSignIn";
 
-const AgentInstallTerminal = lazy(() =>
-  import("../onboarding/WelcomePage").then(({ AgentInstallTerminal }) => ({
-    default: AgentInstallTerminal,
-  })),
-);
+const AgentInstallTerminal = lazy(loadAgentInstallTerminal);
 const openClaudeSignIn = (url: string) => openProviderSignIn("claudeAgent", url);
 
 export function WorkClaudeSetupSection({

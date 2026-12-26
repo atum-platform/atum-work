@@ -2,9 +2,9 @@
  * HTTP router and managed-tunnel ingress adapter for the Company Door (`/atum/company/v1/*`)
  * and loopback-only host control routes (`/atum/company/v1/local/*`, `/atum/company/v1/identity`).
  */
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Constant-time bearer check and raw Node HTTP tunnel ingress adapter.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Constant-time bearer check and raw Node HTTP tunnel ingress adapter.
 import * as NodeCrypto from "node:crypto";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Managed tunnel ingress raw HTTP handler.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Managed tunnel ingress raw HTTP handler.
 import type * as NodeHttp from "node:http";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -520,6 +520,7 @@ export function makeCompanyDoorRoutesLayer(options: CompanyDoorRoutesOptions) {
  */
 export function makeCompanyDoorRawHandler(door: CompanyDoorServiceShape): CompanyDoorRawHandler {
   const sendJson = (res: NodeHttp.ServerResponse, response: CompanyDoorResponse): void => {
+    if (res.writableEnded || res.destroyed) return;
     const encoded = JSON.stringify(response.body);
     if (Buffer.byteLength(encoded, "utf8") > COMPANY_WORK_LIMITS.maxResponseBodyBytes) {
       res.statusCode = 413;
@@ -664,17 +665,34 @@ export function makeCompanyDoorRawHandler(door: CompanyDoorServiceShape): Compan
           return;
         }
       }
-      sendJson(
-        res,
-        await Effect.runPromise(
+      // A drained IncomingMessage also emits close while its response is still live.
+      if (res.writableEnded || res.destroyed || (req.destroyed && !req.complete)) return;
+      const ac = new AbortController();
+      const onRequestClose = () => {
+        if (!req.complete) ac.abort();
+      };
+      const onResponseClose = () => ac.abort();
+      req.on("close", onRequestClose);
+      res.on("close", onResponseClose);
+      try {
+        const response = await Effect.runPromise(
           door.pollThreadEvents({
             admitted,
             threadId: decodeParam(parts[1]),
             after: searchParams.get("after"),
             waitSeconds,
           }),
-        ),
-      );
+          { signal: ac.signal },
+        );
+        if (!ac.signal.aborted) sendJson(res, response);
+      } catch (error) {
+        if (!ac.signal.aborted) {
+          throw error;
+        }
+      } finally {
+        req.off("close", onRequestClose);
+        res.off("close", onResponseClose);
+      }
       return;
     }
     if (

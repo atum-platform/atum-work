@@ -114,6 +114,8 @@ const makeLayerSetup = <E, R>(mode: "server" | "cli", migrate: Effect.Effect<unk
         yield* migrate;
       }
       yield* sql`PRAGMA temp_store = MEMORY;`;
+      yield* sql`PRAGMA cache_size = -16000;`;
+      yield* sql`PRAGMA mmap_size = 67108864;`;
       // Collecting stats scans every page, and stale small-table stats cause scans after growth; use indexes by default.
       // Connections cache stats; reload after deleting them.
       const statTables = yield* sql`SELECT 1 FROM sqlite_schema WHERE name = 'sqlite_stat1'`;

@@ -1,6 +1,4 @@
-import type { WorkPanelHighlightTarget } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
-import { findAndFlashTextInContainer, flashWorkHighlightElement } from "~/atum/workHighlight";
 import { FilePasswordPrompt } from "./FilePasswordPrompt";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -32,8 +30,6 @@ import {
 import { readBoundedDocument } from "./readBoundedDocument";
 import { previewErrorText } from "./previewFailureMessages";
 import { previewDownloadFailure, type PreviewFailure } from "./previewFailure";
-import { cleanDocumentTitle } from "~/atum/documentTitle";
-import { useStableCallback } from "~/hooks/useStableCallback";
 import { openPdf } from "./pdfDocument";
 import {
   currentPdfPage,
@@ -278,12 +274,8 @@ export default function PdfViewer(props: {
   positionKey?: string;
   initialView?: PdfViewState;
   onViewChange?: (view: PdfViewState) => void;
-  onDocumentTitle?: ((title: string) => void) | undefined;
   onOpenLink?: (url: string, event: MouseEvent) => void;
   actions?: ReactNode;
-  targetPage?: number | undefined;
-  highlight?: WorkPanelHighlightTarget | undefined;
-  navigationRequestId?: number | undefined;
 }) {
   const m = useMessages();
   const readMessages = useEffectEvent(() => m);
@@ -296,10 +288,6 @@ export default function PdfViewer(props: {
     () => savedPosition ?? props.initialView ?? { page: 0, offset: 0, zoom: null, left: 0 },
   );
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
-  const reportDocumentTitle = useStableCallback((title: string) => {
-    props.onDocumentTitle?.(title);
-  });
-  const hasDocumentTitleListener = props.onDocumentTitle !== undefined;
   const [error, setError] = useState<string | null>(null);
   const [downloadTooLarge, setDownloadTooLarge] = useState<PreviewFailure | null>(null);
   const [loadAnyway, setLoadAnyway] = useState(false);
@@ -392,18 +380,6 @@ export default function PdfViewer(props: {
           setIncorrectPassword(reason === PasswordResponses.INCORRECT_PASSWORD);
         };
         const document = await task.promise;
-        if (hasDocumentTitleListener && typeof document.getMetadata === "function") {
-          void document
-            .getMetadata()
-            .then((meta) => {
-              if (controller.signal.aborted) return;
-              const info = meta?.info as Record<string, unknown> | undefined;
-              const rawTitle = typeof info?.Title === "string" ? info.Title : null;
-              const cleaned = cleanDocumentTitle(rawTitle);
-              if (cleaned !== null) reportDocumentTitle(cleaned);
-            })
-            .catch(() => undefined);
-        }
         if (document.numPages > MAX_PAGES)
           throw new Error(
             readMessages()(
@@ -445,15 +421,7 @@ export default function PdfViewer(props: {
       clearTimeout(timeout);
       void task?.destroy();
     };
-  }, [
-    src,
-    revision,
-    initialPage,
-    savedPosition,
-    allowLargeFile,
-    hasDocumentTitleListener,
-    reportDocumentTitle,
-  ]);
+  }, [src, revision, initialPage, savedPosition, allowLargeFile]);
   const retry = () => {
     closeFind();
     setError(null);
@@ -523,30 +491,6 @@ export default function PdfViewer(props: {
   useLayoutEffect(() => {
     if (pdf) restoreView();
   }, [pdf]);
-  const lastAppliedNavRef = useRef<string | null>(null);
-  const lastAppliedHighlightRef = useRef<string | null>(null);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Jump to requested PDF page whenever a navigation request arrives (including while already open).
-  useLayoutEffect(() => {
-    if (!pdf || props.targetPage === undefined || !Number.isFinite(props.targetPage)) return;
-    const requested = Math.min(Math.max(1, Math.trunc(props.targetPage)), pdf.numPages);
-    const navKey = `${props.navigationRequestId ?? 0}:${requested}`;
-    if (lastAppliedNavRef.current === navKey) return;
-    lastAppliedNavRef.current = navKey;
-    jumpToPage(requested - 1);
-  }, [pdf, props.targetPage, props.navigationRequestId]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Scroll to and flash highlighted text when work_open_file supplies highlight.
-  useEffect(() => {
-    if (!pdf || !props.highlight) return;
-    const container = scroll.current;
-    if (!container) return;
-    const key = `${props.navigationRequestId ?? 0}:${JSON.stringify(props.highlight)}`;
-    if (lastAppliedHighlightRef.current === key) return;
-    lastAppliedHighlightRef.current = key;
-    if (props.highlight.kind === "text") {
-      return findAndFlashTextInContainer(container, props.highlight);
-    }
-    return flashWorkHighlightElement(container, { scroll: false });
-  }, [pdf, props.highlight, props.navigationRequestId]);
   const showPage = (index: number) => {
     scroll.current?.scrollTo({ top: pdfPageScrollTop(offsets, index) });
   };

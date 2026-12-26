@@ -14,8 +14,10 @@ import {
   ProviderRequestKind,
 } from "@t3tools/contracts";
 import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullRequests.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import { projectTurnItemForWire } from "./WireProjection.ts";
 import * as Digest from "effect/crypto/Digest";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { HANDOFF_COMMAND_OUTPUT_CHARS } from "@t3tools/provider-core/server/handoffBudget";
@@ -2914,6 +2916,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const digests = yield* Digest.Digest;
+    const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
 
     // SQLite uses the partial conversation index of migration 082 only for this exact predicate.
     const CONVERSATION_INDEX_EXCLUDED_TYPES = sql.literal(
@@ -6928,12 +6931,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             }
           ORDER BY t.thread_id
         `;
+        const fallbackSettings =
+          options.fallbackSettings ??
+          (Option.isSome(serverSettings)
+            ? yield* serverSettings.value.getSettings.pipe(Effect.orElseSucceed(() => undefined))
+            : undefined);
         const candidates: Array<LimitRecoveryRow> = [];
         for (const row of rows) {
           const thread = yield* decodeThreadPayload(row.payload_json);
           if (
-            options.fallbackSettings !== undefined &&
-            workFallbackOrder(options.fallbackSettings, thread).length > 0
+            fallbackSettings !== undefined &&
+            workFallbackOrder(fallbackSettings, thread).length > 0
           )
             continue;
           const item = yield* decodeTurnItemPayload(row.failure_payload_json);

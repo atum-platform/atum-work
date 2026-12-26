@@ -6,7 +6,6 @@ import {
   AuthOrchestrationOperateScope,
   type EnvironmentId,
   type ProviderApprovalDecision,
-  type RunId,
   type RuntimeRequestId,
   type ScopedThreadRef,
   type ThreadId,
@@ -284,7 +283,6 @@ export function usePendingThreadRequests(input: {
   readonly environmentId: EnvironmentId;
   readonly activeThreadId: ThreadId | null;
   readonly serverProjection: ThreadStructure | null;
-  readonly relayRunId?: RunId | undefined;
   readonly supportsQuestionAttachments: boolean;
   readonly composerDraftTarget: ScopedThreadRef | DraftId;
   readonly setComposerDraftPrompt: (target: ScopedThreadRef | DraftId, prompt: string) => void;
@@ -297,7 +295,6 @@ export function usePendingThreadRequests(input: {
     environmentId,
     activeThreadId,
     serverProjection,
-    relayRunId,
     supportsQuestionAttachments,
     composerDraftTarget,
     setComposerDraftPrompt,
@@ -335,26 +332,10 @@ export function usePendingThreadRequests(input: {
   >([]);
   const setPendingUserInputAnswersByRequestId = usePendingUserInputAnswers.setState;
   const setPendingUserInputQuestionIndexByRequestId = usePendingUserInputQuestionIndex.setState;
-  const pendingRequests = (() => {
-    if (serverProjection === null || serverProjection.thread.id !== activeThreadId) {
-      return NO_PENDING_REQUESTS;
-    }
-    if (relayRunId === undefined) return derivePendingThreadRequests(serverProjection);
-    const runRequests = new Set(
-      serverProjection.turnItems.flatMap((item) =>
-        item.runId === relayRunId &&
-        (item.type === "approval_request" || item.type === "user_input_request")
-          ? [item.requestId]
-          : [],
-      ),
-    );
-    return derivePendingThreadRequests({
-      runtimeRequests: serverProjection.runtimeRequests.filter((request) =>
-        runRequests.has(request.id),
-      ),
-      turnItems: serverProjection.turnItems,
-    });
-  })();
+  const pendingRequests =
+    serverProjection !== null && serverProjection.thread.id === activeThreadId
+      ? derivePendingThreadRequests(serverProjection)
+      : NO_PENDING_REQUESTS;
   // The projection changes on every streamed event, so shared empties keep the
   // composer and approval panel from re-rendering while nothing is pending.
   const pendingApprovals =

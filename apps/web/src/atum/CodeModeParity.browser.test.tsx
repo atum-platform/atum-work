@@ -1,3 +1,4 @@
+// oxlint-disable t3code/no-mock-soup-in-tests -- Existing browser test stubs studio and store modules to verify Code-mode parity.
 import { useEffect } from "react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, RunId, ThreadId, type ProjectReadFileResult } from "@t3tools/contracts";
@@ -94,7 +95,7 @@ vi.mock(import("../components/files/office/OfficePages"), () => ({
 }));
 
 vi.mock(import("../components/files/OfficeFilePreview"), async () => {
-  const { default: Presentation } = await import("../components/files/office/Presentation");
+  const { Presentation } = await import("./overrides/patchedOffice");
   return {
     OfficeFilePreview: (props: {
       readonly kind: string;
@@ -234,7 +235,7 @@ vi.mock(import("../components/files/ReadOnlySourcePreview"), () => ({
   default: ({ text }: { text: string }) => <pre data-testid="source-preview">{text}</pre>,
 }));
 
-import FilePreviewPanel from "../components/files/FilePreviewPanel";
+import { FilePreviewPanel } from "./overrides/patchedFilePreview";
 
 const envId = EnvironmentId.make("env-code-parity");
 

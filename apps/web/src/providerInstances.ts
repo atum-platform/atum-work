@@ -1,4 +1,3 @@
-import { atumProviderName, projectAtumModels } from "@t3tools/shared/atumModels";
 import { pipe } from "effect/Function";
 import {
   DEFAULT_MODEL_BY_PROVIDER,
@@ -37,7 +36,6 @@ export interface ProviderInstanceEntry {
   readonly acpRegistryIconUrl?: string | undefined;
   readonly continuationGroupKey?: string | undefined;
   readonly enabled: boolean;
-  readonly showInPicker?: boolean;
   readonly installed: boolean;
   readonly status: ServerProviderState;
   readonly isDefault: boolean;
@@ -85,7 +83,7 @@ export function isProviderInstancePickerReady(entry: ProviderInstanceEntry): boo
 }
 
 export function isProviderInstancePickerVisible(entry: ProviderInstanceEntry): boolean {
-  return entry.enabled && entry.showInPicker !== false;
+  return entry.enabled;
 }
 
 export function deriveProviderInstanceEntries(
@@ -111,9 +109,7 @@ export function deriveProviderInstanceEntries(
       isDefault,
       isAvailable: snapshot.availability !== "unavailable",
       snapshot,
-      models: atumProviderName(instanceId, driverKind)
-        ? projectAtumModels(snapshot.models)
-        : snapshot.models,
+      models: snapshot.models,
     } satisfies ProviderInstanceEntry;
   });
 }
@@ -170,9 +166,7 @@ function applyProviderInstanceBranding(
   const explicitInstance = Object.hasOwn(settings.providerInstances, entry.instanceId)
     ? settings.providerInstances[entry.instanceId]
     : undefined;
-  if (explicitInstance === undefined) return entry;
-  if (explicitInstance.showInPicker === false) entry = { ...entry, showInPicker: false };
-  if (entry.driverKind !== "acpRegistry") return entry;
+  if (entry.driverKind !== "acpRegistry" || explicitInstance === undefined) return entry;
   const config =
     explicitInstance.config !== null && typeof explicitInstance.config === "object"
       ? (explicitInstance.config as Readonly<Record<string, unknown>>)

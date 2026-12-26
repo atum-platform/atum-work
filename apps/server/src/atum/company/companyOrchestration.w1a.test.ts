@@ -1,5 +1,5 @@
 /** W1a Orchestrator E2E tests: single project, stamps, start gate, queue bound, and personal invariance. */
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- Creates temporary workspace directories for company-mode containment tests.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -42,6 +42,7 @@ import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapter
 import * as ProviderSessionManager from "../../orchestration-v2/ProviderSessionManager.ts";
 import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import { wrapProjectStoreForCompanyMode } from "./companyProjectStoreWrapper.ts";
 import {
   type CompanyModeActive,
   computeCompanyProfileDigest,
@@ -203,10 +204,18 @@ function buildHarnessLayer(options: {
     makeFakeAdapter(ProviderInstanceId.make("codex"), ProviderDriverKind.make("codex")),
   ];
 
+  const projectStoreLayer =
+    options.companyActive === undefined
+      ? ProjectStore.layer.pipe(Layer.provide(layerDatabase))
+      : wrapProjectStoreForCompanyMode(ProjectStore.layer).pipe(
+          Layer.provide(layerCompanyModeActive(options.companyActive)),
+          Layer.provide(layerDatabase),
+        );
+
   const base = Layer.mergeAll(
     layerDatabase,
     ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest), Layer.provide(layerDatabase)),
-    ProjectStore.layer.pipe(Layer.provide(layerDatabase)),
+    projectStoreLayer,
     ProviderReplayHarness.layerWithRegistry(
       {
         name: "w1a-orch",

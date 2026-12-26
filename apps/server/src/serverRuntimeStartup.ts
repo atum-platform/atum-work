@@ -581,34 +581,37 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
   );
 
   const startup = Effect.gen(function* () {
-    yield* Effect.logDebug("startup phase: starting keybindings runtime");
-    yield* runStartupPhase(
-      "keybindings.start",
-      keybindings.start.pipe(
-        Effect.catch((error) =>
-          Effect.logWarning("failed to start keybindings runtime", {
-            path: error.configPath,
-            detail: error.detail,
-            cause: error.cause,
-          }),
+    yield* Effect.logDebug("startup phase: starting keybindings and server settings runtimes");
+    yield* Effect.all(
+      [
+        runStartupPhase(
+          "keybindings.start",
+          keybindings.start.pipe(
+            Effect.catch((error) =>
+              Effect.logWarning("failed to start keybindings runtime", {
+                path: error.configPath,
+                detail: error.detail,
+                cause: error.cause,
+              }),
+            ),
+          ),
         ),
-      ),
-    );
-
-    yield* Effect.logDebug("startup phase: starting server settings runtime");
-    yield* runStartupPhase(
-      "settings.start",
-      serverSettings.start.pipe(
-        Effect.catch((error) =>
-          Effect.logWarning("failed to start server settings runtime", {
-            path: error.settingsPath,
-            operation: error.operation,
-            providerInstanceId: error.providerInstanceId,
-            environmentVariable: error.environmentVariable,
-            cause: error.cause,
-          }),
+        runStartupPhase(
+          "settings.start",
+          serverSettings.start.pipe(
+            Effect.catch((error) =>
+              Effect.logWarning("failed to start server settings runtime", {
+                path: error.settingsPath,
+                operation: error.operation,
+                providerInstanceId: error.providerInstanceId,
+                environmentVariable: error.environmentVariable,
+                cause: error.cause,
+              }),
+            ),
+          ),
         ),
-      ),
+      ],
+      { concurrency: 2 },
     );
 
     const welcomeBase = yield* resolveWelcomeBase;
@@ -719,13 +722,6 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
 
     yield* forkParked(
       Effect.gen(function* () {
-        yield* Effect.logDebug("startup phase: recording startup heartbeat");
-        yield* recordStartupHeartbeat.pipe(
-          Effect.withSpan("server.startup.heartbeat.record", {
-            attributes: { "startup.phase": "heartbeat.record" },
-          }),
-          Effect.ignoreCause({ log: true }),
-        );
         if (serverConfig.startupPresentation === "headless") {
           yield* Effect.logDebug("startup phase: headless access info");
           const output = yield* headlessServeOutput({
@@ -782,6 +778,17 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
           environment,
           ...(updateOutcome === undefined ? {} : { updateOutcome }),
         },
+      }),
+    );
+    yield* forkParked(
+      Effect.gen(function* () {
+        yield* Effect.logDebug("startup phase: recording startup heartbeat");
+        yield* recordStartupHeartbeat.pipe(
+          Effect.withSpan("server.startup.heartbeat.record", {
+            attributes: { "startup.phase": "heartbeat.record" },
+          }),
+          Effect.ignoreCause({ log: true }),
+        );
       }),
     );
     yield* Effect.logDebug("startup phase: complete");

@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import "~/index.css";
 import { render } from "../../../../test/render";
-import { OfficePages } from "./OfficePages";
+import { OfficePages } from "../../../atum/overrides/patchedOfficePages";
 
 describe("OfficePages clamped scroll restore (P1 #3)", () => {
   it("keeps restored slide 7 when scrollTo clamps to the bottom in a tall narrow pane, then tracks user scroll", async () => {

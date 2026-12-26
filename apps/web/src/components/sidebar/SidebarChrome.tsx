@@ -1,10 +1,4 @@
-import {
-  ArrowLeftIcon,
-  ArrowRightIcon,
-  ChartNoAxesColumnIcon,
-  SettingsIcon,
-  SlidersHorizontalIcon,
-} from "lucide-react";
+import { ArrowLeftIcon, ArrowRightIcon, ChartNoAxesColumnIcon, SettingsIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { T, useGT } from "gt-react";
 import { memo } from "react";
@@ -23,8 +17,6 @@ import { hasMcpFailuresAtom } from "../../state/presentation";
 import { primaryServerKeybindingsAtom } from "../../state/server";
 import { cn } from "../../lib/utils";
 import { useIssuesSupported, usePullRequestsSupported } from "../../state/environments";
-import { openHostSettings } from "../../atum/hostSettings";
-import { isAtumWorkBuild, useActiveAtumSurfaceMode } from "../../atum/surfaceMode";
 import { T3Wordmark } from "../T3Wordmark";
 import {
   resolveEnvironmentIdentificationPillLabel,
@@ -71,12 +63,8 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
       ? resolveEnvironmentIdentificationPillLabel(stageLabel)
       : null;
 
-  // Atum's title bar carries the mark, the hide button and ← →; its left panels start with their content.
-  if (isAtumWorkBuild) return null;
-
   return (
     <div
-      data-sidebar-brand-row=""
       className={cn(
         "relative flex h-[var(--workspace-topbar-height)] shrink-0 flex-row items-center gap-2 pr-3",
         isElectron && "drag-region",
@@ -220,34 +208,18 @@ function SidebarUtilityItem({
   icon,
   label,
   onClick,
-  className,
-  buttonProps,
 }: {
   icon: ReactNode;
   label: string;
   onClick: () => void;
-  className?: string;
-  buttonProps?: Record<`data-${string}`, string>;
 }) {
   return (
-    <SidebarMenuItem className={cn("shrink-0", className)}>
+    <SidebarMenuItem className="shrink-0">
       <SharedTooltipTrigger
         render={
-          isAtumWorkBuild ? (
-            <button
-              aria-label={label}
-              className="atum-icon-btn size-[26px] [&>svg]:size-[18px]"
-              onClick={onClick}
-              type="button"
-              {...buttonProps}
-            >
-              {icon}
-            </button>
-          ) : (
-            <SidebarMenuButton aria-label={label} onClick={onClick} size="icon">
-              {icon}
-            </SidebarMenuButton>
-          )
+          <SidebarMenuButton aria-label={label} onClick={onClick} size="icon">
+            {icon}
+          </SidebarMenuButton>
         }
         label={label}
       />
@@ -263,10 +235,9 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const isOnUtilityPage = useLocation({
     select: (location) => isSidebarUtilityPage(location.pathname),
   });
-  const codeMode = useActiveAtumSurfaceMode() === "code";
   const hasMcpFailures = useAtomValue(hasMcpFailuresAtom);
-  const pullRequestsSupported = usePullRequestsSupported() && codeMode;
-  const issuesSupported = useIssuesSupported() && codeMode;
+  const pullRequestsSupported = usePullRequestsSupported();
+  const issuesSupported = useIssuesSupported();
   const [hiddenEntries] = useHiddenNavigationEntries();
   const closeMobileSidebar = () => {
     if (isMobile) {
@@ -289,15 +260,6 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
     void navigate({ to: "/settings" });
   };
 
-  // Work's own preferences (Atum's Settings › Work, else Work's Settings), as the desktop's
-  // MatrixScreenPreferencesButton: sliders, bottom-right in the panel foot.
-  const handleScreenPreferencesClick = () => {
-    closeMobileSidebar();
-    void openHostSettings("work").then((opened) => {
-      if (!opened) void navigate({ to: "/settings" });
-    });
-  };
-
   const handleUsageClick = () => {
     if (isMobile) {
       setOpenMobile(false);
@@ -310,8 +272,9 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
     void navigateToMainApp();
   };
 
-  const items = (
-    <>
+  return (
+    // Keep room for undo and updates at the minimum sidebar width.
+    <SidebarMenu className="flex-row items-center @max-[14.5rem]:has-[[data-host-pressure]]:[&_[data-size=icon]]:max-w-6">
       {isOnUtilityPage ? (
         <SidebarMenuItem className="min-w-0 flex-1">
           <SidebarMenuButton onClick={handleBackClick}>
@@ -323,23 +286,21 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
         </SidebarMenuItem>
       ) : (
         <>
-          {isAtumWorkBuild ? null : (
-            <SidebarUtilityItem
-              icon={
-                <>
-                  <SettingsIcon />
-                  {hasMcpFailures ? (
-                    <span
-                      aria-hidden
-                      className="absolute right-1 top-1 size-2 rounded-full bg-warning ring-2 ring-sidebar"
-                    />
-                  ) : null}
-                </>
-              }
-              label={gt`Settings`}
-              onClick={handleSettingsClick}
-            />
-          )}
+          <SidebarUtilityItem
+            icon={
+              <>
+                <SettingsIcon />
+                {hasMcpFailures ? (
+                  <span
+                    aria-hidden
+                    className="absolute right-1 top-1 size-2 rounded-full bg-warning ring-2 ring-sidebar"
+                  />
+                ) : null}
+              </>
+            }
+            label={gt`Settings`}
+            onClick={handleSettingsClick}
+          />
           {pullRequestsSupported && !hiddenEntries.includes("pullRequests") ? (
             <SidebarUtilityItem
               icon={<PullRequestGlyph.pullRequest />}
@@ -354,7 +315,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
               onClick={handleIssuesClick}
             />
           ) : null}
-          {!isAtumWorkBuild && !hiddenEntries.includes("usage") ? (
+          {!hiddenEntries.includes("usage") ? (
             <SidebarUtilityItem
               icon={<ChartNoAxesColumnIcon />}
               label={gt`Usage`}
@@ -366,25 +327,6 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
       <SidebarThreadUndoNotice />
       <SidebarUpdatePill />
       <SidebarHostPressureWarning />
-      {isAtumWorkBuild && !isOnUtilityPage ? (
-        <SidebarUtilityItem
-          buttonProps={{ "data-atum-screen-preferences": "" }}
-          className="ms-auto"
-          icon={<SlidersHorizontalIcon aria-hidden />}
-          label={gt`Settings`}
-          onClick={handleScreenPreferencesClick}
-        />
-      ) : null}
-    </>
-  );
-  return isAtumWorkBuild ? (
-    <ul className="atum-panel-foot" data-atum-panel-foot="">
-      {items}
-    </ul>
-  ) : (
-    // Keep room for undo and updates at the minimum sidebar width.
-    <SidebarMenu className="flex-row items-center @max-[14.5rem]:has-[[data-host-pressure]]:[&_[data-size=icon]]:max-w-6">
-      {items}
     </SidebarMenu>
   );
 });
@@ -394,15 +336,7 @@ export const SidebarChromeFooter = memo(function SidebarChromeFooter({
 }: {
   isElectron: boolean;
 }) {
-  return isAtumWorkBuild ? (
-    <div className="flex shrink-0 flex-col" data-sidebar="footer">
-      <div className="flex flex-col gap-2 px-(--sidebar-content-inset) pt-1 empty:hidden">
-        <SidebarProviderUpdatePill />
-        <SidebarUpdateArchitectureWarning />
-      </div>
-      <SidebarUtilityMenu />
-    </div>
-  ) : (
+  return (
     <SidebarFooter className="@container">
       {/* Half the footer's gap: the icon buttons below already have space above their icons. */}
       <div className="-mb-1 flex flex-col gap-2 empty:hidden">

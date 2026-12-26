@@ -35,9 +35,6 @@ import {
   themeAllowsSidebarArtwork,
 } from "~/themePalette";
 import {
-  type FavoriteCatalog,
-  modelFavoriteChanges,
-  resolveModelFavoriteSlug,
   modelPreferencesMigrationPatch,
   resolveModelPreferences,
 } from "@t3tools/shared/serverSettings";
@@ -467,10 +464,7 @@ export function useUpdateEnvironmentModelPreferences(environmentId: EnvironmentI
 }
 
 /** Send the desired state so two clients adding a favorite do not cancel each other. */
-export function useToggleEnvironmentModelFavorite(
-  environmentId: EnvironmentId | null,
-  catalog: FavoriteCatalog = [],
-) {
+export function useToggleEnvironmentModelFavorite(environmentId: EnvironmentId | null) {
   const m = useMessages();
   const registry = use(RegistryContext);
   const pendingFavorites = useRef(
@@ -502,11 +496,7 @@ export function useToggleEnvironmentModelFavorite(
     const previousFavorite =
       previous && (previous.pending || previous.settings.favorites === currentSettings.favorites)
         ? previous.favorite
-        : favorites.some(
-            (favorite) =>
-              favorite.provider === provider &&
-              resolveModelFavoriteSlug(catalog, favorite) === model,
-          );
+        : favorites.some((favorite) => favorite.provider === provider && favorite.model === model);
     const pending = {
       favorite: !previousFavorite,
       settings: currentSettings,
@@ -514,12 +504,7 @@ export function useToggleEnvironmentModelFavorite(
     };
     pendingFavorites.current.set(key, pending);
     const result = await save({
-      setModelFavorites: modelFavoriteChanges(
-        catalog,
-        favorites,
-        { provider, model },
-        pending.favorite,
-      ),
+      setModelFavorites: [{ provider, model, favorite: pending.favorite }],
     });
     if (
       result &&

@@ -120,6 +120,7 @@ import * as AtumAdmission from "./mcp/toolkits/atum/admission.ts";
 import * as DesktopPeerHttp from "./atum/desktopPeer/http.ts";
 import * as CompanyMode from "./atum/company/companyMode.ts";
 import * as CompanyProfile from "./atum/company/companyProfile.ts";
+import { wrapServerSettingsForCompanyMode } from "./atum/company/companyServerSettingsWrapper.ts";
 import * as CompanyDoorHttp from "./atum/company/companyDoorHttp.ts";
 import * as CompanyDoorStore from "./atum/company/companyStore.ts";
 import {
@@ -352,8 +353,9 @@ const layerPtyAdapter = NodePtyAdapter.layer;
 const layerManagedPolicyAndCompanyMode = CompanyProfile.layerServerPolicyAndCompanyMode;
 const layerSharedCompanyDoorTunnelRegistry = layerCompanyDoorTunnelHandlerRegistry;
 
-const layerServerSettings = ServerSettings.layer.pipe(
-  Layer.provide(ServerSecretStore.layer),
+const layerServerSettings = wrapServerSettingsForCompanyMode(
+  ServerSettings.layer.pipe(Layer.provide(ServerSecretStore.layer)),
+).pipe(
   Layer.provideMerge(layerManagedPolicyAndCompanyMode),
   Layer.provideMerge(SqlitePersistence.layerConfig),
 );

@@ -1,4 +1,3 @@
-import * as ProviderRegistryMock from "../src/provider/testUtils/providerRegistryMock.ts";
 import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
 import { DEFAULT_SIGNAL_EXPORT } from "@t3tools/shared/observability";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -453,7 +452,6 @@ export function layerWithRegistry<Error>(
         layerMcpProviderSessions,
         McpSessionRegistryTestkit.layer,
         layerServerSettings,
-        ProviderRegistryMock.layer(),
         layerServerConfig,
       ),
     ),
