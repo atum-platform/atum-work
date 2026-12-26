@@ -1,7 +1,9 @@
+// oxlint-disable t3code/no-mock-soup-in-tests -- Existing unit test stubs dispatcher and panel helpers to verify Atum Work command wiring.
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { openCommandPalette } from "../commandPaletteBus";
-import { dispatchMenuAction, runCommand } from "../shortcuts/dispatcher";
+import { dispatchMenuAction } from "../shortcuts/dispatcher";
+import { runCommand } from "./overrides/patchedDispatcher";
 import { offerAtumRightPanel } from "./rightPanel";
 import { installAtumWorkCommands, runAtumBandCommand } from "./workCommands";
 

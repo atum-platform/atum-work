@@ -18,29 +18,12 @@ import {
 import { readBoundedDocument } from "./readBoundedDocument";
 import { previewDownloadFailure, type PreviewFailure } from "./previewFailure";
 import { previewErrorText, previewFailureText } from "./previewFailureMessages";
-import { extractDocumentTitleFromOoxmlBytes, TITLE_ARCHIVE_MAX_BYTES } from "~/atum/documentTitle";
-import type { WorkFileRevealTarget } from "~/atum/workPanel";
 const WordDocument = lazy(() => import("./office/WordDocument"));
 const Spreadsheet = lazy(() => import("./office/Spreadsheet"));
 const Presentation = lazy(() => import("./office/Presentation"));
 export default function OfficeViewer(
   props: OfficeFileSource & {
     readonly kind: Extract<OfficePreviewKind, "docx" | "xlsx" | "pptx">;
-    readonly revealTarget?: WorkFileRevealTarget | undefined;
-    readonly revealRequestId?: number | undefined;
-    readonly initialSlide?: number | undefined;
-    readonly initialPage?: number | undefined;
-    readonly initialSheet?: string | undefined;
-    readonly onSheetChange?: ((sheetName: string) => void) | undefined;
-    readonly onDocumentTitle?: ((title: string) => void) | undefined;
-    readonly onSlideChange?: (slide: {
-      readonly slideIndex: number;
-      readonly slideCount: number;
-    }) => void;
-    readonly onSlideFeedback?: (slide: {
-      readonly slideIndex: number;
-      readonly slideCount: number;
-    }) => void;
   },
 ) {
   const m = useMessages();
@@ -55,11 +38,6 @@ export default function OfficeViewer(
   const fail = useStableCallback((cause: unknown) =>
     setError(previewErrorText(cause, m(msg("Could not render this Office document.")), m)),
   );
-  const reportDocumentTitle = useStableCallback((title: string) => {
-    props.onDocumentTitle?.(title);
-  });
-  const hasDocumentTitleListener = props.onDocumentTitle !== undefined;
-  const documentName = props.name;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the Open XML fetch, preparation worker, and timeout for this source and release them on cleanup.
   useEffect(() => {
     const controller = new AbortController();
@@ -113,14 +91,6 @@ export default function OfficeViewer(
     )
       .then((bytes) => {
         if (!controller.signal.aborted) {
-          if (hasDocumentTitleListener && bytes.byteLength <= TITLE_ARCHIVE_MAX_BYTES) {
-            const copyForTitle = bytes.slice(0);
-            void extractDocumentTitleFromOoxmlBytes(documentName, copyForTitle).then((title) => {
-              if (!controller.signal.aborted && title !== null) {
-                reportDocumentTitle(title);
-              }
-            });
-          }
           if (timer === undefined) timer = startTimeout();
           worker.postMessage({ type: "open", kind: props.kind, bytes }, [bytes]);
         }
@@ -136,16 +106,7 @@ export default function OfficeViewer(
       worker.terminate();
       clearTimeout(timer);
     };
-  }, [
-    props.src,
-    props.kind,
-    props.sizeBytes,
-    props.allowLargeFile,
-    fail,
-    hasDocumentTitleListener,
-    documentName,
-    reportDocumentTitle,
-  ]);
+  }, [props.src, props.kind, props.sizeBytes, props.allowLargeFile, fail]);
   if (error && downloadTooLarge)
     return (
       <FileSurfaceFailure
@@ -179,24 +140,16 @@ export default function OfficeViewer(
       />
     );
   if (!prepared) return <FileSurfaceLoading />;
-  const paged = props.kind !== "xlsx";
+  const Viewer = props.kind === "docx" ? WordDocument : Presentation;
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col">
-      {details && !paged ? (
+    <div className="flex min-h-0 flex-1 flex-col">
+      {details ? (
         <div className={FILE_SURFACE_SUBHEADER_CLASS}>
           <span className="text-xs text-muted-foreground" aria-live="polite">
             {details}
+            {props.kind !== "xlsx" ? ` · ${gt`Fit to width`}` : ""}
           </span>
         </div>
-      ) : null}
-      {details && paged ? (
-        // Pages float their count over the document, like a reader, instead of adding a header row.
-        <span
-          className="pointer-events-none absolute bottom-3 left-1/2 z-10 -translate-x-1/2 rounded-full border border-border/60 bg-background/90 px-2.5 py-1 text-2xs text-muted-foreground shadow-xs"
-          aria-live="polite"
-        >
-          {details} · {gt`Fit to width`}
-        </span>
       ) : null}
       {prepared.truncated ? (
         <FileSurfaceNotice>
@@ -210,36 +163,9 @@ export default function OfficeViewer(
             view={prepared.view}
             onDetails={setDetails}
             onError={fail}
-            initialSheet={props.initialSheet}
-            targetSheet={props.revealTarget?.sheet}
-            highlight={props.revealTarget?.highlight}
-            navigationRequestId={props.revealRequestId}
-            {...(props.onSheetChange === undefined ? {} : { onSheetChange: props.onSheetChange })}
-          />
-        ) : props.kind === "docx" ? (
-          <WordDocument
-            bytes={prepared.bytes}
-            onDetails={setDetails}
-            onError={fail}
-            initialPage={props.initialPage}
-            targetPage={props.revealTarget?.page}
-            highlight={props.revealTarget?.highlight}
-            navigationRequestId={props.revealRequestId}
           />
         ) : (
-          <Presentation
-            bytes={prepared.bytes}
-            onDetails={setDetails}
-            onError={fail}
-            initialSlide={props.initialSlide}
-            targetSlide={props.revealTarget?.slide}
-            highlight={props.revealTarget?.highlight}
-            navigationRequestId={props.revealRequestId}
-            {...(props.onSlideChange === undefined ? {} : { onSlideChange: props.onSlideChange })}
-            {...(props.onSlideFeedback === undefined
-              ? {}
-              : { onSlideFeedback: props.onSlideFeedback })}
-          />
+          <Viewer bytes={prepared.bytes} onDetails={setDetails} onError={fail} />
         )}
       </Suspense>
     </div>

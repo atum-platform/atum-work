@@ -76,6 +76,11 @@ import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as AgentSourceControlEnvironment from "../sourceControl/AgentSourceControlEnvironment.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import { wrapProjectServiceForCompanyMode } from "../atum/company/companyProjectServiceWrapper.ts";
+import { wrapProjectStoreForCompanyMode } from "../atum/company/companyProjectStoreWrapper.ts";
+import { wrapThreadForkService } from "../atum/threadForkWrapper.ts";
+
+const layerProjectStore = wrapProjectStoreForCompanyMode(ProjectStore.layer);
+const layerThreadForkService = wrapThreadForkService(ThreadForkService.layer);
 
 export const layerEventInfrastructure = Layer.mergeAll(
   OrchestrationEventStore.layer,
@@ -83,13 +88,13 @@ export const layerEventInfrastructure = Layer.mergeAll(
 );
 
 const layerWorkspaceFoldersProvided = WorkspaceFolders.layer.pipe(
-  Layer.provide(Layer.mergeAll(ProjectStore.layer, TaskFolderStore.layer, GitVcsDriver.layer)),
+  Layer.provide(Layer.mergeAll(layerProjectStore, TaskFolderStore.layer, GitVcsDriver.layer)),
 );
 
 const layerRuntimePolicyProvided = RuntimePolicy.layerFromProjectStore.pipe(
   Layer.provide(layerWorkspaceFoldersProvided),
   Layer.provide(AgentSourceControlEnvironment.layer),
-  Layer.provide(ProjectStore.layer),
+  Layer.provide(layerProjectStore),
 );
 
 const layerEventStoreProvided = EventStore.layerFromOrchestrationEventStore.pipe(
@@ -102,7 +107,7 @@ const layerCommandReceiptStoreProvided = CommandReceiptStore.layerFromApplicatio
 const layerStores = Layer.mergeAll(
   layerEventInfrastructure,
   layerEventStoreProvided,
-  ProjectStore.layer,
+  layerProjectStore,
   layerCommandReceiptStoreProvided,
   EffectOutbox.layer,
   TurnItemPositionStore.layer,
@@ -123,7 +128,7 @@ export const layerProjectService = wrapProjectServiceForCompanyMode(
   ProjectService.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
-        ProjectStore.layer,
+        layerProjectStore,
         ProjectionStore.layer,
         layerEventSink,
         IdAllocator.layer,
@@ -131,7 +136,7 @@ export const layerProjectService = wrapProjectServiceForCompanyMode(
       ),
     ),
   ),
-).pipe(Layer.provide(ProjectStore.layer));
+).pipe(Layer.provide(layerProjectStore));
 
 const layerProviderEventIngestorProvided = ProviderEventIngestor.layer.pipe(
   Layer.provide(
@@ -193,7 +198,7 @@ const layerProviderTurnStartServiceProvided = ProviderTurnStartService.layer.pip
       layerContextHandoffServiceProvided,
       layerEventSink,
       IdAllocator.layer,
-      ProjectStore.layer,
+      layerProjectStore,
       layerProviderSessionManagerProvided,
       layerProviderAuthServiceProvided,
       layerRunExecutionServiceProvided,
@@ -213,7 +218,7 @@ const layerRuntimeRequestServiceProvided = RuntimeRequestService.layer.pipe(
 const layerCheckpointRollbackServiceProvided = CheckpointRollbackService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
-      ProjectStore.layer,
+      layerProjectStore,
       layerCheckpointServiceProvided,
       layerEventSink,
       IdAllocator.layer,
@@ -247,13 +252,13 @@ const layerOrchestratorProvided = Orchestrator.layer.pipe(
       layerCommandReceiptStoreProvided,
       layerContextHandoffServiceProvided,
       IdAllocator.layer,
-      ProjectStore.layer,
+      layerProjectStore,
       TaskFolderStore.layer,
       layerProviderEventIngestorProvided,
       layerProviderSessionManagerProvided,
       ProviderSwitchService.layer,
       layerRunExecutionServiceProvided,
-      ThreadForkService.layer,
+      layerThreadForkService,
     ),
   ),
 );

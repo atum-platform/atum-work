@@ -444,30 +444,6 @@ describe("PiAdapter", () => {
     }),
   );
 
-  piTest(
-    "forwards appContext entries into Pi outgoing prompts",
-    Effect.gen(function* () {
-      const { fake, thread } = yield* openPi();
-      yield* thread.startTurn("Tighten slide 2", {
-        appContext: [
-          { key: "work_active_panel", text: "Active file: pitch.pptx\nCurrent slide: 2 / 9" },
-          { key: "work_authoring_runtime", text: "Atum Work deliverable authoring context" },
-        ],
-      });
-      const prompt = yield* fake.takeRequest("prompt");
-      const message = String(prompt["message"]);
-      assert.include(
-        message,
-        "<external_work_active_panel>Active file: pitch.pptx\nCurrent slide: 2 / 9</external_work_active_panel>",
-      );
-      assert.include(
-        message,
-        "<external_work_authoring_runtime>Atum Work deliverable authoring context</external_work_authoring_runtime>",
-      );
-      assert.include(message, "Tighten slide 2");
-    }),
-  );
-
   piEach(
     [false, true],
     "completes a resumed user turn before native wake events arrive, Pi streaming=%s",

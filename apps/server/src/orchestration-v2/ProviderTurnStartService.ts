@@ -469,7 +469,6 @@ export const layer: Layer.Layer<
   | ProjectStore.ProjectStoreV2
   | ProjectSetupScriptRunner.ProjectSetupScriptRunner
   | ProviderAuthService.ProviderAuthService
-  | ProviderRegistry.ProviderRegistry
   | ProjectionStore.ProjectionStoreV2
   | ProviderSessionManager.ProviderSessionManagerV2
   | RunExecutionService.RunExecutionServiceV2
@@ -493,7 +492,6 @@ export const layer: Layer.Layer<
     // Optional so the orchestration core keeps running without the provider registry in tests.
     const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
     const providerAuth = yield* ProviderAuthService.ProviderAuthService;
-    const providers = yield* ProviderRegistry.ProviderRegistry;
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
@@ -1513,7 +1511,7 @@ export const layer: Layer.Layer<
         (projection.thread.hidden || projection.thread.id.startsWith("work-learning-"))
       ) {
         const provider = withWorkspaceModels(
-          yield* providers.getProviders,
+          Option.isSome(providerRegistry) ? yield* providerRegistry.value.getProviders : [],
           resolvedRuntimePolicy.cwd ?? undefined,
         ).find((row) => row.instanceId === run.providerInstanceId);
         const problem = unavailableSelection(provider, run.modelSelection);
@@ -1716,10 +1714,12 @@ export const layer: Layer.Layer<
         let candidate = cutTurn;
         candidate !== undefined &&
         session.nativeTurnKept !== undefined &&
-        !(yield* session
-          .nativeTurnKept({ providerThread, nativeTurnId: candidate.nativeTurnId })
-          // As when the turn ends: an unknown answer resends the request rather than losing it.
-          .pipe(Effect.orElseSucceed(() => false)));
+        !(yield* (
+          session
+            .nativeTurnKept({ providerThread, nativeTurnId: candidate.nativeTurnId })
+            // As when the turn ends: an unknown answer resends the request rather than losing it.
+            .pipe(Effect.orElseSucceed(() => false))
+        ));
         candidate = unsettledStoppedProviderTurn(
           { runs: projection.runs, providerTurns },
           candidate.run,
@@ -1817,7 +1817,7 @@ export const layer: Layer.Layer<
           discard: session.discardPreparedCompaction,
           sessionThreshold: yield* (
             session.compactionThreshold?.(preparedCompaction.sourceNativeThreadId) ??
-              Effect.undefined
+            Effect.undefined
           ),
           message: isCompactionCommandMessage(providerMessage)
             ? "compaction"

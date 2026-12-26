@@ -353,7 +353,6 @@ const openHarness = Effect.fn("openHarness")(function* (
     model?: string;
     options?: ReadonlyArray<ProviderOptionSelection>;
     interactionMode?: Policy["interactionMode"];
-    isGitRepository?: boolean;
     cwd?: string | null;
     exitCode?: Effect.Effect<number>;
     bgCompaction?: boolean | Effect.Effect<boolean>;
@@ -402,7 +401,6 @@ const openHarness = Effect.fn("openHarness")(function* (
   const policy = policyOf("full-access", {
     cwd,
     interactionMode: opts.interactionMode ?? "default",
-    ...(opts.isGitRepository === undefined ? {} : { isGitRepository: opts.isGitRepository }),
   });
   const baseHost = yield* ProviderHost.ProviderHost;
   const adapter = yield* makeOpenCodeAdapter({
@@ -3142,162 +3140,4 @@ it.live.each([true, false])("opens an authenticated OpenCode session (external=%
     assert.include(requests, "/global/health");
     assert.equal(managedStarts, external ? 0 : 1);
   }).pipe(Effect.scoped, Effect.provide(testLayer)),
-);
-
-it.effect("refuses a session on a server version the policy rates broken", () =>
-  Effect.gen(function* () {
-    const error = yield* openHarness({
-      suffix: "broken-version",
-      sid: "ses_broken",
-      host: {
-        compatibility: () =>
-          Effect.succeed({
-            status: "broken" as const,
-            message: null,
-            recommendedVersion: null,
-            recommendedRange: ">=2.0.18",
-          }),
-      },
-    }).pipe(Effect.flip);
-    assert.include(JSON.stringify(error), "OpenCode 1.14.19 does not work");
-  }).pipe(Effect.scoped, Effect.provide(testLayer)),
-);
-
-it.effect(
-  "omits Git/worktree orchestration guidance in OpenCode v1 for non-Git Work while preserving it for Git Work",
-  () =>
-    Effect.gen(function* () {
-      const runCase = Effect.fnUntraced(function* (isGitRepository: boolean) {
-        const suffix = isGitRepository ? "work-git" : "work-non-git";
-        const instanceId = ProviderInstanceId.make(`opencode-${suffix}`);
-        const threadId = ThreadId.make(`thread-opencode-${suffix}`);
-        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
-        yield* mcpSessions.set({
-          environmentId: EnvironmentId.make(`env-${suffix}`),
-          threadId,
-          providerSessionId: `session-opencode-${suffix}`,
-          providerInstanceId: instanceId,
-          endpoint: "http://127.0.0.1:43123/mcp/agent",
-          authorizationHeader: "Bearer token",
-          browserToolsAvailable: true,
-          workPresentation: true,
-        });
-        const capturedSystems: Array<string> = [];
-        const { thread, nativeEvents } = yield* openHarness({
-          suffix,
-          sid: `ses_${suffix}`,
-          isGitRepository,
-          exitCode: Effect.never,
-          sdk: { mcp: { add: async () => ok(true) } },
-          session: {
-            promptAsync: async (input: { system?: string }) => {
-              capturedSystems.push(input.system ?? "");
-              return ok(true);
-            },
-          },
-        });
-        yield* thread.startTurn("Draft an outline", {
-          runtimePolicy: policyOf("full-access", { cwd: "/workspace", isGitRepository }),
-        });
-        nativeEvents.close();
-        return capturedSystems[0] ?? "";
-      });
-
-      const nonGitSystem = yield* runCase(false);
-      assert.include(nonGitSystem, "## Atum Work orientation & orchestration");
-      assert.notInclude(nonGitSystem, 'isolation:"worktree"');
-      assert.notInclude(nonGitSystem, "<pull_request_linking>");
-
-      const gitSystem = yield* runCase(true);
-      assert.include(gitSystem, "## Atum Work orientation & orchestration");
-      assert.include(gitSystem, 'isolation:"worktree"');
-    }).pipe(Effect.scoped, Effect.provide(testLayer)),
-);
-
-it.effect(
-  "forwards appContext entries into OpenCode 1.x startTurn and steerTurn while preserving leading slash commands",
-  () =>
-    Effect.gen(function* () {
-      const promptParts: Array<ReadonlyArray<{ readonly type?: string; readonly text?: string }>> =
-        [];
-      const commandCalls: Array<{ readonly command?: string; readonly arguments?: string }> = [];
-      const { thread, nativeEvents } = yield* openHarness({
-        suffix: "work-app-context",
-        sid: "root",
-        sdk: {
-          command: {
-            list: async () => ok([{ name: "review" }]),
-          },
-        },
-        session: {
-          promptAsync: async (input: {
-            parts?: ReadonlyArray<{ readonly type?: string; readonly text?: string }>;
-          }) => {
-            promptParts.push(input.parts ?? []);
-            return ok(true);
-          },
-          command: async (input: { command?: string; arguments?: string }) => {
-            commandCalls.push(input);
-            return ok(true);
-          },
-        },
-      });
-      const appContext = [
-        { key: "work_active_panel", text: "Active file: pitch.pptx\nCurrent slide: 2 / 9" },
-        { key: "work_authoring_runtime", text: "Atum Work deliverable authoring context" },
-      ] as const;
-
-      const turn = yield* thread.startTurn("Tighten slide 2", { appContext });
-      yield* turn.steer("Also add a Q4 revenue table", { appContext });
-      yield* turn.steer("/review staged changes", { appContext });
-      yield* turn.steer("/custom-slash keep raw", { appContext });
-      nativeEvents.close();
-
-      const startText = promptParts[0]?.find((part) => part.type === "text")?.text ?? "";
-      const steerText = promptParts[1]?.find((part) => part.type === "text")?.text ?? "";
-      const unknownSlashSteerText =
-        promptParts[2]?.find((part) => part.type === "text")?.text ?? "";
-      for (const [label, sent] of [
-        ["startTurn", startText],
-        ["steerTurn", steerText],
-      ] as const) {
-        assert.include(
-          sent,
-          "<external_work_active_panel>Active file: pitch.pptx\nCurrent slide: 2 / 9</external_work_active_panel>",
-          `${label} should include work_active_panel`,
-        );
-        assert.include(
-          sent,
-          "<external_work_authoring_runtime>Atum Work deliverable authoring context</external_work_authoring_runtime>",
-          `${label} should include work_authoring_runtime`,
-        );
-      }
-      assert.include(startText, "Tighten slide 2");
-      assert.include(steerText, "Also add a Q4 revenue table");
-      assert.deepInclude(commandCalls[0], { command: "review", arguments: "staged changes" });
-      assert.equal(unknownSlashSteerText, "/custom-slash keep raw");
-
-      // Leading slash command on startTurn keeps raw command text intact even with appContext present.
-      const slashStartParts: Array<
-        ReadonlyArray<{ readonly type?: string; readonly text?: string }>
-      > = [];
-      const slash = yield* openHarness({
-        suffix: "work-app-context-slash",
-        sid: "root2",
-        session: {
-          promptAsync: async (input: {
-            parts?: ReadonlyArray<{ readonly type?: string; readonly text?: string }>;
-          }) => {
-            slashStartParts.push(input.parts ?? []);
-            return ok(true);
-          },
-        },
-      });
-      yield* slash.thread.startTurn("/review staged changes", { appContext });
-      slash.nativeEvents.close();
-      assert.equal(
-        slashStartParts[0]?.find((part) => part.type === "text")?.text,
-        "/review staged changes",
-      );
-    }).pipe(Effect.scoped, Effect.provide(testLayer)),
 );

@@ -170,7 +170,10 @@ export const stageRuntimeExternals = Effect.fn("stageRuntimeExternals")(function
   const selectedExternals = selectCliRuntimeExternalDependencies(serverDependencies);
   const dependencies = {
     ...(input.atumWorkSlim
-      ? filterAtumWorkRuntimeExternals(selectedExternals, { platform: input.platform })
+      ? filterAtumWorkRuntimeExternals(selectedExternals, {
+          platform: input.platform,
+          arch: input.arch,
+        })
       : selectedExternals),
     ...resolveFffNativeDependencies(input.platform, input.arch, fffNodeVersion),
     "@betteroffice/agents": "0.4.0",
@@ -690,6 +693,7 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
     pruneBetterOfficeServerDuplicates(path.join(contentDir, "node_modules"), {
       linkClientFonts: input.platform === "mac" && Option.isSome(input.noticeDir),
       platform: input.platform,
+      arch: input.arch,
       atumWorkSlim: input.atumWorkSlim ?? false,
     }),
   );

@@ -1,9 +1,12 @@
+import { TRANSFORM_PATCHES_WAVE4 } from "./atumWorkPatchesWave4.mjs";
+
 /**
  * Strict anchor-verified seam patches for upstream `apps/web/src/*` files whose exported TypeScript
  * signatures are unchanged from `v0.1.17`. Every `[target, replacement]` pair is checked at transform
  * time and throws immediately if an upstream anchor ever drifts.
  */
 export const TRANSFORM_PATCHES = {
+  ...TRANSFORM_PATCHES_WAVE4,
   "cloud/managedAuth.tsx": [
     [
       `  setManagedRelaySession(appAtomRegistry, {

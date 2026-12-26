@@ -382,7 +382,7 @@ const make = Effect.gen(function* () {
   const git = yield* GitWorkflow.GitWorkflowService;
   const checkpointStore = yield* CheckpointStore.CheckpointStore;
   const setupScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
-  const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
+  const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const textGeneration = yield* TextGeneration.TextGeneration;
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
@@ -775,7 +775,7 @@ const make = Effect.gen(function* () {
               ? settings.textGenerationModelSelection
               : ServerSettings.resolveSourceControlWriterModelSelection(
                   settings,
-                  yield* providerRegistry.getProviders,
+                  Option.isSome(providerRegistry) ? yield* providerRegistry.value.getProviders : [],
                   input.projectId,
                 );
           return yield* textGeneration
@@ -1272,7 +1272,9 @@ const make = Effect.gen(function* () {
               return;
             }
             // A composer may have scanned the worktree before the script linked its skills.
-            yield* providerRegistry.rescanWorkspace(setup.cwd);
+            if (Option.isSome(providerRegistry)) {
+              yield* providerRegistry.value.rescanWorkspace(setup.cwd);
+            }
             yield* setupTracker.stageStatus(
               threadId,
               "setup-script",

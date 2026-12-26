@@ -6,8 +6,33 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { stageRuntimeExternals } from "../build-cli-archive.ts";
+import { filterAtumWorkRuntimeExternals } from "./pruneBetterOfficeRuntime.ts";
 
 it.layer(NodeServices.layer)("Work archive", (it) => {
+  it.effect("filters foreign platform and arch native bindings for mac arm64 slim staging", () =>
+    Effect.sync(() => {
+      const filtered = filterAtumWorkRuntimeExternals(
+        {
+          koffi: "3.3.6",
+          "ffi-rs": "1.3.2",
+          "@koromix/koffi-darwin-arm64": "3.3.6",
+          "@koromix/koffi-darwin-x64": "3.3.6",
+          "@koromix/koffi-linux-x64": "3.3.6",
+          "@yuuang/ffi-rs-darwin-arm64": "1.3.2",
+          "@yuuang/ffi-rs-darwin-x64": "1.3.2",
+          "@yuuang/ffi-rs-win32-x64-msvc": "1.3.2",
+        },
+        { platform: "mac", arch: "arm64" },
+      );
+      assert.deepStrictEqual(Object.keys(filtered).toSorted(), [
+        "@koromix/koffi-darwin-arm64",
+        "@yuuang/ffi-rs-darwin-arm64",
+        "ffi-rs",
+        "koffi",
+      ]);
+    }),
+  );
+
   it.effect("finishes slim staging without an ONNX binding directory", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

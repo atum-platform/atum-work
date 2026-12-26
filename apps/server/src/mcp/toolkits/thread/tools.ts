@@ -263,8 +263,7 @@ const ScheduledTaskRunTool = Tool.make("run_scheduled_task_now", {
   dependencies: [...commandTool.dependencies, ScheduledTaskService.ScheduledTaskService],
 })
   .annotate(Tool.Destructive, true)
-  .annotate(Tool.OpenWorld, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromAtumAgent);
+  .annotate(Tool.OpenWorld, true);
 
 const SubmitOutputTool = Tool.make("t3_submit_output", {
   ...commandTool,

@@ -212,9 +212,8 @@ vi.mock(import("./ReadOnlySourcePreview"), () => ({
   default: ({ text }: { text: string }) => <pre data-testid="source-preview">{text}</pre>,
 }));
 
-import FilePreviewPanel from "./FilePreviewPanel";
-import Presentation from "./office/Presentation";
-import Spreadsheet from "./office/Spreadsheet";
+import { FilePreviewPanel } from "../../atum/overrides/patchedFilePreview";
+import { Presentation, Spreadsheet } from "../../atum/overrides/patchedOffice";
 import "~/atum/studios/WorkDocsStudio";
 
 const envId = EnvironmentId.make("env-nav-test");

@@ -16,7 +16,6 @@ import { Atom } from "effect/reactivity";
 import { useProjects, useServerConfigs } from "~/state/entities";
 import { environmentThreadShells } from "~/state/threads";
 import type {
-  AtumSurfaceMode,
   ContextMenuItem,
   EnvironmentId,
   IssueTrackerKind,
@@ -24,7 +23,6 @@ import type {
   ProjectId,
   PullRequestState,
   ResolvedKeybindingsConfig,
-  ScopedThreadRef,
   ThreadId,
 } from "@t3tools/contracts";
 import { getTerminalLabel } from "@t3tools/shared/terminalLabelsCopy";
@@ -134,8 +132,6 @@ import { isElementOfAnyWindow, useOwnerWindow } from "~/lib/ownerWindow";
 import { surfaceShortcutKey } from "~/lib/surfaceShortcutKey";
 import { textDirection } from "~/textDirection";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
-import { fileTabTitle, openWorkFileVersionHistory, workFileTabMenuItem } from "~/atum/seams";
-import { selectWorkFileDocumentTitle, useWorkFileViewStore } from "~/atum/workPanel";
 
 export interface RightPanelTabsHandle {
   closeSelectedTabs: () => boolean;
@@ -156,8 +152,6 @@ export interface RightPanelTabsProps {
   selectionScope?: string | null;
   surfaces: readonly RightPanelSurface[];
   environmentId: EnvironmentId | null;
-  threadRef?: ScopedThreadRef | null;
-  surfaceMode?: AtumSurfaceMode;
   activeSurfaceId: string | null;
   pendingSurfaceIds: ReadonlySet<string>;
   previewSessions: Readonly<Record<string, PreviewSessionSnapshot>>;
@@ -273,8 +267,7 @@ type TabContextMenuAction =
   | "close-selected"
   | "close-others"
   | "close-to-right"
-  | "close-all"
-  | "work-version-history";
+  | "close-all";
 
 const TAB_SCROLL_EDGE_TOLERANCE = 1;
 const TAB_DRAG_MODIFIERS = [restrictToHorizontalAxis, restrictToFirstScrollableAncestor];
@@ -1082,8 +1075,6 @@ function RightPanelTab(
     previewCapturedUrl: string | null;
     theme: "light" | "dark";
     environmentId: EnvironmentId | null;
-    threadRef: ScopedThreadRef | null | undefined;
-    surfaceMode: AtumSurfaceMode;
     pullRequestStatusSeed: PullRequestTabStatusSeed | undefined;
     subagentsStatus?: "approval" | "user_input" | "running" | null | undefined;
     renaming: boolean;
@@ -1131,24 +1122,7 @@ function RightPanelTab(
         )
       : NO_THREAD_SHELL;
   const sideChatTitle = useAtomValue(sideChatShellAtom, selectSideChatTabTitle);
-  const workDocumentTitle = useWorkFileViewStore((state) =>
-    props.surfaceMode === "work" && surface.kind === "file"
-      ? selectWorkFileDocumentTitle(state.byFileKey, props.threadRef, surface.relativePath)
-      : undefined,
-  );
-  const workFileTab =
-    surface.kind === "file"
-      ? fileTabTitle(
-          {
-            threadRef: props.threadRef,
-            relativePath: surface.relativePath,
-            documentTitle: workDocumentTitle,
-          },
-          props.surfaceMode,
-        )
-      : null;
-  const title = workFileTab?.title ?? sideChatTitle ?? props.title;
-  const tabTooltip = workFileTab?.tooltip ?? title;
+  const title = sideChatTitle ?? props.title;
   const sideChatState = useAtomValue(sideChatShellAtom, sideChatTabState);
   const subagentsTabState =
     surface.kind !== "subagents" ||
@@ -1267,7 +1241,7 @@ function RightPanelTab(
                 title={title}
               />
             ) : sideChatTitle === null ? (
-              tabTooltip
+              title
             ) : (
               <div dir={textDirection(title)}>{title}</div>
             )
@@ -1552,11 +1526,6 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
     if (surface.kind === "file" && surface.attachment === undefined) {
       items.push({ id: "copy-path", label: gt`Copy path` });
     }
-    const workHistoryItem = workFileTabMenuItem(
-      { threadRef: props.threadRef, surface },
-      props.surfaceMode ?? "code",
-    );
-    if (workHistoryItem) items.push(workHistoryItem);
     const menuPreviewTabId = previewTabIdOf(surface, props.previewSessions);
     const menuOverlay = menuPreviewTabId ? (props.desktopByTabId[menuPreviewTabId] ?? null) : null;
     const menuMuted = menuOverlay?.audioMuted ?? false;
@@ -1649,10 +1618,6 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
         break;
       case "close-all":
         props.onCloseAllSurfaces();
-        break;
-      case "work-version-history":
-        props.onActivate(surface);
-        openWorkFileVersionHistory(props.threadRef, surface);
         break;
       case null:
         break;
@@ -1843,8 +1808,6 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                       previewCapturedUrl={favicon.capturedUrl}
                       theme={resolvedTheme}
                       environmentId={props.environmentId}
-                      threadRef={props.threadRef}
-                      surfaceMode={props.surfaceMode ?? "code"}
                       pullRequestStatusSeed={props.pullRequestStatusSeeds?.[surface.id]}
                       subagentsStatus={props.subagentsStatus}
                       renaming={renamingDevice === surface.id}

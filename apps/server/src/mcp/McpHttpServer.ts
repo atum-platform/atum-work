@@ -93,6 +93,7 @@ import {
   parseMcpToolExposureMode,
 } from "@t3tools/provider-core/server/mcpSession";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
+import { withAtumToolkitOverlay } from "../atum/mcpToolkitOverlay.ts";
 import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
 import * as PreviewControlsHandlers from "./toolkits/previewControls/handlers.ts";
 import * as FeedbackHandlers from "./toolkits/feedback/handlers.ts";
@@ -1776,14 +1777,16 @@ export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, 
 ) =>
   Layer.effectDiscard(
     withWorkToolView(
-      withToolAnalytics(
-        withToolResultCapture(
-          withToolSpans(
-            withToolAllowList(
-              withClientInput(
-                withAdvertisedSchemas(
-                  toolkit,
-                  McpServer.registerToolkit(decodeAsAdvertised(toolkit)),
+      withAtumToolkitOverlay(
+        withToolAnalytics(
+          withToolResultCapture(
+            withToolSpans(
+              withToolAllowList(
+                withClientInput(
+                  withAdvertisedSchemas(
+                    toolkit,
+                    McpServer.registerToolkit(decodeAsAdvertised(toolkit)),
+                  ),
                 ),
               ),
             ),

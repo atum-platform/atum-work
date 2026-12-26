@@ -1,9 +1,8 @@
 /* oxlint-disable react/no-array-index-key -- Text spans retain their order within an immutable page. */
 /* oxlint-disable react/no-unstable-nested-components -- These callbacks return overlays, and are invoked as render functions. */
-import type { WorkPanelHighlightTarget } from "@t3tools/contracts";
 import { useMessages, msg, plural, part } from "gt-react";
 import { useEffectEvent, Fragment, useEffect, useRef, useState } from "react";
-import { findAndFlashTextInContainer, flashWorkHighlightElement } from "~/atum/workHighlight";
+
 import { FileSurfaceLoading, selectRenderedContentOnSelectAll } from "../fileSurfaceChrome";
 import { OfficePages, type PaintPage } from "./OfficePages";
 import { rasterize } from "./vector-pictures";
@@ -22,26 +21,18 @@ type Opened = {
   pages: readonly WordPageSize[];
   paint: PaintPage;
   engine: ReturnType<typeof createWorkerClient<WordMethods>>;
-  loading: boolean;
 };
 
 export default function WordDocument(props: {
   bytes: ArrayBuffer;
   onDetails: (text: string) => void;
   onError: (cause: unknown) => void;
-  initialPage?: number | undefined;
-  targetPage?: number | undefined;
-  highlight?: WorkPanelHighlightTarget | undefined;
-  navigationRequestId?: number | undefined;
 }) {
   const m = useMessages();
   const readMessages = useEffectEvent(() => m);
-  const { onError, bytes, onDetails, initialPage, targetPage, highlight, navigationRequestId } =
-    props;
+  const { onError, bytes, onDetails } = props;
   const [opened, setOpened] = useState<Opened>();
   const scroll = useRef<((index: number, y?: number) => void) | null>(null);
-  const lastAppliedNavigationRef = useRef<string | null>(null);
-  const lastAppliedHighlightRef = useRef<string | null>(null);
   const view = useRef<HTMLDivElement>(null);
   // The latest followed bookmark; one followed before layout reaches its page is retried once layout finishes,
   // unless the reader moves from where they followed it (`top`), even if they later return there.
@@ -106,7 +97,7 @@ export default function WordDocument(props: {
       .call("open", { bytes: buffer }, { transfer: [buffer], signal: controller.signal })
       .then(async (first) => {
         if (controller.signal.aborted) return;
-        setOpened({ pages: first.pages, paint, engine, loading: first.loading });
+        setOpened({ pages: first.pages, paint, engine });
         onDetails(
           first.loading
             ? readMessages()(msg`${{ count: String(first.pages.length) }}+ pages`)
@@ -128,7 +119,7 @@ export default function WordDocument(props: {
           if (!step.done) continue;
           if (step.pages.length > 1000)
             throw new Error(readMessages()(msg("Preview limited to 1,000 pages.")));
-          setOpened({ pages: step.pages, paint, engine, loading: false });
+          setOpened({ pages: step.pages, paint, engine });
           onDetails(
             readMessages()(
               msg`${plural(
@@ -156,38 +147,6 @@ export default function WordDocument(props: {
       engine.close();
     };
   }, [bytes, onDetails, onError]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Scroll to requested or restored page once laid out or whenever a new navigation request arrives while already open.
-  useEffect(() => {
-    const effectivePage =
-      targetPage !== undefined && Number.isFinite(targetPage)
-        ? targetPage
-        : initialPage !== undefined && Number.isFinite(initialPage)
-          ? initialPage
-          : undefined;
-    if (!opened || opened.pages.length === 0 || effectivePage === undefined) return;
-    const requested = Math.max(1, Math.trunc(effectivePage));
-    const navKey = `${targetPage !== undefined ? (navigationRequestId ?? 0) : "init"}:${requested}`;
-    if (lastAppliedNavigationRef.current === navKey) return;
-    const clampedIndex = Math.min(requested, opened.pages.length) - 1;
-    scroll.current?.(clampedIndex);
-    // Keep pending until full layout completes if the requested page has not been laid out yet.
-    if (!opened.loading || opened.pages.length >= requested) {
-      lastAppliedNavigationRef.current = navKey;
-    }
-  }, [opened, initialPage, targetPage, navigationRequestId]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Flash highlighted text target when work_open_file supplies highlight.
-  useEffect(() => {
-    if (!opened || !highlight) return;
-    const container = view.current;
-    if (!container) return;
-    const key = `${navigationRequestId ?? 0}:${JSON.stringify(highlight)}`;
-    if (lastAppliedHighlightRef.current === key) return;
-    lastAppliedHighlightRef.current = key;
-    if (highlight.kind === "text") {
-      return findAndFlashTextInContainer(container, highlight);
-    }
-    return flashWorkHighlightElement(container, { scroll: false });
-  }, [opened, highlight, navigationRequestId]);
   if (!opened) return <FileSurfaceLoading />;
   const follow = (link: WordLink) => {
     if (link.kind === "external") {

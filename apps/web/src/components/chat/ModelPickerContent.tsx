@@ -8,7 +8,6 @@ import {
   type ResolvedKeybindingsConfig,
   MODEL_PICKER_JUMP_KEYBINDING_COMMANDS,
 } from "@t3tools/contracts";
-import { resolveModelFavoriteSlug } from "@t3tools/shared/serverSettings";
 import { resolveSelectableModel } from "@t3tools/shared/model";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -48,7 +47,7 @@ import {
   ComboboxItem,
   ComboboxListVirtualized,
 } from "../ui/combobox";
-import { getTriggerDisplayModelName, ModelEsque } from "./providerIconUtils";
+import { ModelEsque } from "./providerIconUtils";
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { useOwnerWindow } from "../../lib/ownerWindow";
 import { registerModelPickerContent } from "../../modelPickerVisibility";
@@ -67,9 +66,7 @@ import { announce } from "~/lib/announce";
 import { cn } from "~/lib/utils";
 import { getVirtualizedScrollFadeClassName } from "../ui/scroll-area";
 import { TooltipProvider } from "../ui/tooltip";
-import { Button, InlineButton } from "../ui/button";
-import { isAtumWorkBuild } from "../../atum/surfaceMode";
-import { atumPickerRail } from "../../atum/pickerRail.logic";
+import { InlineButton } from "../ui/button";
 import { Badge } from "../ui/badge";
 import {
   isProviderInstancePickerReady,
@@ -78,7 +75,6 @@ import {
   shouldShowInstanceBadge,
   type ProviderInstanceEntry,
 } from "../../providerInstances";
-import { prepareWorkCodexSignIn } from "../settings/workProviderSignIn";
 import { providerModelKey, sortProviderModelItems } from "../../modelOrdering";
 import { hasRuntimeModelCatalog } from "../../providerModels";
 
@@ -113,12 +109,7 @@ export function resolveModelPickerSelectedModel(input: {
       availableModels.find((option) => option.isDefault)
     );
   }
-  return (
-    input.options.find((option) => option.slug === input.model) ??
-    input.options.find((option) =>
-      option.aliases?.some((alias) => alias.toLowerCase() === input.model.toLowerCase()),
-    )
-  );
+  return input.options.find((option) => option.slug === input.model);
 }
 
 function shouldIncludeModelPickerOption(input: {
@@ -218,13 +209,10 @@ function ModelPickerProviderNotices({
   setupEntries,
   updateRequiredNotices,
   emptyLabel,
-  environmentId,
   onRequestClose,
   onOpenProviderSetup,
 }: {
   setupEntries: ReadonlyArray<ProviderInstanceEntry>;
-  /** The thread's machine, so Provider settings never inherits a machine picked in an earlier visit. */
-  environmentId: EnvironmentId | null;
   emptyLabel: string;
   updateRequiredNotices: ReadonlyArray<{
     instanceId: ProviderInstanceId;
@@ -237,56 +225,6 @@ function ModelPickerProviderNotices({
   const gt = useGT();
   const messages = useMessages();
   const navigate = useNavigate();
-  const [preparing, setPreparing] = useState(false);
-  const [error, setError] = useState(false);
-  const opening = useRef(false);
-
-  async function openSetup(entry: ProviderInstanceEntry) {
-    if (opening.current) return;
-    if (entry.driverKind === "codex" && window.atumWork) {
-      opening.current = true;
-      setPreparing(true);
-      setError(false);
-      const ready = await prepareWorkCodexSignIn();
-      opening.current = false;
-      setPreparing(false);
-      if (!ready) {
-        setError(true);
-        return;
-      }
-    }
-    onRequestClose?.();
-    onOpenProviderSetup?.(entry.instanceId);
-  }
-
-  if (isAtumWorkBuild && setupEntries.length > 0) {
-    // One line, one capsule: the plan's own sign-in does the rest.
-    return (
-      <div className="flex shrink-0 flex-col items-center gap-3 border-t border-border/70 px-3 py-5 text-center">
-        {setupEntries.map((entry) => (
-          <div key={entry.instanceId} className="flex flex-col items-center gap-2">
-            <p className="text-sm font-medium text-foreground">
-              {gt`Use your ${{ provider: entry.displayName }} plan`}
-            </p>
-            <Button
-              type="button"
-              size="sm-pill"
-              disabled={preparing}
-              onClick={() => void openSetup(entry)}
-            >
-              {gt`Connect`}
-            </Button>
-          </div>
-        ))}
-        {error ? (
-          <p role="alert" className="text-xs text-destructive">
-            <T>ChatGPT is not ready to connect in Work. Try again.</T>
-          </p>
-        ) : null}
-      </div>
-    );
-  }
-
   return (
     <>
       {setupEntries.length > 0 ? (
@@ -298,8 +236,10 @@ function ModelPickerProviderNotices({
               </p>
               <InlineButton
                 className="mt-1"
-                disabled={preparing}
-                onClick={() => void openSetup(entry)}
+                onClick={() => {
+                  onRequestClose?.();
+                  onOpenProviderSetup?.(entry.instanceId);
+                }}
               >
                 {setupEntries.length > 1
                   ? gt`Set up ${{ provider: entry.displayName }}`
@@ -307,11 +247,6 @@ function ModelPickerProviderNotices({
               </InlineButton>
             </div>
           ))}
-          {error ? (
-            <p role="alert" className="px-1 text-xs text-destructive">
-              <T>ChatGPT is not ready to connect in Work. Try again.</T>
-            </p>
-          ) : null}
         </div>
       ) : (
         <ComboboxEmpty className="empty:h-0">{emptyLabel}</ComboboxEmpty>
@@ -328,12 +263,7 @@ function ModelPickerProviderNotices({
               <InlineButton
                 onClick={() => {
                   onRequestClose?.();
-                  void navigate({
-                    to: "/settings/providers",
-                    ...(import.meta.env.VITE_ATUM_WORK_BUILD === "1" && environmentId
-                      ? { search: { environmentId } }
-                      : {}),
-                  });
+                  void navigate({ to: "/settings/providers" });
                 }}
               >
                 <T>Provider settings</T>
@@ -453,13 +383,13 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     searchInputRef,
     keybindings: providedKeybindings,
     modelOptionsByInstance,
+    instanceEntries,
     getModelDisabledReason,
     onInstanceModelChange,
     onToggleModel,
     onRequestClose,
     onOpenProviderSetup,
   } = props;
-  const instanceEntries = props.instanceEntries.filter((entry) => entry.showInPicker !== false);
   const [searchQuery, setSearchQuery] = useState("");
   const modelListRef = useRef<LegendListRef | null>(null);
   const pickerContentRef = useRef<HTMLDivElement>(null);
@@ -468,7 +398,9 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   useLayoutEffect(() => registerModelPickerContent(view.document), [view]);
   const highlightedModelKeyRef = useRef<string | null>(null);
   const { favorites } = useEnvironmentModelPreferences(props.environmentId);
-  const activeEntry = instanceEntries.find((entry) => entry.instanceId === props.activeInstanceId);
+  const activeEntry = props.instanceEntries.find(
+    (entry) => entry.instanceId === props.activeInstanceId,
+  );
   const activeModel = resolveModelPickerSelectedModel({
     driverKind: activeEntry?.driverKind,
     model: props.model,
@@ -509,14 +441,6 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       activeEntry,
       modelOptionsByInstance.get(props.activeInstanceId) ?? [],
     );
-  const catalog = Array.from(modelOptionsByInstance, ([instanceId, models]) => ({
-    instanceId,
-    models,
-  }));
-  const resolvedFavorites = favorites.map((favorite) => ({
-    provider: favorite.provider,
-    model: resolveModelFavoriteSlug(catalog, favorite),
-  }));
   const [selectedInstanceId, setSelectedInstanceId] = useState<ProviderInstanceId | "favorites">(
     () => {
       if (
@@ -526,7 +450,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       ) {
         return props.activeInstanceId;
       }
-      const hasPickableFavorite = resolvedFavorites.some((favorite) => {
+      const hasPickableFavorite = favorites.some((favorite) => {
         const entry = instanceEntries.find((entry) => entry.instanceId === favorite.provider);
         return (
           entry !== undefined &&
@@ -550,13 +474,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     gitCwd: props.workspaceCwd ?? null,
     instanceId: selectedInstanceId === "favorites" ? undefined : selectedInstanceId,
   });
-  const favoritesSet = new Set(
-    resolvedFavorites.map((fav) => providerModelKey(fav.provider, fav.model)),
-  );
-  const canFold = (model: ModelPickerItem) =>
-    model.isLegacy &&
-    !selectedModelKeySet.has(modelPickerModelKey(model.instanceId, model.slug)) &&
-    !favoritesSet.has(providerModelKey(model.instanceId, model.slug));
+  const favoritesSet = new Set(favorites.map((fav) => providerModelKey(fav.provider, fav.model)));
   const [expandedLegacyInstances, setExpandedLegacyInstances] = useState(
     () =>
       new Set<ProviderInstanceId>(
@@ -578,7 +496,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   const serverKeybindings = useAtomValue(primaryServerKeybindingsAtom);
   const keybindings = providedKeybindings ?? serverKeybindings;
   const [searchHeight, setSearchHeight] = useState(0);
-  const toggleFavorite = useToggleEnvironmentModelFavorite(props.environmentId, catalog);
+  const toggleFavorite = useToggleEnvironmentModelFavorite(props.environmentId);
 
   const focusSearchInput = () => {
     searchInputRef.current?.focus({ preventScroll: true });
@@ -744,7 +662,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       if (!matchesLockedProvider(model)) continue;
       const isFavorite = favoritesSet.has(providerModelKey(model.instanceId, model.slug));
       if (isFavorite) addRow("favorites");
-      if (canFold(model)) {
+      if (model.isLegacy && !isFavorite) {
         tabsWithLegacyRow.add(model.instanceId);
       } else {
         addRow(model.instanceId);
@@ -769,10 +687,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     return disabled;
   })();
   const sidebarInstanceEntries = (() => {
-    const visibleEntries = instanceEntries.filter(isProviderInstancePickerVisible);
-    const enabledEntries = isAtumWorkBuild
-      ? atumPickerRail(visibleEntries, props.activeInstanceId)
-      : visibleEntries;
+    const enabledEntries = instanceEntries.filter(isProviderInstancePickerVisible);
     if (!isLocked) {
       return enabledEntries;
     }
@@ -834,7 +749,9 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     const currentModels: ModelPickerItem[] = [];
     const legacyModels: ModelPickerItem[] = [];
     for (const model of filteredModels) {
-      (canFold(model) ? legacyModels : currentModels).push(model);
+      const isLegacy =
+        model.isLegacy && !favoritesSet.has(providerModelKey(model.instanceId, model.slug));
+      (isLegacy ? legacyModels : currentModels).push(model);
     }
     if (legacyModels.length === 0) {
       return null;
@@ -1146,7 +1063,6 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
               "flex min-h-0 flex-1 flex-col overflow-hidden bg-muted/40",
               showSidebar && "border-l border-border/70",
             )}
-            {...(isAtumWorkBuild ? { "data-model-picker-list": true } : {})}
           >
             <ComboboxSearchInput
               ref={searchInputRef}
@@ -1318,11 +1234,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                     key={modelKey}
                     index={index}
                     slug={model.slug}
-                    name={
-                      isAtumWorkBuild
-                        ? getTriggerDisplayModelName(model, model.driverKind)
-                        : model.name
-                    }
+                    name={model.name}
                     subProvider={model.subProvider}
                     instanceId={model.instanceId}
                     driverKind={model.driverKind}
@@ -1351,7 +1263,6 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
             <ModelPickerProviderNotices
               setupEntries={providerSetupEntries}
               updateRequiredNotices={updateRequiredNotices}
-              environmentId={props.environmentId}
               emptyLabel={
                 selectedInstanceId === "favorites" && !isSearching
                   ? gt`No favorites yet`

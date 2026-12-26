@@ -15,14 +15,13 @@ import { OpenInPicker } from "../components/chat/OpenInPicker";
 import { ThreadAutomationsPanel } from "../components/chat/ThreadAutomationsPanel";
 import { ThreadDetailsCard } from "../components/chat/ThreadDetailsCard";
 import { ThreadDetailsControl } from "../components/chat/ThreadDetailsControl";
-import { ThreadDetailsItemsMenuItems } from "../components/chat/ThreadDetailsItemsMenu";
+import { ThreadDetailsItemsMenuItems, ThreadRelationshipsPanel } from "./overrides/patchedExports";
 import { ThreadDetailsSection } from "../components/chat/ThreadDetailsSection";
 import {
   ThreadDetailsContext,
   ThreadDetailsUsage,
   type ThreadDetailsUsageInput,
 } from "../components/chat/ThreadDetailsUsage";
-import { ThreadRelationshipsPanel } from "../components/chat/ThreadRelationshipsControl";
 import { resolveThreadDetailsVisibility } from "../components/chat/threadDetailsItems";
 import { WORK_THREAD_DETAILS_ITEMS } from "./workThreadDetails";
 import {

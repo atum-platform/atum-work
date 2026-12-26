@@ -2,7 +2,8 @@ import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
 import { render, stubGlobal } from "../../../test/render";
-import { startMainAppLocationTracking, useCloseAppModal } from "./mainAppLocation";
+import { startMainAppLocationTracking } from "./mainAppLocation";
+import { useCloseAppModal } from "../../atum/overrides/patchedMainAppLocation";
 
 // Own file, with one case: the return location is module memory, and this needs a fresh document's.
 const STORAGE_KEY = "atum.work.settingsReturnHref";

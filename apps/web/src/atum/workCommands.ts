@@ -1,4 +1,5 @@
-import { dispatchMenuAction, runCommand } from "../shortcuts/dispatcher";
+import { dispatchMenuAction } from "../shortcuts/dispatcher";
+import { runCommand } from "./overrides/patchedDispatcher";
 import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
 import { dispatchSnapShotComposerFocus } from "../lib/desktopSnapShot";
 import { canNavigateHistory, navigateHistory } from "../navigationHistory";

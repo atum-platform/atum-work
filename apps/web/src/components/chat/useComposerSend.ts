@@ -8,7 +8,6 @@ import {
   parseSideChatCommand,
 } from "@t3tools/shared/composerTrigger";
 import { readWorktreeBaseBranch } from "../../worktreeRepositoryChoiceStore";
-import { readActivePanelContext } from "../../atum/workPanel";
 import { armFreshSession, disarmFreshSession, readFreshSessionArm } from "./freshSessionArms";
 import {
   mergeDirectPreviewAnnotation,
@@ -37,7 +36,7 @@ import {
   type ResponseContextRecord,
   type ScopedThreadRef,
   type ThreadContextRecord,
-  ThreadId,
+  type ThreadId,
   ProviderInteractionMode,
   RuntimeMode,
 } from "@t3tools/contracts";
@@ -167,7 +166,6 @@ import {
   prepareTurnAttachments,
   restoreComposerDraft,
 } from "./chatViewSend";
-import { checkWorkSubmitAccess } from "./workSubmitAccess";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
@@ -250,7 +248,6 @@ interface ComposerSendInput {
   readonly activeThreadBranch: string | null;
   readonly activeProject: EnvironmentProject | null;
   readonly activeProjectIsScratch: boolean;
-  readonly relayReview?: boolean;
   readonly activeProjectDefaultModelSelection: ModelSelection | null;
   readonly activeMessageCount: number;
   readonly isServerThread: boolean;
@@ -358,7 +355,6 @@ export function useComposerSend(input: ComposerSendInput) {
     activeThreadBranch,
     activeProject,
     activeProjectIsScratch,
-    relayReview = false,
     activeProjectDefaultModelSelection,
     activeMessageCount,
     isServerThread,
@@ -483,7 +479,6 @@ export function useComposerSend(input: ComposerSendInput) {
     },
   ) => {
     e?.preventDefault();
-    if (relayReview) return;
     // What the user pressed send on; uploads below can take a while, and a redirect must not
     // decline approvals for a draft that changed meanwhile.
     let promptAtSend = detachedOverride ? detachedOverride.prompt : promptRef.current;
@@ -1016,15 +1011,15 @@ export function useComposerSend(input: ComposerSendInput) {
 
       return;
     }
-    const composerHasNoExtraContext =
+    const composerHoldsOnlyText =
+      composerImages.length === 0 &&
+      composerFiles.length === 0 &&
       sendableComposerTerminalContexts.length === 0 &&
       composerPreviewAnnotations.length === 0 &&
       composerReviewComments.length === 0 &&
       composerThreadContexts.length === 0 &&
       composerEnvironmentContexts.length === 0 &&
       replyTo === null;
-    const composerHoldsOnlyText =
-      composerImages.length === 0 && composerFiles.length === 0 && composerHasNoExtraContext;
     if (freshSessionAvailable && composerHoldsOnlyText && isClearComposerCommand(trimmed)) {
       armFreshSession(routeThreadKey);
       clearComposerDraftContent(composerDraftTarget);
@@ -1271,24 +1266,6 @@ export function useComposerSend(input: ComposerSendInput) {
     };
     sendInFlightRef.current = true;
     const sendGeneration = ++composerSendGenerationRef.current;
-    const accessCheck =
-      approvalFeedbackTarget === undefined
-        ? checkWorkSubmitAccess(
-            multipleModelSelections === null
-              ? [ctxSelectedModelSelection.instanceId]
-              : multipleTargets.map(({ selection }) => selection.instanceId),
-          )
-        : undefined;
-    if (accessCheck) {
-      const refusal = await accessCheck;
-      if (composerSendGenerationRef.current !== sendGeneration) return;
-      const routeChanged = currentRouteThreadKeyRef.current !== routeThreadKey;
-      if (refusal !== null || routeChanged) {
-        sendInFlightRef.current = false;
-        if (refusal !== null && !routeChanged) setThreadError(threadIdForSend, refusal);
-        return;
-      }
-    }
     const attachmentCapabilitiesBeforeUpload = readLiveAttachmentCapabilities();
     if (attachmentCapabilitiesBeforeUpload.fileBlockReason !== null) {
       sendInFlightRef.current = false;
@@ -1737,11 +1714,6 @@ export function useComposerSend(input: ComposerSendInput) {
             draftId === null ? null : useComposerDraftStore.getState().getDraftSession(draftId),
           )
         : null;
-      const activePanelContext =
-        readActivePanelContext(scopeThreadRef(environmentId, activeThread.id)) ??
-        (activeThread.id === threadIdForSend
-          ? undefined
-          : readActivePanelContext(scopeThreadRef(environmentId, threadIdForSend)));
       if (backgroundThreadRef) beginBackgroundDraftSubmissionByRef(backgroundThreadRef);
       const finishProjectCheck =
         baseBranchForWorktree === undefined && !sendQueuesBehindSetup && isCurrentRouteThread()
@@ -1761,7 +1733,6 @@ export function useComposerSend(input: ComposerSendInput) {
                 boundAttachmentIds(turnAttachmentsResult.value, composerAttachmentsSnapshot),
               ),
             }),
-            ...(activePanelContext === undefined ? {} : { activePanelContext }),
           },
           modelSelection: ctxSelectedModelSelection,
           titleSeed: title,

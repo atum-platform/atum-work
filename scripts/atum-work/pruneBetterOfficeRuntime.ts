@@ -33,12 +33,19 @@ export const ATUM_WORK_SLIM_OMITTED_EXTERNALS = [
 ] as const;
 
 // macOS uses Koffi for speech and ffi-rs for CheckoutCloner's clonefile(2).
-const isForeignMacBinding = (name: string) =>
-  (name.startsWith("@koromix/koffi-") && !name.startsWith("@koromix/koffi-darwin-")) ||
-  (name.startsWith("@yuuang/ffi-rs-") && !name.startsWith("@yuuang/ffi-rs-darwin-"));
+const isForeignMacBinding = (name: string, arch?: "arm64" | "x64") => {
+  const koffiKeep = arch ? `@koromix/koffi-darwin-${arch}` : "@koromix/koffi-darwin-";
+  const ffiKeep = arch ? `@yuuang/ffi-rs-darwin-${arch}` : "@yuuang/ffi-rs-darwin-";
+  const matchesKeep = (prefix: string) => (arch ? name === prefix : name.startsWith(prefix));
+  return (
+    (name.startsWith("@koromix/koffi-") && !matchesKeep(koffiKeep)) ||
+    (name.startsWith("@yuuang/ffi-rs-") && !matchesKeep(ffiKeep))
+  );
+};
 
 export interface FilterAtumWorkExternalsOptions {
   readonly platform?: "mac" | "linux" | "win" | undefined;
+  readonly arch?: "arm64" | "x64" | undefined;
 }
 
 export function filterAtumWorkRuntimeExternals(
@@ -50,7 +57,7 @@ export function filterAtumWorkRuntimeExternals(
       if (ATUM_WORK_SLIM_OMITTED_EXTERNALS.some((omitted) => name === omitted)) {
         return false;
       }
-      if (options?.platform === "mac" && isForeignMacBinding(name)) {
+      if (options?.platform === "mac" && isForeignMacBinding(name, options.arch)) {
         return false;
       }
       return true;
@@ -79,6 +86,7 @@ export interface BetterOfficePruneResult {
 export interface PruneServerDuplicatesOptions {
   readonly linkClientFonts?: boolean | undefined;
   readonly platform?: "mac" | "linux" | "win" | undefined;
+  readonly arch?: "arm64" | "x64" | undefined;
   readonly atumWorkSlim?: boolean | undefined;
 }
 
@@ -89,8 +97,21 @@ const PRUNABLE_SUBTREES: ReadonlyArray<string> = [
   "playwright-core/lib/vite/dashboard",
   "playwright-core/lib/vite/recorder",
   "playwright-core/lib/vite/htmlReport",
-  // TypeScript sources shipped alongside compiled JS in zod.
+  // TypeScript sources shipped alongside compiled JS in zod (zod/v3 and zod/v4/locales stay for @cursor/sdk and zod runtime).
   "zod/src",
+  // Koffi C/C++ build headers & docs. Runtime JS lives in koffi/index.* -> koffi/src/koffi/index.* -> src/static.*.
+  "koffi/vendor",
+  "koffi/doc",
+];
+
+/** Non-runtime individual build/codegen files pruned from every staged CLI runtime archive. */
+const PRUNABLE_FILES: ReadonlyArray<string> = [
+  "koffi/cnoke.cjs",
+  "koffi/src/koffi/CMakeLists.txt",
+  "koffi/src/koffi/src/errno.inc",
+  "koffi/src/koffi/src/primitives.inc",
+  "koffi/src/koffi/src/trampolines.cjs",
+  "koffi/src/koffi/src/uv.def",
 ];
 
 const MAC_ONLY_PRUNABLE_SUBTREES: ReadonlyArray<string> = [
@@ -220,9 +241,27 @@ export async function pruneBetterOfficeServerDuplicates(
   for (const subtree of PRUNABLE_SUBTREES) {
     await removeTree(subtree);
   }
+  for (const relFile of PRUNABLE_FILES) {
+    const full = NodePath.join(nodeModulesDir, relFile);
+    const stat = await NodeFSP.lstat(full).catch(() => undefined);
+    if (stat?.isFile()) {
+      await removeFile(full);
+    }
+  }
   if (options.platform === "mac") {
     for (const subtree of MAC_ONLY_PRUNABLE_SUBTREES) {
       await removeTree(subtree);
+    }
+    // Prune foreign node-pty prebuilds (win32-*, linux-*, and non-target darwin arch).
+    const nodePtyPrebuilds = NodePath.join(nodeModulesDir, "node-pty", "prebuilds");
+    if (await isDirectory(nodePtyPrebuilds)) {
+      const keepEntry = options.arch ? `darwin-${options.arch}` : "darwin-";
+      for (const entry of await NodeFSP.readdir(nodePtyPrebuilds)) {
+        const keep = options.arch ? entry === keepEntry : entry.startsWith(keepEntry);
+        if (!keep) {
+          await removeTree(NodePath.posix.join("node-pty/prebuilds", entry));
+        }
+      }
     }
     if (options.atumWorkSlim) {
       for (const scope of ["@yuuang", "@koromix"]) {
@@ -230,7 +269,7 @@ export async function pruneBetterOfficeServerDuplicates(
         if (!(await isDirectory(dir))) continue;
         for (const pkg of await NodeFSP.readdir(dir)) {
           const name = `${scope}/${pkg}`;
-          if (isForeignMacBinding(name)) await removeTree(name);
+          if (isForeignMacBinding(name, options.arch)) await removeTree(name);
         }
       }
     }
