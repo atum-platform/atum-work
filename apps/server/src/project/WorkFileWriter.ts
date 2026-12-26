@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Atomic file writes, fsync, O_NOFOLLOW reads, CoW history clones, and crash recovery.
+// oxlint-disable effecttsgo/node-builtin-import -- Atomic file writes, fsync, O_NOFOLLOW reads, CoW history clones, and crash recovery.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
@@ -272,15 +272,7 @@ const isWorkTargetPathError = Schema.is(WorkTargetPathError);
 const formatCompactUtcTimestamp = (epochMs: number): string => {
   const parts = DateTime.toPartsUtc(DateTime.makeUnsafe(epochMs));
   const pad = (value: number, width = 2) => String(value).padStart(width, "0");
-  return (
-    `${parts.year}` +
-    `${pad(parts.month)}` +
-    `${pad(parts.day)}T` +
-    `${pad(parts.hour)}` +
-    `${pad(parts.minute)}` +
-    `${pad(parts.second)}` +
-    `${pad(parts.millisecond, 3)}Z`
-  );
+  return `${parts.year}${pad(parts.month)}${pad(parts.day)}T${pad(parts.hour)}${pad(parts.minute)}${pad(parts.second)}${pad(parts.millisecond, 3)}Z`;
 };
 
 const formatIsoFromEpochMs = (epochMs: number): IsoDateTime =>
@@ -766,22 +758,35 @@ export const makeWorkFileWriter = Effect.fn("WorkFileWriter.make")(function* (
   let recoveryRunning: Effect.Effect<WorkFileRecoveryReport> | null = null;
   const recoveryGate = new CanonicalFileLockRegistry();
 
+  const runRecoveryUnlocked = (recoverOptions?: {
+    readonly knownWorkspaceRoots?: ReadonlyArray<string> | undefined;
+  }): Effect.Effect<WorkFileRecoveryReport> =>
+    Effect.suspend(() => {
+      const running = recoverImpl(recoverOptions);
+      recoveryRunning = running;
+      return running.pipe(
+        Effect.tap(() =>
+          Effect.sync(() => {
+            recoveryCompleted = true;
+          }),
+        ),
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (recoveryRunning === running) {
+              recoveryRunning = null;
+            }
+          }),
+        ),
+      );
+    });
+
   const ensureRecovered = (): Effect.Effect<void> => {
     if (recoveryCompleted) return Effect.void;
     return recoveryGate.withSingleKey(
       "startup-recovery",
-      Effect.suspend(() => {
-        if (recoveryCompleted) return Effect.void;
-        recoveryRunning ??= recoverImpl();
-        return recoveryRunning.pipe(
-          Effect.tap(() =>
-            Effect.sync(() => {
-              recoveryCompleted = true;
-            }),
-          ),
-          Effect.asVoid,
-        );
-      }),
+      Effect.suspend(() =>
+        recoveryCompleted ? Effect.void : runRecoveryUnlocked().pipe(Effect.asVoid),
+      ),
     );
   };
 
@@ -1650,6 +1655,7 @@ export const makeWorkFileWriter = Effect.fn("WorkFileWriter.make")(function* (
               .pipe(
                 Effect.mapError(
                   () =>
+                    // oxlint-disable-next-line t3code/require-error-cause -- WorkPanelReportError wire schema intentionally omits internal cause.
                     new WorkPanelReportError({
                       code: "unavailable",
                       message: "Could not commit the starter rename.",
@@ -1705,9 +1711,10 @@ export const makeWorkFileWriter = Effect.fn("WorkFileWriter.make")(function* (
   const recoverPublic = Effect.fn("WorkFileWriter.recoverPublic")(function* (recoverOptions?: {
     readonly knownWorkspaceRoots?: ReadonlyArray<string> | undefined;
   }) {
-    const report = yield* recoverImpl(recoverOptions);
-    recoveryCompleted = true;
-    return report;
+    return yield* recoveryGate.withSingleKey(
+      "startup-recovery",
+      runRecoveryUnlocked(recoverOptions),
+    );
   });
 
   return WorkFileWriter.of({

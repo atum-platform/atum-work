@@ -21,16 +21,7 @@ import {
   type XlsxPluginSelection,
 } from "@betteroffice/xlsx-react";
 import type { WorkPanelBrokerLiveEditRequest } from "@t3tools/contracts";
-import {
-  CheckIcon,
-  Columns2Icon,
-  LockIcon,
-  PencilIcon,
-  PlusIcon,
-  Rows3Icon,
-  Trash2Icon,
-  XIcon,
-} from "lucide-react";
+import { Columns2Icon, LockIcon, PencilIcon, PlusIcon, Rows3Icon, Trash2Icon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { Badge } from "~/components/ui/badge";
@@ -71,12 +62,15 @@ import {
 } from "./sheetsJournal.logic";
 import { answerSheetsLiveEdit, type SheetsLiveEditorApi } from "./sheetsLiveEdits";
 import {
+  createFlashOverlayStore,
   StudioConfirmDialog,
   StudioConflictBanner,
   StudioLiveUndoHint,
   StudioLoading,
+  StudioProposalBar,
   StudioSaveStatus,
   StudioWorkerHost,
+  wrapStudioCommandStore,
   type WorkOfficeStudioBaseProps,
 } from "./WorkOfficeStudioShell";
 import { useBindWorkStudioHandlers, useWorkStudioSession } from "./useWorkStudioSession";
@@ -125,43 +119,19 @@ interface PendingProposal {
   readonly count: number;
 }
 
-function createOverlayStore() {
-  let flash: { readonly sheetId: string; readonly range: SheetsCellRange } | null = null;
-  const listeners = new Set<() => void>();
-  const origin = { current: null as HTMLDivElement | null };
-  return {
-    origin,
-    setOrigin: (element: HTMLDivElement | null) => {
-      origin.current = element;
-    },
-    get: () => flash,
-    set(next: typeof flash) {
-      flash = next;
-      for (const listener of listeners) listener();
-    },
-    subscribe(listener: () => void) {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-  };
-}
-type OverlayStore = ReturnType<typeof createOverlayStore>;
+type SheetsFlash = { readonly sheetId: string; readonly range: SheetsCellRange };
+type OverlayStore = ReturnType<typeof createFlashOverlayStore<SheetsFlash>>;
 
 /** The engine's command store with formatting and row/column commands reported to the journal. */
 function trackCommands(
   store: XlsxCommandStore,
   onExecute: (commandId: string, args: unknown) => void,
 ): XlsxCommandStore {
-  return {
-    getDescriptor: store.getDescriptor.bind(store),
-    getState: store.getState.bind(store),
-    subscribe: store.subscribe.bind(store),
-    execute: (async (id: string, args: unknown) => {
-      const result = await store.execute(id as never, args as never);
-      if (result.ok && (result as { status?: string }).status === "executed") onExecute(id, args);
-      return result;
-    }) as unknown as XlsxCommandStore["execute"],
-  };
+  return wrapStudioCommandStore(store, async (id, args) => {
+    const result = await store.execute(id as never, args as never);
+    if (result.ok && (result as { status?: string }).status === "executed") onExecute(id, args);
+    return result;
+  });
 }
 
 function FlashOverlay(props: {
@@ -251,7 +221,7 @@ export default function WorkBetterOfficeSheetsEditor(props: WorkSheetsEditorProp
 
   const readOnlyRef = useRef(readOnly);
   const contextRef = useRef<XlsxPluginContext<null> | null>(null);
-  const [overlay] = useState(createOverlayStore);
+  const [overlay] = useState(() => createFlashOverlayStore<SheetsFlash>());
   const catalogRef = useRef<ReadonlyArray<{ readonly sheetId: string; readonly name: string }>>([]);
   const selectionRef = useRef<{
     readonly label: string;
@@ -1016,50 +986,34 @@ export default function WorkBetterOfficeSheetsEditor(props: WorkSheetsEditorProp
         {...session.conflict}
       />
       {proposals.length > 0 ? (
-        <div
-          role="region"
-          aria-label={copy("work.cowork.w3.sheets.proposalBannerTitle")}
-          className="flex shrink-0 flex-wrap items-center gap-2 border-b border-info/20 bg-info/6 px-3 py-1.5 text-xs"
-          data-work-sheets-proposal-bar=""
-        >
-          <span className="font-medium">{copy("work.cowork.w3.sheets.proposalBannerTitle")}</span>
-          <span className="text-muted-foreground">
-            {copy(
-              "work.cowork.w3.sheets.proposalBannerRange",
-              proposals.map((p) => p.range).join(", "),
-            )}
-          </span>
-          <Badge variant="info" data-work-sheets-proposal-cells={proposalCells}>
-            {countedW3Copy(
-              locale,
-              proposalCells,
-              "work.cowork.w3.sheets.proposalCellsSingle",
-              "work.cowork.w3.sheets.proposalCellsCount",
-            )}
-          </Badge>
-          <div className="ms-auto flex items-center gap-1">
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={readOnly || deciding}
-              onClick={() => decideProposals("accept")}
-              data-work-sheets-accept=""
-            >
-              <CheckIcon />
-              {copy("work.cowork.w3.sheets.acceptChangesAction")}
-            </Button>
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={deciding}
-              onClick={() => decideProposals("reject")}
-              data-work-sheets-reject=""
-            >
-              <XIcon />
-              {copy("work.cowork.w3.sheets.rejectChangesAction")}
-            </Button>
-          </div>
-        </div>
+        <StudioProposalBar
+          kind="sheets"
+          title={copy("work.cowork.w3.sheets.proposalBannerTitle")}
+          details={
+            <>
+              <span className="text-muted-foreground">
+                {copy(
+                  "work.cowork.w3.sheets.proposalBannerRange",
+                  proposals.map((p) => p.range).join(", "),
+                )}
+              </span>
+              <Badge variant="info" data-work-sheets-proposal-cells={proposalCells}>
+                {countedW3Copy(
+                  locale,
+                  proposalCells,
+                  "work.cowork.w3.sheets.proposalCellsSingle",
+                  "work.cowork.w3.sheets.proposalCellsCount",
+                )}
+              </Badge>
+            </>
+          }
+          acceptLabel={copy("work.cowork.w3.sheets.acceptChangesAction")}
+          rejectLabel={copy("work.cowork.w3.sheets.rejectChangesAction")}
+          acceptDisabled={readOnly || deciding}
+          rejectDisabled={deciding}
+          onAccept={() => decideProposals("accept")}
+          onReject={() => decideProposals("reject")}
+        />
       ) : null}
       {session.liveUndoHint ? (
         <StudioLiveUndoHint kind="sheets" undoChord={undoChord} copy={copy} />

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Exercise real filesystem boundaries and build a small ZIP fixture.
+// oxlint-disable effecttsgo/node-builtin-import -- Exercise real filesystem boundaries and build a small ZIP fixture.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -344,9 +344,9 @@ it.effect.each(["html", "svg"] as const)(
     }),
 );
 
-it("formats active right-panel context with resolved workspace paths, slide position, and traversal omission", () => {
+it("formats active right-panel context with resolved workspace paths, slide position, and traversal omission", async () => {
   const cwd = "/work/project";
-  const context = formatActivePanelAppContext(
+  const context = await formatActivePanelAppContext(
     {
       isOpen: true,
       activeSurfaceId: "file:decks/q4-review.pptx",
@@ -370,7 +370,7 @@ it("formats active right-panel context with resolved workspace paths, slide posi
   assertWorkBrandText("work_active_panel", context!.text);
 
   expect(
-    formatActivePanelAppContext(
+    await formatActivePanelAppContext(
       {
         isOpen: true,
         activeSurfaceId: "file:../outside.pptx",
@@ -382,7 +382,7 @@ it("formats active right-panel context with resolved workspace paths, slide posi
   ).toBeUndefined();
 
   expect(
-    formatActivePanelAppContext(
+    await formatActivePanelAppContext(
       { isOpen: true, activeSurfaceId: "terminal:1", openFilePaths: [] },
       cwd,
     ),
@@ -413,14 +413,16 @@ it.effect(
           await NodeFSP.symlink(outside, NodePath.join(workspace, "escape-dir"));
         });
 
-        const context = formatActivePanelAppContext(
-          {
-            isOpen: true,
-            activeSurfaceId: "file:linked-secret.txt",
-            activeFile: { relativePath: "linked-secret.txt" },
-            openFilePaths: ["linked-secret.txt", "escape-dir/pending.docx", "notes.md"],
-          },
-          workspace,
+        const context = yield* Effect.promise(() =>
+          formatActivePanelAppContext(
+            {
+              isOpen: true,
+              activeSurfaceId: "file:linked-secret.txt",
+              activeFile: { relativePath: "linked-secret.txt" },
+              openFilePaths: ["linked-secret.txt", "escape-dir/pending.docx", "notes.md"],
+            },
+            workspace,
+          ),
         );
         expect(context).toBeDefined();
         expect(context?.text).not.toContain("linked-secret.txt");
@@ -433,7 +435,7 @@ it.effect(
     }),
 );
 
-it("keeps work_active_panel strictly within Codex's 4,000-byte UTF-8 cap on 12 long CJK paths while preserving active file and slide", () => {
+it("keeps work_active_panel strictly within Codex's 4,000-byte UTF-8 cap on 12 long CJK paths while preserving active file and slide", async () => {
   const cwd = "/work/日本語ワークスペース";
   const cjkTabs = Array.from(
     { length: 12 },
@@ -441,7 +443,7 @@ it("keeps work_active_panel strictly within Codex's 4,000-byte UTF-8 cap on 12 l
       `資料フォルダ_${index + 1}/${"季度财务分析报告与战略规划汇总演示文稿".repeat(4)}_${index + 1}.xlsx`,
   );
   const activeRel = "発表資料/四半期レビュー経営会議.pptx";
-  const context = formatActivePanelAppContext(
+  const context = await formatActivePanelAppContext(
     {
       isOpen: true,
       activeSurfaceId: `file:${activeRel}`,
@@ -1817,9 +1819,9 @@ it.effect(
     }),
 );
 
-it("formats all ActivePanelContext activeFile fields and enforces the UTF-8 byte cap", () => {
+it("formats all ActivePanelContext activeFile fields and enforces the UTF-8 byte cap", async () => {
   const cwd = "/work/project";
-  const full = formatActivePanelAppContext(
+  const full = await formatActivePanelAppContext(
     {
       isOpen: true,
       activeSurfaceId: "file:models/q4.xlsx",
@@ -1842,7 +1844,7 @@ it("formats all ActivePanelContext activeFile fields and enforces the UTF-8 byte
   expect(full?.text).toContain("Selection: Revenue YoY +42%");
   expect(Buffer.byteLength(full!.text, "utf8")).toBeLessThanOrEqual(3_600);
 
-  const hugeSelection = formatActivePanelAppContext(
+  const hugeSelection = await formatActivePanelAppContext(
     {
       isOpen: true,
       activeSurfaceId: "file:decks/review.html",

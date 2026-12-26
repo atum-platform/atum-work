@@ -54,7 +54,6 @@ import {
   type ThemeMode,
 } from "./ThemePreviewCircles";
 import { ThemeWireframe } from "./ThemeWireframe";
-import { hostGovernsAppearance } from "~/atum/shellMaterial";
 import { T, useGT, plural, part } from "gt-react";
 
 const MAINTAINER_THEMES: ReadonlyArray<ThemeDefinition> = [
@@ -64,18 +63,6 @@ const MAINTAINER_THEMES: ReadonlyArray<ThemeDefinition> = [
   EMBER_THEME,
   IRIS_THEME,
 ];
-
-export function appearanceModeCopy(
-  mode: "system" | "light" | "dark",
-  gt: ReturnType<typeof useGT>,
-  atumWorkBuild = import.meta.env.VITE_ATUM_WORK_BUILD === "1",
-): { readonly label: string; readonly ariaLabel: string } {
-  if (mode === "light") return { label: gt`Light`, ariaLabel: gt`Use light mode` };
-  if (mode === "dark") return { label: gt`Dark`, ariaLabel: gt`Use dark mode` };
-  return atumWorkBuild
-    ? { label: gt`Follow Atum`, ariaLabel: gt`Follow Atum's appearance` }
-    : { label: gt`System`, ariaLabel: gt`Follow the system appearance` };
-}
 
 function collectionVariantLabels(themes: ReadonlyArray<ThemeDefinition>): ReadonlyArray<string> {
   if (themes.length === 0) return [];
@@ -734,7 +721,13 @@ export function ThemeLibrary({
         const isActive = appearanceMode === mode;
         return (
           <button
-            aria-label={appearanceModeCopy(mode, gt).ariaLabel}
+            aria-label={
+              mode === "system"
+                ? gt`Follow the system appearance`
+                : mode === "light"
+                  ? gt`Use light mode`
+                  : gt`Use dark mode`
+            }
             aria-pressed={isActive}
             className={cn(
               // The accent ring marks the picked tile; focus is a neutral ring set inside it with a gap.
@@ -754,7 +747,7 @@ export function ThemeLibrary({
                 isActive ? "text-foreground" : "text-muted-foreground",
               )}
             >
-              {appearanceModeCopy(mode, gt).label}
+              {mode === "system" ? gt`System` : mode === "light" ? gt`Light` : gt`Dark`}
             </span>
           </button>
         );
@@ -885,14 +878,10 @@ export function ThemeLibrary({
 
   return (
     <div className="space-y-3">
-      {import.meta.env.VITE_ATUM_WORK_BUILD === "1" && hostGovernsAppearance() ? null : (
-        <>
-          <h3 className="flex min-h-7 items-center px-3 text-base font-semibold text-foreground sm:px-4">
-            {setting("color-scheme").title}
-          </h3>
-          {renderModeTiles()}
-        </>
-      )}
+      <h3 className="flex min-h-7 items-center px-3 text-base font-semibold text-foreground sm:px-4">
+        {setting("color-scheme").title}
+      </h3>
+      {renderModeTiles()}
       <div className="flex min-h-8 flex-wrap items-center justify-between gap-3 px-3 pt-5 sm:px-4">
         <h3 className="text-base font-semibold text-foreground">{setting("theme").title}</h3>
         <div className="flex flex-wrap items-center justify-end gap-2">

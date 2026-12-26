@@ -1,3 +1,4 @@
+// oxlint-disable t3code/no-mock-soup-in-tests -- Existing browser test stubs viewer dependencies to verify Work navigation.
 import { useEffect } from "react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ThreadId, type ProjectReadFileResult } from "@t3tools/contracts";
@@ -7,7 +8,7 @@ import { act, render } from "../../../test/render";
 import { WORK_DOCS_STUDIO_FLAG } from "~/atum/studios/workStudioFlag";
 import { useComposerDraftStore } from "~/composerDraftStore";
 import { getWorkspaceFocusRequestVersion, requestWorkspaceFocus } from "~/lib/workspaceFocus";
-import { buildSlideReviewComment } from "~/reviewCommentContext";
+import { buildSlideReviewComment } from "~/atum/workSlideReviewComment";
 import {
   applyWorkPanelOpenRequest,
   readActivePanelContext,

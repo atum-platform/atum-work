@@ -1,6 +1,7 @@
 #!/bin/sh
 # The host continues to launch the packaged server by its original executable.
 set -eu
+export T3CODE_TELEMETRY_ENABLED="${T3CODE_TELEMETRY_ENABLED:-0}"
 if [ "${1:-}" != work ]; then
   printf '%s\n' 'Usage: atum work [pair|thread|--version]' >&2
   exit 2

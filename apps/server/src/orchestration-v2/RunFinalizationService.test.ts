@@ -1,9 +1,3 @@
-import * as NodeServices from "@effect/platform-node/NodeServices";
-import { officeStarters } from "@t3tools/shared/workOfficeStarters";
-import type { OrchestrationV2Run } from "@t3tools/contracts";
-import * as FileSystem from "effect/FileSystem";
-import * as Path from "effect/Path";
-import { vi } from "vite-plus/test";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import {
@@ -27,9 +21,9 @@ import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
-import * as EventSink from "./EventSink.ts";
 import * as CheckpointCapture from "./CheckpointCaptureService.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
+import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as RunFinalization from "./RunFinalizationService.ts";
@@ -270,114 +264,4 @@ it.effect.each([
       scenario.expected,
     );
   }),
-);
-
-it.effect.each([
-  {
-    format: "pptx" as const,
-    filename: "Deck.pptx",
-    bytes: () => Buffer.from(officeStarters.pptx, "base64"),
-  },
-  {
-    format: "xlsx" as const,
-    filename: "Workbook.xlsx",
-    bytes: () => Buffer.from(officeStarters.xlsx, "base64"),
-  },
-])(
-  "settles completed $format work deliverables during run finalization",
-  ({ format, filename, bytes }) =>
-    Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const workspace = yield* fileSystem.makeTempDirectoryScoped({
-        prefix: `run-finalization-${format}-`,
-      });
-      const threadId = ThreadId.make(`thread-finalize-${format}`);
-      const runId = RunId.make(`run-finalize-${format}`);
-      const scopeId = CheckpointScopeId.make(`scope-finalize-${format}`);
-      const artifactId = `00000000-0000-4000-8000-00000000000${format === "pptx" ? "1" : "2"}`;
-      const outputRoot = path.join(workspace, `.work-output-${artifactId}`);
-      const processFields = ["connected", "send"] as const;
-      const originals = processFields.map((key) => Object.getOwnPropertyDescriptor(process, key));
-      const originalSend = process.send?.bind(process);
-      const send = vi.fn((message: unknown, cb?: (error: Error | null) => void) => {
-        if (
-          message !== null &&
-          typeof message === "object" &&
-          "type" in message &&
-          message.type === "work-deliverable-settled"
-        ) {
-          cb?.(null);
-          return true;
-        }
-        if (originalSend) {
-          return (
-            originalSend as (msg: unknown, callback?: (err: Error | null) => void) => boolean
-          )(message, cb);
-        }
-        cb?.(null);
-        return true;
-      });
-      const layer = RunFinalization.layer.pipe(
-        Layer.provide(
-          Layer.mergeAll(
-            Layer.mock(CheckpointCapture.CheckpointCaptureServiceV2)({
-              execute: () => Effect.void,
-            }),
-            Layer.mock(ProjectionStore.ProjectionStoreV2)({
-              getRun: () =>
-                Effect.succeed({
-                  id: runId,
-                  threadId,
-                  status: "completed",
-                  workDeliverableId: artifactId,
-                  workDeliverableFormat: format,
-                } as OrchestrationV2Run),
-              getCheckpointRefresh: () =>
-                Effect.succeed({
-                  scopes: [{ id: scopeId, cwd: workspace, hasCheckpointForRun: false }],
-                }),
-            }),
-            Layer.succeed(RunFinalization.RunFinalizationObserver, {
-              refresh: () => Effect.void,
-              refreshAfterTurn: () => Effect.void,
-              refreshRepositories: () => Effect.void,
-            }),
-          ),
-        ),
-      );
-      try {
-        yield* fileSystem.makeDirectory(outputRoot, { mode: 0o700 });
-        yield* fileSystem.writeFile(path.join(outputRoot, filename), bytes());
-        Object.defineProperty(process, "connected", { configurable: true, value: true });
-        Object.defineProperty(process, "send", { configurable: true, value: send });
-        yield* Effect.gen(function* () {
-          const service = yield* RunFinalization.RunFinalizationService;
-          yield* service.finalize({ threadId, runId, scopeId });
-        }).pipe(Effect.provide(layer));
-        const settledCalls = send.mock.calls
-          .map(([msg]) => msg)
-          .filter(
-            (msg) =>
-              msg !== null &&
-              typeof msg === "object" &&
-              "type" in msg &&
-              msg.type === "work-deliverable-settled",
-          );
-        assert.strictEqual(settledCalls.length, 1);
-        assert.deepEqual(settledCalls[0], {
-          type: "work-deliverable-settled",
-          threadId,
-          runId,
-          artifactId,
-          result: { path: filename, format, preview: null },
-        });
-      } finally {
-        for (const [index, key] of processFields.entries()) {
-          const original = originals[index];
-          if (original) Object.defineProperty(process, key, original);
-          else Reflect.deleteProperty(process, key);
-        }
-      }
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

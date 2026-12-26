@@ -1,31 +1,30 @@
 /**
  * Locked 5-locale copy for Work's version history, replacement banner, conflict dialog and
  * live-edit hold notice (REQ-WORK-COWORK-UPGRADE-01, copy lock 2026-12-14). Strings come
- * verbatim from `workCoworkW2bCopyTable.ts`; this module only picks the locale and fills the
+ * verbatim from `workCoworkW2bCopyTable.json`; this module only picks the locale and fills the
  * positional placeholders (`%1$@`, `%2$@`, `%1$lld`).
  */
 import { resolveLocale } from "@t3tools/client-runtime/locales";
 
-import { WORK_COWORK_W2B_COPY_TABLE } from "./workCoworkW2bCopyTable";
+import {
+  formatWorkCoworkTemplate,
+  WORK_COWORK_LOCALES,
+  type WorkCoworkCopyTable,
+  type WorkCoworkLocale,
+} from "./workCoworkCopyLoader";
+import rawTable from "./workCoworkW2bCopyTable.json";
 
-export { WORK_COWORK_W2B_COPY_TABLE };
-export const WORK_COWORK_W2B_LOCALES = ["en", "vi", "ja", "zh", "zh-Hant"] as const;
-export type WorkCoworkW2bLocale = (typeof WORK_COWORK_W2B_LOCALES)[number];
-export type WorkCoworkW2bKey = keyof typeof WORK_COWORK_W2B_COPY_TABLE;
-type CopyArg = string | number;
-
-const PLACEHOLDER = /%(\d+)\$(?:@|lld)/g;
+export type WorkCoworkW2bKey = keyof typeof rawTable;
+export const WORK_COWORK_W2B_COPY_TABLE: WorkCoworkCopyTable<WorkCoworkW2bKey> = rawTable;
+export const WORK_COWORK_W2B_LOCALES = WORK_COWORK_LOCALES;
+export type WorkCoworkW2bLocale = WorkCoworkLocale;
 
 export function formatWorkCoworkCopy(
   key: WorkCoworkW2bKey,
   locale: WorkCoworkW2bLocale,
-  ...args: ReadonlyArray<CopyArg>
+  ...args: ReadonlyArray<string | number>
 ): string {
-  const template = WORK_COWORK_W2B_COPY_TABLE[key][locale];
-  return template.replace(PLACEHOLDER, (match, position: string) => {
-    const value = args[Number(position) - 1];
-    return value === undefined ? match : String(value);
-  });
+  return formatWorkCoworkTemplate(WORK_COWORK_W2B_COPY_TABLE, key, locale, args);
 }
 
 /**

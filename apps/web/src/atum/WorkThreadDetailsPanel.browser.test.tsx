@@ -1,3 +1,4 @@
+// oxlint-disable t3code/no-mock-soup-in-tests -- Existing browser test stubs atoms to verify Work thread details panel layout.
 import "~/index.css";
 import { useSyncExternalStore } from "react";
 import {
@@ -95,10 +96,8 @@ import { render } from "../../test/render";
 import { ChatCanvasContext } from "../components/chat/ChatCanvasContext";
 import { resolveChatCanvasLayout } from "../components/chat/chatCanvasLayout";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
-import {
-  RESET_THREAD_DETAILS_ITEMS,
-  WORK_THREAD_DETAILS_ITEMS,
-} from "../components/chat/threadDetailsItems";
+import { RESET_THREAD_DETAILS_ITEMS } from "../components/chat/threadDetailsItems";
+import { WORK_THREAD_DETAILS_ITEMS } from "./workThreadDetails";
 import { PopoverCreateHandle } from "../components/ui/popover";
 import { updateClientSettings } from "../hooks/useSettings";
 import { useRightPanelStore } from "../rightPanelStore";

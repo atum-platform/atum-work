@@ -1,3 +1,4 @@
+// oxlint-disable t3code/no-mock-soup-in-tests -- Existing browser test stubs search items to assert hosted label rendering.
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
@@ -6,7 +7,7 @@ import { isFocusedProviderSetup } from "../../atum/hostSettings";
 import { SidebarProvider } from "../ui/sidebar";
 import { SettingsBreadcrumb } from "./SettingsBreadcrumb";
 import { SettingsSidebarNav } from "./SettingsSidebarNav";
-import { appearanceModeCopy } from "./ThemeSettings";
+import { appearanceModeCopy } from "../../atum/appearanceModeCopy";
 import { settingsNavGroups } from "./settingsSearch";
 
 vi.mock("./useAvailableSettingsSearchItems", () => ({
@@ -85,15 +86,18 @@ describe("Work preferences, under Atum's frame", () => {
         await expect.element(page.getByRole("button", { name })).toBeInTheDocument();
       }
     }
-    expect(settingsNavGroups(true, false, false).map((group) => group.heading)).toContain(
-      "Connections",
-    );
-    expect(settingsNavGroups(true, false, true).map((group) => group.heading)).toContain(
+    {
+      using _standalone = atumHost("0");
+      expect(settingsNavGroups(true, false).map((group) => group.heading)).toContain("Connections");
+    }
+    expect(settingsNavGroups(true, false).map((group) => group.heading)).toContain(
       "Machines & access",
     );
-    expect(settingsNavGroups(true, false, true).flatMap((group) => group.paths)).toEqual(
-      settingsNavGroups(true, false, false).flatMap((group) => group.paths),
-    );
+    const workPaths = settingsNavGroups(true, false).flatMap((group) => group.paths);
+    {
+      using _standalone = atumHost("0");
+      expect(workPaths).toEqual(settingsNavGroups(true, false).flatMap((group) => group.paths));
+    }
   });
 });
 

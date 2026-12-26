@@ -9,7 +9,7 @@ import type {
   ScopedThreadRef,
   WorkPanelHighlightTarget,
 } from "@t3tools/contracts";
-import { InfoIcon } from "lucide-react";
+import { CheckIcon, InfoIcon, XIcon } from "lucide-react";
 import {
   Suspense,
   useEffect,
@@ -61,6 +61,96 @@ export function workOfficeStudioFileKey(
   return props.threadRef === undefined
     ? `${props.cwd}\u0000${props.relativePath}`
     : `${props.threadRef.environmentId}:${props.threadRef.threadId}\u0000${props.relativePath}`;
+}
+
+export function createFlashOverlayStore<T>() {
+  let flash: T | null = null;
+  const listeners = new Set<() => void>();
+  const origin = { current: null as HTMLDivElement | null };
+  return {
+    origin,
+    setOrigin: (element: HTMLDivElement | null) => {
+      origin.current = element;
+    },
+    get: () => flash,
+    set(next: T | null) {
+      flash = next;
+      for (const listener of listeners) listener();
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+}
+
+export type FlashOverlayStore<T> = ReturnType<typeof createFlashOverlayStore<T>>;
+
+export function wrapStudioCommandStore<
+  TStore extends {
+    getDescriptor: (...args: never[]) => unknown;
+    getState: (...args: never[]) => unknown;
+    subscribe: (...args: never[]) => unknown;
+    execute: (...args: never[]) => unknown;
+  },
+>(store: TStore, execute: (id: string, args: unknown) => unknown): TStore {
+  return {
+    getDescriptor: store.getDescriptor.bind(store),
+    getState: store.getState.bind(store),
+    subscribe: store.subscribe.bind(store),
+    execute,
+  } as unknown as TStore;
+}
+
+export function StudioProposalBar(props: {
+  readonly kind: "sheets" | "slides";
+  readonly title: string;
+  readonly details: ReactNode;
+  readonly extraActions?: ReactNode;
+  readonly acceptLabel: string;
+  readonly rejectLabel: string;
+  readonly acceptDisabled: boolean;
+  readonly rejectDisabled: boolean;
+  readonly onAccept: () => void;
+  readonly onReject: () => void;
+}) {
+  const barAttr = { [`data-work-${props.kind}-proposal-bar`]: "" };
+  const acceptAttr = { [`data-work-${props.kind}-accept`]: "" };
+  const rejectAttr = { [`data-work-${props.kind}-reject`]: "" };
+  return (
+    <div
+      role="region"
+      aria-label={props.title}
+      className="flex shrink-0 flex-wrap items-center gap-2 border-b border-info/20 bg-info/6 px-3 py-1.5 text-xs"
+      {...barAttr}
+    >
+      <span className="font-medium">{props.title}</span>
+      {props.details}
+      <div className="ms-auto flex items-center gap-1">
+        {props.extraActions}
+        <Button
+          size="xs"
+          variant="outline"
+          disabled={props.acceptDisabled}
+          onClick={props.onAccept}
+          {...acceptAttr}
+        >
+          <CheckIcon />
+          {props.acceptLabel}
+        </Button>
+        <Button
+          size="xs"
+          variant="outline"
+          disabled={props.rejectDisabled}
+          onClick={props.onReject}
+          {...rejectAttr}
+        >
+          <XIcon />
+          {props.rejectLabel}
+        </Button>
+      </div>
+    </div>
+  );
 }
 
 function ReadOnlyFallback(props: {

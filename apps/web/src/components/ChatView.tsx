@@ -1114,14 +1114,16 @@ export default function ChatView(props: ChatViewProps) {
   const draftFallback = draftModelResolution?.fallback ? draftModelResolution : null;
   const workLanguage = useWorkLanguage();
   const localDraftThread = draftThread
-    ? buildLocalDraftThread(
-        threadId,
-        draftThread,
-        (draftFallback ? draftFallback.selection : draftDefaultModelSelection) ??
-          NO_PROVIDER_MODEL_SELECTION,
-        messages,
-        ...(workLanguage ? [gt`New session`] : []),
-      )
+    ? {
+        ...buildLocalDraftThread(
+          threadId,
+          draftThread,
+          (draftFallback ? draftFallback.selection : draftDefaultModelSelection) ??
+            NO_PROVIDER_MODEL_SELECTION,
+          messages,
+        ),
+        ...(workLanguage ? { title: gt`New session` } : {}),
+      }
     : undefined;
   const isServerThread = serverThread !== null;
   const serverThreadProviders = serverThread
@@ -4331,13 +4333,6 @@ export default function ChatView(props: ChatViewProps) {
     worktreePath: detailsWorktreePath,
   } = activeThread;
   const detailsTaskList = embedded ? null : findLatestTaskList(serverProjection);
-  const threadDetailsUsage = {
-    providerInstanceId: activeProviderInstanceId,
-    model: activeUsageModel,
-    providers: providerStatuses,
-    sources: serverConfig?.usageLimitSources ?? EMPTY_USAGE_LIMIT_SOURCES,
-    contextWindow: activeContextWindow,
-  };
   // The Work pet roams this workspace (stage root, composer perch); never in standalone builds or a side chat.
   const workPetStage = isAtumWorkBuild && atumWork && !embedded;
 

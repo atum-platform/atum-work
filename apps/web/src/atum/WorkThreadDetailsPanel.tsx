@@ -23,10 +23,8 @@ import {
   type ThreadDetailsUsageInput,
 } from "../components/chat/ThreadDetailsUsage";
 import { ThreadRelationshipsPanel } from "../components/chat/ThreadRelationshipsControl";
-import {
-  resolveThreadDetailsVisibility,
-  WORK_THREAD_DETAILS_ITEMS,
-} from "../components/chat/threadDetailsItems";
+import { resolveThreadDetailsVisibility } from "../components/chat/threadDetailsItems";
+import { WORK_THREAD_DETAILS_ITEMS } from "./workThreadDetails";
 import {
   THREAD_DETAILS_PANEL_ICON_CLASS,
   THREAD_DETAILS_PANEL_LABEL_CLASS,

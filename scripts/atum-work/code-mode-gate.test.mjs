@@ -45,7 +45,7 @@ NodeTest.test(
 
 NodeTest.test("verifyUpstreamPinnedSuites rejects fork-modified upstream test files", () => {
   NodeAssert.throws(
-    () => verifyUpstreamPinnedSuites({ suites: ["src/threadRoutes.test.ts"] }),
+    () => verifyUpstreamPinnedSuites({ suites: ["src/reactCompilerCoverage.test.ts"] }),
     /differs from pinned v0\.1\.17/u,
   );
 });

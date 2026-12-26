@@ -1,5 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Exercise the loopback transport.
-// @effect-diagnostics globalFetchInEffect:off -- Send real HTTP traffic without a platform client layer.
+// oxlint-disable effecttsgo/node-builtin-import -- Exercise the loopback transport.
+// oxlint-disable effecttsgo/global-fetch-in-effect -- Send real HTTP traffic without a platform client layer.
 import * as NodeHttp from "node:http";
 import { expect, it } from "@effect/vitest";
 import { CommandId, EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
@@ -885,7 +885,7 @@ it.live("blocks server-to-client requests on unattended agent-tool routes", () =
           const next = (index: number) => {
             if (index === parts.length) return void response.end();
             response.write(parts[index]);
-            // @effect-diagnostics-next-line globalTimers:off -- Raw Node HTTP fixture paces TCP chunks.
+            // oxlint-disable-next-line effecttsgo/global-timers -- Raw Node HTTP fixture paces TCP chunks.
             setTimeout(() => next(index + 1), 15);
           };
           next(0);
@@ -969,3 +969,80 @@ it("caps whole unfinished SSE events including empty data lines, headers, commen
   expect(sequential.end()).toBe(true);
   expect(emitted).toEqual([ev1, ev2]);
 });
+
+it.effect("deleteThread revokes thread routes and client request close aborts upstream", () =>
+  Effect.gen(function* () {
+    const upstreamAborted = Promise.withResolvers<void>();
+    const upstreamStarted = Promise.withResolvers<void>();
+    const upstream = yield* Effect.acquireRelease(
+      Effect.promise(
+        () =>
+          new Promise<NodeHttp.Server>((resolve) => {
+            const server = NodeHttp.createServer((req, res) => {
+              if (req.url === "/hang") {
+                upstreamStarted.resolve();
+                res.once("close", () => {
+                  if (!res.writableFinished) upstreamAborted.resolve();
+                });
+                return;
+              }
+              res.writeHead(200).end("ok");
+            });
+            server.listen(0, "127.0.0.1", () => resolve(server));
+          }),
+      ),
+      (server) =>
+        Effect.sync(() => {
+          server.close();
+          server.closeAllConnections();
+        }),
+    );
+    const addr = upstream.address();
+    if (addr === null || typeof addr === "string") throw new Error("Expected TCP address");
+    const origin = `http://127.0.0.1:${addr.port}`;
+
+    yield* Effect.gen(function* () {
+      const relay = yield* ThreadMcpServers.ThreadMcpServers;
+      const threadId = ThreadId.make("thread-delete-and-abort");
+      const scope: McpInvocationScope = {
+        environmentId: EnvironmentId.make("environment-delete-abort"),
+        requestNamespace: "client:session-delete-abort",
+        thread: undefined,
+        client: { sessionId: "session-delete-abort", access: "full-access", label: "Test" },
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 1,
+        threadMcpAuthorization: ThreadMcpServers.authorizationReferences(
+          JSON.stringify({ auth: "Bearer synthetic-secret" }),
+        )!,
+      };
+      const attached = yield* relay.around(
+        {
+          scope,
+          threadId,
+          commandId: CommandId.make("cmd-attach"),
+          launch: true,
+          servers: [{ name: "fixture", url: `${origin}/hang`, headersRef: "auth" }],
+        },
+        relay.read(threadId),
+      );
+      expect(attached).toHaveLength(1);
+      const localUrl = attached[0]!.url;
+
+      // Client abort mid-request destroys the upstream socket promptly.
+      // oxlint-disable-next-line effecttsgo/abort-controller-in-effect -- Tests client HTTP abort mid-stream.
+      const abort = new AbortController();
+      const pending = fetch(localUrl, { method: "POST", body: "{}", signal: abort.signal }).catch(
+        () => undefined,
+      );
+      yield* Effect.promise(() => upstreamStarted.promise);
+      abort.abort();
+      yield* Effect.promise(() => Promise.all([pending, upstreamAborted.promise]));
+
+      // deleteThread removes both thread registration and local route.
+      yield* relay.deleteThread(threadId);
+      expect(yield* relay.read(threadId)).toEqual([]);
+      const afterDelete = yield* Effect.promise(() => fetch(localUrl, { method: "POST" }));
+      expect(afterDelete.status).toBe(404);
+    }).pipe(Effect.provide(ThreadMcpServers.layer(new Set([origin]))));
+  }),
+);

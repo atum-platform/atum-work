@@ -8,7 +8,6 @@ import { memo, useState } from "react";
 
 import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
-import { useWorkLanguage } from "../../atum/workProjects";
 import { textDirection } from "~/textDirection";
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
@@ -66,10 +65,6 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
   const gt = useGT();
   const m = useMessages();
   const { group, collapsed, hiddenThreads } = props;
-  const work = useWorkLanguage();
-  const newLabel = work
-    ? gt`New session in ${{ project: group.displayName }}`
-    : gt`New thread in ${{ project: group.displayName }}`;
   const [dragOver, setDragOver] = useState(false);
   const [cutOffName, setCutOffName] = useState<string | null>(null);
   const canDrop =
@@ -210,11 +205,17 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
               data-sidebar-action-for={rowId}
               size="icon-xs"
               variant="ghost-muted"
-              aria-label={newLabel}
+              aria-label={gt`New thread in ${{ project: group.displayName }}`}
               onClick={() => props.onNewThread(group)}
             />
           }
-          label={newLabel}
+          label={
+            <>
+              <T>
+                New thread in <Var>{group.displayName}</Var>
+              </T>
+            </>
+          }
         >
           <PlusIcon aria-hidden />
         </SharedTooltipTrigger>

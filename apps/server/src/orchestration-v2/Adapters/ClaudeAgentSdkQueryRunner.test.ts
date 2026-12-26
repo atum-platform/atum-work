@@ -1,5 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- the fake CLI and its leftover child are real processes.
-import * as ClaudeSdk from "@anthropic-ai/claude-agent-sdk";
+import type * as ClaudeSdk from "@anthropic-ai/claude-agent-sdk";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -7,7 +7,6 @@ import * as NodePath from "node:path";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import { vi } from "vite-plus/test";
 import { ProviderSessionId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -198,35 +197,6 @@ const resumedMcpQueryInput = {
     },
   },
 } satisfies ClaudeAgentSdkQueryOpenInput;
-
-it.effect("registers a relay loopback URL only on the Claude control channel", () =>
-  Effect.gen(function* () {
-    const setMcpServers = vi.fn(async () => ({ added: ["relay"], removed: [], errors: {} }));
-    const query = vi.spyOn(ClaudeSdk, "query").mockImplementation(
-      () =>
-        ({
-          initializationResult: async () => ({}),
-          setMcpServers,
-          close: vi.fn(),
-        }) as unknown as ClaudeSdk.Query,
-    );
-    yield* Effect.addFinalizer(() => Effect.sync(() => query.mockRestore()));
-    const runner = yield* ClaudeAgentSdkQueryRunner;
-    const relay = {
-      type: "http",
-      url: "http://127.0.0.1:3774/fixture-relay-capability",
-      timeout: 7_200_000,
-    } as const;
-    const session = yield* runner.open({
-      ...resumedMcpQueryInput,
-      options: { ...resumedMcpQueryInput.options, mcpServers: { relay } },
-    });
-    yield* Effect.addFinalizer(() => session.close.pipe(Effect.orDie));
-    assert.isUndefined(query.mock.calls[0]?.[0].options?.mcpServers);
-    assert.notInclude(JSON.stringify(query.mock.calls[0]?.[0].options), relay.url);
-    assert.deepEqual(setMcpServers.mock.calls, [[{ relay }]]);
-  }).pipe(Effect.provide(realQueryRunner)),
-);
 
 it.effect("resumes a session whose history exceeds the status-probe output limit", () =>
   Effect.gen(function* () {

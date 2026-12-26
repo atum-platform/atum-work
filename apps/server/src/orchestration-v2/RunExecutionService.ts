@@ -1402,12 +1402,14 @@ export const layer: Layer.Layer<
           isNormalUserTurn &&
           workPresentation &&
           (effectivePanelContext !== undefined || (pendingJournal?.entries.length ?? 0) > 0)
-            ? formatActivePanelAppContext(effectivePanelContext, turnWorkspaceCwd, {
-                pendingUserEdits: pendingJournal?.entries,
-                onIncluded: (seq) => {
-                  deliveredThrough = seq;
-                },
-              })
+            ? yield* Effect.promise(() =>
+                formatActivePanelAppContext(effectivePanelContext, turnWorkspaceCwd, {
+                  pendingUserEdits: pendingJournal?.entries,
+                  onIncluded: (seq) => {
+                    deliveredThrough = seq;
+                  },
+                }),
+              )
             : undefined;
         // C7: Best-effort turn-start history clones for open files in view state (capped at 32).
         if (

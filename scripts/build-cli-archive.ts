@@ -169,7 +169,9 @@ export const stageRuntimeExternals = Effect.fn("stageRuntimeExternals")(function
   }
   const selectedExternals = selectCliRuntimeExternalDependencies(serverDependencies);
   const dependencies = {
-    ...(input.atumWorkSlim ? filterAtumWorkRuntimeExternals(selectedExternals) : selectedExternals),
+    ...(input.atumWorkSlim
+      ? filterAtumWorkRuntimeExternals(selectedExternals, { platform: input.platform })
+      : selectedExternals),
     ...resolveFffNativeDependencies(input.platform, input.arch, fffNodeVersion),
     "@betteroffice/agents": "0.4.0",
   };
@@ -464,6 +466,15 @@ export const signMacArchiveContents = Effect.fn("signMacArchiveContents")(functi
     )
     .map((entry) => path.join(input.contentDir, entry));
 
+  // Strip local symbols (-x keeps all global/N-API exports) from staged native addons/helpers
+  // before codesign, leaving the Node SEA executable untouched so its embedded blob stays intact.
+  for (const target of libraries) {
+    yield* runCommand(
+      ChildProcess.make("strip", ["-x", target]),
+      `strip -x ${path.relative(input.contentDir, target)}`,
+    );
+  }
+
   for (const target of [...libraries, input.executablePath]) {
     yield* runCommand(
       ChildProcess.make("codesign", [
@@ -678,6 +689,8 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
   const pruned = yield* Effect.promise(() =>
     pruneBetterOfficeServerDuplicates(path.join(contentDir, "node_modules"), {
       linkClientFonts: input.platform === "mac" && Option.isSome(input.noticeDir),
+      platform: input.platform,
+      atumWorkSlim: input.atumWorkSlim ?? false,
     }),
   );
   if (pruned.bytesReclaimed > 0) {
@@ -749,14 +762,23 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
   } else {
     // npm rejects Linux hardlink entries; macOS pnpm clones and bsdtar lacks this flag.
     yield* runCommand(
-      ChildProcess.make("tar", [
-        ...(input.platform === "linux" ? ["--hard-dereference"] : []),
-        "-czf",
-        archivePath,
-        "-C",
-        stageRoot,
-        stem,
-      ]),
+      ChildProcess.make(
+        "tar",
+        [
+          ...(input.platform === "linux" ? ["--hard-dereference"] : []),
+          "-czf",
+          archivePath,
+          "-C",
+          stageRoot,
+          stem,
+        ],
+        {
+          env: {
+            ...process.env,
+            GZIP: "-9",
+          },
+        },
+      ),
       "tar (gzip)",
     );
   }

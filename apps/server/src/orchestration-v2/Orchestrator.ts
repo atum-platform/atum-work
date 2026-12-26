@@ -110,11 +110,11 @@ import {
   scheduledRunTaskId,
   turnItemsSinceContextBoundary,
 } from "./contextBoundary.ts";
+import { isPlaceholderThreadTitle } from "./placeholderThreadTitle.ts";
 import {
-  isPlaceholderThreadTitle,
   isUntitledThreadTitle,
   LEGACY_WORK_STARTER_THREAD_TITLE,
-} from "./placeholderThreadTitle.ts";
+} from "./workUntitledThreadTitle.ts";
 import { combinePullRequestWatchWakes, type PullRequestWatchWake } from "./pullRequestWatch.ts";
 import { outputRequestProblem } from "./runOutput.ts";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";

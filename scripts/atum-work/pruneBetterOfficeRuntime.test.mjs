@@ -206,4 +206,138 @@ test("slim externals keep dictation and read-aloud alongside Playwright, native 
     "playwright-core",
     "transcribe-cpp",
   ]);
+
+  const macFiltered = filterAtumWorkRuntimeExternals(
+    {
+      ...input,
+      "@yuuang/ffi-rs-darwin-arm64": "1.3.2",
+      "@koromix/koffi-darwin-arm64": "3.3.6",
+    },
+    { platform: "mac" },
+  );
+  NodeAssert.deepEqual(Object.keys(macFiltered).toSorted(), [
+    "@betteroffice/agents",
+    "@breezystack/lamejs",
+    "@cursor/sdk",
+    "@ff-labs/fff-node",
+    "@napi-rs/keyring",
+    "@transcribe-cpp/darwin-arm64-metal",
+    "node-pty",
+    "playwright-core",
+    "transcribe-cpp",
+  ]);
+});
+
+test("Wave 3 slimming prunes @cursor/sdk bundled+esm, Playwright vite UI, zod/src, C++ sources, conpty, and NotoSerifSC/NotoSansKR while preserving all protected assets", async () => {
+  const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "atum-wave3-prune-"));
+  try {
+    const nm = NodePath.join(root, "node_modules");
+    const write = async (rel, content) => {
+      const full = NodePath.join(nm, rel);
+      await NodeFSP.mkdir(NodePath.dirname(full), { recursive: true });
+      await NodeFSP.writeFile(full, content);
+    };
+
+    // Protected assets (MUST NEVER be pruned)
+    await write("transcribe-cpp/index.js", "export const transcribe = true;");
+    await write("@transcribe-cpp/darwin-arm64-metal/transcribe.node", "metal-addon");
+    await write("@breezystack/lamejs/lame.min.js", "lame");
+    await write("playwright-core/lib/coreBundle.js", "core");
+    await write("playwright-core/lib/utilsBundle.js", "utils");
+    await write("playwright-core/browsers.json", '{"browsers":[]}');
+    await write("playwright-core/lib/tools/skills/playwright-cli/SKILL.md", "# Skill");
+    await write("@betteroffice/docx-native-darwin-arm64/docx.node", "docx-native");
+    await write("@betteroffice/pptx-native-darwin-arm64/pptx.node", "pptx-native");
+    await write("@betteroffice/xlsx-native-darwin-arm64/xlsx.node", "xlsx-native");
+    await write("@betteroffice/fonts-cjk/assets/NotoSansSC-Regular.otf.zst", "sans-sc");
+    await write("@betteroffice/fonts-cjk/assets/NotoSansTC-Regular.otf.zst", "sans-tc");
+    await write("@betteroffice/fonts-cjk/assets/NotoSansJP-Regular.otf.zst", "sans-jp");
+    await write("@cursor/sdk/dist/cjs/index.js", "cjs-entry");
+
+    // Prunable Wave 3 targets
+    await write("@cursor/sdk/dist/bundled/index.js", "bun-only");
+    await write("@cursor/sdk/dist/esm/index.js", "esm-unused");
+    await write("playwright-core/lib/vite/traceViewer/index.html", "<html/>");
+    await write("playwright-core/lib/vite/dashboard/app.js", "dash");
+    await write("playwright-core/lib/vite/recorder/app.js", "rec");
+    await write("playwright-core/lib/vite/htmlReport/index.html", "<html/>");
+    await write("zod/src/index.ts", "export const z = 1;");
+    await write("zod/v4/index.js", "export const z = 1;");
+    await write("node-pty/third_party/conpty/conpty.cc", "win");
+    await write("node-pty/src/unix/pty.cc", "src");
+    await write("node-addon-api/napi.h", "// header");
+    await write("ffi-rs/index.js", "ffi");
+    await write("@yuuang/ffi-rs-darwin-arm64/index.node", "bin");
+    await write("koffi/index.js", "koffi");
+    await write("@koromix/koffi-darwin-arm64/koffi.node", "bin");
+    await write("@betteroffice/fonts-cjk/assets/NotoSerifSC-Regular.otf.zst", "serif-sc-big");
+    await write("@betteroffice/fonts-cjk/assets/NotoSansKR-Regular.otf.zst", "sans-kr-big");
+    await write("@betteroffice/fonts-cjk/assets/NotoSansKR-Regular/core.zst", "kr-slice");
+
+    await pruneBetterOfficeServerDuplicates(nm, {
+      linkClientFonts: true,
+      platform: "mac",
+      atumWorkSlim: true,
+    });
+
+    const exists = async (rel) =>
+      NodeFSP.access(NodePath.join(nm, rel)).then(
+        () => true,
+        () => false,
+      );
+
+    // Every protected asset remains 100% intact
+    for (const keep of [
+      "transcribe-cpp/index.js",
+      "@transcribe-cpp/darwin-arm64-metal/transcribe.node",
+      "@breezystack/lamejs/lame.min.js",
+      "playwright-core/lib/coreBundle.js",
+      "playwright-core/lib/utilsBundle.js",
+      "playwright-core/browsers.json",
+      "playwright-core/lib/tools/skills/playwright-cli/SKILL.md",
+      "@betteroffice/docx-native-darwin-arm64/docx.node",
+      "@betteroffice/pptx-native-darwin-arm64/pptx.node",
+      "@betteroffice/xlsx-native-darwin-arm64/xlsx.node",
+      "@betteroffice/fonts-cjk/assets/NotoSansSC-Regular.otf.zst",
+      "@betteroffice/fonts-cjk/assets/NotoSansTC-Regular.otf.zst",
+      "@betteroffice/fonts-cjk/assets/NotoSansJP-Regular.otf.zst",
+      "@cursor/sdk/dist/cjs/index.js",
+      "zod/v4/index.js",
+    ]) {
+      NodeAssert.equal(await exists(keep), true, `protected asset must stay: ${keep}`);
+    }
+
+    // NotoSerifSC is hardlinked to NotoSansSC (same inode, zero duplicate archive bytes)
+    const sansStat = await NodeFSP.lstat(
+      NodePath.join(nm, "@betteroffice/fonts-cjk/assets/NotoSansSC-Regular.otf.zst"),
+    );
+    const serifStat = await NodeFSP.lstat(
+      NodePath.join(nm, "@betteroffice/fonts-cjk/assets/NotoSerifSC-Regular.otf.zst"),
+    );
+    NodeAssert.equal(serifStat.ino, sansStat.ino);
+
+    // Every prunable target is gone
+    for (const gone of [
+      "@cursor/sdk/dist/bundled",
+      "@cursor/sdk/dist/esm",
+      "playwright-core/lib/vite/traceViewer",
+      "playwright-core/lib/vite/dashboard",
+      "playwright-core/lib/vite/recorder",
+      "playwright-core/lib/vite/htmlReport",
+      "zod/src",
+      "node-pty/third_party/conpty",
+      "node-pty/src",
+      "node-addon-api/napi.h",
+      "ffi-rs",
+      "@yuuang",
+      "koffi",
+      "@koromix",
+      "@betteroffice/fonts-cjk/assets/NotoSansKR-Regular.otf.zst",
+      "@betteroffice/fonts-cjk/assets/NotoSansKR-Regular",
+    ]) {
+      NodeAssert.equal(await exists(gone), false, `prunable target must be removed: ${gone}`);
+    }
+  } finally {
+    await NodeFSP.rm(root, { recursive: true, force: true });
+  }
 });

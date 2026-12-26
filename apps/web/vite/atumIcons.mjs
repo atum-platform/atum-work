@@ -1,13 +1,40 @@
 import * as NodeFS from "node:fs";
 import * as NodeURL from "node:url";
-const map = JSON.parse(
-  NodeFS.readFileSync(new URL("../src/atum/atum-icon-map.json", import.meta.url)),
-);
-const shimPath = NodeURL.fileURLToPath(new URL("../src/atum/lucide-phosphor.tsx", import.meta.url));
+
+const root = new URL("../src/atum/", import.meta.url);
+const map = JSON.parse(NodeFS.readFileSync(new URL("atum-icon-map.json", root), "utf8"));
+const kit = JSON.parse(NodeFS.readFileSync(new URL("phosphor-icons.json", root), "utf8"));
+const runtimePath = NodeURL.fileURLToPath(new URL("lucide-phosphor.tsx", root));
+const VIRTUAL_ICONS_ID = "\0atum-lucide-phosphor.js";
+
+export function generateAtumIconsModule() {
+  const lines = [
+    `import { icon, kitSpinner } from ${JSON.stringify(runtimePath)};`,
+    `export { createLucideIcon } from ${JSON.stringify(runtimePath)};`,
+  ];
+  for (const [name, row] of Object.entries(map)) {
+    if (row.name === "spinner") {
+      lines.push(
+        `export const ${name} = kitSpinner(${JSON.stringify(name)});`,
+        `export const ${name}Icon = ${name};`,
+      );
+      continue;
+    }
+    const paths = kit[row.weight ?? "light"]?.[row.name];
+    if (!paths) throw new Error(`Missing Kit glyph ${name}: ${row.name}`);
+    lines.push(
+      `export const ${name} = icon(${JSON.stringify(name)}, ${JSON.stringify(paths)}, ${!!row.mirror});`,
+      `export const ${name}Icon = ${name};`,
+    );
+  }
+  return `${lines.join("\n")}\n`;
+}
+
 export const atumIconAlias = {
   find: /^lucide-react$/,
-  replacement: shimPath,
+  replacement: VIRTUAL_ICONS_ID,
 };
+
 export function checkAtumIconImports(source, file) {
   if (
     /import\s+(?!type\b)(?:\*\s+as\s+\w+|\w+)\s+from\s*["']lucide-react["']|import\s*\(["']lucide-react["']\)/s.test(
@@ -32,6 +59,7 @@ export function checkAtumIconImports(source, file) {
     }
   }
 }
+
 export function checkAtumIconDirectory(
   srcDir = NodeURL.fileURLToPath(new URL("../src", import.meta.url)),
 ) {
@@ -50,15 +78,12 @@ export function checkAtumIconDirectory(
   }
   visit(srcDir);
 }
+
 export function atumIconsPlugin() {
+  let cachedModule = null;
   return {
     name: "atum-icons",
     enforce: "pre",
-    async buildStart() {
-      if (!NodeFS.existsSync(shimPath)) {
-        await import("../scripts/build-atum-icons.mjs");
-      }
-    },
     resolveId(source, importer) {
       if (source !== "lucide-react") return null;
       if (
@@ -68,7 +93,12 @@ export function atumIconsPlugin() {
       ) {
         return null;
       }
-      return shimPath;
+      return VIRTUAL_ICONS_ID;
+    },
+    load(id) {
+      if (id !== VIRTUAL_ICONS_ID) return null;
+      cachedModule ??= generateAtumIconsModule();
+      return cachedModule;
     },
   };
 }

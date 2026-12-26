@@ -1,7 +1,8 @@
 // Effect FileSystem has no API for filesystem capacity.
-// @effect-diagnostics-next-line nodeBuiltinImport:off
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Uses node:os and node:path to locate Kiro CLI profile files.
 import * as NodeFSP from "node:fs/promises";
 import { ProviderSetupError } from "@t3tools/contracts";
+import type { AnyProviderDriver } from "@t3tools/provider-core/server/driver";
 import { KiroDriver } from "@t3tools/provider-kiro/server";
 import {
   AcpRegistryCatalog,
@@ -140,3 +141,15 @@ export const AtumKiroDriver = {
     return { ...base, auth };
   }),
 };
+
+/**
+ * Replaces the stock Kiro driver slot in `BUILT_IN_DRIVERS` during server startup so upstream
+ * `builtInDrivers.ts` stays unmodified while Atum Work keeps macOS Kiro setup support.
+ */
+export function installAtumKiroDriver<Env>(drivers: ReadonlyArray<AnyProviderDriver<Env>>): void {
+  const mutable = drivers as Array<AnyProviderDriver<Env>>;
+  const index = mutable.findIndex((driver) => (driver as unknown) === (KiroDriver as unknown));
+  if (index !== -1) {
+    mutable[index] = AtumKiroDriver as unknown as AnyProviderDriver<Env>;
+  }
+}

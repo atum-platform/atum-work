@@ -405,6 +405,9 @@ export default defineConfig({
       // The Work copy-lock test verifies this vendored source byte for byte.
       "docs/atum/copy/work-cowork-w2b-copy-lock-20261214.md",
       "docs/atum/copy/work-cowork-w3-copy-lock-20261214.md",
+      // Compact 1-line-per-key locked 5-locale JSON tables.
+      "apps/web/src/atum/workCoworkW2bCopyTable.json",
+      "apps/web/src/atum/workCoworkW3CopyTable.json",
       ".alchemy",
       "dist",
       "dist-electron",

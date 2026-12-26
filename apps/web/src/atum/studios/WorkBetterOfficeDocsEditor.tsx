@@ -57,6 +57,7 @@ import {
   StudioLoading,
   StudioSaveStatus,
   StudioWorkerHost,
+  wrapStudioCommandStore,
   type WorkOfficeStudioBaseProps,
 } from "./WorkOfficeStudioShell";
 import { useBindWorkStudioHandlers, useWorkStudioSession } from "./useWorkStudioSession";
@@ -223,15 +224,10 @@ function trackCommands(
   store: DocxCommandStore,
   onExecute: (commandId: string) => void,
 ): DocxCommandStore {
-  return {
-    getDescriptor: store.getDescriptor.bind(store),
-    getState: store.getState.bind(store),
-    subscribe: store.subscribe.bind(store),
-    execute: ((id: string, args: unknown) => {
-      onExecute(id);
-      return store.execute(id as never, args as never);
-    }) as unknown as DocxCommandStore["execute"],
-  };
+  return wrapStudioCommandStore(store, (id, args) => {
+    onExecute(id);
+    return store.execute(id as never, args as never);
+  });
 }
 
 export default function WorkBetterOfficeDocsEditor(props: WorkBetterOfficeDocsEditorProps) {

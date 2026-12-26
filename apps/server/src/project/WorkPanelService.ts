@@ -22,6 +22,7 @@ import {
   type WorkUserEditEntry,
   type WorkUserEditInput,
 } from "@t3tools/contracts";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -29,7 +30,6 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
-import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
@@ -737,8 +737,9 @@ const make = Effect.fn("WorkPanelService.make")(function* (sql: SqlClient.SqlCli
   const memoryStateByThreadId = new Map<ThreadId, ThreadWorkspaceState>();
   const presenceByThreadId = new Map<ThreadId, Map<string, WorkPanelPresence>>();
   const activeTurnConnectionByThreadId = new Map<ThreadId, string>();
+  const disconnectedTurnConnections = new Set<string>();
   const lastSeqByConnectionThread = new Map<string, ConnectionSeqRecord>();
-  const threadLocks = new Map<ThreadId, { readonly gate: Semaphore.Semaphore; pending: number }>();
+  const threadLock = yield* KeyedLock.make<ThreadId>();
   const openFilePubSub = yield* PubSub.unbounded<WorkPanelOpenRequest>();
   const statePubSub = yield* PubSub.unbounded<StateBroadcastEvent>();
   const renamedPubSub = yield* PubSub.unbounded<WorkPanelRenamedEvent>();
@@ -746,26 +747,33 @@ const make = Effect.fn("WorkPanelService.make")(function* (sql: SqlClient.SqlCli
   const withThreadLock = <A, E, R>(
     threadId: ThreadId,
     effect: Effect.Effect<A, E, R>,
-  ): Effect.Effect<A, E, R> =>
-    Effect.acquireUseRelease(
-      Effect.sync(() => {
-        const entry = threadLocks.get(threadId) ?? {
-          gate: Semaphore.makeUnsafe(1),
-          pending: 0,
-        };
-        entry.pending += 1;
-        threadLocks.set(threadId, entry);
-        return entry;
-      }),
-      (entry) => entry.gate.withPermits(1)(effect),
-      (entry) =>
-        Effect.sync(() => {
-          entry.pending -= 1;
-          if (entry.pending === 0 && threadLocks.get(threadId) === entry) {
-            threadLocks.delete(threadId);
-          }
-        }),
-    );
+  ): Effect.Effect<A, E, R> => threadLock.withLock(threadId, effect);
+
+  const boundActiveTurnConnections = () => {
+    if (activeTurnConnectionByThreadId.size <= MAX_TRACKED_THREADS) return;
+    // Evict disconnected leases first, then oldest entries overall.
+    for (const [threadId, connId] of activeTurnConnectionByThreadId) {
+      if (disconnectedTurnConnections.has(connId)) {
+        activeTurnConnectionByThreadId.delete(threadId);
+        if (activeTurnConnectionByThreadId.size <= MAX_TRACKED_THREADS) return;
+      }
+    }
+    for (const oldest of activeTurnConnectionByThreadId.keys()) {
+      activeTurnConnectionByThreadId.delete(oldest);
+      if (activeTurnConnectionByThreadId.size <= MAX_TRACKED_THREADS) break;
+    }
+  };
+
+  const setActiveTurnConnection = (threadId: ThreadId, connectionId: string | undefined) => {
+    if (connectionId === undefined) {
+      activeTurnConnectionByThreadId.delete(threadId);
+      return;
+    }
+    disconnectedTurnConnections.delete(connectionId);
+    activeTurnConnectionByThreadId.delete(threadId);
+    activeTurnConnectionByThreadId.set(threadId, connectionId);
+    boundActiveTurnConnections();
+  };
 
   const setLegacyTracked = (threadId: ThreadId, panel: ActivePanelContext) => {
     legacyPanelByThreadId.delete(threadId);
@@ -1020,8 +1028,18 @@ const make = Effect.fn("WorkPanelService.make")(function* (sql: SqlClient.SqlCli
             presenceByThreadId.delete(threadId);
           }
         }
-        // A turn's lease outlives socket presence. Keep the disconnected id until the
-        // next turn replaces it so a sole remaining editor cannot inherit the request.
+        // A turn's lease outlives socket presence so a sole remaining editor cannot inherit an
+        // in-flight request, while bounding disconnected leases to prevent unbounded map growth.
+        disconnectedTurnConnections.add(connectionId);
+        boundActiveTurnConnections();
+        if (disconnectedTurnConnections.size > MAX_TRACKED_THREADS) {
+          const retained = new Set(activeTurnConnectionByThreadId.values());
+          for (const staleConn of disconnectedTurnConnections) {
+            if (!retained.has(staleConn)) {
+              disconnectedTurnConnections.delete(staleConn);
+            }
+          }
+        }
         const prefix = `${connectionId}\0`;
         for (const key of lastSeqByConnectionThread.keys()) {
           if (key.startsWith(prefix)) {
@@ -1090,18 +1108,13 @@ const make = Effect.fn("WorkPanelService.make")(function* (sql: SqlClient.SqlCli
     recordContext: Effect.fn("WorkPanelService.recordContext")((threadId, panel) =>
       Effect.sync(() => {
         setLegacyTracked(threadId, panel);
-        if (panel.connectionId === undefined) activeTurnConnectionByThreadId.delete(threadId);
-        else activeTurnConnectionByThreadId.set(threadId, panel.connectionId);
+        setActiveTurnConnection(threadId, panel.connectionId);
       }),
     ),
     recordTurnConnection: Effect.fn("WorkPanelService.recordTurnConnection")(
       (threadId, connectionId) =>
         Effect.sync(() => {
-          if (connectionId === undefined) {
-            activeTurnConnectionByThreadId.delete(threadId);
-          } else {
-            activeTurnConnectionByThreadId.set(threadId, connectionId);
-          }
+          setActiveTurnConnection(threadId, connectionId);
         }),
     ),
     getTurnConnection: Effect.fn("WorkPanelService.getTurnConnection")((threadId) =>

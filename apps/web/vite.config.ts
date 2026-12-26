@@ -3,6 +3,8 @@ import * as NodeZlib from "node:zlib";
 import { atumIconsPlugin } from "./vite/atumIcons.mjs";
 import { atumClerkPlugin } from "./vite/atumClerk.mjs";
 import { atumI18nPlugin } from "./vite/atumI18n.mjs";
+import { atumSlimAssetsPlugin, atumSlimAssetsWorkerPlugin } from "./vite/atumSlimAssets.mjs";
+import { atumWorkOverridesPlugin } from "./vite/atumWorkOverrides.mjs";
 import react from "@vitejs/plugin-react";
 import { tanstackRouter } from "@tanstack/router-plugin/vite";
 import compression from "compression";
@@ -618,15 +620,23 @@ export default defineConfig(({ command, mode }) => {
     (command === "build" && !builtDev
       ? resolveTaggedSourceVersion(`${import.meta.dirname}/../..`, pkg.version)
       : pkg.version);
+  const useAtumWorkOverrides =
+    command === "build"
+      ? process.env.VITE_ATUM_WORK_BUILD === "1"
+      : process.env.VITE_ATUM_WORK_BUILD !== "0";
   return {
     run: {
       tasks: {},
     },
     assetsInclude: ["**/*.wasm"],
     plugins: [
+      useAtumWorkOverrides
+        ? atumWorkOverridesPlugin({ workBuild: process.env.VITE_ATUM_WORK_BUILD === "1" })
+        : undefined,
       process.env.VITE_ATUM_WORK_BUILD === "1" ? atumIconsPlugin() : undefined,
       process.env.VITE_ATUM_WORK_BUILD === "1" ? atumClerkPlugin() : undefined,
       process.env.VITE_ATUM_WORK_BUILD === "1" ? atumI18nPlugin() : undefined,
+      process.env.VITE_ATUM_WORK_BUILD === "1" ? atumSlimAssetsPlugin() : undefined,
       bootstrapTitlePlugin(),
       devCompressionPlugin(),
       desktopFrontendPlugin(),
@@ -773,7 +783,13 @@ export default defineConfig(({ command, mode }) => {
         },
       },
     },
-    worker: { format: "es", plugins: () => [wholeCjkFontsOnlyPlugin()] },
+    worker: {
+      format: "es",
+      plugins: () => [
+        wholeCjkFontsOnlyPlugin(),
+        ...(process.env.VITE_ATUM_WORK_BUILD === "1" ? [atumSlimAssetsWorkerPlugin()] : []),
+      ],
+    },
     test: {
       projects: [
         ...(namesUnitTest === false ? [] : [defineProject(unitTestProject)]),

@@ -141,9 +141,6 @@ type SettingsNavGroup = {
   readonly paths: ReadonlyArray<SettingsPath>;
 };
 
-const CONNECTIONS_GROUP_HEADING = msg("Connections");
-const ATUM_CONNECTIONS_GROUP_HEADING = msg("Machines & access");
-
 /** Sidebar order. A group with a hidden heading is set apart on screen by space alone. */
 const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
   {
@@ -175,7 +172,7 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
     paths: ["/settings/projects", "/settings/source-control", "/settings/worktrees"],
   },
   {
-    heading: CONNECTIONS_GROUP_HEADING,
+    heading: msg("Connections"),
     paths: ["/settings/connections", "/settings/access", "/settings/secrets"],
   },
   {
@@ -192,10 +189,10 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
 export function settingsNavGroups(
   hasSecretProvidersEnvironment: boolean,
   hasMcpGatewayEnvironment: boolean,
-  atumWorkBuild = import.meta.env.VITE_ATUM_WORK_BUILD === "1",
 ) {
-  const key = `${hasSecretProvidersEnvironment ? 1 : 0}${hasMcpGatewayEnvironment ? 1 : 0}`;
-  return (atumWorkBuild ? ATUM_NAV_GROUPS_BY_AVAILABILITY : NAV_GROUPS_BY_AVAILABILITY)[key]!;
+  return NAV_GROUPS_BY_AVAILABILITY[
+    `${hasSecretProvidersEnvironment ? 1 : 0}${hasMcpGatewayEnvironment ? 1 : 0}`
+  ]!;
 }
 
 const navGroupsWithout = (hidden: ReadonlySet<string>) =>
@@ -204,27 +201,12 @@ const navGroupsWithout = (hidden: ReadonlySet<string>) =>
     paths: group.paths.filter((path) => !hidden.has(path)),
   }));
 
-const withAtumGroupHeadings = (groups: ReturnType<typeof navGroupsWithout>) =>
-  groups.map((group) =>
-    group.heading === CONNECTIONS_GROUP_HEADING
-      ? { ...group, heading: ATUM_CONNECTIONS_GROUP_HEADING }
-      : group,
-  );
-
 /** Built once per combination, so the sidebar gets a stable list. */
 const NAV_GROUPS_BY_AVAILABILITY: Readonly<Record<string, ReturnType<typeof navGroupsWithout>>> = {
   "11": navGroupsWithout(new Set()),
   "10": navGroupsWithout(new Set(["/settings/tools"])),
   "01": navGroupsWithout(new Set(["/settings/secrets"])),
   "00": navGroupsWithout(new Set(["/settings/secrets", "/settings/tools"])),
-};
-const ATUM_NAV_GROUPS_BY_AVAILABILITY: Readonly<
-  Record<string, ReturnType<typeof navGroupsWithout>>
-> = {
-  "11": withAtumGroupHeadings(NAV_GROUPS_BY_AVAILABILITY["11"]!),
-  "10": withAtumGroupHeadings(NAV_GROUPS_BY_AVAILABILITY["10"]!),
-  "01": withAtumGroupHeadings(NAV_GROUPS_BY_AVAILABILITY["01"]!),
-  "00": withAtumGroupHeadings(NAV_GROUPS_BY_AVAILABILITY["00"]!),
 };
 
 export function keybindingSearchAnchorId<Command extends KeybindingCommand>(command: Command) {
@@ -1283,14 +1265,6 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
-    id: "provider-fallback",
-    title: msg("When a plan runs out"),
-    to: "/settings/providers",
-    searchTerms: [
-      msg("switch provider fallback order usage limit plan runs out automatic chatgpt claude"),
-    ],
-  },
-  {
     id: "usage-providers",
     title: msg("Usage providers"),
     to: "/settings/providers",
@@ -1944,8 +1918,6 @@ export function settingsForThisPlatform(
   const platform = typeof navigator === "undefined" ? "" : navigator.platform;
   return items.filter(
     (item) =>
-      (import.meta.env.VITE_ATUM_WORK_BUILD !== "1" ||
-        (item.id !== "mobile-app" && item.id !== "cli-command")) &&
       (isElectron || item.desktopOnly !== true) &&
       (!item.releaseChannelOnly || isElectron || HOSTED_APP_CHANNEL !== null) &&
       (!item.macOnly || isMacPlatform(platform)) &&
