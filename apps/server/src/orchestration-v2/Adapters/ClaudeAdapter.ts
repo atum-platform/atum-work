@@ -262,12 +262,12 @@ import {
   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
   t3CodeOrchestrationInstructions,
-  workOrchestrationInstructions,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
 import {
-  buildRuntimeInstructions,
+  buildAtumRuntimeInstructions as buildRuntimeInstructions,
   isNonGitWorkWorkspace,
-} from "@t3tools/provider-core/server/runtimeInstructions";
+  workOrchestrationInstructions,
+} from "@t3tools/shared/workInstructions";
 import {
   mcpToolPresentation,
   normalizeMcpText,
@@ -314,7 +314,7 @@ import {
   type ClaudeAgentSdkQueryOpenInput,
   type ClaudeAgentSdkQueryOptions,
   type ClaudeAgentSdkQueryRunnerShape,
-  type ClaudeAgentSdkQuerySession,
+  type ClaudeAgentSdkQuerySession as BaseClaudeAgentSdkQuerySession,
   type ClaudeAgentSdkSessionForkInput,
   type ClaudeAgentSdkSubagentLookupInput,
   type ClaudeAgentSdkThreadIdentity,
@@ -328,6 +328,12 @@ import {
   resolveClaudeModeAvailability,
   type ClaudeBypassAvailability,
 } from "./ClaudeModeAvailability.ts";
+
+type ClaudeAgentSdkQuerySession = BaseClaudeAgentSdkQuerySession & {
+  readonly setMcpServers?: (
+    servers: NonNullable<ClaudeQueryOptions["mcpServers"]>,
+  ) => Effect.Effect<boolean>;
+};
 
 export {
   CLAUDE_DEFAULT_INSTANCE_ID,

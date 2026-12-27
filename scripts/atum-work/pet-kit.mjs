@@ -1,4 +1,4 @@
-// Syncs and verifies vendored Atum Kit pet files (`apps/web/src/atum/pet-kit/pet/**`) byte-for-byte
+// Syncs and verifies vendored Atum Kit pet files (`apps/web/vendor/pet-kit/pet/**`) byte-for-byte
 // from `atum-desktop`'s `packages/atum-kit/pet/**` so `atum-work` builds standalone.
 // Usage: node scripts/atum-work/pet-kit.mjs --check | --sync <atum-desktop-repo> [ref=origin/main]
 import * as NodeAssert from "node:assert/strict";
@@ -9,7 +9,7 @@ import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
 const repo = NodePath.resolve(import.meta.dirname, "../..");
-const kitRoot = NodePath.join(repo, "apps/web/src/atum/pet-kit");
+const kitRoot = NodePath.join(repo, "apps/web/vendor/pet-kit");
 const vendoredPetDir = NodePath.join(kitRoot, "pet");
 const provenancePath = NodePath.join(kitRoot, "provenance.json");
 const UPSTREAM_PREFIX = "packages/atum-kit/pet/";

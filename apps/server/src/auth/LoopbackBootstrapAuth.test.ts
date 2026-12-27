@@ -40,7 +40,11 @@ import * as EnvironmentAuth from "./EnvironmentAuth.ts";
 import * as AuthHttp from "./http.ts";
 import * as RpcAuthorization from "./RpcAuthorization.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
-import { isDirectLoopbackRequest } from "./utils.ts";
+import { isDirectLoopbackRequest, readRemoteAddressFromSource } from "../atum/directLoopback.ts";
+import {
+  layerAuthSessionsRoute,
+  wrapAuthenticatedAuthForAtum,
+} from "../atum/desktopBootstrapHttp.ts";
 
 const STATIC_BOOTSTRAP_TOKEN = "desktop-loopback-bootstrap-secret-token";
 const ROTATING_BOOTSTRAP_SECRET = "desktop-loopback-hmac-secret";
@@ -79,13 +83,18 @@ const makeBaseAuthDependencies = (overrides: {
     Layer.provide(NodeServices.layer),
   );
 
-  const routesLayer = HttpApiBuilder.layer(LoopbackAuthTestApi).pipe(
-    Layer.provide([AuthHttp.layer, ConnectHttp.layer]),
-    Layer.provide(AuthHttp.layerAuthenticatedAuth),
+  const routesLayer = Layer.merge(
+    HttpApiBuilder.layer(LoopbackAuthTestApi).pipe(
+      Layer.provide([AuthHttp.layer, ConnectHttp.layer]),
+      Layer.provide(wrapAuthenticatedAuthForAtum(AuthHttp.layerAuthenticatedAuth)),
+    ),
+    layerAuthSessionsRoute,
+  ).pipe(
     Layer.provide(CloudLink.layer),
     Layer.provide(ServerSettings.ServerSettingsService.layerTest()),
     Layer.provide(EnvironmentKeys.layer),
     Layer.provide(
+      // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Exercise the real auth routes without launching cloud or relay services.
       Layer.mock(ConnectReachability.ConnectReachability)({ latest: () => Effect.succeedNone }),
     ),
     Layer.provideMerge(EnvironmentAuth.layer),
@@ -93,6 +102,7 @@ const makeBaseAuthDependencies = (overrides: {
       ManagedPolicy.layerTest(),
       SqlitePersistence.layerMemory,
       ServerEnvironment.layerIdentity,
+      // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Exercise the real auth routes without launching cloud or relay services.
       Layer.mock(ServerEnvironment.ServerEnvironment)({
         getDescriptor: Effect.succeed({
           environmentId: EnvironmentId.make("env:loopback-test"),
@@ -102,10 +112,13 @@ const makeBaseAuthDependencies = (overrides: {
           capabilities: { repositoryIdentity: true, loopbackBootstrapAuth: true },
         }),
       }),
+      // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Exercise the real auth routes without launching cloud or relay services.
       Layer.mock(ManagedEndpointRuntime.CloudManagedEndpointRuntime)({
         withLinkStateLock: (effect) => effect,
       }),
+      // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Exercise the real auth routes without launching cloud or relay services.
       Layer.mock(CliTokenManager.CloudCliTokenManager)({}),
+      // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Exercise the real auth routes without launching cloud or relay services.
       Layer.mock(AgentAwarenessRelay.AgentAwarenessRelay)({}),
       Layer.succeed(
         HttpClient.HttpClient,
@@ -294,6 +307,15 @@ describe("Loopback desktopBootstrapToken auth for Desktop Main", () => {
             }),
           );
           expect(isDirectLoopbackRequest(socketlessWebReq)).toBe(false);
+          expect(readRemoteAddressFromSource({ remoteAddress: " ::ffff:127.0.0.1 " })).toBe(
+            "127.0.0.1",
+          );
+          expect(
+            readRemoteAddressFromSource({
+              remoteAddress: "127.0.0.1",
+              socket: { remoteAddress: "::1" },
+            }),
+          ).toBe("::1");
           const socketlessHttpExit = yield* Effect.exit(
             auth.authenticateHttpRequest(socketlessWebReq),
           );
@@ -357,6 +379,7 @@ describe("Loopback desktopBootstrapToken auth for Desktop Main", () => {
             HttpRouter.toWebHandler(
               routesLayer.pipe(
                 Layer.provide(
+                  // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Exercise the real auth routes without launching cloud or relay services.
                   Layer.mock(HttpServer.HttpServer)({
                     address: NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", 3773),
                   }),

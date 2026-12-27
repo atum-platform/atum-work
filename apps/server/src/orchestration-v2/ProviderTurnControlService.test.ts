@@ -28,6 +28,10 @@ import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
+import {
+  issueAtumMcpCredential,
+  wrapMcpSessionRegistryForAtum,
+} from "../atum/mcpSessionRegistryWrapper.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -196,7 +200,7 @@ it.effect(
             Effect.sync(() => void steered.push(steerInput)),
         } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime;
 
-        const registryLayer = McpSessionRegistry.layer.pipe(
+        const registryLayer = wrapMcpSessionRegistryForAtum(McpSessionRegistry.layer).pipe(
           Layer.provide(
             Layer.mergeAll(
               NodeServices.layer,
@@ -265,7 +269,7 @@ it.effect(
 
         yield* Effect.gen(function* () {
           const registry = yield* McpSessionRegistry.McpSessionRegistry;
-          yield* registry.issue({
+          yield* issueAtumMcpCredential(registry, {
             threadId,
             providerInstanceId,
             workPresentation: input.workPresentation,

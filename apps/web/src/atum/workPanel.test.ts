@@ -16,7 +16,7 @@ import {
   RIGHT_PANEL_STORAGE_VERSION,
   selectThreadRightPanelState,
   useRightPanelStore,
-} from "../rightPanelStore";
+} from "./overrides/patchedRightPanelStore";
 import { extractDocumentTitleFromOoxmlBytes, extractDocumentTitleFromText } from "./documentTitle";
 import {
   applyWorkPanelOpenRequest,

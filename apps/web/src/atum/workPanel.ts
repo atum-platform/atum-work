@@ -29,7 +29,7 @@ import {
   useRightPanelStore,
   type RightPanelSurface,
   type ThreadRightPanelState,
-} from "../rightPanelStore";
+} from "./overrides/patchedRightPanelStore";
 
 import { parseA1CellRange } from "./workHighlight";
 

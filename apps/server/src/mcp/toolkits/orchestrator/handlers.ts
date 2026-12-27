@@ -1,13 +1,11 @@
 import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../../../peer/PeerLinks.ts";
 import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
-import { sendToThread } from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
 import { readCaller } from "../../threadAccess.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -227,10 +225,7 @@ const handlers = {
         Effect.gen(function* () {
           const scope = yield* McpInvocationContext.McpInvocationContext;
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-          const context = yield* Effect.context<Effect.Services<ReturnType<typeof sendToThread>>>();
-          return yield* service.sendToThread(scope, input, (message) =>
-            sendToThread(message).pipe(Effect.provideContext(context)),
-          );
+          return yield* service.sendToThread(scope, input);
         }),
     ),
     // There the thread's parent is here, so only this side can make a follow-up a task.
@@ -303,14 +298,8 @@ const handlers = {
   ),
   t3_environment_unlink: McpToolAccess.writesEnvironment(({ environmentId }) =>
     Effect.gen(function* () {
-      const links = yield* Effect.serviceOption(PeerLinks.PeerLinks);
-      if (Option.isNone(links)) {
-        return yield* new OrchestratorMcpFailure({
-          code: "orchestration_error",
-          message: "Linked environments are not available in this environment.",
-        });
-      }
-      const result = yield* links.value
+      const links = yield* PeerLinks.PeerLinks;
+      const result = yield* links
         .unlink(environmentId)
         .pipe(
           Effect.mapError(

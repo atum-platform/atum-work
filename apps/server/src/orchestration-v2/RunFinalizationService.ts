@@ -9,7 +9,6 @@ import * as Schema from "effect/Schema";
 
 import * as ProjectEnrichment from "../project/ProjectEnrichmentService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
-import { settleWorkDeliverable, workDeliverablesEnabled } from "../project/workDeliverable.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import * as WorkspaceEntries from "../workspace/WorkspaceEntries.ts";
@@ -65,22 +64,11 @@ export class RunFinalizationService extends Context.Service<
   }
 >()("t3/orchestration-v2/RunFinalizationService") {}
 
-export class WorkArtifactRetitler extends Context.Service<
-  WorkArtifactRetitler,
-  {
-    readonly retitle: (input: {
-      readonly threadId: ThreadId;
-      readonly artifactTitle: string;
-    }) => Effect.Effect<boolean, unknown>;
-  }
->()("t3/orchestration-v2/RunFinalizationService/WorkArtifactRetitler") {}
-
 const make = Effect.gen(function* () {
   const checkpointCapture = yield* CheckpointCapture.CheckpointCaptureServiceV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const observer = yield* RunFinalizationObserver;
   const refreshes = yield* FiberSet.make<void>();
-  const retitler = yield* Effect.serviceOption(WorkArtifactRetitler);
 
   const finalize: RunFinalizationService["Service"]["finalize"] = Effect.fn(
     "RunFinalizationService.finalize",
@@ -100,34 +88,6 @@ const make = Effect.gen(function* () {
         ),
       );
     const cwd = refresh.scopes.find((scope) => scope.id === input.scopeId)?.cwd;
-    if (cwd !== undefined && workDeliverablesEnabled()) {
-      const run = yield* projections
-        .getRun(input.threadId, input.runId)
-        .pipe(
-          Effect.mapError(
-            (cause) =>
-              new RunFinalizationError({ ...input, operation: "refresh-workspace", cause }),
-          ),
-        );
-      if (run?.status === "completed" && run.workDeliverableId !== undefined) {
-        const settled = yield* settleWorkDeliverable(
-          { threadId: input.threadId, runId: input.runId, artifactId: run.workDeliverableId },
-          cwd,
-          run.workDeliverableFormat,
-        );
-        if (settled !== undefined) {
-          const artifactTitle = settled.artifactTitle;
-          if (artifactTitle !== undefined && Option.isSome(retitler)) {
-            yield* retitler.value
-              .retitle({
-                threadId: input.threadId,
-                artifactTitle,
-              })
-              .pipe(Effect.ignore);
-          }
-        }
-      }
-    }
     if (cwd !== undefined) {
       // The refresh only updates the display, so the thread's next turn must not wait for it.
       // Never replaced by a newer one: back-to-back turns would interrupt each before it publishes.

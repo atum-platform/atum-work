@@ -5,7 +5,6 @@ import {
   type ChatAttachment,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { isSvgAttachment } from "@t3tools/shared/image";
 
@@ -80,7 +79,7 @@ export const claimPendingAttachments = Effect.fn("AttachmentClaims.claimPendingA
     const serverConfig = yield* ServerConfig.ServerConfig;
     const fileSystem = yield* FileSystem.FileSystem;
     const claimedPaths: string[] = [];
-    const documents = yield* Effect.serviceOption(DocumentText.DocumentText);
+    const documents = yield* DocumentText.DocumentText;
     const attachments = yield* Effect.forEach(
       input.attachments,
       (attachment) =>
@@ -156,8 +155,8 @@ export const claimPendingAttachments = Effect.fn("AttachmentClaims.claimPendingA
               Effect.uninterruptible,
               Effect.ignore,
             );
-          } else if (Option.isSome(documents)) {
-            const extracted = yield* documents.value.ensure(claim.finalPath);
+          } else {
+            const extracted = yield* documents.ensure(claim.finalPath);
             if (extracted) claimedPaths.push(extracted);
           }
           return normalized;

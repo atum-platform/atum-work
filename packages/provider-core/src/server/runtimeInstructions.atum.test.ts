@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 
-import { buildRuntimeInstructions } from "./runtimeInstructions.ts";
+import { buildAtumRuntimeInstructions as buildRuntimeInstructions } from "@t3tools/shared/workInstructions";
 
 describe("buildRuntimeInstructions (Atum Work)", () => {
   it("orients Atum Work agents authoritatively and suppresses PR/git instructions in non-git workspaces", () => {

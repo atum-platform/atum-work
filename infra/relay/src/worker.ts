@@ -1,5 +1,3 @@
-import * as Schema from "effect/Schema";
-import * as AtumJwks from "effect/jose/Jwks";
 import * as Alchemy from "alchemy";
 import * as RemovalPolicy from "alchemy/RemovalPolicy";
 import * as Axiom from "@alchemy.run/axiom";
@@ -12,7 +10,6 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
-import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as HttpMiddleware from "effect/http/HttpMiddleware";
 
 import * as AccountEmails from "./accounts/AccountEmails.ts";
@@ -63,7 +60,7 @@ export class Api extends Cloudflare.Worker<Api, {}>()("Api") {}
 
 export const layer = Api.make(
   RelayDeploymentConfig.pipe(
-    Effect.map(({ relayPublicDomain, trial }) => ({
+    Effect.map(({ relayPublicDomain }) => ({
       main: import.meta.filename,
       compatibility: {
         date: "2026-05-22",
@@ -72,7 +69,7 @@ export const layer = Api.make(
       // Requests run several Postgres queries in sequence. At the user's edge
       // each one paid the round trip to the database (~300 ms from JNB); next
       // to PlanetScale `us-west` the request pays that distance once.
-      placement: { region: trial ? "aws:ap-southeast-1" : "aws:us-west-2" },
+      placement: { region: "aws:us-west-2" },
       domain: relayPublicDomain,
       observability: RELAY_WORKER_OBSERVABILITY,
     })),
@@ -114,32 +111,15 @@ export const layer = Api.make(
     const fcmDeliveryQueueSender = yield* Cloudflare.Queues.WriteQueue(fcmDeliveryQueue);
     const tunnelReleaseQueueSender = yield* Cloudflare.Queues.WriteQueue(tunnelReleaseQueue);
 
-    const atumEnabled = yield* Config.Boolean("ATUM_CONNECT_ENABLED").pipe(
-      Config.withDefault(false),
+    const clerkSecretKey = yield* Config.Redacted("CLERK_SECRET_KEY");
+    const clerkPublishableKey = yield* Config.String("CLERK_PUBLISHABLE_KEY");
+    const clerkJwtAudience = yield* Config.String("CLERK_JWT_AUDIENCE");
+    const clerkWebhookSigningSecret = Option.getOrUndefined(
+      Option.filter(
+        yield* Config.option(Config.Redacted("CLERK_WEBHOOK_SIGNING_SECRET")),
+        (value) => Redacted.value(value).trim().length > 0,
+      ),
     );
-    const atumAssertion = atumEnabled
-      ? {
-          issuer: yield* Config.String("ATUM_CONNECT_ASSERTION_ISSUER"),
-          audience: yield* Config.String("ATUM_CONNECT_ASSERTION_AUDIENCE"),
-          jwks: yield* Config.schema(
-            Schema.fromJsonString(AtumJwks.KeySet),
-            "ATUM_CONNECT_ASSERTION_JWKS",
-          ),
-        }
-      : undefined;
-    const clerkSecretKey = atumEnabled
-      ? Redacted.make("")
-      : yield* Config.Redacted("CLERK_SECRET_KEY");
-    const clerkPublishableKey = atumEnabled ? "" : yield* Config.String("CLERK_PUBLISHABLE_KEY");
-    const clerkJwtAudience = atumEnabled ? "" : yield* Config.String("CLERK_JWT_AUDIENCE");
-    const clerkWebhookSigningSecret = atumEnabled
-      ? undefined
-      : Option.getOrUndefined(
-          Option.filter(
-            yield* Config.option(Config.Redacted("CLERK_WEBHOOK_SIGNING_SECRET")),
-            (value) => Redacted.value(value).trim().length > 0,
-          ),
-        );
     const t3ChatLinkSecret = Option.getOrUndefined(
       Option.filter(
         yield* Config.option(Config.Redacted("T3CHAT_LINK_SECRET")),
@@ -160,17 +140,16 @@ export const layer = Api.make(
     });
 
     const managedEndpointTunnelBinding = yield* ManagedTunnelBinding.ManagedTunnel();
-    const analyticsAccountId = observability ? yield* observability.analyticsToken.accountId : null;
-    const analyticsTokenValue = observability ? yield* observability.analyticsToken.value : null;
+    const analyticsAccountId = yield* observability.analyticsToken.accountId;
+    const analyticsTokenValue = yield* observability.analyticsToken.value;
     const hyperdriveId = yield* relayHyperdrive.hyperdriveId;
-    const metricsDatabase = observability ? yield* RelayDb.selectedPlanetscaleDatabase : undefined;
-    const planetscaleMetrics = metricsDatabase
-      ? {
-          organization: yield* metricsDatabase.database.organization,
-          database: yield* metricsDatabase.database.name,
-          branch: yield* (metricsDatabase.branch?.name ?? metricsDatabase.database.defaultBranch),
-        }
-      : undefined;
+    const { database: planetscaleDatabase, branch: planetscaleBranch } =
+      yield* RelayDb.PlanetscaleDatabase;
+    const planetscaleOrganization = yield* planetscaleDatabase.organization;
+    const planetscaleDatabaseName = yield* planetscaleDatabase.name;
+    const planetscaleBranchName = planetscaleBranch
+      ? yield* planetscaleBranch.name
+      : yield* planetscaleDatabase.defaultBranch;
     // A read-only service token; stages without one skip the CPU reading.
     const planetscaleMetricsTokenId = yield* Config.option(
       Config.String("PLANETSCALE_METRICS_TOKEN_ID"),
@@ -231,20 +210,14 @@ export const layer = Api.make(
         },
       },
     );
-    const mobileSourceMaps = observability
-      ? yield* Cloudflare.R2.ReadBucket(observability.mobileSourceMaps)
-      : null;
-    const mobileTelemetryToken = observability
-      ? yield* observability.mobileTelemetryIngestToken.token
-      : null;
-    const mobileTracesUrl = observability ? yield* observability.traces.otelTracesEndpoint : null;
-    const mobileTracesDataset = observability ? yield* observability.traces.name : null;
-    const mobileLogsUrl = observability ? yield* observability.mobileLogs.otelLogsEndpoint : null;
-    const mobileLogsDataset = observability ? yield* observability.mobileLogs.name : null;
-    const mobileMetricsUrl = observability
-      ? yield* observability.mobileMetrics.otelMetricsEndpoint
-      : null;
-    const mobileMetricsDataset = observability ? yield* observability.mobileMetrics.name : null;
+    const mobileSourceMaps = yield* Cloudflare.R2.ReadBucket(observability.mobileSourceMaps);
+    const mobileTelemetryToken = yield* observability.mobileTelemetryIngestToken.token;
+    const mobileTracesUrl = yield* observability.traces.otelTracesEndpoint;
+    const mobileTracesDataset = yield* observability.traces.name;
+    const mobileLogsUrl = yield* observability.mobileLogs.otelLogsEndpoint;
+    const mobileLogsDataset = yield* observability.mobileLogs.name;
+    const mobileMetricsUrl = yield* observability.mobileMetrics.otelMetricsEndpoint;
+    const mobileMetricsDataset = yield* observability.mobileMetrics.name;
 
     const alchemyRuntimeContext: Alchemy.BaseRuntimeContext = yield* Cloudflare.Worker;
 
@@ -269,7 +242,6 @@ export const layer = Api.make(
         ...(fcmServiceAccount ? { fcmServiceAccount } : {}),
         apns: apnsCredentials,
         apnsDeliveryJobSigningSecret: yield* apnsDeliveryJobSigningSecret,
-        ...(atumAssertion ? { atumAssertion } : {}),
         clerkSecretKey,
         clerkPublishableKey,
         clerkJwtAudience,
@@ -436,7 +408,7 @@ export const layer = Api.make(
       Effect.provide(MobileTelemetry.layerSourceMaps),
       Effect.provideService(MobileTelemetry.SourceMapObjects, {
         get: (key) =>
-          (mobileSourceMaps ? mobileSourceMaps.get(key) : Effect.succeed(null)).pipe(
+          mobileSourceMaps.get(key).pipe(
             Effect.map((object) =>
               object === null
                 ? undefined
@@ -455,53 +427,32 @@ export const layer = Api.make(
           ),
       }),
     );
-    const layerMobileTelemetry =
-      observability &&
-      mobileTelemetryToken &&
-      mobileTracesUrl &&
-      mobileTracesDataset &&
-      mobileLogsUrl &&
-      mobileLogsDataset &&
-      mobileMetricsUrl &&
-      mobileMetricsDataset
-        ? MobileTelemetry.layer.pipe(
-            Layer.provide(
-              Layer.mergeAll(
-                Layer.effect(
-                  MobileTelemetry.MobileTelemetrySettings,
-                  Effect.gen(function* () {
-                    return MobileTelemetry.MobileTelemetrySettings.of({
-                      axiomToken: yield* mobileTelemetryToken,
-                      destinations: {
-                        traces: {
-                          url: yield* mobileTracesUrl,
-                          dataset: yield* mobileTracesDataset,
-                        },
-                        logs: {
-                          url: yield* mobileLogsUrl,
-                          dataset: yield* mobileLogsDataset,
-                        },
-                        metrics: {
-                          url: yield* mobileMetricsUrl,
-                          dataset: yield* mobileMetricsDataset,
-                        },
-                      },
-                    });
-                  }),
-                ),
-                Layer.succeed(MobileTelemetry.MobileTelemetryRateLimiter, {
-                  allow: allowWith(
-                    mobileTelemetryRateLimit,
-                    "relay.mobile_telemetry.rate_limiter_failed_open",
-                  ),
-                }),
-                Layer.succeed(MobileTelemetry.SourceMaps, mobileSourceMapLookups),
-              ),
+    const layerMobileTelemetry = MobileTelemetry.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.effect(
+            MobileTelemetry.MobileTelemetrySettings,
+            Effect.gen(function* () {
+              return MobileTelemetry.MobileTelemetrySettings.of({
+                axiomToken: yield* mobileTelemetryToken,
+                destinations: {
+                  traces: { url: yield* mobileTracesUrl, dataset: yield* mobileTracesDataset },
+                  logs: { url: yield* mobileLogsUrl, dataset: yield* mobileLogsDataset },
+                  metrics: { url: yield* mobileMetricsUrl, dataset: yield* mobileMetricsDataset },
+                },
+              });
+            }),
+          ),
+          Layer.succeed(MobileTelemetry.MobileTelemetryRateLimiter, {
+            allow: allowWith(
+              mobileTelemetryRateLimit,
+              "relay.mobile_telemetry.rate_limiter_failed_open",
             ),
-          )
-        : Layer.succeed(MobileTelemetry.MobileTelemetry, {
-            handle: () => Effect.succeed(HttpServerResponse.empty({ status: 404 })),
-          });
+          }),
+          Layer.succeed(MobileTelemetry.SourceMaps, mobileSourceMapLookups),
+        ),
+      ),
+    );
 
     const layerApp = RelayRuntime.layerRelayHttpApp.pipe(
       Layer.provide(
@@ -575,15 +526,12 @@ export const layer = Api.make(
           RelayRuntime.runRelayCronPrune,
           RelayRuntime.runRelayCronAccountDeletions,
           Effect.gen(function* () {
-            if (!analyticsAccountId || !analyticsTokenValue) return;
             const planetscale =
-              planetscaleMetrics &&
-              Option.isSome(planetscaleMetricsTokenId) &&
-              Option.isSome(planetscaleMetricsToken)
+              Option.isSome(planetscaleMetricsTokenId) && Option.isSome(planetscaleMetricsToken)
                 ? {
-                    organization: yield* planetscaleMetrics.organization,
-                    database: yield* planetscaleMetrics.database,
-                    branch: yield* planetscaleMetrics.branch,
+                    organization: yield* planetscaleOrganization,
+                    database: yield* planetscaleDatabaseName,
+                    branch: yield* planetscaleBranchName,
                     tokenId: planetscaleMetricsTokenId.value,
                     token: planetscaleMetricsToken.value,
                   }
@@ -643,13 +591,11 @@ export const layer = Api.make(
         Layer.provideMerge(
           Layer.unwrap(
             Effect.map(RelayObservability, (observability) =>
-              observability
-                ? Axiom.Telemetry({
-                    serviceName: "t3code-relay",
-                    token: observability.workerIngestToken,
-                    traces: observability.traces,
-                  })
-                : Layer.empty,
+              Axiom.Telemetry({
+                serviceName: "t3code-relay",
+                token: observability.workerIngestToken,
+                traces: observability.traces,
+              }),
             ),
           ),
         ),

@@ -193,9 +193,6 @@ export interface ClaudeAgentSdkQuerySession {
     onQueued?: () => void,
   ) => Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
   readonly setModel: (model: string) => Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
-  readonly setMcpServers?: (
-    servers: NonNullable<ClaudeQueryOptions["mcpServers"]>,
-  ) => Effect.Effect<boolean>;
   readonly applyFlagSettings: (
     settings: ClaudeFlagSettings,
   ) => Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;

@@ -5,9 +5,9 @@ import { assertWorkBrandText } from "@t3tools/shared/workBrandCheck";
 import { describe, it } from "vite-plus/test";
 
 import {
-  buildCodexAdditionalContext,
+  buildAtumCodexAdditionalContext as buildCodexAdditionalContext,
   CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES,
-} from "./CodexDeveloperInstructions.ts";
+} from "./WorkCodexDeveloperInstructions.ts";
 
 function runtimeInstructions(runtime: Parameters<typeof buildCodexAdditionalContext>[0]) {
   return buildCodexAdditionalContext(runtime).t3_code_runtime!.value;

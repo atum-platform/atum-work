@@ -8,6 +8,7 @@ on:
       - ".github/workflows/atum-work.yml"
       - "apps/server/**"
       - "apps/web/**"
+      - "infra/relay/**"
       - "packages/**"
       - "atum-work/**"
       - "native/resource-monitor/**"
@@ -46,7 +47,7 @@ jobs:
           cache: false
           run-install: false
       - name: Install scoped workspace dependencies
-        run: vp install --frozen-lockfile --filter=@t3tools/web... --filter=t3... --filter=@t3tools/scripts... --filter=@t3tools/oxlint-plugin-t3code...
+        run: vp install --frozen-lockfile --filter=@t3tools/web... --filter=t3... --filter=@t3tools/scripts... --filter=@t3tools/oxlint-plugin-t3code... --filter=t3code-relay...
       - name: Install Playwright Chromium
         run: node apps/web/node_modules/playwright/cli.js install --with-deps --only-shell chromium
       - name: Check fork ancestry, surface ratchet, and Code-mode parity
@@ -61,21 +62,30 @@ jobs:
           node scripts/atum-work/brand-map.mjs
           git diff --exit-code atum-work/brand.json
           node scripts/atum-work/brand.mjs --check atum-work/brand.json
-      - name: Check the vendored Kit shell sheet
+      - name: Check the vendored Kit shell & pet-kit assets
         run: |
-          node --test scripts/atum-work/shell-kit.test.mjs
+          node --test scripts/atum-work/shell-kit.test.mjs scripts/atum-work/pet-kit.test.mjs scripts/atum-work/open-design-kit.test.mjs scripts/atum-work/license-gate.test.mjs scripts/atum-work/pruneBetterOfficeRuntime.test.mjs scripts/atum-work/openrouter-isolation.test.mjs
           node scripts/atum-work/shell-kit.mjs --check
+          node scripts/atum-work/pet-kit.mjs --check
+          node scripts/atum-work/open-design-kit.mjs --check
       # Upstream v0.1.16 dropped the per-package typecheck tasks: types and the Effect rules now run
       # through Oxlint, which only the effect-tsgo build provides.
       - name: Typecheck and lint
         run: |
           vp exec effect-tsgo vp check --no-fmt --no-lint apps/server apps/web scripts
           vp exec effect-tsgo vp lint --report-unused-disable-directives apps/server/src/telemetry/AnalyticsService.ts apps/web/src/components/chat/useComposerSend.ts apps/web/src/components/chat/workSubmitAccess* apps/web/src/routes/__root.tsx apps/web/vite.config.ts scripts/build-cli-archive.ts scripts/atum-work
-      - name: Test composer and server defaults
+      - name: Test composer, server defaults, and Wave 5 split/perf suites
         run: |
-          (cd apps/web && vp test run --project unit src/components/chat/workSubmitAccess.test.ts src/components/chat/composerSubmission.test.ts src/atum/modelPickerCopies.test.ts src/atum/pickerRail.logic.test.ts src/components/settings/workProviderSignIn.test.ts)
-          (cd packages/client-runtime && vp test run src/state/providerInstanceDisplay.test.ts)
+          (cd apps/web && vp test run --project unit src/components/chat/workSubmitAccess.test.ts src/components/chat/composerSubmission.test.ts src/atum/modelPickerCopies.test.ts src/atum/pickerRail.logic.test.ts src/components/settings/workProviderSignIn.test.ts src/atum/workFileNotices.logic.test.ts src/atum/filePreviewMode.test.ts src/atum/viewStateImport.test.ts src/atum/workPanel.test.ts src/atum/connectIdentity.test.ts src/reactCompilerCoverage.test.ts src/threadRoutes.atum.test.ts src/atum/design-studio/designStudio.test.ts src/atum/studios/slidesStudio.test.ts)
+          (cd packages/client-runtime && vp test run src/state/providerInstanceDisplay.test.ts src/state/olderSettledThreads.test.ts src/state/threadCommands.test.ts src/state/threadTagFilter.test.ts)
+          (cd packages/provider-acp && vp test run src/server/darwinProcessTree.test.ts)
+          (cd packages/provider-core && vp test run src/server/orchestrationInstructions.atum.test.ts src/server/runtimeInstructions.atum.test.ts)
+          (cd packages/provider-pi && vp test run src/server/mcpExtensionSource{,.atum}.test.ts)
+          (cd scripts && vp test run atum-work/slimArchive.test.ts build-cli-archive.test.ts)
+          (cd infra/relay && vp test run --config ../../vite.config.ts src/atumTrial.test.ts)
           (cd apps/web && vp test run --project browser src/components/chat/workSubmitAccess.browser.test.tsx)
-          (cd apps/web && VITE_ATUM_WORK_BUILD=1 vp test run --project browser src/atum/WorkChatApproval.browser.test.tsx src/atum/ProviderModelPicker.atum.browser.test.tsx src/atum/WorkThreadDetailsPanel.browser.test.tsx src/components/files/WorkViewerNavigation.browser.test.tsx src/components/settings/hostedSettingsLabels.browser.test.tsx)
-          (cd apps/server && vp test run src/cloud/publicConfig.test.ts src/telemetry/AnalyticsService.test.ts src/serverSettings{,.atum}.test.ts src/mcp/McpHttpServer{,.atum}.test.ts src/provider/AgentInstructions.test.ts src/provider/AntigravityProvider.test.ts)
+          (cd apps/web && VITE_ATUM_WORK_BUILD=1 vp test run --project browser --maxWorkers=2 src/components/EventRouter.browser.test.tsx src/atum/{WorkHostThreadTitle,WorkProjectsScratch,WorkSessionChips,WorkW1b,WorkW2b,WorkW2bUi}.browser.test.tsx src/atum/WorkChatApproval.browser.test.tsx src/atum/ProviderModelPicker.atum.browser.test.tsx src/atum/WorkThreadDetailsPanel.browser.test.tsx src/components/files/WorkViewerNavigation.browser.test.tsx src/components/settings/hostedSettingsLabels.browser.test.tsx)
+          (cd apps/web && VITE_ATUM_WORK_BUILD=1 vp test run --project browser src/atum/WorkW3cDesign.browser.test.tsx)
+          (cd apps/server && vp test run src/cloud/publicConfig.test.ts src/telemetry/AnalyticsService.test.ts src/serverSettings{,.atum}.test.ts src/mcp/McpHttpServer{,.atum}.test.ts src/provider/AgentInstructions.test.ts src/provider/AntigravityProvider.test.ts src/orchestration-v2/ProviderSessionManager.atum.test.ts src/provider/Drivers/CodexHomeLayout.atum.test.ts src/provider/codexLaunchArgs.atum.test.ts src/provider/antigravityAuthSupport.atum.test.ts src/provider/CodexDeveloperInstructions.atum.test.ts src/provider/ProviderRegistry.freshness.test.ts src/provider/ModelManifest.atum.test.ts src/workspace/WorkspaceFileSystem.atum.test.ts src/auth/LoopbackBootstrapAuth.test.ts src/assets/WorkDesignEdit.test.ts src/atum/gitWorkspaceProbe.test.ts src/atum/company/companyProjectGuard.perf.test.ts src/atum/idleTimers.perf.test.ts)
           (cd apps/server && vp test run src/provider/AgentContextBudget{,.atum}.test.ts)
+          (cd apps/server && vp test run src/orchestration-v2/{RunFinalizationService,RuntimePolicy}.atum.test.ts src/atum/company/{companyAuthAndProject.w1a,companyDoor.w1b}.test.ts src/atum/desktopPeer/desktopPeerBinding.test.ts src/mcp/{McpToolExposure,RelayFastPath}.test.ts)

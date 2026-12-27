@@ -291,7 +291,7 @@ export const lintIgnorePatterns = [
   "apps/mobile/ios/**",
   "apps/mobile/uniwind-types.d.ts",
   // Vendored byte-for-byte from atum-desktop packages/atum-kit/pet (verified by scripts/atum-work/pet-kit.mjs).
-  "apps/web/src/atum/pet-kit/pet/**",
+  "apps/web/vendor/pet-kit/pet/**",
   "apps/web/src/atum/shell-kit/**",
   // Vendored byte-for-byte from OpenDesign (verified by scripts/atum-work/open-design-kit.mjs).
   "apps/web/src/atum/design-studio/vendor/**",
@@ -426,8 +426,8 @@ export default defineConfig({
       "apps/mobile/modules/t3-highlights/cpp/generated/**",
       "apps/mobile/modules/t3-highlights/nitrogen/generated/**",
       // Vendored byte-for-byte from atum-desktop packages/atum-kit/pet (verified by scripts/atum-work/pet-kit.mjs).
-      "apps/web/src/atum/pet-kit/pet/**",
-      "apps/web/src/atum/pet-kit/provenance.json",
+      "apps/web/vendor/pet-kit/pet/**",
+      "apps/web/vendor/pet-kit/provenance.json",
       // Vendored byte-for-byte from atum-desktop packages/atum-kit/dist (verified by scripts/atum-work/shell-kit.mjs).
       "apps/web/src/atum/shell-kit/**",
       // Vendored byte-for-byte from OpenDesign, and the bridge generated from it (scripts/atum-work/open-design-kit.mjs).

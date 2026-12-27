@@ -136,7 +136,6 @@ export interface CodexAppServerClientOpenInput {
   readonly threadId: ThreadId;
   readonly providerSessionId: OrchestrationV2ProviderSession["id"];
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy;
-  readonly unattended?: true;
   readonly settings: CodexSettings;
   readonly environment: NodeJS.ProcessEnv;
 }

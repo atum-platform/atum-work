@@ -182,15 +182,13 @@ import {
 } from "./sessionConfig.ts";
 import * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
 import {
-  startsWithT3PromptInstructions,
-  stripT3PromptInstructions,
-  t3AcpPromptWithInstructions,
-  type T3AcpInstructionState,
-} from "@t3tools/provider-core/server/orchestrationInstructions";
-import {
-  buildRuntimeInstructions,
+  atumAcpPromptWithInstructions as t3AcpPromptWithInstructions,
+  buildAtumRuntimeInstructions as buildRuntimeInstructions,
   isNonGitWorkWorkspace,
-} from "@t3tools/provider-core/server/runtimeInstructions";
+  startsWithAtumPromptInstructions as startsWithT3PromptInstructions,
+  stripAtumPromptInstructions as stripT3PromptInstructions,
+  type AtumAcpInstructionState as T3AcpInstructionState,
+} from "@t3tools/shared/workInstructions";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import {

@@ -47,6 +47,8 @@ import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as RuntimePolicy from "../../orchestration-v2/RuntimePolicy.ts";
+import { wrapProviderAdapterRegistryForCompanyMode } from "./companyAdapterRegistryWrapper.ts";
+import { wrapRuntimePolicyForAtum } from "../runtimePolicyWrapper.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as ManagedLimits from "../../policy/managedLimits.ts";
 import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
@@ -513,9 +515,9 @@ describe("W1a Deliverables 2, 4, 6, 7 — Project guard, RuntimePolicy, AdapterR
           }
         }).pipe(
           Effect.provide(
-            ProviderAdapterRegistry.layerFromAdapters(adapters).pipe(
-              Layer.provide(layerCompanyModeActive(active)),
-            ),
+            wrapProviderAdapterRegistryForCompanyMode(
+              ProviderAdapterRegistry.layerFromAdapters(adapters),
+            ).pipe(Layer.provide(layerCompanyModeActive(active))),
           ),
         );
 
@@ -584,7 +586,7 @@ describe("W1a Deliverables 2, 4, 6, 7 — Project guard, RuntimePolicy, AdapterR
           ...(companyBinding !== undefined ? { companyBinding } : {}),
         });
 
-        const rtLayer = RuntimePolicy.layerFromProjectStore.pipe(
+        const rtLayer = wrapRuntimePolicyForAtum(RuntimePolicy.layerFromProjectStore).pipe(
           Layer.provide(layerCompanyModeActive(active)),
           Layer.provide(ServerSettings.layerTest({})),
           Layer.provide(

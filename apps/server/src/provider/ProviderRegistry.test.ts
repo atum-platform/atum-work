@@ -3119,15 +3119,15 @@ it.layer(
 
         yield* Effect.gen(function* () {
           const registry = yield* ProviderRegistry.ProviderRegistry;
-          const expectedProvider = withBundledCompatibility({
-            ...cachedProvider,
-            freshness: "live",
-          });
 
-          assert.deepStrictEqual(yield* registry.getProviders, [expectedProvider]);
-          assert.deepStrictEqual(yield* registry.refresh(codexDriver), [expectedProvider]);
+          assert.deepStrictEqual(yield* registry.getProviders, [
+            withBundledCompatibility(cachedProvider),
+          ]);
+          assert.deepStrictEqual(yield* registry.refresh(codexDriver), [
+            withBundledCompatibility(cachedProvider),
+          ]);
           assert.deepStrictEqual(yield* registry.refreshInstance(codexInstanceId), [
-            expectedProvider,
+            withBundledCompatibility(cachedProvider),
           ]);
         }).pipe(Effect.provide(runtimeServices));
       }),

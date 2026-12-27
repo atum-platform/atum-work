@@ -26,6 +26,7 @@ import { HttpRouter } from "effect/http";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import { assetResponseHeaders, layerAssetRoute } from "../http.ts";
+import { layerWorkDesignEditMiddleware } from "../atum/workHttpRoutes.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
@@ -117,7 +118,10 @@ const setup = Effect.gen(function* () {
       workspaceRoot,
     }).pipe(Effect.provide(shared));
   const { handler, dispose } = HttpRouter.toWebHandler(
-    layerAssetRoute.pipe(Layer.provideMerge(Layer.succeedContext(shared))),
+    layerAssetRoute.pipe(
+      Layer.provide(layerWorkDesignEditMiddleware),
+      Layer.provideMerge(Layer.succeedContext(shared)),
+    ),
     { disableLogger: true },
   );
   yield* Effect.addFinalizer(() => Effect.promise(dispose));

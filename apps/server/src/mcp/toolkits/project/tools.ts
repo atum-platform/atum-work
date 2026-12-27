@@ -1,5 +1,5 @@
+import { McpAttachmentInput } from "../attachment/input.ts";
 import {
-  McpTurnAttachments,
   clampedPositiveInt,
   GitRefName,
   NonNegativeInt,
@@ -19,7 +19,6 @@ import {
   ProjectId,
   OrchestratorMcpClientRequestId,
   OrchestratorMcpEnvironmentTarget,
-  OrchestratorMcpThreadServers,
   OrchestratorMcpFailure,
   OrchestratorMcpModelSelection,
   SourceControlCloneRepositoryInput,
@@ -164,7 +163,7 @@ const ThreadLaunchWorkspaceStrategy = Schema.Union([
 const ThreadLaunchTool = Tool.make("t3_thread_launch", {
   ...shared,
   description:
-    "Top-level thread. Task in `message`. Inherits project, model, modes (cannot exceed yours). Outside a thread: `projectId` or `scratch`. Reuse `clientRequestId` to retry or check via `t3_thread_list`. Follow: `t3_thread_read`/`t3_thread_wait`. Cite `link`. Relay via work-learning-v1.",
+    "Top-level thread. Task in `message`. Inherits project, model, modes (cannot exceed yours). Outside a thread: `projectId` or `scratch`. Reuse `clientRequestId` to retry or check via `t3_thread_list`. Follow: `t3_thread_read`/`t3_thread_wait`. Cite `link`.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: Schema.optional(ProjectId),
@@ -180,14 +179,7 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
       }),
     ),
     title: TrimmedNonEmptyString,
-    hidden: Schema.optional(
-      Schema.Boolean.annotate({
-        description: "Hide from app lists. Reachable by ID.",
-      }),
-    ),
     generateTitle: Schema.optional(Schema.Boolean),
-    unattended: Schema.optional(Schema.Literal(true)),
-    unattendedAgentTools: Schema.optional(Schema.Literal(true)),
     modelSelection: Schema.optional(OrchestratorMcpModelSelection),
     runtimeMode: Schema.optional(RuntimeMode),
     interactionMode: Schema.optional(ProviderInteractionMode),
@@ -202,15 +194,13 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
         description: "First prompt. Omit it and `attachments` for idle.",
       }),
     ),
-    attachments: Schema.optional(McpTurnAttachments),
+    attachments: Schema.optional(Schema.Array(McpAttachmentInput).check(Schema.isMaxLength(8))),
     outputSchema: Schema.optional(
       Schema.Record(Schema.String, Schema.Json).annotate({
         description: "As in `t3_thread_send`. Needs `message`.",
       }),
     ),
     clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
-    mcpServers: Schema.optional(OrchestratorMcpThreadServers),
-    cloudBrowserRelay: Schema.optional(Schema.Literal(true)),
     notifyOnCompletion: Schema.optional(
       Schema.Boolean.annotate({
         description:

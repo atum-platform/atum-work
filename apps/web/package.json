@@ -5,8 +5,8 @@
   "type": "module",
   "imports": {
     "#atum-pet-kit": {
-      "types": "./src/atum/pet-kit/index.d.ts",
-      "default": "./src/atum/pet-kit/pet/index.ts"
+      "types": "./vendor/pet-kit/index.d.ts",
+      "default": "./vendor/pet-kit/pet/index.ts"
     }
   },
   "scripts": {

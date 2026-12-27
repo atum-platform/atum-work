@@ -120,6 +120,8 @@ import { outputRequestProblem } from "./runOutput.ts";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { withoutParentSpan } from "../serverActivation.ts";
+import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import { isCompanyAllowedInstance } from "../atum/company/companyLaunchGuard.ts";
 import { getActiveCompanyMode } from "../atum/company/companyMode.ts";
 import {
   assertCompanyBindingMatches,
@@ -1975,6 +1977,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const providerAdapters = yield* ProviderAdapterRegistryV2;
+  const providerInstancesOpt = yield* Effect.serviceOption(
+    ProviderInstanceRegistry.ProviderInstanceRegistry,
+  );
   const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
   const providerSessions = yield* ProviderSessionManagerV2;
   const backgroundCompactions = yield* BackgroundCompactions;
@@ -2011,8 +2016,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     message: Parameters<typeof isInteractiveFallbackMessage>[0],
     requested: ModelSelection,
   ) {
-    const snapshot = providerAdapters.getSnapshot;
-    if (snapshot === undefined || !isInteractiveFallbackMessage(message)) return undefined;
+    if (Option.isNone(providerInstancesOpt) || !isInteractiveFallbackMessage(message)) {
+      return undefined;
+    }
+    const instances = providerInstancesOpt.value;
+    const snapshot = (instanceId: ProviderInstanceId) => {
+      if (companyModeActive !== null && !isCompanyAllowedInstance(companyModeActive, instanceId)) {
+        return Effect.undefined;
+      }
+      return instances
+        .getInstance(instanceId)
+        .pipe(
+          Effect.flatMap((instance) =>
+            instance === undefined ? Effect.undefined : instance.snapshot.getSnapshot,
+          ),
+        );
+    };
     const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
     const order = workFallbackOrder(settings, thread);
     if (order.length === 0) return undefined;

@@ -523,12 +523,10 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
           ],
           // A symlink inside the project folder still leads outside it.
           extraRoots: [repository.path, linked.path, shared],
-          isGitRepository: true,
         });
         assert.deepEqual(yield* workspaceFolders.forThread({ projectId, worktreePath: worktree }), {
           folders: [],
           extraRoots: [],
-          isGitRepository: false,
         });
         const { folders } = yield* workspaceFolders.forThread({ projectId, worktreePath: null });
         assert.deepEqual(
@@ -637,7 +635,6 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
             path.join(taskRoot, "app"),
             path.join(realWorktrees, "x", "feature-0123", "app"),
           ],
-          isGitRepository: true,
         };
         // The thread stores the path as named; a sandbox or Git may hand back the resolved one.
         for (const worktreePath of [
@@ -661,7 +658,7 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
             projectId,
             worktreePath: path.join(worktrees, "x", "single"),
           }),
-          { folders: [], extraRoots: [], isGitRepository: false },
+          { folders: [], extraRoots: [] },
         );
       }).pipe(Effect.provide(layerFor({ workspaceRoot: ctx, trackedFolders })));
     }),

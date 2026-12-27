@@ -150,7 +150,7 @@ import * as ServerSettings from "../../serverSettings.ts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import { workToolName } from "@t3tools/shared/workToolNames";
 import { codexAudioExtensions, isCodexAudio } from "../../provider/CodexAudio.ts";
-import { buildCodexAdditionalContext } from "../../provider/CodexDeveloperInstructions.ts";
+import { buildAtumCodexAdditionalContext as buildCodexAdditionalContext } from "../../provider/WorkCodexDeveloperInstructions.ts";
 import {
   describeMcpElicitation,
   persistableCodexMcpTool,
@@ -158,22 +158,24 @@ import {
 } from "../../provider/CodexMcpElicitation.ts";
 import {
   codexHomeLaunchArgs,
-  codexUnattendedTempRoot,
   materializeCodexShadowHome,
-  prepareUnattendedCodexHome,
   resolveCodexHomeLayout,
-  resolveCodexSourceHomePath,
 } from "../../provider/Drivers/CodexHomeLayout.ts";
+import {
+  codexUnattendedTempRoot,
+  prepareUnattendedCodexHome,
+  resolveCodexSourceHomePath,
+} from "../../provider/Drivers/CodexUnattendedHomeLayout.ts";
 import {
   boundProviderEventForLogging,
   shouldPersistProviderEvent,
 } from "../../provider/EventNdjsonLogger.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
+import { resolveCodexLaunchArgs } from "../../provider/codexLaunchArgs.ts";
 import {
   CODEX_UNATTENDED_APP_SERVER_CONFIG,
   codexUnattendedAppServerArgs,
-  resolveCodexLaunchArgs,
-} from "../../provider/codexLaunchArgs.ts";
+} from "../../provider/codexUnattendedLaunchArgs.ts";
 import {
   mergeProviderInstanceEnvironment,
   withVendorCliInstallPath,
@@ -212,7 +214,7 @@ import {
 } from "@t3tools/provider-core/server/subagentProjection";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import { buildWorkspaceInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import { buildAtumWorkspaceInstructions as buildWorkspaceInstructions } from "@t3tools/shared/workInstructions";
 
 import {
   CODEX_DRIVER_KIND,
@@ -2388,8 +2390,12 @@ function isSensitiveCodexProtocolKey(key: string): boolean {
   );
 }
 
+export type AtumCodexAppServerClientOpenInput = CodexAppServerClientOpenInput & {
+  readonly unattended?: true;
+};
+
 export const openCodexAppServerClient: (
-  input: CodexAppServerClientOpenInput,
+  input: AtumCodexAppServerClientOpenInput,
 ) => Effect.Effect<
   Effect.Success<ReturnType<CodexAppServerClientFactoryShape["open"]>>,
   ProviderAdapter.ProviderAdapterOpenSessionError,
@@ -2397,7 +2403,7 @@ export const openCodexAppServerClient: (
   | ChildProcessSpawner.ChildProcessSpawner
   | PortScanner.PortDiscovery
   | ProviderEventLoggers.ProviderEventLoggers
-> = Effect.fn("CodexAdapter.open")(function* (input: CodexAppServerClientOpenInput) {
+> = Effect.fn("CodexAdapter.open")(function* (input: AtumCodexAppServerClientOpenInput) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const { native: nativeEventLogger } = yield* ProviderEventLoggers.ProviderEventLoggers;
   const agentScope = yield* AgentScope;
@@ -2671,7 +2677,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               ),
             )
           : undefined;
-        const client = yield* clientFactory.open({
+        const client = yield* (
+          clientFactory.open as (
+            input: AtumCodexAppServerClientOpenInput,
+          ) => ReturnType<CodexAppServerClientFactoryShape["open"]>
+        )({
           instanceId: adapterOptions.instanceId,
           threadId: input.threadId,
           providerSessionId: input.providerSessionId,

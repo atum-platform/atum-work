@@ -7,7 +7,7 @@ import {
   RIGHT_PANEL_STORAGE_KEY,
   selectThreadRightPanelState,
   useRightPanelStore,
-} from "../rightPanelStore";
+} from "./overrides/patchedRightPanelStore";
 import {
   PRESENTATION_SLIDE_MAX_ENTRIES,
   PRESENTATION_SLIDE_STORAGE_KEY,

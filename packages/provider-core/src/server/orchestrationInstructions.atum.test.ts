@@ -2,10 +2,10 @@ import { assert, describe, it } from "@effect/vitest";
 import { acpCompatibilityKeys, assertWorkBrandText } from "@t3tools/shared/workBrandCheck";
 
 import {
-  t3AcpPromptWithInstructions,
+  atumAcpPromptWithInstructions as t3AcpPromptWithInstructions,
   workOrchestrationInstructions,
   workOrchestrationSections,
-} from "./orchestrationInstructions.ts";
+} from "@t3tools/shared/workInstructions";
 
 describe("Atum Work orchestration instructions", () => {
   it("delivers an authoritative Atum Work charter with model routing and omits git/worktree rules for non-git workspaces", () => {

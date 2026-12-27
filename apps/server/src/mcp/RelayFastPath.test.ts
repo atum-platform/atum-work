@@ -75,7 +75,7 @@ import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import * as ThreadMcpServers from "./ThreadMcpServers.ts";
 import { serializeForwardGrant, type ForwardGrant } from "./toolkits/atum/forwardAdmission.ts";
 import * as ProjectHandlers from "./toolkits/project/handlers.ts";
-import { ProjectToolkit } from "./toolkits/project/tools.ts";
+import { AtumProjectToolkit as ProjectToolkit } from "../atum/mcpToolkitOverlay.ts";
 
 const environmentId = EnvironmentId.make("env:fastpath-test");
 const projectId = ProjectId.make("project:fastpath-test");

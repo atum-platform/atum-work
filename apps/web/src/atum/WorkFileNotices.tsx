@@ -14,6 +14,7 @@ import { Spinner } from "~/components/ui/spinner";
 import { toastManager } from "~/components/ui/toast";
 
 import { useWorkCoworkCopy, useWorkCoworkLocale, type WorkCoworkCopy } from "./workCoworkW2bCopy";
+import { startVisibilityGatedHoldPoll } from "./workFileNotices.logic";
 import {
   closeWorkVersionHistory,
   consumeOwnWorkWrite,
@@ -183,10 +184,21 @@ export function WorkFileNotices(props: WorkFileNoticesProps) {
     if (mounted.current && generation.current === run && status?.held) return refresh();
     return null;
   });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- The active file owns one broker status timer.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- The active file owns one visibility-gated broker status timer.
   useEffect(() => {
-    const timer = setInterval(() => void pollHold(), HOLD_POLL_MS);
-    return () => clearInterval(timer);
+    return startVisibilityGatedHoldPoll(
+      { poll: () => pollHold(), intervalMs: HOLD_POLL_MS },
+      {
+        isHidden: () => typeof document !== "undefined" && document.hidden,
+        addVisibilityListener: (listener) => {
+          if (typeof document === "undefined") return () => {};
+          document.addEventListener("visibilitychange", listener);
+          return () => document.removeEventListener("visibilitychange", listener);
+        },
+        setInterval: (callback, ms) => window.setInterval(callback, ms),
+        clearInterval: (handle) => window.clearInterval(handle as number),
+      },
+    );
   }, []);
 
   const listing = list.status === "ready" ? list.listing : null;

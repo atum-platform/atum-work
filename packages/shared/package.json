@@ -19,6 +19,14 @@
       "types": "./src/workDesignEdit.ts",
       "import": "./src/workDesignEdit.ts"
     },
+    "./browserLoginCommand": {
+      "types": "./src/browserLoginCommand.ts",
+      "import": "./src/browserLoginCommand.ts"
+    },
+    "./workInstructions": {
+      "types": "./src/workInstructions.ts",
+      "import": "./src/workInstructions.ts"
+    },
     "./directoryEntries": "./src/directoryEntries.ts",
     "./read-aloud": "./src/readAloud.ts",
     "./formatBytes": {
@@ -36,6 +44,10 @@
     "./png": {
       "types": "./src/png.ts",
       "import": "./src/png.ts"
+    },
+    "./canonicalDigest": {
+      "types": "./src/canonicalDigest.ts",
+      "import": "./src/canonicalDigest.ts"
     },
     "./pullRequestAnchor": {
       "types": "./src/pullRequestAnchor.ts",

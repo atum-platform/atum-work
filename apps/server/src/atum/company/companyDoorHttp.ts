@@ -14,7 +14,6 @@ import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as CheckpointDiffQuery from "../../checkpointing/CheckpointDiffQuery.ts";
-import * as EnvironmentKeys from "../../cloud/environmentKeys.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as CommandReceiptStore from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
@@ -32,6 +31,7 @@ import {
   type CompanyDoorServiceShape,
 } from "./companyDoorService.ts";
 import { CompanyMode, isCompanyDoorMounted } from "./companyMode.ts";
+import { makeCompanySigningKey } from "./companySigningKey.ts";
 import {
   COMPANY_WORK_AUTH_SCHEME,
   COMPANY_WORK_CONTRACT_HEADER,
@@ -820,7 +820,7 @@ export const layer = Layer.unwrap(
     const serverSettings = yield* ServerSettings.ServerSettingsService;
     const sql = yield* SqlClient.SqlClient;
     const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
-    const environmentSigningKey = yield* EnvironmentKeys.EnvironmentSigningKey;
+    const environmentSigningKey = yield* makeCompanySigningKey;
     const checkpointDiffQueryOpt = yield* Effect.serviceOption(
       CheckpointDiffQuery.CheckpointDiffQuery,
     );

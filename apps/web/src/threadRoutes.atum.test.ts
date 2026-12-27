@@ -5,7 +5,7 @@ import {
   isSettledThreadShell,
   resolveColdOpenBootstrapThreadId,
   stepColdOpenAutoLandedTarget,
-} from "./threadRoutes";
+} from "./atum/coldOpenBootstrap";
 
 describe("threadRoutes (Atum cold-open)", () => {
   it("avoids auto-landing on a settled bootstrap thread when active threads or drafts are available", () => {

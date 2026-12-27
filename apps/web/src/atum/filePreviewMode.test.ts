@@ -4,8 +4,8 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   fileExplorerPreference,
   workEditableOfficePath,
-  workspaceAssetResource,
-} from "../components/files/filePreviewMode";
+  workWorkspaceAssetResource as workspaceAssetResource,
+} from "./workFilePreviewMode";
 
 describe("file explorer preference", () => {
   it("opens Work documents without the file list and remembers each mode apart", () => {

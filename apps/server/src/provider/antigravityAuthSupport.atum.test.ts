@@ -17,8 +17,8 @@ import * as TestClock from "effect/testing/TestClock";
 import {
   ANTIGRAVITY_AUTH_BROWSER_MARKER,
   prepareAntigravityProfile,
-  prepareUnattendedAntigravityProfile,
 } from "./antigravityAuthSupport.ts";
+import { prepareUnattendedAntigravityProfile } from "./antigravityUnattendedAuthSupport.ts";
 
 it.layer(NodeServices.layer)("Antigravity profile preparation (Atum)", (it) => {
   const preflightHelper = (exitDelay: Effect.Effect<void>) => {

@@ -20,7 +20,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
+import { isActiveMcpWorkPresentation } from "../atum/mcpSessionRegistryWrapper.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as WorkPanelService from "../project/WorkPanelService.ts";
 import {
@@ -445,8 +445,7 @@ export const layer: Layer.Layer<
           const isNormalUserSteer =
             message.createdBy === "user" && !message.text.trimStart().startsWith("/");
           const workPresentation =
-            isNormalUserSteer &&
-            (yield* McpSessionRegistry.isActiveMcpWorkPresentation(input.threadId));
+            isNormalUserSteer && (yield* isActiveMcpWorkPresentation(input.threadId));
           const workPanelService = yield* Effect.serviceOption(WorkPanelService.WorkPanelService);
           if (Option.isSome(workPanelService) && message.activePanelContext !== undefined) {
             yield* workPanelService.value.recordContext(input.threadId, message.activePanelContext);

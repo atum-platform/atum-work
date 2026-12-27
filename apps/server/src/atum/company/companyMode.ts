@@ -5,11 +5,11 @@
  * with zero behavioral change. When company mode IS requested, every required field is validated
  * fail-closed before the server binds or serves requests.
  */
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Canonical path resolution and SHA-256 profile digest.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Canonical path resolution and SHA-256 profile digest.
 import * as NodeCrypto from "node:crypto";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Fail-closed startup validation reads explicit profile path when provided.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Fail-closed startup validation reads explicit profile path when provided.
 import * as NodeFS from "node:fs";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Canonical workspace root containment.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Canonical workspace root containment.
 import * as NodePath from "node:path";
 
 import {
@@ -18,6 +18,7 @@ import {
   ProjectId,
   SERVER_EXIT_CODE_MANAGED_POLICY,
 } from "@t3tools/contracts";
+import { canonicalizeJsonValue } from "@t3tools/shared/canonicalDigest";
 import {
   COMPANY_MANAGED_DRIVER_KIND,
   COMPANY_MANAGED_INSTANCE_ID,
@@ -93,6 +94,8 @@ export interface CompanyModeActive {
   readonly binding: CompanyWorkBinding;
   readonly boundProjectId: ProjectId | null;
   readonly workspaceRoot: string;
+  /** Precomputed canonical (symlink-resolved) `workspaceRoot` cached once at startup. */
+  readonly canonicalWorkspaceRoot?: string | undefined;
   readonly trustedLaunch: CompanyAcpTrustedLaunchSpec;
   readonly profileDigest: string;
   readonly effectivePolicyDocument: ManagedPolicyDocument;
@@ -274,11 +277,15 @@ export function canonicalizeCompanyPath(candidatePath: string): string {
       return trailingSegments.length === 0
         ? real
         : NodePath.join(real, ...trailingSegments.reverse());
-    } catch {
+    } catch (error) {
+      // Only genuinely absent components may be appended to the nearest real ancestor.
+      if (
+        (error as NodeJS.ErrnoException).code !== "ENOENT" ||
+        NodeFS.lstatSync(cursor, { throwIfNoEntry: false }) !== undefined
+      )
+        throw error;
       const parent = NodePath.dirname(cursor);
-      if (parent === cursor) {
-        return resolved;
-      }
+      if (parent === cursor) throw error;
       trailingSegments.push(NodePath.basename(cursor));
       cursor = parent;
     }
@@ -364,13 +371,17 @@ export const parseCompanyModeStartInputFromEnv = Effect.fn("CompanyMode.parseSta
     const mountDoor = isCompanyDoorMountRequestedEnv(env);
     const connectorUrl = env[COMPANY_MODE_ENV_KEYS.connectorUrl]?.trim() || undefined;
     const connectorToken = env[COMPANY_MODE_ENV_KEYS.connectorToken]?.trim() || undefined;
+    const canonicalWorkspaceRoot = yield* Effect.try({
+      try: () => canonicalizeCompanyPath(workspaceRoot),
+      catch: () => new CompanyModeStartupError({ reason: "Cannot resolve company workspace root" }),
+    });
     return {
       companyId,
       designationId,
       designationEpoch,
       homeId,
       ...(rawWorkProjectId ? { workProjectId: ProjectId.make(rawWorkProjectId) } : {}),
-      workspaceRoot: canonicalizeCompanyPath(workspaceRoot),
+      workspaceRoot: canonicalWorkspaceRoot,
       ...(rawProfileJson !== undefined ? { profileJson: rawProfileJson } : {}),
       ...(rawProfilePath ? { profilePath: rawProfilePath } : {}),
       ...(rawExpectedDigest ? { expectedProfileDigest: rawExpectedDigest.toLowerCase() } : {}),
@@ -383,23 +394,6 @@ export const parseCompanyModeStartInputFromEnv = Effect.fn("CompanyMode.parseSta
     } satisfies CompanyModeStartInput;
   },
 );
-
-function canonicalizeJsonValue(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return value.map(canonicalizeJsonValue);
-  }
-  if (value !== null && typeof value === "object") {
-    const entries = Object.entries(value as Record<string, unknown>)
-      .filter(([, entryValue]) => entryValue !== undefined)
-      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
-    const ordered: Record<string, unknown> = {};
-    for (const [key, entryValue] of entries) {
-      ordered[key] = canonicalizeJsonValue(entryValue);
-    }
-    return ordered;
-  }
-  return value;
-}
 
 /** Deterministic SHA-256 hex digest of a canonicalized effective `ManagedPolicyDocument`. */
 export function computeCompanyProfileDigest(document: ManagedPolicyDocument): string {

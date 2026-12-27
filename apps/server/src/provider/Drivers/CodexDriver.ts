@@ -74,10 +74,8 @@ import {
 import {
   codexContinuationIdentity,
   codexHomeLaunchArgs,
-  codexUnattendedTempRoot,
   materializeCodexShadowHome,
   resolveCodexHomeLayout,
-  retireCodexUnattendedTempDirs,
 } from "./CodexHomeLayout.ts";
 import { makeManagedCodexProvider } from "./CodexManagedProvider.ts";
 import { makeCodexCliAuth } from "../CodexCliAuth.ts";
@@ -240,14 +238,6 @@ export const CodexDriver: ProviderDriver<
       !config.homePath.trim() && environmentHome?.trim()
         ? { ...config, homePath: environmentHome }
         : config;
-    const serverConfig = yield* ServerConfig.ServerConfig;
-    const removeRetiredUnattendedTempDirs = yield* retireCodexUnattendedTempDirs(
-      codexUnattendedTempRoot(pathService, serverConfig.stateDir, instanceId),
-    ).pipe(
-      Effect.provideService(FileSystem.FileSystem, fileSystem),
-      Effect.provideService(Path.Path, pathService),
-    );
-    yield* Effect.forkScoped(removeRetiredUnattendedTempDirs);
     const homeLayout = yield* resolveCodexHomeLayout(homeConfig);
     let login = { changed: Deferred.makeUnsafe<void>(), account: "" };
     const continuationIdentity = codexContinuationIdentity(homeLayout);

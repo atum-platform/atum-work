@@ -14,7 +14,7 @@ import type {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import { parseOoxmlXmlNS, scanOoxmlZipBuffer, validateOoxmlXmlWellFormed } from "../ooxml.ts";
-import { resolveRelativePathWithinWorkspaceRoot } from "../workspace/WorkspacePaths.ts";
+import { resolveRelativePathWithinWorkspaceRoot } from "./workFilePaths.ts";
 import { validateWorkDocx, WORK_DOCX_MAX_BYTES } from "./workDocx.ts";
 import { extractDocumentTitleFromBytes, humanizeDeliverableBasename } from "./workDocumentTitle.ts";
 import { workDesignSkillPath } from "./workStarter.ts";

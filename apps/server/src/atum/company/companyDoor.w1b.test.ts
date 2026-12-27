@@ -52,6 +52,7 @@ import { describe, expect, it } from "@effect/vitest";
 
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as EnvironmentKeys from "../../cloud/environmentKeys.ts";
+import { makeCompanySigningKey } from "./companySigningKey.ts";
 import * as ServerConfig from "../../config.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as Sqlite from "../../persistence/Sqlite.ts";
@@ -1194,16 +1195,16 @@ describe("W1b Deliverable 1 — Durable company keypair (0600), mountDoor flag, 
             ServerEnvironment.layerIdentity,
             EnvironmentKeys.layer,
           ).pipe(
-            Layer.provide(ServerSecretStore.layer),
+            Layer.provideMerge(ServerSecretStore.layer),
             Layer.provide(configLayer),
-            Layer.provide(EffectNodeCrypto.layer),
+            Layer.provideMerge(EffectNodeCrypto.layer),
             Layer.provide(NodeServices.layer),
           );
           return Effect.gen(function* () {
             const envId = yield* ServerEnvironment.ServerEnvironmentIdentity.pipe(
               Effect.flatMap((s) => s.getEnvironmentId),
             );
-            const signingKey = yield* EnvironmentKeys.EnvironmentSigningKey;
+            const signingKey = yield* makeCompanySigningKey;
             const digest = companySha256Hex("host-statement-canonical-bytes");
             const sig = yield* signingKey.signDigest(Buffer.from(digest, "hex"));
             return {

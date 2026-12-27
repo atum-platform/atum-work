@@ -1,5 +1,5 @@
 /** Company-mode single-project, workspaceRoot containment, import/scratch refusal, and binding checks (§4.3). */
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Canonical path separator check.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Canonical path separator check.
 import * as NodePath from "node:path";
 
 import {
@@ -33,17 +33,10 @@ export class CompanyProjectGuardError extends Schema.TaggedError<CompanyProjectG
   }
 }
 
-/**
- * Check that `candidatePath` resolves inside `companyWorkspaceRoot` (with symlink resolution).
- */
-export function isPathInsideCompanyRoot(
-  candidatePath: string,
-  companyWorkspaceRoot: string,
+function isCanonicalPathInsideCanonicalRoot(
+  canonicalCandidate: string,
+  canonicalRoot: string,
 ): boolean {
-  if (!candidatePath || candidatePath.trim().length === 0) return false;
-  if (!NodePath.isAbsolute(candidatePath)) return false;
-  const canonicalRoot = canonicalizeCompanyPath(companyWorkspaceRoot);
-  const canonicalCandidate = canonicalizeCompanyPath(candidatePath);
   if (canonicalCandidate === canonicalRoot) return true;
   const prefix = canonicalRoot.endsWith(NodePath.sep)
     ? canonicalRoot
@@ -51,12 +44,39 @@ export function isPathInsideCompanyRoot(
   return canonicalCandidate.startsWith(prefix);
 }
 
+/**
+ * Check that `candidatePath` resolves inside `companyWorkspaceRoot` (with symlink resolution).
+ */
+export function isPathInsideCompanyRoot(
+  candidatePath: string,
+  companyWorkspaceRoot: string,
+  options?: { readonly rootAlreadyCanonical?: boolean },
+): boolean {
+  if (!candidatePath || candidatePath.trim().length === 0) return false;
+  if (!NodePath.isAbsolute(candidatePath)) return false;
+  // Only the startup root is stable. Re-resolve every candidate, including missing leaves,
+  // because any existing parent may have changed since the previous operation.
+  try {
+    const root = options?.rootAlreadyCanonical
+      ? companyWorkspaceRoot
+      : canonicalizeCompanyPath(companyWorkspaceRoot);
+    return isCanonicalPathInsideCanonicalRoot(canonicalizeCompanyPath(candidatePath), root);
+  } catch {
+    return false;
+  }
+}
+
 export function assertPathInsideCompanyRoot(
   active: CompanyModeActive,
   candidatePath: string,
   label: string,
 ): Effect.Effect<void, CompanyProjectGuardError> {
-  if (!isPathInsideCompanyRoot(candidatePath, active.workspaceRoot)) {
+  const canonicalRoot = active.canonicalWorkspaceRoot;
+  const inside =
+    canonicalRoot !== undefined
+      ? isPathInsideCompanyRoot(candidatePath, canonicalRoot, { rootAlreadyCanonical: true })
+      : isPathInsideCompanyRoot(candidatePath, active.workspaceRoot);
+  if (!inside) {
     return Effect.fail(
       new CompanyProjectGuardError({
         code: "workspace_outside_company_root",
@@ -143,18 +163,6 @@ export function assertCompanyProjectUpdateAllowed(
   if (input.workspaceRoot !== undefined) {
     // §11.1 item 4: root update is refused in company mode (even if same path or different path,
     // any explicit root mutation attempt is refused unless it's not supplied).
-    if (
-      input.existingWorkspaceRoot === undefined ||
-      canonicalizeCompanyPath(input.workspaceRoot) !==
-        canonicalizeCompanyPath(input.existingWorkspaceRoot)
-    ) {
-      return Effect.fail(
-        new CompanyProjectGuardError({
-          code: "project_root_update_refused",
-          detail: "Project root updates are refused in company mode.",
-        }),
-      );
-    }
     return Effect.fail(
       new CompanyProjectGuardError({
         code: "project_root_update_refused",
@@ -222,7 +230,13 @@ export function assertCompanyThreadCreateAllowed(
       }),
     );
   }
-  if (!isPathInsideCompanyRoot(targetProject.workspaceRoot, active.workspaceRoot)) {
+  if (
+    !isPathInsideCompanyRoot(
+      targetProject.workspaceRoot,
+      active.canonicalWorkspaceRoot ?? active.workspaceRoot,
+      { rootAlreadyCanonical: active.canonicalWorkspaceRoot !== undefined },
+    )
+  ) {
     return Effect.fail(
       new CompanyProjectGuardError({
         code: "workspace_outside_company_root",

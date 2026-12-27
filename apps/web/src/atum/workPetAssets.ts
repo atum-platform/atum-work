@@ -1,11 +1,11 @@
-import baileyManifest from "./pet-kit/pet/assets/bailey/pet.json";
-import baileySheetUrl from "./pet-kit/pet/assets/bailey/spritesheet.webp";
-import cookieManifest from "./pet-kit/pet/assets/cookie/pet.json";
-import cookieSheetUrl from "./pet-kit/pet/assets/cookie/spritesheet.webp";
-import gigiManifest from "./pet-kit/pet/assets/gigi/pet.json";
-import gigiSheetUrl from "./pet-kit/pet/assets/gigi/spritesheet.webp";
-import mochiManifest from "./pet-kit/pet/assets/mochi/pet.json";
-import mochiSheetUrl from "./pet-kit/pet/assets/mochi/spritesheet.webp";
+import baileyManifest from "../../vendor/pet-kit/pet/assets/bailey/pet.json";
+import baileySheetUrl from "../../vendor/pet-kit/pet/assets/bailey/spritesheet.webp";
+import cookieManifest from "../../vendor/pet-kit/pet/assets/cookie/pet.json";
+import cookieSheetUrl from "../../vendor/pet-kit/pet/assets/cookie/spritesheet.webp";
+import gigiManifest from "../../vendor/pet-kit/pet/assets/gigi/pet.json";
+import gigiSheetUrl from "../../vendor/pet-kit/pet/assets/gigi/spritesheet.webp";
+import mochiManifest from "../../vendor/pet-kit/pet/assets/mochi/pet.json";
+import mochiSheetUrl from "../../vendor/pet-kit/pet/assets/mochi/spritesheet.webp";
 import type { PetInfo } from "#atum-pet-kit";
 
 export type BundledWorkPetSlug = "bailey" | "cookie" | "gigi" | "mochi";

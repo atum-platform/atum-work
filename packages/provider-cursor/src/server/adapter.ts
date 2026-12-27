@@ -63,11 +63,11 @@ import {
   rewriteCursorSkillMentions,
 } from "./skills.ts";
 import { cursorWorkspaceMcpServers } from "./workspaceMcpServers.ts";
-import { t3OrchestrationPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
 import {
-  buildRuntimeInstructions,
+  atumOrchestrationPrompt as t3OrchestrationPrompt,
+  buildAtumRuntimeInstructions as buildRuntimeInstructions,
   isNonGitWorkWorkspace,
-} from "@t3tools/provider-core/server/runtimeInstructions";
+} from "@t3tools/shared/workInstructions";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";

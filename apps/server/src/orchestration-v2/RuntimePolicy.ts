@@ -4,7 +4,6 @@ import {
   ModelSelection,
   OrchestrationV2AppThread,
   ProjectId,
-  type ProviderDriverKind,
   ProviderInstanceId,
   RuntimeMode,
   ThreadId,
@@ -16,36 +15,11 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
-import { antigravityUnattendedVersionRefusal } from "../provider/acp/AntigravityAcpSupport.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
 import * as AgentSourceControlEnvironment from "../sourceControl/AgentSourceControlEnvironment.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
-import { getActiveCompanyMode } from "../atum/company/companyMode.ts";
-import {
-  assertCompanyBindingMatches,
-  assertPathInsideCompanyRoot,
-} from "../atum/company/companyProjectGuard.ts";
 import * as ProjectStore from "./ProjectStore.ts";
-
-export function unattendedProviderRefusal(
-  driver: ProviderDriverKind | undefined,
-  version?: string | null,
-) {
-  switch (driver) {
-    case "claudeAgent":
-    case "codex":
-      return undefined;
-    case "antigravity":
-      // When a provider version is already known, refuse runtimes below the verified 1.5.8 floor
-      // before thread creation; unknown/unprobed binaries are still gated at ACP initialize.
-      return version != null && version.trim().length > 0
-        ? antigravityUnattendedVersionRefusal(version)
-        : undefined;
-    default:
-      return "Unattended launch requires a provider with verified isolation. Supported providers are Claude, Codex, and Antigravity.";
-  }
-}
 
 export class RuntimePolicyResolveError extends Schema.TaggedError<RuntimePolicyResolveError>()(
   "RuntimePolicyResolveError",
@@ -171,7 +145,6 @@ export const layerFromProjectStore: Layer.Layer<
     const agentEnvironment = yield* AgentSourceControlEnvironment.AgentSourceControlEnvironment;
     const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
     const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
-    const companyModeActive = yield* getActiveCompanyMode;
     // The same ceiling the orchestrator enforces, fixed for the server's life.
     const serverSettings = yield* ServerSettings.ServerSettingsService;
     const { managedPolicy } = serverSettings;
@@ -179,22 +152,6 @@ export const layerFromProjectStore: Layer.Layer<
     return RuntimePolicyV2.of({
       resolve: Effect.fn("RuntimePolicyV2.resolve")(function* (input) {
         yield* refuseAboveCeiling(managedPolicy, input.thread);
-        if (companyModeActive !== null) {
-          yield* assertCompanyBindingMatches(
-            companyModeActive,
-            input.thread.companyBinding,
-            `Thread ${input.thread.id}`,
-          ).pipe(
-            Effect.mapError(
-              (cause) =>
-                new RuntimePolicyResolveError({
-                  projectId: input.thread.projectId,
-                  providerInstanceId: input.modelSelection.instanceId,
-                  cause,
-                }),
-            ),
-          );
-        }
         const instance = yield* providerInstances.getInstance(input.modelSelection.instanceId);
         const supportedRuntimeModes =
           instance === undefined
@@ -225,18 +182,6 @@ export const layerFromProjectStore: Layer.Layer<
               }),
             ),
           ));
-        if (companyModeActive !== null) {
-          yield* assertPathInsideCompanyRoot(companyModeActive, cwd, "Turn working directory").pipe(
-            Effect.mapError(
-              (cause) =>
-                new RuntimePolicyResolveError({
-                  projectId: input.thread.projectId,
-                  providerInstanceId: input.modelSelection.instanceId,
-                  cause,
-                }),
-            ),
-          );
-        }
         const policy = {
           runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
           interactionMode: input.thread.interactionMode,
@@ -258,11 +203,6 @@ export const layerFromProjectStore: Layer.Layer<
               ),
             ),
           );
-        const isGitRepository =
-          workspace?.isGitRepository ??
-          (workspace !== undefined && workspace.folders.length > 0
-            ? workspace.folders.some((folder) => folder.isGitRepository)
-            : undefined);
         // A GitHub token set on the provider instance itself names who that agent is.
         const instanceSetsToken = yield* serverSettings.getSettings.pipe(
           Effect.map((settings) =>
@@ -275,10 +215,7 @@ export const layerFromProjectStore: Layer.Layer<
         const environment = instanceSetsToken ? {} : yield* agentEnvironment.forCheckout(cwd);
         return ProviderAdapter.ProviderAdapterRuntimePolicy.make({
           ...policy,
-          ...(workspace === undefined || workspace.folders.length === 0
-            ? {}
-            : { workspace: { folders: workspace.folders, extraRoots: workspace.extraRoots } }),
-          ...(isGitRepository === undefined ? {} : { isGitRepository }),
+          ...(workspace === undefined || workspace.folders.length === 0 ? {} : { workspace }),
           ...(Object.keys(environment).length === 0 ? {} : { environment }),
         });
       }),

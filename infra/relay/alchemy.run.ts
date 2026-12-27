@@ -36,14 +36,12 @@ export default Alchemy.Stack(
   },
   Effect.gen(function* () {
     const { stage } = yield* Alchemy.Stack;
-    const db = yield* RelayDb.selectedPlanetscaleDatabase;
+    const db = yield* RelayDb.PlanetscaleDatabase;
     const hyperdrive = yield* RelayDb.RelayHyperdrive;
     const managedEndpointZone = yield* ManagedEndpointZone.pipe(Effect.orDie);
     const relayApiZone = yield* RelayApiZone.pipe(Effect.orDie);
     const observability = yield* RelayObservability;
-    const mobileSourceMapsUploadCredentials = observability
-      ? yield* MobileSourceMapsUploadCredentials
-      : undefined;
+    const mobileSourceMapsUploadCredentials = yield* MobileSourceMapsUploadCredentials;
     const api = yield* RelayWorker.Api;
     if (isPreviewStage(stage)) {
       const { managedEndpointZoneName } = yield* RelayDeploymentConfig;
@@ -53,45 +51,39 @@ export default Alchemy.Stack(
         workerName: api.workerName,
       });
     }
-    if (observability) {
-      yield* AnnotateDeploy({
-        stage,
-        versionId: api.versionId,
-        datasets: [observability.traces.name],
-      });
-      yield* PublishClientConfig({
-        url: api.url,
-        mobileTracingUrl: observability.traces.otelTracesEndpoint,
-        mobileTracingDataset: observability.traces.name,
-        mobileTracingToken: Output.map(observability.mobileIngestToken.token, Redacted.value),
-        clientTracingUrl: observability.traces.otelTracesEndpoint,
-        clientTracingDataset: observability.traces.name,
-        clientTracingToken: Output.map(observability.clientIngestToken.token, Redacted.value),
-      });
-    }
+    yield* AnnotateDeploy({
+      stage,
+      versionId: api.versionId,
+      datasets: [observability.traces.name],
+    });
+    yield* PublishClientConfig({
+      url: api.url,
+      mobileTracingUrl: observability.traces.otelTracesEndpoint,
+      mobileTracingDataset: observability.traces.name,
+      mobileTracingToken: Output.map(observability.mobileIngestToken.token, Redacted.value),
+      clientTracingUrl: observability.traces.otelTracesEndpoint,
+      clientTracingDataset: observability.traces.name,
+      clientTracingToken: Output.map(observability.clientIngestToken.token, Redacted.value),
+    });
 
     return {
-      databaseName: db?.database.name ?? "atum_connect",
-      databaseBranchName: db?.branch?.name ?? "external",
+      databaseName: db.database.name,
+      databaseBranchName: db.branch?.name ?? "main",
       hyperdriveName: hyperdrive.name,
       workerName: api.workerName,
       url: api.url,
       relayApiZoneId: relayApiZone.zoneId,
       managedEndpointZoneId: managedEndpointZone.zoneId,
-      ...(observability
-        ? {
-            mobileTracingUrl: observability.traces.otelTracesEndpoint,
-            mobileTracingDataset: observability.traces.name,
-            mobileTracingToken: observability.mobileIngestToken.token,
-            clientTracingUrl: observability.traces.otelTracesEndpoint,
-            clientTracingDataset: observability.traces.name,
-            clientTracingToken: observability.clientIngestToken.token,
-            mobileLogsDataset: observability.mobileLogs.name,
-            mobileMetricsDataset: observability.mobileMetrics.name,
-            mobileSourceMapsBucket: observability.mobileSourceMaps.bucketName,
-            // The MOBILE_SOURCEMAPS_R2 secret for GitHub Actions and EAS Build.
-          }
-        : {}),
+      mobileTracingUrl: observability.traces.otelTracesEndpoint,
+      mobileTracingDataset: observability.traces.name,
+      mobileTracingToken: observability.mobileIngestToken.token,
+      clientTracingUrl: observability.traces.otelTracesEndpoint,
+      clientTracingDataset: observability.traces.name,
+      clientTracingToken: observability.clientIngestToken.token,
+      mobileLogsDataset: observability.mobileLogs.name,
+      mobileMetricsDataset: observability.mobileMetrics.name,
+      mobileSourceMapsBucket: observability.mobileSourceMaps.bucketName,
+      // The MOBILE_SOURCEMAPS_R2 secret for GitHub Actions and EAS Build.
       mobileSourceMapsUploadCredentials,
     };
   }).pipe(Effect.provide(RelayWorker.layer)),

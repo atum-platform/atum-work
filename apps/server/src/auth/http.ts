@@ -1,6 +1,5 @@
 import {
   authScopeRequiredResponse,
-  AuthAccessReadScope,
   AuthAccessTokenType,
   AuthAccessWriteScope,
   AuthStandardClientScopes,
@@ -39,8 +38,6 @@ import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import * as EnvironmentAuth from "./EnvironmentAuth.ts";
-import { CurrentDesktopPeerSession } from "../atum/desktopPeer/gate.ts";
-import { DESKTOP_PEER_PAIRING_SUBJECT } from "../atum/desktopPeer/protocol.ts";
 import * as SessionStore from "./SessionStore.ts";
 import { traceAuthenticatedRelayRequest, traceRelayRequest } from "../cloud/traceRelayRequest.ts";
 import { deriveAuthClientMetadata } from "./utils.ts";
@@ -259,11 +256,6 @@ export const requireEnvironmentScope = Effect.fn("environment.auth.requireScope"
   return session;
 });
 
-const DESKTOP_BOOTSTRAP_LOOPBACK_ALLOWED_HTTP_ROUTES: ReadonlySet<string> = new Set([
-  "GET /api/connect/link-state",
-  "GET /api/auth/sessions",
-]);
-
 export const layerAuthenticatedAuth = Layer.effect(
   EnvironmentAuthenticatedAuth,
   Effect.gen(function* () {
@@ -284,27 +276,12 @@ export const layerAuthenticatedAuth = Layer.effect(
             failEnvironmentInternal("internal_error", error),
           ),
         );
-        if (session.subject === EnvironmentAuth.DESKTOP_BOOTSTRAP_LOOPBACK_SUBJECT) {
-          const pathname = Option.match(requestUrl(request), {
-            onNone: () => "",
-            onSome: (url) => url.pathname,
-          });
-          if (
-            !DESKTOP_BOOTSTRAP_LOOPBACK_ALLOWED_HTTP_ROUTES.has(`${request.method} ${pathname}`)
-          ) {
-            return yield* failEnvironmentAuthInvalid("invalid_credential");
-          }
-        }
         const endTime = yield* Clock.currentTimeNanos;
         const handler = httpEffect.pipe(
           Effect.provideService(EnvironmentAuthenticatedPrincipal, {
             ...session,
             scopes: new Set(session.scopes),
           }),
-          Effect.provideService(
-            CurrentDesktopPeerSession,
-            session.subject === DESKTOP_PEER_PAIRING_SUBJECT ? session.sessionId : undefined,
-          ),
         );
         return yield* session.subject === EnvironmentAuth.CLOUD_CONNECT_SUBJECT
           ? traceAuthenticatedRelayRequest(handler, { startTime, endTime })
@@ -580,20 +557,6 @@ export const layer = HttpApiBuilder.group(
           },
           Effect.catchIf(EnvironmentAuth.isServerAuthInternalError, (error) =>
             failEnvironmentInternal("pairing_link_revoke_failed", error),
-          ),
-        ),
-      )
-      .handle(
-        "listSessions",
-        Effect.fn("environment.auth.listSessions")(
-          function* (args) {
-            yield* annotateEnvironmentRequest(args.endpoint.name);
-            const session = yield* requireEnvironmentScope(AuthAccessReadScope);
-            const listed = yield* serverAuth.listClientSessions(session.sessionId);
-            return { sessions: listed };
-          },
-          Effect.catchIf(EnvironmentAuth.isServerAuthInternalError, (error) =>
-            failEnvironmentInternal("internal_error", error),
           ),
         ),
       )

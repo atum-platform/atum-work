@@ -10,8 +10,8 @@ import { threadKey } from "./entities.ts";
 
 type FilterableThread = Pick<
   OrchestrationV2ThreadShell,
-  "id" | "lineage" | "tags" | "delegatedFrom" | "hidden"
->;
+  "id" | "lineage" | "tags" | "delegatedFrom"
+> & { readonly hidden?: boolean | undefined };
 
 export interface TagFilteredEnvironment {
   readonly environmentId: EnvironmentId;

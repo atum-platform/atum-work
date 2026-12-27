@@ -78,8 +78,12 @@ export const layer = Layer.unwrap(
         endPeers: sessions.endDesktopPeers,
       }),
       Layer.effectDiscard(
-        sessions.reconcileDesktopPeers.pipe(
-          Effect.repeat(Schedule.spaced(DESKTOP_PEER_LIMITS.reconcileMs)),
+        Effect.sleep(Duration.millis(DESKTOP_PEER_LIMITS.reconcileMs)).pipe(
+          Effect.andThen(
+            sessions.reconcileDesktopPeers.pipe(
+              Effect.repeat(Schedule.spaced(DESKTOP_PEER_LIMITS.reconcileMs)),
+            ),
+          ),
           Effect.forkScoped,
         ),
       ),

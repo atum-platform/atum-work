@@ -137,7 +137,10 @@ import {
   delegatedTaskRuns,
   runOutcome,
 } from "../orchestration-v2/RestartBackgroundNote.ts";
-import type * as ThreadMessageIntake from "../orchestration-v2/ThreadMessageIntake.ts";
+import {
+  makeMcpAttachmentSender,
+  type McpAttachmentSendError,
+} from "../atum/mcpSendStage.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as AttachmentClaims from "../orchestration-v2/AttachmentClaims.ts";
 import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
@@ -290,10 +293,7 @@ export interface OrchestratorMcpServiceShape {
     input: OrchestratorMcpThreadSendInput,
     stage?: (
       input: ThreadManagementService.ThreadManagementSendInput,
-    ) => Effect.Effect<
-      ThreadManagementService.ThreadManagementSendResult,
-      Effect.Error<ReturnType<typeof ThreadMessageIntake.sendToThread>>
-    >,
+    ) => Effect.Effect<ThreadManagementService.ThreadManagementSendResult, McpAttachmentSendError>,
   ) => Effect.Effect<OrchestratorMcpThreadSendResult, OrchestratorMcpFailure>;
   readonly waitForThread: (
     scope: McpInvocationScope,
@@ -1626,6 +1626,7 @@ const make = Effect.gen(function* () {
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
+  const defaultAttachmentSender = yield* makeMcpAttachmentSender(threadManagement);
 
   const requireProject = (projectId: ProjectId) =>
     projects.getById(projectId).pipe(
@@ -4311,10 +4312,11 @@ const make = Effect.gen(function* () {
       const learningId =
         /^work-learning-send-v1:([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/.exec(key)?.[1];
       const consent = scope.client?.nativeConsent;
+      const effectiveStage = stage ?? defaultAttachmentSender;
       const attachments = input.attachments ?? [];
       if (
         attachments.length > 0 &&
-        (stage === undefined ||
+        (effectiveStage === undefined ||
           scope.thread !== undefined ||
           consent?.audience !== "owner_dm" ||
           input.mcpServers?.length !== 1 ||
@@ -4342,7 +4344,8 @@ const make = Effect.gen(function* () {
       const commandId = learningSend
         ? CommandId.make(input.threadId + ":" + key)
         : stableCommandId({ scope, requestKey: key, operation: "thread-send" });
-      const send = attachments.length > 0 && stage ? stage : threadManagement.sendToThread;
+      const send =
+        attachments.length > 0 && effectiveStage ? effectiveStage : threadManagement.sendToThread;
       const result = yield* ThreadMcpServers.aroundDispatch(
         {
           scope,

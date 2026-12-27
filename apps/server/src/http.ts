@@ -22,11 +22,6 @@ import {
 } from "@t3tools/shared/htmlRender";
 import { hostPreviewMimeTypeFromExtension } from "@t3tools/shared/filePreview";
 import {
-  WORK_DESIGN_FILE_EDIT_INTENT,
-  WORK_DESIGN_GRANT_PARAM,
-  WORK_DESIGN_RENDER_PARAM,
-} from "@t3tools/shared/workDesignEdit";
-import {
   DESKTOP_READINESS_CHALLENGE_MAX_LENGTH,
   DESKTOP_READINESS_CHALLENGE_PARAM,
   DESKTOP_READINESS_PROOF_PATH,
@@ -68,7 +63,6 @@ import * as ServerConfig from "./config.ts";
 import { ASSET_ROUTE_PREFIX, readMcpAppHtml, resolveAsset } from "./assets/AssetAccess.ts";
 import { sourceControlMediaResponse } from "./assets/sourceControlMediaResponse.ts";
 import { statMediaFile, streamMediaFile, type OpenMediaFile } from "./assets/MediaFile.ts";
-import { workDesignEditResponse } from "./assets/WorkDesignEdit.ts";
 import {
   ATTACHMENT_UPLOAD_ROUTE_PREFIX,
   storeAttachmentUpload,
@@ -92,7 +86,6 @@ import {
   DESKTOP_RENDERER_ORIGINS,
   MCP_HTTP_PATH,
 } from "./httpCors.ts";
-import { WORK_AGENT_MCP_PATH } from "./mcp/WorkToolView.ts";
 import { matchesConditionalHeaders, matchesIfNoneMatch, weakFileEtag } from "./httpConditional.ts";
 import { allowLongUpload } from "./httpResponseErrorGuard.ts";
 import { requestUrl } from "./requestUrl.ts";
@@ -661,12 +654,7 @@ export const layerBrowserApiCors = Layer.unwrap(
         const withDevCors = devCors ? devCors(httpEffect) : undefined;
         return Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) => {
           const path = request.url.split("?", 1)[0];
-          if (
-            path === MCP_HTTP_PATH ||
-            path === WORK_AGENT_MCP_PATH ||
-            path?.startsWith(`${MCP_HTTP_PATH}/up/`)
-          )
-            return httpEffect;
+          if (path === MCP_HTTP_PATH || path?.startsWith(`${MCP_HTTP_PATH}/up/`)) return httpEffect;
           if (!withDevCors) return withWildcardCors;
           if (request.headers.origin !== undefined) return withDevCors;
           if (request.method === "OPTIONS") {
@@ -866,21 +854,6 @@ export const layerAssetRoute = HttpRouter.add(
       return HttpServerResponse.text("Not Found", { status: 404 });
     }
 
-    // Work's HTML design editor (plan 6.3 G-2): the same signed URL, rendered for editing.
-    if (url.value.searchParams.get(WORK_DESIGN_RENDER_PARAM) === WORK_DESIGN_FILE_EDIT_INTENT) {
-      const edit = yield* workDesignEditResponse({
-        token: suffix.slice(0, separatorIndex),
-        encodedPath: suffix.slice(separatorIndex + 1),
-        grant: url.value.searchParams.get(WORK_DESIGN_GRANT_PARAM) ?? "",
-      }).pipe(Effect.orElseSucceed(() => ({ status: 500 }) as const));
-      if (edit === null) return HttpServerResponse.text("Not Found", { status: 404 });
-      if (edit.status !== 200) return HttpServerResponse.empty({ status: edit.status });
-      return bytesOrHeadResponse(
-        edit.body,
-        { ...edit.headers },
-        request.method === "HEAD" ? "HEAD" : "GET",
-      );
-    }
     const asset = yield* resolveAsset(
       suffix.slice(0, separatorIndex),
       suffix.slice(separatorIndex + 1),
