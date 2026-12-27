@@ -247,7 +247,7 @@ const layerCheckpointCaptureServiceProvided = CheckpointCaptureService.layer.pip
 );
 const layerRunFinalizationServiceProvided = wrapRunFinalizationForWorkDeliverables(
   RunFinalizationService.layer.pipe(Layer.provide(layerCheckpointCaptureServiceProvided)),
-).pipe(Layer.provide(layerProjectStore));
+);
 
 const layerOrchestratorProvided = Orchestrator.layer.pipe(
   Layer.provide(

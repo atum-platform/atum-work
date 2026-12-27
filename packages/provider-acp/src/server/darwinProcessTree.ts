@@ -8,7 +8,13 @@ import type { AcpPosixProcessIdentity, AcpPosixProcessTreeController } from "./p
 
 const DARWIN_PS_PATH = "/bin/ps";
 const DARWIN_PS_FORMAT = "pid=,ppid=,pgid=,state=,lstart=,comm=";
-const DARWIN_PS_ENV = { LC_ALL: "C" } as const;
+const DARWIN_PS_OPTIONS = {
+  encoding: "utf8",
+  env: { LC_ALL: "C" },
+  maxBuffer: 16 * 1024 * 1024,
+  timeout: 2_000,
+  killSignal: "SIGKILL",
+} as const;
 const DARWIN_PS_LINE_PATTERN =
   /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+([A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})(?:\s+(.*))?$/;
 
@@ -85,13 +91,19 @@ export function snapshotDarwinProcessTreeAsync(): Effect.Effect<
     const child = NodeChildProcess.execFile(
       DARWIN_PS_PATH,
       ["-axo", DARWIN_PS_FORMAT],
-      { encoding: "utf8", env: DARWIN_PS_ENV, maxBuffer: 16 * 1024 * 1024 },
+      DARWIN_PS_OPTIONS,
       (error, stdout) => {
         if (error !== null) {
           resume(Effect.succeedNone);
           return;
         }
-        resume(Effect.succeedSome(parseDarwinPsOutput(stdout)));
+        const table = parseDarwinPsOutput(stdout);
+        // An incomplete snapshot cannot establish ownership or prove that children exited.
+        resume(
+          table.some((entry) => entry.pid === process.pid)
+            ? Effect.succeedSome(table)
+            : Effect.succeedNone,
+        );
       },
     );
     return Effect.sync(() => {
@@ -101,11 +113,7 @@ export function snapshotDarwinProcessTreeAsync(): Effect.Effect<
 }
 
 function runDarwinPsSync(args: ReadonlyArray<string>): string {
-  return NodeChildProcess.execFileSync(DARWIN_PS_PATH, args, {
-    encoding: "utf8",
-    env: DARWIN_PS_ENV,
-    maxBuffer: 16 * 1024 * 1024,
-  });
+  return NodeChildProcess.execFileSync(DARWIN_PS_PATH, args, DARWIN_PS_OPTIONS);
 }
 
 function readDarwinProcessIdentitySync(pid: number): AcpPosixProcessIdentity | undefined {

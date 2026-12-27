@@ -11,7 +11,7 @@ export function unattendedProviderRefusal(
     case "codex":
       return undefined;
     case "antigravity":
-      return version !== undefined && version !== null
+      return version != null && version.trim().length > 0
         ? antigravityUnattendedVersionRefusal(version)
         : undefined;
     case undefined:

@@ -69,6 +69,7 @@ const disk = vi.hoisted(() => ({
 }));
 
 // The "server": projects.writeFile with its stale-write rule, then the new bytes are served.
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Keep signed asset and file writes in the fixture while Chromium runs the real editor.
 vi.mock(import("~/state/use-atom-command"), async (original) => ({
   ...(await original()),
   useAtomCommand: (() =>
@@ -95,6 +96,7 @@ vi.mock(import("~/state/use-atom-command"), async (original) => ({
       return AsyncResult.success({ relativePath: disk.page, resultSha256: await sha256Hex(bytes) });
     }) as never,
 }));
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Keep signed asset and file writes in the fixture while Chromium runs the real editor.
 vi.mock(import("./design-studio/workDesignTransport"), async (original) => ({
   ...(await original()),
   useWorkDesignTransport: () => ({
@@ -104,6 +106,7 @@ vi.mock(import("./design-studio/workDesignTransport"), async (original) => ({
     },
   }),
 }));
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Keep signed asset and file writes in the fixture while Chromium runs the real editor.
 vi.mock(import("./workPanelTransport"), async (original) => ({
   ...(await original()),
   attachWorkEditor: () => ({
@@ -587,10 +590,9 @@ it("drops edits from a frame showing another revision, without writing", async (
   await using _screen = await mount();
   await page.getByRole("button", { name: "Edit", exact: true }).click();
   await waitForFrame(EDIT_MATCH, "document.querySelector('h1').textContent", "Older Launch");
-  // The frame is reloaded once for the revision mismatch; both loads report and are dropped.
-  await vi.waitFor(() => expect(outcome()).toMatchObject({ kind: "dropped", seq: 2 }), {
-    timeout: 8_000,
-  });
+  // A frame can post multiple bridge events per load. Wait for drops across the
+  // revision mismatch, then verify a fresh edit is also dropped without writing.
+  await nextOutcome(1, "dropped");
   await waitForFrame(EDIT_MATCH, "document.querySelector('h1').textContent", "Older Launch");
   const before = outcome().seq;
   await editHeadline("Should not land");

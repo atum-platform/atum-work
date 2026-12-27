@@ -187,7 +187,7 @@ export function WorkFileNotices(props: WorkFileNoticesProps) {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- The active file owns one visibility-gated broker status timer.
   useEffect(() => {
     return startVisibilityGatedHoldPoll(
-      { poll: () => void pollHold(), intervalMs: HOLD_POLL_MS },
+      { poll: () => pollHold(), intervalMs: HOLD_POLL_MS },
       {
         isHidden: () => typeof document !== "undefined" && document.hidden,
         addVisibilityListener: (listener) => {

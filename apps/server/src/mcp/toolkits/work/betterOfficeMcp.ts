@@ -137,6 +137,7 @@ export function createOfficeSessionPool<S>(
   const pending = new Map<ThreadId, Promise<void>>();
   let sweepTimer: ReturnType<typeof setInterval> | undefined;
   let shutdown: Promise<void> | undefined;
+  const closing = new Set<Promise<void>>();
 
   const disarmSweeper = () => {
     if (sweepTimer !== undefined) {
@@ -151,6 +152,7 @@ export function createOfficeSessionPool<S>(
       return;
     }
     if (sweepIntervalMs !== undefined && sweepIntervalMs > 0 && sweepTimer === undefined) {
+      // oxlint-disable-next-line effecttsgo/global-timers -- This Promise pool owns one unref'ed timer from first use until eviction or closeAll.
       sweepTimer = setInterval(() => {
         void evictIdle();
       }, sweepIntervalMs);
@@ -185,11 +187,19 @@ export function createOfficeSessionPool<S>(
   };
 
   const closeSessionBounded = async (session: S): Promise<void> => {
-    await withTimeout(
-      options.closeSession(session).catch(() => undefined),
+    // An eviction removes the session from the map before its native handles close.
+    // Keep its bounded close visible to a concurrent closeAll().
+    const drain = withTimeout(
+      Promise.resolve().then(() => options.closeSession(session)),
       closeAllTimeoutMs,
       "BetterOffice session close",
     ).catch(() => undefined);
+    closing.add(drain);
+    try {
+      await drain;
+    } finally {
+      closing.delete(drain);
+    }
   };
 
   const closeBatch = async (batch: ReadonlyArray<S>): Promise<void> => {
@@ -308,7 +318,7 @@ export function createOfficeSessionPool<S>(
       const active = Array.from(sessions.values(), (entry) => entry.session);
       sessions.clear();
       disarmSweeper();
-      await closeBatch(active);
+      await Promise.all([closeBatch(active), ...closing]);
     })();
     return shutdown;
   };

@@ -13,6 +13,8 @@ import type * as Scope from "effect/Scope";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
+import { isProcessAlive } from "../../serverRuntimeState.ts";
+
 const UNATTENDED_CODEX_AUTH_FILES = ["auth.json", "auth.lock", "auth.json.lock"] as const;
 const CODEX_AUTH_KEYRING_SERVICE = "Codex Auth";
 const UNATTENDED_CODEX_CONFIG =
@@ -137,7 +139,11 @@ export function codexUnattendedTempRoot(
   stateDir: string,
   instanceId: string,
 ): string {
-  return path.join(stateDir, "codex-unattended-tmp", encodeURIComponent(instanceId));
+  return path.join(
+    stateDir,
+    "codex-unattended-tmp",
+    `owner-${process.pid}-${encodeURIComponent(instanceId)}`,
+  );
 }
 
 export function resolveCodexSourceHomePath(input: {
@@ -363,14 +369,12 @@ export const retireAllCodexUnattendedTempDirs = Effect.fn(
   }
   const entries = yield* fs.readDirectory(baseDir).pipe(Effect.orElseSucceed(() => []));
   for (const entry of entries) {
-    const fullPath = path.join(baseDir, entry);
-    if (entry.includes(".old-")) {
-      yield* fs
-        .remove(fullPath, { recursive: true, force: true })
-        .pipe(Effect.catch(() => warnCodexUnattendedTempLeftovers));
-    } else {
-      const removeRetired = yield* retireCodexUnattendedTempDirs(fullPath);
-      yield* removeRetired;
-    }
+    // The sweep may run after a provider starts. Never rename a live owner's root,
+    // even when its instance name contains the legacy ".old-" marker.
+    const owner = /^owner-(\d+)-/u.exec(entry);
+    if (owner && isProcessAlive(Number(owner[1]))) continue;
+    yield* fs
+      .remove(path.join(baseDir, entry), { recursive: true, force: true })
+      .pipe(Effect.catch(() => warnCodexUnattendedTempLeftovers));
   }
 });

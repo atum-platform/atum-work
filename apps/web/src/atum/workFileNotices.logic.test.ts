@@ -50,6 +50,44 @@ describe("startVisibilityGatedHoldPoll", () => {
     }
   });
 
+  it("coalesces visibility changes and ticks while a poll is outstanding", async () => {
+    const request = Promise.withResolvers<void>();
+    const poll = vi.fn(() => request.promise);
+    let hidden = false;
+    let change = () => {};
+    let tick = () => {};
+    const stop = startVisibilityGatedHoldPoll(
+      { poll, intervalMs: 10_000 },
+      {
+        isHidden: () => hidden,
+        addVisibilityListener: (listener) => {
+          change = listener;
+          return () => {};
+        },
+        setInterval: (callback) => {
+          tick = callback;
+          return 1;
+        },
+        clearInterval: () => {},
+      },
+    );
+    tick();
+    hidden = true;
+    change();
+    hidden = false;
+    change();
+    tick();
+    expect(poll).toHaveBeenCalledTimes(1);
+    request.resolve();
+    await request.promise;
+    tick();
+    expect(poll).toHaveBeenCalledTimes(2);
+    stop();
+    change();
+    tick();
+    expect(poll).toHaveBeenCalledTimes(2);
+  });
+
   it("does not arm an interval when mounted while already hidden", () => {
     vi.useFakeTimers();
     try {

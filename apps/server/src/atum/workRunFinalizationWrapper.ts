@@ -4,7 +4,6 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
-import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as RunFinalizationService from "../orchestration-v2/RunFinalizationService.ts";
 import { settleWorkDeliverable, workDeliverablesEnabled } from "../project/workDeliverable.ts";
@@ -32,33 +31,28 @@ export const wrapRunFinalizationForWorkDeliverables = <E, R>(
     Effect.gen(function* () {
       const base = yield* RunFinalizationService.RunFinalizationService;
       const projections = yield* ProjectionStore.ProjectionStoreV2;
-      const projects = yield* ProjectStore.ProjectStoreV2;
       const retitler = yield* Effect.serviceOption(WorkArtifactRetitler);
 
       return RunFinalizationService.RunFinalizationService.of({
         ...base,
         finalize: Effect.fn("RunFinalizationService.atum.finalize")(function* (input) {
+          yield* base.finalize(input);
           if (workDeliverablesEnabled()) {
-            const projection = yield* projections.getThreadProjection(input.threadId).pipe(
-              Effect.mapError(
-                (cause) =>
-                  new RunFinalizationService.RunFinalizationError({
-                    ...input,
-                    operation: "refresh-workspace",
-                    cause,
-                  }),
-              ),
-            );
-            const run = projection.runs.find((candidate) => candidate.id === input.runId);
+            const refreshError = (cause: unknown) =>
+              new RunFinalizationService.RunFinalizationError({
+                ...input,
+                operation: "refresh-workspace",
+                cause,
+              });
+            const run = yield* projections
+              .getRun(input.threadId, input.runId)
+              .pipe(Effect.mapError(refreshError));
             if (run?.status === "completed" && run.workDeliverableId !== undefined) {
-              const targetCwd =
-                projection.thread.worktreePath ??
-                (yield* projects.get(projection.thread.projectId).pipe(
-                  Effect.map((project) =>
-                    Option.isSome(project) ? project.value.workspaceRoot : undefined,
-                  ),
-                  Effect.orElseSucceed(() => undefined),
-                ));
+              // A thread can move after dispatch. Only the captured run scope identifies its files.
+              const refresh = yield* projections
+                .getCheckpointRefresh(input.threadId, input.runId)
+                .pipe(Effect.mapError(refreshError));
+              const targetCwd = refresh.scopes.find((scope) => scope.id === input.scopeId)?.cwd;
               if (targetCwd !== undefined) {
                 const settled = yield* settleWorkDeliverable(
                   {
@@ -78,7 +72,6 @@ export const wrapRunFinalizationForWorkDeliverables = <E, R>(
               }
             }
           }
-          return yield* base.finalize(input);
         }),
       });
     }),

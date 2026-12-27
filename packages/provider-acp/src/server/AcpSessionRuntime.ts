@@ -1087,87 +1087,47 @@ function makePosixTreeOperations(input: {
     const asyncController = input.controller;
     return Effect.gen(function* () {
       const table = yield* snapshotEffect();
-      discover(table);
-      const { byPid, childrenByPpid } = buildProcessTreeIndex(table);
+      const { byPid } = buildProcessTreeIndex(table);
       const current = byPid.get(process.pid);
-      if (current === undefined) {
-        return yield* fail("Cannot identify the current T3 process group");
-      }
-      const ledgerByPid = new Map(
-        [...input.ledger.values()].map((entry) => [entry.pid, entry] as const),
-      );
-      const pending = [...input.ledger.values()].filter(
-        (candidate) =>
-          (includeRoot || candidate.pid !== input.rootPid) &&
-          samePosixProcessIdentity(candidate, byPid.get(candidate.pid)),
-      );
-      const retainedByPid = new Map(
-        [...input.ledger.values()]
-          .filter((owned) => samePosixProcessIdentity(owned, byPid.get(owned.pid)))
-          .map((owned) => [owned.pid, owned]),
-      );
-      const signalled = new Set<number>();
-      while (pending.length > 0) {
-        pending.sort(
-          (left, right) => processDepth(right, ledgerByPid) - processDepth(left, ledgerByPid),
-        );
-        const candidate = pending.shift();
-        if (candidate === undefined || signalled.has(candidate.pid)) continue;
-        const observed = byPid.get(candidate.pid);
-        if (
-          candidate.pid <= 1 ||
-          candidate.pid === process.pid ||
-          (!includeRoot && candidate.pid === input.rootPid) ||
-          observed === undefined ||
-          observed.pgid === current.pgid ||
-          (current.sid > 0 && observed.sid === current.sid) ||
-          !samePosixProcessIdentity(candidate, observed) ||
-          (!includeRoot && posixProcessIsZombie(observed))
-        ) {
-          continue;
-        }
-        for (const child of childrenByPpid.get(candidate.pid) ?? []) {
-          if (child.ppid !== candidate.pid) continue;
-          const reservedPid = retainedByPid.get(child.pid);
-          if (reservedPid !== undefined && !samePosixProcessIdentity(reservedPid, child)) continue;
-          const owned =
-            reservedPid === undefined
-              ? {
-                  ...child,
-                  parentExecutable: observed.executable,
-                  parentStartTime: observed.startTime,
-                }
-              : { ...reservedPid, ...child };
-          input.ledger.set(processIdentityKey(child), owned);
-          ledgerByPid.set(child.pid, owned);
-          retainedByPid.set(child.pid, owned);
-          if (
-            (includeRoot || child.pid !== input.rootPid) &&
-            !signalled.has(child.pid) &&
-            samePosixProcessIdentity(owned, byPid.get(child.pid))
-          ) {
-            pending.push(owned);
+      if (current === undefined) return yield* fail("Cannot identify the current T3 process group");
+      // Discovery already walks the entire snapshot. Signal the resulting ledger once,
+      // deepest first, without yielding between candidates or re-enqueuing stale children.
+      return yield* Effect.try({
+        try: () => {
+          discover(table);
+          const owned = [...input.ledger.values()].filter((candidate) =>
+            samePosixProcessIdentity(candidate, byPid.get(candidate.pid)),
+          );
+          const ledgerByPid = new Map(owned.map((entry) => [entry.pid, entry] as const));
+          owned.sort(
+            (left, right) => processDepth(right, ledgerByPid) - processDepth(left, ledgerByPid),
+          );
+          const signalled = new Set<number>();
+          for (const candidate of owned) {
+            const observed = byPid.get(candidate.pid);
+            if (
+              candidate.pid <= 1 ||
+              candidate.pid === process.pid ||
+              (!includeRoot && candidate.pid === input.rootPid) ||
+              observed === undefined ||
+              observed.pgid === current.pgid ||
+              (current.sid > 0 && observed.sid === current.sid) ||
+              posixProcessIsZombie(observed)
+            )
+              continue;
+            try {
+              asyncController.signalProcess(candidate.pid, signal);
+              signalled.add(candidate.pid);
+            } catch (cause) {
+              if ((cause as NodeJS.ErrnoException | null)?.code !== "ESRCH") {
+                throw fail(`Failed to signal ACP process ${candidate.pid}`, cause);
+              }
+            }
           }
-        }
-        const signalResult = yield* Effect.try({
-          try: () => asyncController.signalProcess(candidate.pid, signal),
-          catch: (cause) => fail(`Failed to signal ACP process ${candidate.pid}`, cause),
-        }).pipe(Effect.result);
-        if (signalResult._tag === "Success") {
-          signalled.add(candidate.pid);
-        } else {
-          const errno = (signalResult.failure.cause as NodeJS.ErrnoException | null)?.code;
-          if (errno === "ESRCH") {
-            continue;
-          }
-          const refreshed = yield* snapshotEffect().pipe(Effect.orElseSucceed(() => []));
-          const refreshedByPid = new Map(refreshed.map((entry) => [entry.pid, entry]));
-          if (samePosixProcessIdentity(candidate, refreshedByPid.get(candidate.pid))) {
-            return yield* signalResult.failure;
-          }
-        }
-      }
-      return signalled;
+          return signalled;
+        },
+        catch: (cause) => cause as AcpProcessGroupTerminationError,
+      });
     });
   };
   return {

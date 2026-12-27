@@ -9,6 +9,34 @@ import * as DesktopPeerAuthority from "./desktopPeer/authority.ts";
 import { CurrentDesktopPeerConnector } from "./desktopPeer/connector.ts";
 
 describe("BetterOffice demand-driven idle sweeper (Wave 5 P4)", () => {
+  it("waits for an idle eviction already closing native handles at shutdown", async () => {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let closed = 0;
+    let nowMs = 0;
+    const pool = createOfficeSessionPool({
+      idleTtlMs: 1,
+      now: () => nowMs,
+      createSession: async () => ({}),
+      closeSession: async () => {
+        started.resolve();
+        await release.promise;
+        closed++;
+      },
+    });
+    await pool.useSession(ThreadId.make("office-eviction"), "/workspace", async () => {});
+    nowMs++;
+    const eviction = pool.evictIdle();
+    await started.promise;
+    const shutdown = pool.closeAll().then(() => closed);
+    await Promise.resolve();
+    await Promise.resolve();
+    release.resolve();
+    expect(await shutdown).toBe(1);
+    expect(await eviction).toBe(1);
+    expect(closed).toBe(1);
+  });
+
   it("keeps sweeper disarmed at boot, arms on first active session, and disarms when idle or closed", async () => {
     let nowMs = 1_000;
     const closed: Array<string> = [];
@@ -50,14 +78,18 @@ describe("BetterOffice demand-driven idle sweeper (Wave 5 P4)", () => {
 });
 
 describe("DesktopPeerAuthority liveRefs idle short-circuit (Wave 5 P4)", () => {
-  it.effect("short-circuits SQLite reads once seeded empty until bindGrant activates a peer", () =>
+  it.effect("loads persisted peers before short-circuiting empty SQLite reads", () =>
     Effect.gen(function* () {
       let sqlCalls = 0;
+      let persisted = true;
       const fakeSql = ((strings: TemplateStringsArray) => {
         sqlCalls += 1;
         const query = strings.join(" ");
         if (query.includes("sqlite_master")) {
           return Effect.succeed([{ present: 1 }]);
+        }
+        if (persisted && query.includes("SELECT grant_id, session_id")) {
+          return Effect.succeed([{ grant_id: "persisted", session_id: null }]);
         }
         return Effect.succeed([]);
       }) as unknown as SqlClient.SqlClient;
@@ -78,7 +110,8 @@ describe("DesktopPeerAuthority liveRefs idle short-circuit (Wave 5 P4)", () => {
       yield* Effect.gen(function* () {
         const authority = yield* DesktopPeerAuthority.DesktopPeerAuthority;
 
-        // First call seeds from SQLite and discovers zero active peers.
+        expect(yield* authority.liveRefs).toEqual([{ grantId: "persisted" }]);
+        persisted = false;
         expect(yield* authority.liveRefs).toEqual([]);
         const callsAfterSeed = sqlCalls;
         expect(callsAfterSeed).toBeGreaterThan(0);

@@ -2021,17 +2021,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     const instances = providerInstancesOpt.value;
     const snapshot = (instanceId: ProviderInstanceId) => {
-      if (
-        companyModeActive !== null &&
-        !isCompanyAllowedInstance(companyModeActive, instanceId)
-      ) {
-        return Effect.succeed(undefined);
+      if (companyModeActive !== null && !isCompanyAllowedInstance(companyModeActive, instanceId)) {
+        return Effect.undefined;
       }
-      return instances.getInstance(instanceId).pipe(
-        Effect.flatMap((instance) =>
-          instance === undefined ? Effect.succeed(undefined) : instance.snapshot.getSnapshot,
-        ),
-      );
+      return instances
+        .getInstance(instanceId)
+        .pipe(
+          Effect.flatMap((instance) =>
+            instance === undefined ? Effect.undefined : instance.snapshot.getSnapshot,
+          ),
+        );
     };
     const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
     const order = workFallbackOrder(settings, thread);

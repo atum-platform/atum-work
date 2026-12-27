@@ -105,7 +105,10 @@ export function wrapMcpSessionRegistryForAtum<E, R>(
                 }),
               catch: () =>
                 new ForwardAdmissionError({ message: "Native caller provisioning failed" }),
-            }).pipe(Effect.orDie);
+            }).pipe(
+              Effect.onError(() => base.revokeProviderSession(issued.config.providerSessionId)),
+              Effect.orDie,
+            );
           }
 
           yield* SynchronizedRef.update(metaRef, (records) => {
@@ -133,13 +136,15 @@ export function wrapMcpSessionRegistryForAtum<E, R>(
           const scope = yield* base.resolve(rawToken);
           if (scope === undefined) return undefined;
           const meta = (yield* SynchronizedRef.get(metaRef)).get(scope.thread.providerSessionId);
+          // A concurrent revocation may have removed the Work restrictions during resolve.
+          if (meta === undefined) return undefined;
           return {
             ...scope,
             thread: {
               ...scope.thread,
-              workPresentation: meta?.workPresentation === true,
+              workPresentation: meta.workPresentation === true,
             },
-            ...(meta?.toolAllowList === undefined ? {} : { toolAllowList: meta.toolAllowList }),
+            ...(meta.toolAllowList === undefined ? {} : { toolAllowList: meta.toolAllowList }),
           };
         }),
         revokeProviderSession: Effect.fn("AtumMcpSessionRegistry.revokeProviderSession")(

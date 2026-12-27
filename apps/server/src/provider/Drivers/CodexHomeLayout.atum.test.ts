@@ -9,6 +9,7 @@ import * as Scope from "effect/Scope";
 
 import {
   codexAuthKeyringKey,
+  codexUnattendedTempRoot,
   prepareUnattendedCodexHome,
   retireAllCodexUnattendedTempDirs,
   retireCodexUnattendedTempDirs,
@@ -330,14 +331,15 @@ it.layer(NodeServices.layer)("CodexHomeLayout unattended isolation (Atum)", (it)
         const stateDir = yield* makeTempDir("t3code-codex-boot-sweep-");
         const baseDir = path.join(stateDir, "codex-unattended-tmp");
         yield* writeTextFile(path.join(baseDir, "codex", "run-1", "config.toml"), "# stale\n");
-        yield* writeTextFile(
-          path.join(baseDir, "codex_work", "run-2", "config.toml"),
-          "# stale\n",
-        );
+        yield* writeTextFile(path.join(baseDir, "codex_work", "run-2", "config.toml"), "# stale\n");
         yield* writeTextFile(path.join(baseDir, "codex.old-abc", "runtime", "x"), "stale");
 
+        const live = codexUnattendedTempRoot(path, stateDir, "codex.old-active");
+        const liveFile = path.join(live, "run-active", "config.toml");
+        yield* writeTextFile(liveFile, "# live");
         yield* retireAllCodexUnattendedTempDirs(stateDir);
-        expect(yield* fileSystem.readDirectory(baseDir)).toEqual([]);
+        expect(yield* fileSystem.readDirectory(baseDir)).toEqual([path.basename(live)]);
+        expect(yield* fileSystem.readFileString(liveFile)).toBe("# live");
       }),
     );
   });

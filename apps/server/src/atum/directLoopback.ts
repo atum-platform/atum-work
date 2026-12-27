@@ -18,12 +18,14 @@ const FORWARDED_PROXY_HEADERS = [
 
 export function readRemoteAddressFromSource(source: unknown): string | undefined {
   if (typeof source !== "object" || source === null) return undefined;
-  const socket = Reflect.get(source, "socket");
-  if (typeof socket !== "object" || socket === null) return undefined;
-  const remoteAddress = Reflect.get(socket, "remoteAddress");
-  if (typeof remoteAddress !== "string") return undefined;
-  const normalized = remoteAddress.startsWith("::ffff:") ? remoteAddress.slice(7) : remoteAddress;
-  return normalized.length > 0 ? normalized : undefined;
+  const candidate = source as {
+    readonly socket?: { readonly remoteAddress?: string | null };
+    readonly remoteAddress?: string | null;
+  };
+  const raw = candidate.socket?.remoteAddress ?? candidate.remoteAddress;
+  const normalized = typeof raw === "string" ? raw.trim() : undefined;
+  if (!normalized) return undefined;
+  return normalized.startsWith("::ffff:") ? normalized.slice(7) : normalized;
 }
 
 const isLoopbackIpAddress = (address: string): boolean =>

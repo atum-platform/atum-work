@@ -44,11 +44,18 @@ export const wrapProviderAdapterRegistryForCompanyMode = <E, R>(
             if (base.getMetadata) {
               const meta = yield* base.getMetadata(instanceId).pipe(Effect.option);
               if (
-                meta._tag === "Some" &&
+                meta._tag === "None" ||
                 !isCompanyAllowedInstance(companyModeActive, instanceId, meta.value.driver)
               ) {
                 continue;
               }
+            } else {
+              const adapter = yield* base.get(instanceId).pipe(Effect.option);
+              if (
+                adapter._tag === "None" ||
+                !isCompanyAllowedInstance(companyModeActive, instanceId, adapter.value.driver)
+              )
+                continue;
             }
             allowed.push(instanceId);
           }

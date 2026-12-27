@@ -11,12 +11,24 @@ export interface VisibilityPollingSchedulerTarget {
  */
 export function startVisibilityGatedHoldPoll(
   hooks: {
-    readonly poll: () => void;
+    readonly poll: () => Promise<unknown> | void;
     readonly intervalMs: number;
   },
   target: VisibilityPollingSchedulerTarget,
 ): () => void {
   let timer: unknown = null;
+  let disposed = false;
+  let polling = false;
+  const poll = () => {
+    if (disposed || polling || target.isHidden()) return;
+    const request = hooks.poll();
+    if (request === undefined) return;
+    polling = true;
+    const finished = () => {
+      polling = false;
+    };
+    void request.then(finished, finished);
+  };
   const stop = () => {
     if (timer !== null) {
       target.clearInterval(timer);
@@ -25,13 +37,14 @@ export function startVisibilityGatedHoldPoll(
   };
   const start = () => {
     if (timer !== null) return;
-    timer = target.setInterval(hooks.poll, hooks.intervalMs);
+    timer = target.setInterval(poll, hooks.intervalMs);
   };
   const onVisibilityChange = () => {
+    if (disposed) return;
     if (target.isHidden()) {
       stop();
     } else {
-      hooks.poll();
+      poll();
       start();
     }
   };
@@ -40,6 +53,7 @@ export function startVisibilityGatedHoldPoll(
   }
   const removeVisibility = target.addVisibilityListener(onVisibilityChange);
   return () => {
+    disposed = true;
     stop();
     removeVisibility();
   };

@@ -119,14 +119,15 @@ export function makeAtumAntigravityAcpAdapterFlavor(
         }),
       )
       .pipe(
-        Effect.catchTag("ProviderSetupError", (error) =>
-          Effect.fail(
-            new EffectAcpErrors.AcpTransportError({
-              detail: error.message,
-              cause: error,
-            }),
-          ),
-        ),
+        Effect.catchTags({
+          ProviderSetupError: (error) =>
+            Effect.fail(
+              new EffectAcpErrors.AcpTransportError({
+                detail: error.message,
+                cause: error,
+              }),
+            ),
+        }),
         Effect.provideService(Scope.Scope, scope),
       );
     const startUnattended = Effect.fn("AtumAntigravityAdapter.startUnattended")(

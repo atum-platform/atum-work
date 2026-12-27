@@ -377,7 +377,13 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
     if (Option.isNone(project)) {
       return { ok: false as const, projectName: null as string | null };
     }
-    if (!isPathInsideCompanyRoot(project.value.workspaceRoot, deps.active.workspaceRoot)) {
+    if (
+      !isPathInsideCompanyRoot(
+        project.value.workspaceRoot,
+        deps.active.canonicalWorkspaceRoot ?? deps.active.workspaceRoot,
+        { rootAlreadyCanonical: deps.active.canonicalWorkspaceRoot !== undefined },
+      )
+    ) {
       return { ok: false as const, projectName: null as string | null };
     }
     return { ok: true as const, projectName: project.value.title };

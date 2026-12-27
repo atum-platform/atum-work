@@ -282,6 +282,7 @@ const make = Effect.gen(function* () {
       Effect.tap((issued) =>
         Effect.sync(() => {
           if (Option.isSome(issued)) {
+            bindingRevision++;
             hasActiveDesktopPeers = true;
           }
         }),
@@ -313,6 +314,7 @@ const make = Effect.gen(function* () {
       RETURNING assertion_id
     `;
     if (bound.length === 0) return yield* new DesktopPeerBindingLostError({});
+    bindingRevision++;
     hasActiveDesktopPeers = true;
   });
 
@@ -439,13 +441,16 @@ const make = Effect.gen(function* () {
   });
 
   let hasActiveDesktopPeers: boolean | undefined;
+  let bindingRevision = 0;
 
   const liveRefs = Effect.gen(function* () {
     if (hasActiveDesktopPeers === false) {
       return [] as ReadonlyArray<DesktopPeerRef>;
     }
+    // An empty read started before a concurrent bind must not disable later ticks.
+    const revision = bindingRevision;
     if (!(yield* hasTable("atum_desktop_peer_bindings"))) {
-      hasActiveDesktopPeers = false;
+      if (revision === bindingRevision) hasActiveDesktopPeers = false;
       return [] as ReadonlyArray<DesktopPeerRef>;
     }
     const rows = yield* sql<{ readonly grant_id: string; readonly session_id: string | null }>`
@@ -458,7 +463,7 @@ const make = Effect.gen(function* () {
             WHERE revoked_at IS NULL AND expires_at > ${yield* nowIso}
           ) END
     `;
-    hasActiveDesktopPeers = rows.length > 0;
+    if (revision === bindingRevision) hasActiveDesktopPeers = rows.length > 0;
     return rows.map((row): DesktopPeerRef =>
       row.session_id === null
         ? { grantId: row.grant_id }

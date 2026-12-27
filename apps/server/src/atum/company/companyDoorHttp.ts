@@ -31,7 +31,6 @@ import {
   type CompanyDoorServiceShape,
 } from "./companyDoorService.ts";
 import { CompanyMode, isCompanyDoorMounted } from "./companyMode.ts";
-import { readRemoteAddressFromSource } from "../directLoopback.ts";
 import { makeCompanySigningKey } from "./companySigningKey.ts";
 import {
   COMPANY_WORK_AUTH_SCHEME,
@@ -90,8 +89,10 @@ function safeJsonParse(
 }
 
 function isDirectLoopbackRequest(request: HttpServerRequest.HttpServerRequest): boolean {
-  const rawRemote =
-    Option.getOrUndefined(request.remoteAddress) ?? readRemoteAddressFromSource(request.source);
+  const sourceSocket = (
+    request.source as { readonly socket?: { readonly remoteAddress?: string } } | undefined
+  )?.socket;
+  const rawRemote = Option.getOrUndefined(request.remoteAddress) ?? sourceSocket?.remoteAddress;
   if (rawRemote === undefined) return false;
   return !isRequestViaManagedOrRemoteOrigin({
     headers: request.headers as Readonly<Record<string, string | string[] | undefined>>,

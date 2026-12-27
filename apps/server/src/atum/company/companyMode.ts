@@ -5,11 +5,11 @@
  * with zero behavioral change. When company mode IS requested, every required field is validated
  * fail-closed before the server binds or serves requests.
  */
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Canonical path resolution and SHA-256 profile digest.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Canonical path resolution and SHA-256 profile digest.
 import * as NodeCrypto from "node:crypto";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Fail-closed startup validation reads explicit profile path when provided.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Fail-closed startup validation reads explicit profile path when provided.
 import * as NodeFS from "node:fs";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Canonical workspace root containment.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Canonical workspace root containment.
 import * as NodePath from "node:path";
 
 import {
@@ -277,11 +277,15 @@ export function canonicalizeCompanyPath(candidatePath: string): string {
       return trailingSegments.length === 0
         ? real
         : NodePath.join(real, ...trailingSegments.reverse());
-    } catch {
+    } catch (error) {
+      // Only genuinely absent components may be appended to the nearest real ancestor.
+      if (
+        (error as NodeJS.ErrnoException).code !== "ENOENT" ||
+        NodeFS.lstatSync(cursor, { throwIfNoEntry: false }) !== undefined
+      )
+        throw error;
       const parent = NodePath.dirname(cursor);
-      if (parent === cursor) {
-        return resolved;
-      }
+      if (parent === cursor) throw error;
       trailingSegments.push(NodePath.basename(cursor));
       cursor = parent;
     }
@@ -367,13 +371,17 @@ export const parseCompanyModeStartInputFromEnv = Effect.fn("CompanyMode.parseSta
     const mountDoor = isCompanyDoorMountRequestedEnv(env);
     const connectorUrl = env[COMPANY_MODE_ENV_KEYS.connectorUrl]?.trim() || undefined;
     const connectorToken = env[COMPANY_MODE_ENV_KEYS.connectorToken]?.trim() || undefined;
+    const canonicalWorkspaceRoot = yield* Effect.try({
+      try: () => canonicalizeCompanyPath(workspaceRoot),
+      catch: () => new CompanyModeStartupError({ reason: "Cannot resolve company workspace root" }),
+    });
     return {
       companyId,
       designationId,
       designationEpoch,
       homeId,
       ...(rawWorkProjectId ? { workProjectId: ProjectId.make(rawWorkProjectId) } : {}),
-      workspaceRoot: canonicalizeCompanyPath(workspaceRoot),
+      workspaceRoot: canonicalWorkspaceRoot,
       ...(rawProfileJson !== undefined ? { profileJson: rawProfileJson } : {}),
       ...(rawProfilePath ? { profilePath: rawProfilePath } : {}),
       ...(rawExpectedDigest ? { expectedProfileDigest: rawExpectedDigest.toLowerCase() } : {}),

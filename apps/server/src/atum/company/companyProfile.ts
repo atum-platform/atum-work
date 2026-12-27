@@ -452,6 +452,14 @@ export const loadCompanyProfileAndMode = Effect.fn("companyProfile.loadCompanyPr
       systemFound?.document !== undefined ? `${source}+${systemFound.source}` : source;
     const policy = yield* ManagedPolicy.fromDocument(effectiveSource, combinedDocument);
 
+    const canonicalWorkspaceRoot = yield* Effect.try({
+      try: () => canonicalizeCompanyPath(input.workspaceRoot),
+      catch: () =>
+        new ManagedPolicyFileError({
+          path: source,
+          reason: "Cannot resolve company workspace root",
+        }),
+    });
     const active: CompanyModeActive = {
       companyId: input.companyId,
       designation: {
@@ -464,8 +472,8 @@ export const loadCompanyProfileAndMode = Effect.fn("companyProfile.loadCompanyPr
         homeId: input.homeId,
       },
       boundProjectId: input.workProjectId ?? null,
-      workspaceRoot: canonicalizeCompanyPath(input.workspaceRoot),
-      canonicalWorkspaceRoot: canonicalizeCompanyPath(input.workspaceRoot),
+      workspaceRoot: canonicalWorkspaceRoot,
+      canonicalWorkspaceRoot,
       trustedLaunch,
       profileDigest,
       effectivePolicyDocument: combinedDocument,

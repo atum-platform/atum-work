@@ -9,6 +9,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import { vi } from "vite-plus/test";
 
+import { wrapRunFinalizationForWorkDeliverables } from "../atum/workRunFinalizationWrapper.ts";
 import * as CheckpointCapture from "./CheckpointCaptureService.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as RunFinalization from "./RunFinalizationService.ts";
@@ -59,7 +60,7 @@ it.effect.each([
         cb?.(null);
         return true;
       });
-      const layer = RunFinalization.layer.pipe(
+      const layer = wrapRunFinalizationForWorkDeliverables(RunFinalization.layer).pipe(
         Layer.provide(
           Layer.mergeAll(
             Layer.mock(CheckpointCapture.CheckpointCaptureServiceV2)({

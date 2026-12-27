@@ -57,6 +57,7 @@ const state = vi.hoisted(() => {
   };
 });
 
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Drive server welcome and shell hydration separately against the real router.
 vi.mock(import("~/state/shell"), async (original) => {
   const actual = await original();
   const { useSyncExternalStore } = await import("react");
@@ -69,15 +70,17 @@ vi.mock(import("~/state/shell"), async (original) => {
   };
 });
 
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Drive server welcome and shell hydration separately against the real router.
 vi.mock(import("~/state/server"), async (original) => {
   const actual = await original();
   return {
     ...actual,
-    primaryServerConfigAtom: "config" as never,
+    primaryServerConfigAtom: (await import("effect/reactivity")).Atom.make(null) as never,
     primaryServerWelcomeAtom: "welcome" as never,
   };
 });
 
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Drive server welcome and shell hydration separately against the real router.
 vi.mock(import("@effect/atom-react"), async (original) => {
   const actual = await original();
   const { useSyncExternalStore } = await import("react");
@@ -87,14 +90,12 @@ vi.mock(import("@effect/atom-react"), async (original) => {
       if (atom === "welcome") {
         return useSyncExternalStore(state.subscribe, state.getWelcome);
       }
-      if (atom === "config") {
-        return null;
-      }
       return actual.useAtomValue(atom as never);
     }) as typeof actual.useAtomValue,
   };
 });
 
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Drive server welcome and shell hydration separately against the real router.
 vi.mock(import("~/state/entities"), async (original) => {
   const actual = await original();
   const { useSyncExternalStore } = await import("react");

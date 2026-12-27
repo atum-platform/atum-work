@@ -71,17 +71,18 @@ function makeAsyncMockController(initial: ReadonlyArray<AcpPosixProcessIdentity>
 describe("darwinProcessTree (Wave 5 P1 async /bin/ps tree reaper)", () => {
   it("parses macOS ps output and builds O(N) pid/ppid indices", () => {
     const output = [
-      "  100   1 100 Ss   Mon Jan  1 12:00:00 2026 /usr/local/bin/agy",
+      "  100   1 100 Ss   Mon Jan  1 12:00:00 2026 /Applications/Atum Work/bin/agy",
       "  101 100 100 S    Mon Jan  1 12:00:01 2026 /bin/sh",
       "  102 101 100 S    Mon Jan  1 12:00:02 2026 /usr/bin/python3",
       "malformed line that should be skipped",
       "",
     ].join("\n");
 
+    expect(parseDarwinPsOutput("")).toEqual([]);
     const parsed = parseDarwinPsOutput(output);
     expect(parsed).toHaveLength(3);
     const index = buildProcessTreeIndex(parsed);
-    expect(index.byPid.get(100)?.executable).toBe("/usr/local/bin/agy");
+    expect(index.byPid.get(100)?.executable).toBe("/Applications/Atum Work/bin/agy");
     expect(index.childrenByPpid.get(100)?.map((entry) => entry.pid)).toEqual([101]);
     expect(index.childrenByPpid.get(101)?.map((entry) => entry.pid)).toEqual([102]);
   });
@@ -94,7 +95,16 @@ describe("darwinProcessTree (Wave 5 P1 async /bin/ps tree reaper)", () => {
         const root = makeProc(500, process.pid, 500);
         const child = makeProc(501, 500, 500);
         const grandchild = makeProc(502, 501, 500);
-        const mock = makeAsyncMockController([selfProc, root, child, grandchild]);
+        const zombie = makeProc(503, 500, 500, "old", "Z+");
+        const unrelated = makeProc(504, 1, 500);
+        const mock = makeAsyncMockController([
+          selfProc,
+          root,
+          child,
+          grandchild,
+          zombie,
+          unrelated,
+        ]);
 
         yield* terminatePosixOwnedProcessTree({
           controller: mock.controller,
@@ -109,6 +119,8 @@ describe("darwinProcessTree (Wave 5 P1 async /bin/ps tree reaper)", () => {
           .filter((entry) => entry.signal === "SIGTERM")
           .map((entry) => entry.pid);
         expect(termOrder).toEqual([502, 501, 500]);
+        expect(mock.live.has(503)).toBe(true);
+        expect(mock.live.has(504)).toBe(true);
         expect(mock.live.has(500)).toBe(false);
         expect(mock.live.has(501)).toBe(false);
         expect(mock.live.has(502)).toBe(false);

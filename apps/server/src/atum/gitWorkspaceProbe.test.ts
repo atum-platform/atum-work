@@ -28,9 +28,15 @@ describe("gitWorkspaceProbe", () => {
         yield* fs.makeDirectory(nestedDir, { recursive: true });
         yield* fs.makeDirectory(plainDir, { recursive: true });
 
-        expect(yield* isInsideGitRepository(repoDir)).toBe(true);
-        expect(yield* isInsideGitRepository(nestedDir)).toBe(true);
-        expect(yield* isInsideGitRepository(plainDir)).toBe(false);
+        // TMPDIR itself may live inside the checkout. Keep this fixture's filesystem local.
+        const fixture = Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          exists: (candidate) =>
+            candidate.startsWith(root + path.sep) ? fs.exists(candidate) : Effect.succeed(false),
+        });
+        expect(yield* isInsideGitRepository(repoDir).pipe(fixture)).toBe(true);
+        expect(yield* isInsideGitRepository(nestedDir).pipe(fixture)).toBe(true);
+        expect(yield* isInsideGitRepository(plainDir).pipe(fixture)).toBe(false);
         expect(
           yield* isThreadWorkspaceGitRepository({
             cwd: plainDir,
@@ -38,13 +44,13 @@ describe("gitWorkspaceProbe", () => {
               folders: [{ name: "repo", path: repoDir, isGitRepository: true }],
               extraRoots: [],
             },
-          }),
+          }).pipe(fixture),
         ).toBe(true);
         expect(
           yield* isThreadWorkspaceGitRepository({
             cwd: plainDir,
             workspace: { folders: [], extraRoots: [] },
-          }),
+          }).pipe(fixture),
         ).toBe(false);
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );

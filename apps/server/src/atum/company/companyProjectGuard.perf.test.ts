@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import -- creates temp directories and symlinks to verify company path containment cache
+// oxlint-disable effecttsgo/node-builtin-import -- creates temp directories and symlinks to verify company path containment after directory changes
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -9,48 +9,13 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 
 import { canonicalizeCompanyPath, type CompanyModeActive } from "./companyMode.ts";
-import {
-  assertPathInsideCompanyRoot,
-  canonicalizeCompanyPathCached,
-  clearCompanyPathCache,
-} from "./companyProjectGuard.ts";
+import { assertPathInsideCompanyRoot } from "./companyProjectGuard.ts";
 
-describe("companyProjectGuard canonical path cache (Wave 5 P2)", () => {
-  it("caches canonicalized paths within TTL and expires after TTL", () => {
-    clearCompanyPathCache();
-    let nowMs = 1_000;
-    let resolveCalls = 0;
-    const resolver = (target: string) => {
-      resolveCalls += 1;
-      return `/canonical${target}`;
-    };
-
-    expect(
-      canonicalizeCompanyPathCached("/workspace/a", { now: () => nowMs, resolve: resolver }),
-    ).toBe("/canonical/workspace/a");
-    expect(resolveCalls).toBe(1);
-
-    // Within TTL -> cache hit, zero extra realpath calls.
-    nowMs = 4_000;
-    expect(
-      canonicalizeCompanyPathCached("/workspace/a", { now: () => nowMs, resolve: resolver }),
-    ).toBe("/canonical/workspace/a");
-    expect(resolveCalls).toBe(1);
-
-    // Past 5s TTL -> refreshes.
-    nowMs = 7_000;
-    expect(
-      canonicalizeCompanyPathCached("/workspace/a", { now: () => nowMs, resolve: resolver }),
-    ).toBe("/canonical/workspace/a");
-    expect(resolveCalls).toBe(2);
-    clearCompanyPathCache();
-  });
-
+describe("companyProjectGuard canonical workspace root (Wave 5 P2)", () => {
   it.effect(
     "uses precomputed canonicalWorkspaceRoot while still rejecting symlink escapes outside root",
     () =>
       Effect.gen(function* () {
-        clearCompanyPathCache();
         const base = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "atum-company-guard-perf-"));
         try {
           const root = NodePath.join(base, "company-root");
@@ -74,12 +39,24 @@ describe("companyProjectGuard canonical path cache (Wave 5 P2)", () => {
 
           yield* assertPathInsideCompanyRoot(active, inside, "Subdir");
 
+          const leaf = NodePath.join(inside, "future");
+          yield* assertPathInsideCompanyRoot(active, leaf, "Missing child");
+          NodeFS.rmdirSync(inside);
+          NodeFS.symlinkSync(outside, inside);
+          for (const candidate of [inside, leaf]) {
+            expect(
+              Exit.isFailure(
+                yield* Effect.exit(
+                  assertPathInsideCompanyRoot(active, candidate, "Changed parent"),
+                ),
+              ),
+            ).toBe(true);
+          }
           const escapeExit = yield* Effect.exit(
             assertPathInsideCompanyRoot(active, escapingLink, "Escape"),
           );
           expect(Exit.isFailure(escapeExit)).toBe(true);
         } finally {
-          clearCompanyPathCache();
           NodeFS.rmSync(base, { recursive: true, force: true });
         }
       }),
