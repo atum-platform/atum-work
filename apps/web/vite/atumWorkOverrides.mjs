@@ -62,10 +62,14 @@ const RESOLVE_OVERRIDES = new Map([
   ],
 ]);
 
+const toKebabCase = (name) => name.replace(/([a-z0-9])([A-Z])/gu, "$1-$2").toLowerCase();
+
 const BASENAME_HINTS = new Set(
-  [...WORK_ONLY_RESOLVE_OVERRIDES.keys(), ...RESOLVE_OVERRIDES.keys()].map((filePath) =>
-    NodePath.basename(filePath, NodePath.extname(filePath)),
-  ),
+  [...WORK_ONLY_RESOLVE_OVERRIDES.keys(), ...RESOLVE_OVERRIDES.keys()].flatMap((filePath) => {
+    const base = NodePath.basename(filePath, NodePath.extname(filePath));
+    const kebab = toKebabCase(base);
+    return kebab === base ? [base] : [base, kebab];
+  }),
 );
 
 const TRANSFORM_BY_PATH = new Map(

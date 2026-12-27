@@ -556,6 +556,9 @@ export type WorkPanelSubscribeInput = typeof WorkPanelSubscribeInput.Type;
 
 export const WorkPanelStreamEvent = Schema.Union([
   Schema.Struct({
+    kind: Schema.Literal("synchronized"),
+  }),
+  Schema.Struct({
     kind: Schema.Literal("work-panel-open"),
     request: WorkPanelOpenRequest,
   }),

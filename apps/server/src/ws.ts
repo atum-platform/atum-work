@@ -4258,15 +4258,14 @@ export const layerWsRpc = (
                       })),
                     ),
                 );
-                return initialState === undefined
-                  ? liveStream
-                  : Stream.concat(
-                      Stream.succeed<WorkPanelStreamEvent>({
-                        kind: "work-panel-state",
-                        state: initialState,
-                      }),
-                      liveStream,
-                    );
+                const initialEvents: ReadonlyArray<WorkPanelStreamEvent> =
+                  initialState === undefined
+                    ? [{ kind: "synchronized" }]
+                    : [
+                        { kind: "work-panel-state", state: initialState },
+                        { kind: "synchronized" },
+                      ];
+                return Stream.concat(Stream.fromIterable(initialEvents), liveStream);
               }),
             );
           },

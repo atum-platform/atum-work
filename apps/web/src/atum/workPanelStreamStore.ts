@@ -35,6 +35,9 @@ function applyWorkPanelStreamEvent(
   current: WorkPanelThreadStreamState,
   event: WorkPanelStreamEvent,
 ): WorkPanelThreadStreamState {
+  if (event.kind === "synchronized") {
+    return current.streamLive ? current : { ...current, streamLive: true };
+  }
   if (event.kind === "work-panel-open") {
     return {
       ...current,

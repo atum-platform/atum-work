@@ -13,7 +13,7 @@ function subscribe(listener: () => void) {
   listeners.add(listener);
   return () => { listeners.delete(listener); };
 }
-function useAtumAuth() {
+export function useAtumAuth() {
   const owner = useSyncExternalStore(subscribe, () => account);
   return {
     isLoaded: owner !== undefined,

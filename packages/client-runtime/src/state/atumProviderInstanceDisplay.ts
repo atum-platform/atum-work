@@ -1,9 +1,20 @@
-import type { ProviderDriverKind } from "@t3tools/contracts";
+import type { ProviderDriverKind, ServerProvider } from "@t3tools/contracts";
 import { atumProviderName } from "@t3tools/shared/atumModels";
 
-import { normalizeProviderAccentColor } from "./providerInstanceDisplay.ts";
+import {
+  normalizeProviderAccentColor,
+  resolveProviderInstanceDisplayName as upstreamResolveProviderInstanceDisplayName,
+} from "./providerInstanceDisplay.ts";
 
 export * from "./providerInstanceDisplay.ts";
+
+export function resolveProviderInstanceDisplayName(
+  snapshot: Pick<ServerProvider, "instanceId" | "driver" | "displayName">,
+): string {
+  const managedName = atumProviderName(snapshot.instanceId, snapshot.driver);
+  if (managedName) return managedName;
+  return upstreamResolveProviderInstanceDisplayName(snapshot);
+}
 
 function isAtumProviderInstance(entry: {
   readonly instanceId?: string | undefined;

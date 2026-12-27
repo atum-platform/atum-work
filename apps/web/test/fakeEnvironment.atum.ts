@@ -22,6 +22,7 @@ import {
   WS_METHODS,
   AtumWsRpcGroup,
   type VcsStatusStreamEvent,
+  type WorkPanelStreamEvent,
   type ModelSelection,
   type OrchestrationProjectShell,
   type OrchestrationV2Command,
@@ -599,6 +600,8 @@ const handlers: Record<string, (input: never) => unknown> = {
         if (vcsStatusSubscriber === queue) vcsStatusSubscriber = null;
       };
     }),
+  [WS_METHODS.workPanelSubscribe]: () =>
+    subscribe<WorkPanelStreamEvent>([{ kind: "synchronized" }], () => () => {}),
   [WS_METHODS.subscribeServerConfig]: subscribeConfig,
 };
 
