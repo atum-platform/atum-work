@@ -18,6 +18,7 @@ import { McpSchema, McpServer, type Tool, Toolkit } from "effect/ai";
 
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
+import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import {
   enrichThreadReadResultMedia,
@@ -25,21 +26,52 @@ import {
   McpThreadMessageMediaSchema,
 } from "./mcpThreadMedia.ts";
 
-const ATUM_FEEDBACK_DESCRIPTION =
-  "Report T3 Code tool or CLI problems, confusing guidance, missing features, or other product feedback. Paraphrase. Exclude user code and never quote messages, code, files, or names. When asked, open the approval card now. The user chooses whether to include the selected `turns`. Keep conversation text out of the report.";
+const ATUM_OMITTED_ADVERTISED_INPUT_PROPERTIES: Readonly<Record<string, ReadonlySet<string>>> = {
+  t3_thread_launch: new Set([
+    "hidden",
+    "unattended",
+    "unattendedAgentTools",
+    "mcpServers",
+    "cloudBrowserRelay",
+  ]),
+  t3_thread_send: new Set([
+    "attachments",
+    "mcpServers",
+    "cloudBrowserRelay",
+    "ensureModelSelection",
+    "returnNextPosition",
+  ]),
+  t3_thread_wait: new Set([
+    "wakeOnInterimAfterPosition",
+    "includeInterims",
+    "includeFinalMessage",
+  ]),
+};
 
-const ATUM_THREAD_READ_DESCRIPTION =
-  "Read a thread by ID. `messages` (default) or `activity` (all items). Newest first. Page back with `beforePosition=earlierPosition`, or forward with `afterPosition=-1`, then `nextPosition`. Truncated text: `itemId`, `textOffset=nextTextOffset`. Marks a child's final result delivered. Cite its exact `link`.";
-
-const ATUM_ENVIRONMENT_LINK_DESCRIPTION =
-  "Open a card to link a machine the user names. Use their words for `hint` and pass `environmentId` or `url` if given. Returns `linked` if already linked, or `pending` with a later outcome in this thread. Never wait, poll, retry to check, or ask for a pairing code in chat.";
-
-const ATUM_THREAD_LAUNCH_SUFFIX = " Relay via work-learning-v1.";
-
-const ATUM_DESCRIPTION_OVERRIDES: Readonly<Record<string, string>> = {
-  t3_feedback: ATUM_FEEDBACK_DESCRIPTION,
-  t3_thread_read: ATUM_THREAD_READ_DESCRIPTION,
-  t3_environment_link: ATUM_ENVIRONMENT_LINK_DESCRIPTION,
+const pruneAdvertisedInputSchema = (toolName: string, inputSchema: unknown): unknown => {
+  const omit = ATUM_OMITTED_ADVERTISED_INPUT_PROPERTIES[toolName];
+  if (omit === undefined || typeof inputSchema !== "object" || inputSchema === null) {
+    return inputSchema;
+  }
+  const record = inputSchema as Record<string, unknown>;
+  const properties = record.properties;
+  if (typeof properties !== "object" || properties === null || Array.isArray(properties)) {
+    return inputSchema;
+  }
+  let changed = false;
+  const nextProperties: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(properties as Record<string, unknown>)) {
+    if (omit.has(key)) {
+      changed = true;
+      continue;
+    }
+    nextProperties[key] = value;
+  }
+  if (!changed) return inputSchema;
+  return {
+    ...record,
+    properties: nextProperties,
+  };
 };
 
 const HIDDEN_FROM_ATUM_AGENT_TOOLS = new Set<string>([
@@ -52,6 +84,16 @@ const HIDDEN_FROM_ATUM_AGENT_TOOLS = new Set<string>([
 const HIDDEN_FROM_WORK_THREAD_TOOLS = new Set<string>([
   "t3_environment_preferences_update",
   "t3_mcp_server_update",
+]);
+
+const HIDDEN_OUTSIDE_WORK_THREAD_TOOLS = new Set<string>([
+  "work_panel_state",
+  "work_open_file",
+  "work_commit_file",
+  "work_live_edit",
+  "work_office_inspect",
+  "work_office_render_preview",
+  "work_deliverable_save",
 ]);
 
 export const AtumThreadLaunchParameters = Schema.Struct({
@@ -163,6 +205,9 @@ export const resolveAtumToolEnabledWhen = (
   if (HIDDEN_FROM_WORK_THREAD_TOOLS.has(name)) {
     return McpInvocationContext.hiddenFromWorkThreads;
   }
+  if (HIDDEN_OUTSIDE_WORK_THREAD_TOOLS.has(name)) {
+    return McpInvocationContext.hiddenOutsideWorkThreads;
+  }
   return Context.getOrUndefined(annotations, McpSchema.EnabledWhen);
 };
 
@@ -180,20 +225,12 @@ export const withAtumToolkitOverlay = Effect.fnUntraced(function* <A, E, R>(
     ...server,
     addTool: Effect.fn("McpServer.addTool")(function* (options) {
       const name = options.tool.name;
-      const overrideDescription = ATUM_DESCRIPTION_OVERRIDES[name];
-      let nextDescription = overrideDescription ?? options.tool.description;
-      if (
-        name === "t3_thread_launch" &&
-        typeof nextDescription === "string" &&
-        !nextDescription.includes(ATUM_THREAD_LAUNCH_SUFFIX.trim())
-      ) {
-        nextDescription = `${nextDescription}${ATUM_THREAD_LAUNCH_SUFFIX}`;
-      }
+      const nextInputSchema = pruneAdvertisedInputSchema(name, options.tool.inputSchema);
       const tool =
-        nextDescription !== options.tool.description
+        nextInputSchema !== options.tool.inputSchema
           ? new McpSchema.Tool({
               ...options.tool,
-              description: nextDescription,
+              inputSchema: nextInputSchema as typeof options.tool.inputSchema,
             })
           : options.tool;
 
@@ -210,6 +247,13 @@ export const withAtumToolkitOverlay = Effect.fnUntraced(function* <A, E, R>(
           annotations,
           McpSchema.EnabledWhen,
           McpInvocationContext.hiddenFromWorkThreads,
+        );
+      }
+      if (HIDDEN_OUTSIDE_WORK_THREAD_TOOLS.has(name)) {
+        annotations = Context.add(
+          annotations,
+          McpSchema.EnabledWhen,
+          McpInvocationContext.hiddenOutsideWorkThreads,
         );
       }
 
@@ -240,8 +284,38 @@ export const guardAtumToolHandler = <E>(
   E | OrchestratorMcpFailure,
   McpInvocationContext.McpInvocationContext
 >) => {
+  const rejectRemoteMcpServers = (
+    inner: (
+      params: unknown,
+    ) => Effect.Effect<unknown, E | OrchestratorMcpFailure, McpInvocationContext.McpInvocationContext>,
+  ) =>
+    (params: unknown) =>
+      Effect.gen(function* () {
+        if (
+          typeof params === "object" &&
+          params !== null &&
+          "mcpServers" in params &&
+          (params as { readonly mcpServers?: unknown }).mcpServers !== undefined &&
+          "environmentId" in params
+        ) {
+          const scope = yield* McpInvocationContext.McpInvocationContext;
+          const target = PeerForwarding.remoteTarget(
+            scope,
+            (params as { readonly environmentId?: Parameters<typeof PeerForwarding.remoteTarget>[1] })
+              .environmentId,
+          );
+          if (target !== undefined) {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "Thread MCP credentials must be sent directly to the target environment.",
+            });
+          }
+        }
+        return yield* inner(params);
+      });
+
   if (name === "t3_mcp_server_update") {
-    return (params: unknown) =>
+    return rejectRemoteMcpServers((params: unknown) =>
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         if (scope.thread?.workPresentation === true || scope.managedWork === true) {
@@ -252,27 +326,58 @@ export const guardAtumToolHandler = <E>(
           });
         }
         return yield* handle(params);
-      });
+      }),
+    );
   }
   if (name === "t3_thread_read") {
-    return (params: unknown) =>
+    return rejectRemoteMcpServers((params: unknown) =>
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const result = yield* handle(params);
         return yield* enrichThreadReadResultMedia(scope, params, result).pipe(
           Effect.catchCause(() => Effect.succeed(result)),
         );
-      });
+      }),
+    );
   }
   if (name === "t3_thread_wait") {
-    return (params: unknown) =>
+    return rejectRemoteMcpServers((params: unknown) =>
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const result = yield* handle(params);
         return yield* enrichThreadWaitResultMedia(scope, params, result).pipe(
           Effect.catchCause(() => Effect.succeed(result)),
         );
-      });
+      }),
+    );
   }
-  return handle;
+  return rejectRemoteMcpServers(handle);
 };
+
+/**
+ * Wraps every `Tool.Handler` in a `Toolkit` handler layer with `guardAtumToolHandler` so upstream
+ * `apps/server/src/mcp/McpToolAccess.ts` stays byte-identical to `v0.1.17`.
+ */
+export const guardAtumHandlersLayer = <Tools extends Record<string, Tool.Any>, E, R>(
+  toolkit: Toolkit.Toolkit<Tools>,
+  layer: Layer.Layer<Tool.HandlersFor<Tools>, E, R>,
+): Layer.Layer<Tool.HandlersFor<Tools>, E, R> =>
+  Layer.effectContext(
+    Effect.map(Effect.context<Tool.HandlersFor<Tools>>(), (ctx) => {
+      const nextMap = new Map(ctx.mapUnsafe);
+      for (const tool of Object.values(toolkit.tools)) {
+        const existing = nextMap.get(tool.id) as
+          | {
+              readonly handler: (params: unknown) => Effect.Effect<unknown, unknown>;
+              readonly context: Context.Context<never>;
+            }
+          | undefined;
+        if (existing === undefined) continue;
+        nextMap.set(tool.id, {
+          ...existing,
+          handler: guardAtumToolHandler(tool.name, existing.handler),
+        });
+      }
+      return Context.makeUnsafe(nextMap) as Context.Context<Tool.HandlersFor<Tools>>;
+    }),
+  ).pipe(Layer.provide(layer));

@@ -121,6 +121,10 @@ import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { withoutParentSpan } from "../serverActivation.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import {
+  AtumPendingCompanyActor,
+  AtumPendingLaunchContext,
+} from "../atum/workOrchestrationContext.ts";
 import { isCompanyAllowedInstance } from "../atum/company/companyLaunchGuard.ts";
 import { getActiveCompanyMode } from "../atum/company/companyMode.ts";
 import {
@@ -19845,7 +19849,44 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
 
   // dispatchCommandWithReceipt owns the dispatch span; this wrapper selects the thread locks.
-  const dispatchWithReceipt = Effect.fnUntraced(function* (command: DispatchCommand) {
+  const dispatchWithReceipt = Effect.fnUntraced(function* (rawCommand: DispatchCommand) {
+    const pendingLaunch = yield* AtumPendingLaunchContext;
+    const pendingCompanyActor = yield* AtumPendingCompanyActor;
+    let command: DispatchCommand = rawCommand;
+    if (command.type === "thread.create" && pendingLaunch !== undefined) {
+      command = {
+        ...command,
+        ...(command.hidden === undefined && pendingLaunch.hidden === true ? { hidden: true } : {}),
+        ...(command.unattended === undefined && pendingLaunch.unattended === true
+          ? { unattended: true as const }
+          : {}),
+        ...(command.cloudBrowserRelay === undefined && pendingLaunch.cloudBrowserRelay === true
+          ? { cloudBrowserRelay: true as const }
+          : {}),
+        ...(command.initialMessage !== undefined &&
+        command.initialMessage.activePanelContext === undefined &&
+        pendingLaunch.activePanelContext !== undefined
+          ? {
+              initialMessage: {
+                ...command.initialMessage,
+                activePanelContext: pendingLaunch.activePanelContext,
+              },
+            }
+          : {}),
+      };
+    } else if (command.type === "message.dispatch") {
+      const addPanel =
+        command.activePanelContext === undefined &&
+        pendingLaunch?.activePanelContext !== undefined;
+      const addActor = command.companyActor === undefined && pendingCompanyActor !== undefined;
+      if (addPanel || addActor) {
+        command = {
+          ...command,
+          ...(addPanel ? { activePanelContext: pendingLaunch!.activePanelContext } : {}),
+          ...(addActor ? { companyActor: pendingCompanyActor } : {}),
+        };
+      }
+    }
     // The latest stable run is the one with a checkpoint. Wait for a just-completed run's capture,
     // outside the locks its commit takes, so a fork right after a turn starts from that turn.
     if (

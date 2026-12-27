@@ -1,4 +1,3 @@
-import { withWorkspaceModels, unavailableSelection } from "../provider/advertisedSelection.ts";
 import { WORKSPACE_MISSING_ERROR_CODE, missingWorkspaceMessage } from "@t3tools/contracts";
 import {
   classifyCodexManagedError,
@@ -417,7 +416,7 @@ export const isProviderTurnStartRunStateMissingError = Schema.is(
 const RESUME_PROMPT = "Continue where you left off.";
 
 const START_GAVE_UP_MESSAGE =
-  "Atum Work could not start this turn. Send the message again; if it keeps failing, check the server logs.";
+  "T3 Code could not start this turn. Send the message again; if it keeps failing, check the server logs.";
 
 const startFailureMessage = (error: Error): string => {
   const nestedCause = "cause" in error ? error.cause : undefined;
@@ -486,7 +485,6 @@ export const layer: Layer.Layer<
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const { baseDir } = yield* ServerConfig.ServerConfig;
     const projects = yield* ProjectStore.ProjectStoreV2;
     const setupScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
     // Optional so the orchestration core keeps running without the provider registry in tests.
@@ -1162,27 +1160,14 @@ export const layer: Layer.Layer<
       }
       const manualResume =
         run.manualContinuationOfRunId !== undefined && attempt.reason !== "steering_restart";
-      const portableResume =
-        manualResume &&
-        run.contextHandoffId !== null &&
-        projection.runs.some(
-          (source) =>
-            source.id === run.manualContinuationOfRunId &&
-            source.providerInstanceId !== run.providerInstanceId,
-        );
-      const resumeSource =
-        manualResume && !portableResume
-          ? unsentManualContinuationSource(run, projection)
-          : undefined;
+      const resumeSource = manualResume
+        ? unsentManualContinuationSource(run, projection)
+        : undefined;
       const unsentResumeMessage =
         resumeSource !== undefined
           ? projection.messages.find((source) => source.id === resumeSource.userMessageId)
           : undefined;
-      // The handoff carries the interrupted task. Sending its original prompt again
-      // can repeat side effects, including when the old provider lost its delivery receipt.
-      const providerMessage = portableResume
-        ? { ...message, text: RESUME_PROMPT }
-        : (unsentResumeMessage ?? message);
+      const providerMessage = unsentResumeMessage ?? message;
       const settleStartFailure = Effect.fn("ProviderTurnStartService.settleStartFailure")(
         function* (failed: {
           readonly signal: string;
@@ -1503,29 +1488,6 @@ export const layer: Layer.Layer<
       }
       const resolvedRuntimePolicy = resolvedPolicy.success;
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
-      // Work uses hidden scratch threads and visible work-learning threads. Read
-      // the latest published catalog at dispatch without launching provider or skills probes.
-      if (
-        message.creationSource === "mcp" &&
-        run.delegatedTaskId === undefined &&
-        (projection.thread.hidden || projection.thread.id.startsWith("work-learning-"))
-      ) {
-        const provider = withWorkspaceModels(
-          Option.isSome(providerRegistry) ? yield* providerRegistry.value.getProviders : [],
-          resolvedRuntimePolicy.cwd ?? undefined,
-        ).find((row) => row.instanceId === run.providerInstanceId);
-        const problem = unavailableSelection(provider, run.modelSelection);
-        if (problem) {
-          yield* settleStartFailure({
-            signal: "model-unavailable",
-            title: "Model unavailable",
-            error: new Error(problem),
-            message: problem,
-          });
-          return;
-        }
-        if (!(yield* isCurrentAttemptInStatus("starting"))) return;
-      }
       const existingSessionProjection = projection.providerSessions.find(
         (candidate) => candidate.id === providerSessionId,
       );
@@ -1619,8 +1581,6 @@ export const layer: Layer.Layer<
           providerSessionId,
           modelSelection: run.modelSelection,
           runtimePolicy: resolvedRuntimePolicy,
-          ...(projection.thread.unattended ? { unattended: true } : {}),
-          ...(projection.thread.cloudBrowserRelay ? { cloudBrowserRelay: true } : {}),
           expectedDriver: providerThread.nativeThreadRef?.driver ?? providerThread.driver,
           ...(existingSessionProjection === undefined
             ? {}
@@ -2966,7 +2926,6 @@ export const layer: Layer.Layer<
       // Pending context turns the resume into a prompted turn, which needs no native resume.
       if (
         manualResume &&
-        !portableResume &&
         unsentResumeMessage === undefined &&
         session.resumeTurn === undefined &&
         !carriesPendingContext
@@ -3522,7 +3481,7 @@ export const layer: Layer.Layer<
           subagent.providerThreadId === null ? [] : [subagent.providerThreadId],
         ),
         providerTurnOrdinal: nextProviderTurnOrdinal(projection, providerThread.id, attempt.id),
-        resume: manualResume && !portableResume && unsentResumeMessage === undefined,
+        resume: manualResume && unsentResumeMessage === undefined,
         nativeThreadHasTurns:
           nativeInputRunIds.size > 0 ||
           (legacyInputRunIds.size > 0 &&
@@ -3558,10 +3517,6 @@ export const layer: Layer.Layer<
         },
         modelSelection: run.modelSelection,
         runtimePolicy: resolvedRuntimePolicy,
-        ...(message.activePanelContext === undefined
-          ? {}
-          : { activePanelContext: message.activePanelContext }),
-        workScratchRoot: path.join(baseDir, "scratch"),
       });
     });
 

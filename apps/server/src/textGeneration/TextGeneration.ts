@@ -11,10 +11,7 @@ import * as DateTime from "effect/DateTime";
 import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
 import { fallbackTextGenerationModelSelection } from "@t3tools/shared/serverSettings";
 import * as ServerSettings from "../serverSettings.ts";
-import type {
-  ProviderTextGeneration,
-  ThreadTitleGenerationInput as BaseThreadTitleGenerationInput,
-} from "@t3tools/provider-core/server/textGeneration";
+import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
 import { TextGenerationError } from "@t3tools/contracts";
 
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
@@ -34,22 +31,13 @@ export type {
   PrContentGenerationResult,
   ReviewGuideGenerationInput,
   ReviewGuideGenerationResult,
+  ThreadTitleGenerationInput,
   ThreadTitleGenerationResult,
   TranscriptionPostProcessingInput,
   TranscriptionPostProcessingResult,
 } from "@t3tools/provider-core/server/textGeneration";
 
-export interface ThreadTitleGenerationInput extends BaseThreadTitleGenerationInput {
-  readonly threadModelSelection?: ModelSelection | undefined;
-}
-
-export interface AtumTextGeneration extends Omit<ProviderTextGeneration, "generateThreadTitle"> {
-  readonly generateThreadTitle: (
-    input: ThreadTitleGenerationInput,
-  ) => ReturnType<ProviderTextGeneration["generateThreadTitle"]>;
-}
-
-export class TextGeneration extends Context.Service<TextGeneration, AtumTextGeneration>()(
+export class TextGeneration extends Context.Service<TextGeneration, ProviderTextGeneration>()(
   "t3/textGeneration/TextGeneration",
 ) {}
 
@@ -90,7 +78,6 @@ export const make = Effect.gen(function* () {
     operation: TextGenerationOp,
     selection: ModelSelection,
     projectId: ProjectId | null | undefined,
-    preferredFallback: ModelSelection | undefined,
     invoke: (
       service: ProviderTextGeneration,
       modelSelection: ModelSelection,
@@ -113,30 +100,19 @@ export const make = Effect.gen(function* () {
     const now = DateTime.toEpochMillis(yield* DateTime.now);
     const selected = snapshots.find((provider) => provider.instanceId === selection.instanceId);
     const selectedDisabled = selected?.enabled === false;
-    const selectedModel = selected?.models.find((model) => model.slug === selection.model);
-    // OpenCode dispatches providerID/modelID verbatim without adapter-side family/alias resolution,
-    // so a populated OpenCode catalog missing the selected slug (e.g. opencode/big-pickle on Atum)
-    // must fall back to a served model. Other drivers (Codex, Claude) resolve aliases/families themselves.
-    const selectedModelMissing =
-      selected !== undefined &&
-      selected.driver === "opencode" &&
-      selected.models.length > 0 &&
-      selectedModel === undefined;
     // A review guide reaches a text generator or non-investigating agent only through a fallback.
     const cannotInvestigate =
       operation === "generateReviewGuide" &&
       (textGenerator !== undefined ||
         (selected !== undefined && !investigates(selected.instanceId)));
     // Only a failed probe counts: a pending one is also not installed yet.
-    // An unregistered instance (a build that ships without that provider) cannot run either.
     const unusable =
       cannotInvestigate ||
-      selected === undefined ||
       selectedDisabled ||
       (selected?.enabled === true &&
         (!isProviderTextGenerationCapable(selected) ||
-          selectedModel?.supportsTextGeneration === false ||
-          selectedModelMissing ||
+          selected.models.find((model) => model.slug === selection.model)
+            ?.supportsTextGeneration === false ||
           (selected.status === "error" &&
             (!selected.installed || selected.auth.status === "unauthenticated"))));
     if (unusable || exhaustedUsageWindow(selected, now, selection.model)) {
@@ -171,27 +147,7 @@ export const make = Effect.gen(function* () {
               !exhaustedUsageWindow(provider, now, model)
             );
           },
-          {
-            defaultModelSelection: settings.defaultModelSelection,
-            // A driver default OpenCode's catalog does not serve (Big Pickle on a provider that
-            // only lists Atum models) cannot run, so the thread's own model or a listed one is used.
-            listedModels: (instanceId) =>
-              snapshots
-                .find((candidate) => candidate.instanceId === instanceId)
-                ?.models.map((model) => model.slug),
-            isModelListed: (instanceId, model) => {
-              const provider = snapshots.find((candidate) => candidate.instanceId === instanceId);
-              if (
-                provider === undefined ||
-                provider.driver !== "opencode" ||
-                provider.models.length === 0
-              ) {
-                return true;
-              }
-              return provider.models.some((candidate) => candidate.slug === model);
-            },
-            preferredModelSelections: [preferredFallback, settings.defaultModelSelection],
-          },
+          { defaultModelSelection: settings.defaultModelSelection },
         );
       // Another instance first; the rejected instance's other models only when none qualifies.
       selection = fallbackWhere(false) ?? fallbackWhere(true) ?? selection;
@@ -223,7 +179,6 @@ export const make = Effect.gen(function* () {
         "generateCommitMessage",
         input.modelSelection,
         input.projectId,
-        undefined,
         (service, modelSelection) => service.generateCommitMessage({ ...input, modelSelection }),
       );
     }),
@@ -232,7 +187,6 @@ export const make = Effect.gen(function* () {
         "generatePrContent",
         input.modelSelection,
         input.projectId,
-        undefined,
         (service, modelSelection) => service.generatePrContent({ ...input, modelSelection }),
       );
     }),
@@ -241,7 +195,6 @@ export const make = Effect.gen(function* () {
         "generateBranchName",
         input.modelSelection,
         input.projectId,
-        undefined,
         (service, modelSelection) => service.generateBranchName({ ...input, modelSelection }),
       );
     }),
@@ -250,7 +203,6 @@ export const make = Effect.gen(function* () {
         "generateReviewGuide",
         input.modelSelection,
         input.projectId,
-        undefined,
         (service, modelSelection) => service.generateReviewGuide({ ...input, modelSelection }),
       );
     }),
@@ -261,7 +213,6 @@ export const make = Effect.gen(function* () {
         "generateTranscriptionPostProcessing",
         input.modelSelection,
         null,
-        undefined,
         (service, modelSelection) =>
           service.generateTranscriptionPostProcessing({ ...input, modelSelection }),
       );
@@ -271,7 +222,6 @@ export const make = Effect.gen(function* () {
         "generateThreadTitle",
         input.modelSelection,
         input.projectId,
-        input.threadModelSelection,
         (textGeneration, modelSelection) =>
           Effect.gen(function* () {
             const linkedContext =
@@ -282,9 +232,8 @@ export const make = Effect.gen(function* () {
                   sourceControl,
                 ),
               ));
-            const { threadModelSelection: _threadModelSelection, ...request } = input;
             return yield* textGeneration.generateThreadTitle({
-              ...request,
+              ...input,
               linkedContext,
               modelSelection,
             });

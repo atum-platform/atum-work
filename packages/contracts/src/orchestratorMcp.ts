@@ -661,12 +661,14 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
   mode: Schema.optional(Schema.Literals(["auto", "queue", "steer", "restart"])),
   freshContext: Schema.optional(
     Schema.Boolean.annotate({
-      description: "New session without prior context (/clear). Never steers.",
+      description:
+        "Start a new provider session without the thread's earlier context, like /clear. Never steers.",
     }),
   ),
   outputSchema: Schema.optional(
     Schema.Record(Schema.String, Schema.Json).annotate({
-      description: "JSON Schema for wait `output`. Never steers.",
+      description:
+        "JSON Schema for a result the turn must return as data, read back as `output` from `t3_thread_wait`. Never steers.",
     }),
   ),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
@@ -724,12 +726,14 @@ export const OrchestratorMcpThreadWaitInput = Schema.Struct({
   }),
   untilDelegatedWorkSettled: Schema.optional(
     Schema.Boolean.annotate({
-      description: "Wait for delegated/background tasks to settle; `resultRun` is final.",
+      description:
+        "Also wait for its delegated and background tasks and their completions to settle. `resultRun` then names the run with its final answer.",
     }),
   ),
   untilOutput: Schema.optional(
     Schema.Boolean.annotate({
-      description: "Wait for requested `output`; a later turn may submit.",
+      description:
+        "Also wait for the `output` the run was asked for, which a later turn may submit.",
     }),
   ),
   wakeOnInterimAfterPosition: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(-1))),

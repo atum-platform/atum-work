@@ -20,7 +20,7 @@ import {
   ThreadId,
   TurnItemId,
   WS_METHODS,
-  WsRpcGroup,
+  AtumWsRpcGroup,
   type VcsStatusStreamEvent,
   type ModelSelection,
   type OrchestrationProjectShell,
@@ -607,7 +607,7 @@ const client = new Proxy(handlers, {
   get: (target, method: string) =>
     target[method] ??
     (() => {
-      const rpc = WsRpcGroup.requests.get(method);
+      const rpc = AtumWsRpcGroup.requests.get(method);
       return rpc && RpcSchema.isStreamSchema(rpc.successSchema) ? Stream.never : Effect.never;
     }),
 });

@@ -1,9 +1,4 @@
-import type {
-  OrchestrationV2ThreadProjection,
-  ThreadWorkspaceState,
-  WorkPanelOpenRequest,
-  WorkPanelRenamedEvent,
-} from "@t3tools/contracts";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { msg } from "gt-i18n";
@@ -60,12 +55,6 @@ export interface EnvironmentThreadState {
   readonly history: ThreadHistoryMeta;
   /** The last server sequence `data` reflects, so readers can tell a write has landed without searching paged-out history. */
   readonly sequence: number;
-  /** Latest live server->client request to open or refresh a file in the side panel. */
-  readonly latestWorkPanelOpenRequest?: WorkPanelOpenRequest | undefined;
-  /** Latest durable server->client Work thread workspace state snapshot/update. */
-  readonly workPanelState?: ThreadWorkspaceState | undefined;
-  /** Latest server->client atomic starter rename notification for live editor re-binding. */
-  readonly latestWorkPanelRenamedEvent?: WorkPanelRenamedEvent | undefined;
 }
 
 export const EMPTY_ENVIRONMENT_THREAD_STATE: EnvironmentThreadState = {

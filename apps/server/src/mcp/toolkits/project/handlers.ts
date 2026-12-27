@@ -37,6 +37,10 @@ import * as Schema from "effect/Schema";
 import { OrchestratorRuntimeModeAboveCeilingError } from "../../../orchestration-v2/Orchestrator.ts";
 import { outputRequestProblem } from "../../../orchestration-v2/runOutput.ts";
 import { unattendedProviderRefusal } from "../../../atum/unattendedPolicy.ts";
+import {
+  launchAtumThreadIntake,
+  unattendedLaunchMatches,
+} from "../../../atum/workThreadLaunchWrapper.ts";
 import { runOutcome } from "../../../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
@@ -612,7 +616,7 @@ const launchesThread = McpToolAccess.startsThreads(
       const launchedModel =
         launched === null || launched.deletedAt !== null ? undefined : launched.modelSelection;
       const replaying = launchedModel !== undefined;
-      if (launched !== null && replaying && !ThreadLaunch.unattendedLaunchMatches(launched, input))
+      if (launched !== null && replaying && !unattendedLaunchMatches(launched, input))
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
           message: "The request ID must reuse the original unattended setting and model selection.",
@@ -986,7 +990,7 @@ const launchesThread = McpToolAccess.startsThreads(
             ),
           );
         }
-        const launch = ThreadMessageIntake.launchThread({
+        const launch = launchAtumThreadIntake({
           commandId,
           threadId,
           projectId,

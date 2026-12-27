@@ -18,6 +18,7 @@ import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
+import { generateAtumThreadTitle, makeAtumTextGeneration } from "../atum/textGenerationWrapper.ts";
 import * as TextGeneration from "./TextGeneration.ts";
 import * as TextGenerators from "./TextGenerators.ts";
 
@@ -77,7 +78,7 @@ it.effect.each([
             }),
         }),
       } satisfies ProviderInstance;
-      const service = yield* TextGeneration.make.pipe(
+      const service = yield* makeAtumTextGeneration.pipe(
         Effect.provide(
           Layer.mergeAll(
             Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
@@ -96,7 +97,7 @@ it.effect.each([
           ),
         ),
       );
-      const generated = yield* service.generateThreadTitle({
+      const generated = yield* generateAtumThreadTitle(service, {
         cwd: "/tmp",
         message: "Draft a launch plan",
         linkedContext: "",
@@ -204,7 +205,7 @@ it.effect(
         instanceId: opencode,
         model: "opencode/big-pickle",
       });
-      const service = yield* TextGeneration.make.pipe(
+      const service = yield* makeAtumTextGeneration.pipe(
         Effect.provide(
           Layer.mergeAll(
             Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
@@ -280,7 +281,7 @@ it.effect(
             }),
         }),
       } satisfies ProviderInstance;
-      const service = yield* TextGeneration.make.pipe(
+      const service = yield* makeAtumTextGeneration.pipe(
         Effect.provide(
           Layer.mergeAll(
             Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
@@ -511,7 +512,7 @@ it.effect(
         Effect.map((settings) => settings.textGenerationModelSelection),
         Effect.provide(settingsLayer),
       );
-      const service = yield* TextGeneration.make.pipe(
+      const service = yield* makeAtumTextGeneration.pipe(
         Effect.provide(
           Layer.mergeAll(
             Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({

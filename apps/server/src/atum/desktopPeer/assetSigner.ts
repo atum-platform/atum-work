@@ -4,8 +4,8 @@ import * as Layer from "effect/Layer";
 
 import * as AssetSigner from "../../assets/AssetSigner.ts";
 import * as PayloadSigner from "../../auth/PayloadSigner.ts";
-import * as SessionStore from "../../auth/SessionStore.ts";
 import { CurrentDesktopPeerSession, fenceCurrentResponse } from "./gate.ts";
+import { DesktopPeerSessionManager } from "./sessionStoreWrapper.ts";
 
 const SESSION_SEPARATOR = "~";
 
@@ -22,7 +22,7 @@ export const layer = Layer.effect(
   AssetSigner.AssetSigner,
   Effect.gen(function* () {
     const signer = yield* PayloadSigner.make("asset-access-signing-key");
-    const sessions = yield* SessionStore.SessionStore;
+    const desktopPeerSessions = yield* DesktopPeerSessionManager;
     return AssetSigner.AssetSigner.of({
       sign: Effect.fnUntraced(function* (payload) {
         const sessionId = yield* CurrentDesktopPeerSession;
@@ -39,8 +39,8 @@ export const layer = Layer.effect(
         if (!(yield* signer.verify(peerPayload(sessionId, payload), signature.slice(0, split)))) {
           return false;
         }
-        const ask = (action: Parameters<typeof sessions.admitDesktopPeer>[1]) =>
-          sessions.admitDesktopPeer({ sessionId }, action);
+        const ask = (action: Parameters<typeof desktopPeerSessions.admitDesktopPeer>[1]) =>
+          desktopPeerSessions.admitDesktopPeer({ sessionId }, action);
         if ((yield* ask("http")).status !== "current") return false;
         yield* fenceCurrentResponse(ask);
         return true;

@@ -58,6 +58,9 @@ import {
 } from "../observability/Metrics.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
+import { holdProviderInstallation } from "../atum/providerInstallationGateWrapper.ts";
+import { AtumTurnExtraAppContext } from "../atum/workAppContextWrapper.ts";
+import { AtumPendingSessionFlagsRef } from "../atum/workOrchestrationContext.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -3113,7 +3116,7 @@ export const layerWithOptions = (
             Effect.andThen(
               Scope.make().pipe(
                 Effect.flatMap((lease) =>
-                  installationGate.hold(runtime.instanceId).pipe(
+                  holdProviderInstallation(installationGate, runtime.instanceId).pipe(
                     Effect.provideService(Scope.Scope, lease),
                     Effect.andThen(
                       Effect.acquireUseRelease(
@@ -3294,11 +3297,20 @@ export const layerWithOptions = (
             ),
           startTurn: (input) =>
             busyTurn(input, () =>
-              prepareTextCache(input.message.attachments).pipe(
-                Effect.andThen(agentFeedbackMode),
-                Effect.flatMap((agentFeedback) => runtime.startTurn({ ...input, agentFeedback })),
-                turnMetrics("send", input.modelSelection.model),
-              ),
+              Effect.gen(function* () {
+                yield* prepareTextCache(input.message.attachments);
+                const agentFeedback = yield* agentFeedbackMode;
+                const extraAppContext = yield* AtumTurnExtraAppContext;
+                const mergedAppContext =
+                  extraAppContext.length === 0
+                    ? input.appContext
+                    : [...(input.appContext ?? []), ...extraAppContext];
+                return yield* runtime.startTurn({
+                  ...input,
+                  agentFeedback,
+                  ...(mergedAppContext === undefined ? {} : { appContext: mergedAppContext }),
+                });
+              }).pipe(turnMetrics("send", input.modelSelection.model)),
             ),
           ...(runtime.resumeTurn === undefined
             ? {}
@@ -3359,7 +3371,20 @@ export const layerWithOptions = (
           steerTurn: (input) =>
             observeActivity(providerSessionId, touchActivity(providerSessionId)).pipe(
               Effect.andThen(prepareTextCache(input.message.attachments)),
-              Effect.andThen(runtime.steerTurn(input).pipe(turnMetrics("steer"))),
+              Effect.andThen(
+                Effect.flatMap(AtumTurnExtraAppContext, (extraAppContext) => {
+                  const mergedAppContext =
+                    extraAppContext.length === 0
+                      ? input.appContext
+                      : [...(input.appContext ?? []), ...extraAppContext];
+                  return runtime
+                    .steerTurn({
+                      ...input,
+                      ...(mergedAppContext === undefined ? {} : { appContext: mergedAppContext }),
+                    })
+                    .pipe(turnMetrics("steer"));
+                }),
+              ),
             ),
           // A provider starved of memory can stop answering, so no caller may wait on it unbounded.
           interruptTurn: (input) =>
@@ -3918,10 +3943,24 @@ export const layerWithOptions = (
           const live = (yield* Ref.get(sessions)).get(sessionKey(input.providerSessionId));
           yield* checkDriver(input, live?.runtime.driver ?? (yield* lookupAdapter(input)).driver);
         }),
-        open: (input) =>
+        open: (rawInput) =>
           sessionOpen.withLock(
-            input.providerSessionId,
+            rawInput.providerSessionId,
             Effect.gen(function* () {
+              const pendingSessionFlags = yield* AtumPendingSessionFlagsRef;
+              const input =
+                pendingSessionFlags === undefined
+                  ? rawInput
+                  : {
+                      ...rawInput,
+                      ...(rawInput.unattended === undefined && pendingSessionFlags.unattended === true
+                        ? { unattended: true as const }
+                        : {}),
+                      ...(rawInput.cloudBrowserRelay === undefined &&
+                      pendingSessionFlags.cloudBrowserRelay === true
+                        ? { cloudBrowserRelay: true as const }
+                        : {}),
+                    };
               const relayError = (cause: unknown) =>
                 new ProviderSessionOpenError({
                   instanceId: input.modelSelection.instanceId,

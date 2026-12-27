@@ -122,16 +122,19 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.threadHandoffAdopt]: AuthOrchestrationOperateScope,
   // Send stores and sends a report from a thread's turn: the bar of running that thread.
   [WS_METHODS.agentFeedbackAnswerRequest]: AuthOrchestrationOperateScope,
-  // Persists durable Work thread view state on the server.
+} as const;
+export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
+
+const WORK_CLIENT_GUARDED_RPC_SCOPES: Readonly<Record<string, AuthEnvironmentScope>> = {
   [WS_METHODS.workPanelReport]: AuthOrchestrationOperateScope,
+  [WS_METHODS.workPanelSubscribe]: AuthOrchestrationOperateScope,
   [WS_METHODS.workPanelBrokerConnect]: AuthOrchestrationOperateScope,
   [WS_METHODS.workPanelBrokerUpdateOpenFiles]: AuthOrchestrationOperateScope,
   [WS_METHODS.workPanelBrokerRespond]: AuthOrchestrationOperateScope,
   [WS_METHODS.workFilesListHistory]: AuthFilesystemReadScope,
   [WS_METHODS.workFilesRestoreHistory]: AuthFilesystemWriteScope,
   [WS_METHODS.workDesignEditGrant]: AuthFilesystemReadScope,
-} as const;
-export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
+};
 
 const decodePrepareThread = Schema.decodeUnknownSync(GitPreparePullRequestThreadInput);
 const decodeStackedAction = Schema.decodeUnknownSync(GitRunStackedActionInput);
@@ -146,6 +149,10 @@ export function clientRpcRequiredScopes(
     (input as OrchestrationV2ThreadLaunchInput | undefined)?.workFormat !== undefined
   ) {
     return [AuthOrchestrationOperateScope, AuthFilesystemWriteScope];
+  }
+  const workScope = WORK_CLIENT_GUARDED_RPC_SCOPES[method];
+  if (workScope !== undefined) {
+    return [workScope];
   }
   if (method === WS_METHODS.gitPreparePullRequestThread && input !== undefined) {
     const payload = decodePrepareThread(input);

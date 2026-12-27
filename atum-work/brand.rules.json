@@ -286,6 +286,11 @@
       "to": "Identity assertion for the signed-in cloud user (Atum or upstream Clerk)."
     },
     {
+      "file": "../server/src/orchestration-v2/ProviderTurnStartService.ts",
+      "from": "\"T3 Code could not start this turn.",
+      "to": "\"Atum Work could not start this turn."
+    },
+    {
       "file": "../server/src/cli/service.ts",
       "from": "A T3 Code service definition was found, but its T3 home",
       "to": "An Atum Work service definition was found, but its Atum Work home"

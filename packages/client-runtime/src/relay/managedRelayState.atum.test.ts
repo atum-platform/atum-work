@@ -2,7 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import { vi } from "vite-plus/test";
 
-import { createManagedRelaySession } from "./managedRelayState.ts";
+import { createManagedRelaySession } from "./atumManagedRelayState.ts";
 
 const clerkToken = (exp: number) =>
   `header.${Buffer.from(JSON.stringify({ exp })).toString("base64url")}.sig`;

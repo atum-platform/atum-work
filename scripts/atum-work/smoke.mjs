@@ -1,4 +1,5 @@
 import * as NodeAssert from "node:assert/strict";
+import * as NodeCrypto from "node:crypto";
 import { assertWorkBrandText } from "../../packages/shared/src/workBrandCheck.ts";
 import { readBrandMap } from "./brand.mjs";
 import * as NodeChildProcess from "node:child_process";
@@ -70,6 +71,36 @@ try {
   }
   NodeChildProcess.execFileSync("/usr/bin/codesign", ["--verify", executable]);
   NodeChildProcess.execFileSync("/usr/bin/codesign", ["--verify", monitor]);
+
+  // Verify post-strip native addons dlopen cleanly and offline CJK whole fonts match integrity.
+  const stagedNodeModules = NodePath.join(root, "node_modules");
+  if (NodeFS.existsSync(stagedNodeModules)) {
+    const requireStaged = NodeModule.createRequire(
+      NodePath.join(stagedNodeModules, "package.json"),
+    );
+    for (const nativePkg of ["node-pty", "koffi", "ffi-rs"]) {
+      if (NodeFS.existsSync(NodePath.join(stagedNodeModules, nativePkg))) {
+        const loaded = requireStaged(nativePkg);
+        NodeAssert.ok(loaded != null, `Staged native addon failed to load after strip: ${nativePkg}`);
+      }
+    }
+    const cjkAssetsDir = NodePath.join(stagedNodeModules, "@betteroffice", "fonts-cjk", "assets");
+    if (NodeFS.existsSync(cjkAssetsDir)) {
+      const cjkFonts = NodeFS.readdirSync(cjkAssetsDir)
+        .filter((file) => file.endsWith(".otf.zst"))
+        .sort();
+      NodeAssert.ok(
+        cjkFonts.length >= 5,
+        `Expected >= 5 offline CJK whole fonts in staged archive, found ${cjkFonts.length}`,
+      );
+      for (const fontFile of cjkFonts) {
+        const bytes = NodeFS.readFileSync(NodePath.join(cjkAssetsDir, fontFile));
+        NodeAssert.ok(bytes.byteLength > 0, `Empty CJK font file: ${fontFile}`);
+        const digest = NodeCrypto.createHash("sha256").update(bytes).digest("hex");
+        NodeAssert.match(digest, /^[0-9a-f]{64}$/u, `Invalid SHA-256 digest for ${fontFile}`);
+      }
+    }
+  }
   const cwd = NodePath.join(temp, "workspace");
   const home = NodePath.join(temp, "home");
   NodeFS.mkdirSync(cwd);

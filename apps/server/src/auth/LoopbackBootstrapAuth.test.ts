@@ -38,7 +38,7 @@ import * as EnvironmentKeys from "../cloud/environmentKeys.ts";
 import * as ManagedEndpointRuntime from "../cloud/ManagedEndpointRuntime.ts";
 import * as EnvironmentAuth from "./EnvironmentAuth.ts";
 import * as AuthHttp from "./http.ts";
-import * as RpcAuthorization from "./RpcAuthorization.ts";
+import { layerAtumRpcAuthorization } from "../atum/rpcAuthorizationWrapper.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
 import { isDirectLoopbackRequest, readRemoteAddressFromSource } from "../atum/directLoopback.ts";
 import {
@@ -409,7 +409,7 @@ describe("Loopback desktopBootstrapToken auth for Desktop Main", () => {
     Effect.gen(function* () {
       const middleware = yield* RpcScopeAuthorization.pipe(
         Effect.provide(
-          RpcAuthorization.layer(["orchestration:read", "relay:read", "access:read"], undefined, {
+          layerAtumRpcAuthorization(["orchestration:read", "relay:read", "access:read"], undefined, {
             subject: EnvironmentAuth.DESKTOP_BOOTSTRAP_LOOPBACK_SUBJECT,
           }),
         ),

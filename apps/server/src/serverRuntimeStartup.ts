@@ -614,9 +614,14 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
       { concurrency: 2 },
     );
 
-    const welcomeBase = yield* resolveWelcomeBase;
-    const environment = yield* serverEnvironment.getDescriptor;
-    const legacyMigrationThreadCount = yield* legacyV1ThreadImporter.pendingThreadCount;
+    const { welcomeBase, environment, legacyMigrationThreadCount } = yield* Effect.all(
+      {
+        welcomeBase: resolveWelcomeBase,
+        environment: serverEnvironment.getDescriptor,
+        legacyMigrationThreadCount: legacyV1ThreadImporter.pendingThreadCount,
+      },
+      { concurrency: "unbounded" },
+    );
     if (legacyMigrationThreadCount > 0) {
       yield* lifecycleEvents.publish({
         version: 1,
@@ -739,10 +744,14 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
     );
 
     yield* Effect.logDebug("startup phase: waiting for http listener");
-    yield* runStartupPhase("http.wait", Deferred.await(httpListening));
-    yield* runStartupPhase("auxiliary-roots.parked", options?.awaitAuxiliaryParked ?? Effect.void);
-
-    const updateOutcome = yield* launcher.prepareTrial({ baseDir: serverConfig.baseDir });
+    const { updateOutcome } = yield* Effect.all(
+      {
+        http: runStartupPhase("http.wait", Deferred.await(httpListening)),
+        auxiliary: runStartupPhase("auxiliary-roots.parked", options?.awaitAuxiliaryParked ?? Effect.void),
+        updateOutcome: launcher.prepareTrial({ baseDir: serverConfig.baseDir }),
+      },
+      { concurrency: "unbounded" },
+    );
 
     yield* Effect.logDebug("startup phase: publishing welcome event", {
       environmentId: environment.environmentId,

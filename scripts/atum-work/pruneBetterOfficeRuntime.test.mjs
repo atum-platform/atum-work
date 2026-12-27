@@ -366,6 +366,9 @@ test("macOS arch-aware pruning removes foreign node-pty prebuilds and koffi buil
     await write("node-pty/prebuilds/darwin-arm64/pty.node", "arm64-pty");
     await write("node-pty/prebuilds/darwin-arm64/spawn-helper", "helper");
     await write("node-pty/prebuilds/darwin-x64/pty.node", "x64-pty");
+    await write("node-pty/deps/winpty/winpty.cc", "// winpty");
+    await write("node-pty/build/Release/pty.node", "duplicate-build-pty");
+    await write("playwright-core/lib/vite/customPanel/app.js", "non-runtime-ui");
     await write("node-pty/prebuilds/win32-x64/conpty.pdb", "x".repeat(5000));
     await write("node-pty/prebuilds/win32-arm64/conpty.node", "win-arm64");
     await write("node-pty/prebuilds/linux-x64/pty.node", "linux-x64");
@@ -435,6 +438,9 @@ test("macOS arch-aware pruning removes foreign node-pty prebuilds and koffi buil
       "node-pty/prebuilds/win32-arm64",
       "node-pty/prebuilds/linux-x64",
       "node-pty/prebuilds/linux-arm64",
+      "node-pty/deps",
+      "node-pty/build",
+      "playwright-core/lib/vite/customPanel",
       "koffi/vendor",
       "koffi/doc",
       "koffi/cnoke.cjs",

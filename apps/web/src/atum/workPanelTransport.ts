@@ -1,11 +1,8 @@
-import type { EnvironmentSupervisor } from "@t3tools/client-runtime/connection";
-import { subscribe, type WsRpcProtocolClient } from "@t3tools/client-runtime/rpc";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import type { ArtifactFileSync } from "../components/files/artifactFileSync";
 import {
-  createEnvironmentRpcCommand,
   createEnvironmentSubscriptionAtomFamily,
   runAtomCommand,
 } from "@t3tools/client-runtime/state/runtime";
@@ -19,20 +16,20 @@ import {
   type WorkPanelReportInput,
   type WorkPanelReportResult,
 } from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
 
 import { connectionAtomRuntime } from "../connection/runtime";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { environmentThreadStateAtom } from "../state/threads";
 import {
   createThreadViewStateSyncController,
   getOrCreateWorkWindowId,
   type ThreadViewStateSyncController,
   type ThreadViewStateSyncTransport,
 } from "./workPanel";
+import { subscribeWorkPanelStream } from "./workPanelStreamStore";
+import { createWorkRpcCommand, subscribeWorkRpc } from "./workRpcClient";
 
 const makeWorkPanelReportCommand = () =>
-  createEnvironmentRpcCommand(connectionAtomRuntime, {
+  createWorkRpcCommand({
     label: "environment-data:work:panel-report",
     tag: WS_METHODS.workPanelReport,
   });
@@ -45,20 +42,13 @@ function getWorkPanelReportCommand() {
 }
 
 const liveWorkPanelTransport: ThreadViewStateSyncTransport = {
-  subscribeServerState: (ref, listener) => {
-    const atom = environmentThreadStateAtom(ref.environmentId, ref.threadId);
-    return appAtomRegistry.subscribe(
-      atom,
-      (result) => {
-        if (!AsyncResult.isSuccess(result)) return;
-        listener({
-          workPanelState: result.value.workPanelState,
-          streamLive: result.value.status === "live",
-        });
-      },
-      { immediate: true },
-    );
-  },
+  subscribeServerState: (ref, listener) =>
+    subscribeWorkPanelStream(ref, (state) => {
+      listener({
+        workPanelState: state.workPanelState,
+        streamLive: state.streamLive,
+      });
+    }),
   report: async (
     environmentId: EnvironmentId,
     input: WorkPanelReportInput,
@@ -140,24 +130,12 @@ export async function answerWorkEditorRequest(
   return { kind: "live_edit", requestId, status: "stale_target", reason: "file_backed_editor" };
 }
 
-// The upstream subscription tag union is closed. Keep this fork stream's
-// signature tied to its generated RPC protocol, on the same session supervisor.
-type BrokerStream = ReturnType<WsRpcProtocolClient[typeof WS_METHODS.workPanelBrokerConnect]>;
-const subscribeEditor = subscribe as unknown as (
-  tag: typeof WS_METHODS.workPanelBrokerConnect,
-  input: WorkPanelBrokerConnectInput,
-) => Stream.Stream<
-  WorkPanelBrokerServerEvent,
-  Stream.Error<BrokerStream>,
-  EnvironmentSupervisor.EnvironmentSupervisor
->;
-
 const makeBrokerCommands = () => ({
-  update: createEnvironmentRpcCommand(connectionAtomRuntime, {
+  update: createWorkRpcCommand({
     label: "environment-data:work:broker-files",
     tag: WS_METHODS.workPanelBrokerUpdateOpenFiles,
   }),
-  respond: createEnvironmentRpcCommand(connectionAtomRuntime, {
+  respond: createWorkRpcCommand({
     label: "environment-data:work:broker-response",
     tag: WS_METHODS.workPanelBrokerRespond,
   }),
@@ -205,7 +183,7 @@ export function attachWorkEditor(ref: ScopedThreadRef, relativePath: string, edi
       label: "environment-data:work:editor",
       idleTtlMs: 0,
       subscribe: (input: WorkPanelBrokerConnectInput) =>
-        subscribeEditor(WS_METHODS.workPanelBrokerConnect, input).pipe(
+        subscribeWorkRpc(WS_METHODS.workPanelBrokerConnect, input).pipe(
           Stream.tap((event) =>
             Effect.promise(async () => {
               if (event.kind === "connected") {

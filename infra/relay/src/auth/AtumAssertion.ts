@@ -6,6 +6,8 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
+import * as IdentityProvider from "./IdentityProvider.ts";
+
 export interface AtumAssertionPolicy {
   readonly issuer: string;
   readonly audience: string;
@@ -45,3 +47,40 @@ export const verifyAtumAssertion = Effect.fn("relay.auth.verify_atum_assertion")
   }
   return { sub: claims.sub, mode: "atum_assertion" as const };
 });
+
+/**
+ * Provides an `IdentityProvider` backed exclusively by Atum EdDSA assertions so upstream
+ * `infra/relay/src/Config.ts` and `infra/relay/src/http/Api.ts` remain unmodified.
+ */
+export const layerAtumIdentityProvider = (policy: AtumAssertionPolicy) =>
+  Layer.succeed(
+    IdentityProvider.IdentityProvider,
+    IdentityProvider.IdentityProvider.of({
+      verifySessionToken: Effect.fn("AtumIdentityProvider.verifySessionToken")(function* (token) {
+        const verified = yield* verifyAtumAssertion(policy, token).pipe(
+          Effect.mapError(
+            (cause) =>
+              new IdentityProvider.IdentityProviderError({
+                operation: "verify_session_token",
+                cause,
+              }),
+          ),
+        );
+        return { sub: verified.sub, aud: policy.audience };
+      }),
+      verifyOAuthToken: () =>
+        Effect.fail(
+          new IdentityProvider.IdentityProviderError({
+            operation: "verify_oauth_token",
+            cause: "atum_assertion_mode_disables_clerk_oauth",
+          }),
+        ),
+      getUserEmails: () =>
+        Effect.fail(
+          new IdentityProvider.IdentityProviderError({
+            operation: "get_user",
+            cause: "atum_assertion_mode_disables_clerk_users",
+          }),
+        ),
+    }),
+  );

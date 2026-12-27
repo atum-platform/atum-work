@@ -8,11 +8,12 @@ import * as Layer from "effect/Layer";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { wrapSessionStoreForAtum } from "../atum/desktopPeer/sessionStoreWrapper.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
 import * as SessionStore from "./SessionStore.ts";
 
 const layerSessionStore = () =>
-  SessionStore.layer.pipe(
+  wrapSessionStoreForAtum(SessionStore.layer).pipe(
     Layer.provide(SqlitePersistence.layerMemory),
     Layer.provide(ServerSecretStore.layer),
     Layer.provide(

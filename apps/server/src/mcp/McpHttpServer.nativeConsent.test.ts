@@ -13,7 +13,8 @@ import * as Schema from "effect/Schema";
 import { Tool, Toolkit } from "effect/ai";
 import { HttpBody, HttpClient } from "effect/http";
 import { vi } from "vite-plus/test";
-import { descriptorOf, servePeer } from "../peer/PeerLinks.testkit.ts";
+import { serveAtumPeer } from "../atum/atumPeerTestkit.ts";
+import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
@@ -143,7 +144,7 @@ it.live(
             dependencies: [McpInvocationContext.McpInvocationContext],
           }),
         );
-        const peer = yield* servePeer(
+        const peer = yield* serveAtumPeer(
           descriptorOf("env-native", "Work"),
           McpHttpServer.toolkitRegistration(
             ProbeToolkit,

@@ -728,6 +728,21 @@ export const makeWorkPanelBroker = Effect.fn("WorkPanelBroker.make")(function* (
     for (const [key, client] of (yield* SynchronizedRef.get(stateRef)).clients) {
       if (client.connectionId === connectionId) yield* disconnectQueue(key, client.queue);
     }
+    // Fail-fast any orphaned pending deferreds for this connectionId even if its clients entry was already evicted.
+    const orphaned = yield* SynchronizedRef.modify(stateRef, (current) => {
+      const removed: PendingRequest[] = [];
+      let pending: Map<string, PendingRequest> | undefined;
+      for (const [reqId, entry] of current.pending) {
+        if (entry.connectionId !== connectionId) continue;
+        pending ??= new Map(current.pending);
+        pending.delete(reqId);
+        removed.push(entry);
+      }
+      return [removed, pending === undefined ? current : { ...current, pending }] as const;
+    });
+    if (orphaned.length > 0) {
+      yield* failDisconnectedPending(orphaned);
+    }
   });
 
   const respond = Effect.fn("WorkPanelBroker.respond")(function* (

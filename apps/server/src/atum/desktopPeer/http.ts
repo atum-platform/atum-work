@@ -7,13 +7,13 @@ import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
-import * as SessionStore from "../../auth/SessionStore.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as AtumConnectorConfig from "../../mcp/toolkits/atum/config.ts";
 import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
 import { CompanyMode } from "../company/companyMode.ts";
 import * as DesktopPeerAuthority from "./authority.ts";
 import { CurrentDesktopPeerConnector } from "./connector.ts";
+import { DesktopPeerSessionManager } from "./sessionStoreWrapper.ts";
 import {
   makeDesktopPeerRevokeRoute,
   makeDesktopPeerRoute,
@@ -64,7 +64,7 @@ export const layer = Layer.unwrap(
     }
     const auth = yield* EnvironmentAuth.EnvironmentAuth;
     const authority = yield* DesktopPeerAuthority.DesktopPeerAuthority;
-    const sessions = yield* SessionStore.SessionStore;
+    const desktopPeerSessions = yield* DesktopPeerSessionManager;
     const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
     return Layer.mergeAll(
       makeDesktopPeerRoute({
@@ -75,12 +75,12 @@ export const layer = Layer.unwrap(
       }),
       makeDesktopPeerRevokeRoute({
         connectorToken: AtumConnectorConfig.token,
-        endPeers: sessions.endDesktopPeers,
+        endPeers: desktopPeerSessions.endDesktopPeers,
       }),
       Layer.effectDiscard(
         Effect.sleep(Duration.millis(DESKTOP_PEER_LIMITS.reconcileMs)).pipe(
           Effect.andThen(
-            sessions.reconcileDesktopPeers.pipe(
+            desktopPeerSessions.reconcileDesktopPeers.pipe(
               Effect.repeat(Schedule.spaced(DESKTOP_PEER_LIMITS.reconcileMs)),
             ),
           ),

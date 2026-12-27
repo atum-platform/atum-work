@@ -1,11 +1,6 @@
 import { OrchestrationMessageContext } from "./composerContext.ts";
 import { withRecordIdTable } from "./orchestrationV2IdTable.ts";
 import { withCompactShellWire } from "./orchestrationV2ShellWire.ts";
-import {
-  ThreadWorkspaceState,
-  WorkPanelHighlightTarget,
-  WorkPanelRenamedEvent,
-} from "./workPanel.ts";
 export * from "./workPanel.ts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -1057,20 +1052,6 @@ export const ActivePanelContext = Schema.Struct({
   selection: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(2048))),
 });
 export type ActivePanelContext = typeof ActivePanelContext.Type;
-
-export const WorkPanelOpenRequest = Schema.Struct({
-  requestId: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
-  threadId: ThreadId,
-  relativePath: TrimmedNonEmptyString.check(Schema.isMaxLength(1024)),
-  slide: Schema.optional(PositiveInt),
-  page: Schema.optional(PositiveInt),
-  sheet: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
-  line: Schema.optional(PositiveInt),
-  refresh: Schema.optional(Schema.Boolean),
-  activate: Schema.optional(Schema.Boolean),
-  highlight: Schema.optional(WorkPanelHighlightTarget),
-});
-export type WorkPanelOpenRequest = typeof WorkPanelOpenRequest.Type;
 
 export const OrchestrationV2Run = Schema.Struct({
   id: RunId,
@@ -5124,18 +5105,6 @@ export const OrchestrationV2ThreadStreamItem = withRecordIdTable(
       kind: Schema.Literal("event"),
       sequence: NonNegativeInt,
       event: OrchestrationV2DomainEvent,
-    }),
-    Schema.Struct({
-      kind: Schema.Literal("work-panel-open"),
-      request: WorkPanelOpenRequest,
-    }),
-    Schema.Struct({
-      kind: Schema.Literal("work-panel-state"),
-      state: ThreadWorkspaceState,
-    }),
-    Schema.Struct({
-      kind: Schema.Literal("work-panel-renamed"),
-      event: WorkPanelRenamedEvent,
     }),
     ...OrchestrationV2ThreadTextDelta.members,
     OrchestrationV2UnknownThreadStreamEvent,

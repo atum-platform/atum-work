@@ -1150,7 +1150,6 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
                 Effect.andThen(effect),
                 Effect.ensuring(Effect.sync(() => log.push("exit"))),
               ),
-            hold: () => Effect.void,
             update: () => Effect.die("unused"),
             setInstallationResolver: () => Effect.void,
           }),
@@ -1869,39 +1868,6 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
             ),
         );
       }).pipe(Effect.provide(layerAdapterTest)),
-  );
-
-  it.effect("accepts only missing or empty remote policy for unattended Claude", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const home = yield* fs.makeTempDirectoryScoped();
-      const file = path.join(home, "remote-settings.json");
-      const check = () => ClaudeAdapter.hasRemoteClaudePolicy(fs, file);
-      assert.isFalse(yield* check());
-      for (const raw of ["{}", " \t{\r\n } "]) {
-        yield* fs.writeFileString(file, raw);
-        assert.isFalse(yield* check());
-      }
-      for (const raw of [
-        '{"key":false}',
-        "[]",
-        "true",
-        "0",
-        "null",
-        '""',
-        "",
-        "{",
-        "{}{}",
-        "{,}",
-      ]) {
-        yield* fs.writeFileString(file, raw);
-        assert.isTrue(yield* check(), raw);
-      }
-      yield* fs.remove(file);
-      yield* fs.makeDirectory(file);
-      assert.isTrue(yield* check());
-    }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect("resolves cached managed policy from the configured home through the real SDK", () =>

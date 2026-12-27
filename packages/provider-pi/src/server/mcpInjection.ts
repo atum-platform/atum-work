@@ -4,14 +4,10 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
 import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcpSession";
-import type { ProviderAdapterRuntimePolicy } from "@t3tools/provider-core/server/ProviderAdapter";
-import { isNonGitWorkWorkspace } from "@t3tools/shared/workInstructions";
 import {
-  ATUM_WORK_NON_GIT_ENV,
   PI_T3_MCP_EXTENSION_FILENAME,
   PI_T3_MCP_EXTENSION_SOURCE,
   T3_MCP_BEARER_ENV,
-  T3_AGENT_INSTRUCTIONS_ENV,
   T3_MCP_BROWSER_TOOLS_ENV,
   T3_MCP_URL_ENV,
   T3_PI_RUNTIME_MODE_ENV,
@@ -268,17 +264,12 @@ export function buildPiRpcLaunch(input: {
   readonly disableExtensions?: boolean;
   readonly disableTools?: boolean;
   readonly runtimeMode?: "approval-required" | "auto-accept-edits" | "auto" | "full-access";
-  readonly runtimePolicy?:
-    | Partial<Pick<ProviderAdapterRuntimePolicy, "workspace" | "isGitRepository">>
-    | undefined;
 }): {
   readonly args: ReadonlyArray<string>;
   readonly env: NodeJS.ProcessEnv;
 } {
   const hasT3Extension = input.disableExtensions !== true && input.extensionPath !== undefined;
   const hasT3Mcp = hasT3Extension && input.mcpSession !== undefined;
-  const isNonGitWork =
-    hasT3Mcp && isNonGitWorkWorkspace(input.mcpSession?.workPresentation, input.runtimePolicy);
   const extensionSafeArgs =
     input.disableExtensions === true
       ? withoutExplicitExtensions(input.launchArgs)
@@ -309,11 +300,9 @@ export function buildPiRpcLaunch(input: {
   const environment = { ...input.environment };
   // MCP credentials belong to this T3 session; discard inherited server/parent credentials.
   delete environment[T3_MCP_URL_ENV];
-  delete environment[T3_AGENT_INSTRUCTIONS_ENV];
   delete environment[T3_MCP_BEARER_ENV];
   delete environment[T3_MCP_BROWSER_TOOLS_ENV];
   delete environment[T3_PI_MCP_EXTENSION_PATH_ENV];
-  delete environment[ATUM_WORK_NON_GIT_ENV];
 
   return {
     args,
@@ -331,13 +320,11 @@ export function buildPiRpcLaunch(input: {
       ...(hasT3Mcp && input.mcpSession !== undefined
         ? {
             [T3_MCP_URL_ENV]: input.mcpSession.endpoint,
-            [T3_AGENT_INSTRUCTIONS_ENV]: input.mcpSession.agentInstructions ?? "",
             [T3_MCP_BROWSER_TOOLS_ENV]:
               input.mcpSession.capabilities?.has("preview") === true ? "1" : "0",
             [T3_MCP_BEARER_ENV]: bearerTokenFromAuthorizationHeader(
               input.mcpSession.authorizationHeader,
             ),
-            ...(isNonGitWork ? { [ATUM_WORK_NON_GIT_ENV]: "1" } : {}),
           }
         : {}),
     },

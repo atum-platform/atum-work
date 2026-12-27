@@ -1068,34 +1068,6 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       return;
     }
 
-    if (item.kind === "work-panel-open") {
-      yield* SubscriptionRef.update(state, (current) => ({
-        ...current,
-        latestWorkPanelOpenRequest: item.request,
-      }));
-      return;
-    }
-
-    if (item.kind === "work-panel-state") {
-      yield* SubscriptionRef.update(state, (current) => ({
-        ...current,
-        workPanelState:
-          current.workPanelState !== undefined &&
-          current.workPanelState.revision > item.state.revision
-            ? current.workPanelState
-            : item.state,
-      }));
-      return;
-    }
-
-    if (item.kind === "work-panel-renamed") {
-      yield* SubscriptionRef.update(state, (current) => ({
-        ...current,
-        latestWorkPanelRenamedEvent: item.event,
-      }));
-      return;
-    }
-
     if (item.kind === "snapshot") {
       yield* Ref.set(forceSnapshot, false);
       yield* SubscriptionRef.set(lastSequence, item.snapshotSequence);

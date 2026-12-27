@@ -25,6 +25,11 @@ import { HttpClient, HttpClientResponse } from "effect/http";
 import { ChildProcessSpawner } from "effect/process";
 
 import * as ModelManifest from "./ModelManifest.ts";
+import {
+  AtumInstallationHold,
+  DEFAULT_UPDATE_DRAIN_TIMEOUT,
+  layerAtumInstallationGate,
+} from "../atum/providerInstallationGateWrapper.ts";
 import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
 import * as ProviderMaintenanceRunner from "./providerMaintenanceRunner.ts";
@@ -203,7 +208,7 @@ const makeTestRunner = (registry: ProviderRegistry.ProviderRegistry["Service"]) 
           }),
           ProviderLatestVersions.layer,
           NodeFileSystem.layer,
-          ProviderInstallationGate.layer,
+          layerAtumInstallationGate,
         ),
       ),
     ),
@@ -232,13 +237,13 @@ describe("providerMaintenanceRunner (Atum)", () => {
           return providers;
         }),
       });
-      const gate = yield* ProviderInstallationGate.ProviderInstallationGate;
-      yield* gate.hold(CODEX_WORK_INSTANCE_ID);
+      const hold = yield* AtumInstallationHold;
+      yield* hold.hold(CODEX_WORK_INSTANCE_ID);
 
       const update = yield* updater.updateProvider(CODEX_DRIVER).pipe(Effect.forkScoped);
       yield* Deferred.await(draining);
       for (let i = 0; i < 10; i += 1) yield* Effect.yieldNow;
-      yield* TestClock.adjust(ProviderInstallationGate.DEFAULT_UPDATE_DRAIN_TIMEOUT);
+      yield* TestClock.adjust(DEFAULT_UPDATE_DRAIN_TIMEOUT);
       const result = yield* Fiber.join(update);
 
       assert.strictEqual(result.providers[0]?.updateState?.status, "failed");
@@ -247,7 +252,7 @@ describe("providerMaintenanceRunner (Atum)", () => {
     }).pipe(
       Effect.provide(
         Layer.mergeAll(
-          ProviderInstallationGate.layer,
+          layerAtumInstallationGate,
           layerNonWindowsPlatform,
           layerLatestVersionHttpClient("1.0.0"),
           layerMockSpawner(() => ({

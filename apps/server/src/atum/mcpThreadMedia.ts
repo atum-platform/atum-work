@@ -84,6 +84,19 @@ export type McpThreadWaitResultWithMedia = Omit<
 
 const QUICK_IMAGE_HINT_PATTERN = /!\[|<img\b/i;
 
+/**
+ * Ultra-fast substring pre-check so text-only assistant turns skip regex, markdown masking,
+ * and dynamic pipeline imports with zero allocations.
+ */
+function hasQuickImageHint(text: string): boolean {
+  if (text.length < 4) return false;
+  if (text.includes("![")) return true;
+  if (text.includes("<img") || text.includes("<IMG")) {
+    return QUICK_IMAGE_HINT_PATTERN.test(text);
+  }
+  return text.includes("<") && QUICK_IMAGE_HINT_PATTERN.test(text);
+}
+
 const SUPPORTED_IMAGE_MIME_TYPES = new Set<McpThreadMessageMediaMimeType>([
   "image/png",
   "image/jpeg",
@@ -415,8 +428,9 @@ export const extractMcpThreadMessageMedia = Effect.fn("McpThreadMedia.extract")(
   readonly markdown: string;
   readonly threadId: ThreadId;
   readonly workspaceRoot?: string;
+  readonly rootRealPathCache?: Map<string, string | null>;
 }) {
-  if (!QUICK_IMAGE_HINT_PATTERN.test(input.markdown)) {
+  if (!hasQuickImageHint(input.markdown)) {
     return [] as ReadonlyArray<McpThreadMessageMedia>;
   }
 
@@ -469,6 +483,23 @@ export const extractMcpThreadMessageMedia = Effect.fn("McpThreadMedia.extract")(
   const seenHostPaths = new Set<string>();
   const seenCanonicalPaths = new Set<string>();
   const media: Array<McpThreadMessageMedia> = [];
+  const rootRealPathCache = input.rootRealPathCache ?? new Map<string, string | null>();
+  const resolveStaticRoot = Effect.fnUntraced(function* (rawRoot: string) {
+    if (rootRealPathCache.has(rawRoot)) {
+      return rootRealPathCache.get(rawRoot) ?? rawRoot;
+    }
+    const resolved = yield* fileSystem
+      .realPath(rawRoot)
+      .pipe(Effect.catchCause(() => Effect.succeed(null)));
+    rootRealPathCache.set(rawRoot, resolved);
+    return resolved ?? rawRoot;
+  });
+  // Memoize static company root realpath once per call while keeping per-file realpath/openMediaFile/fstat live.
+  const cachedCompanyRoot =
+    companyMode?.isCompanyMode && companyMode.active !== null
+      ? companyMode.active.canonicalWorkspaceRoot ??
+        (yield* resolveStaticRoot(companyMode.active.workspaceRoot))
+      : null;
 
   for (const pipelineSource of sources) {
     if (media.length >= MCP_THREAD_MEDIA_MAX_ITEMS_PER_MESSAGE) break;
@@ -499,12 +530,10 @@ export const extractMcpThreadMessageMedia = Effect.fn("McpThreadMedia.extract")(
 
       // In company mode, restrict media files to the active company workspace root.
       if (companyMode?.isCompanyMode) {
-        if (companyMode.active === null) return null;
-        const insideCompanyRoot = isPathInsideCompanyRoot(
-          canonicalPath,
-          companyMode.active.canonicalWorkspaceRoot ?? companyMode.active.workspaceRoot,
-          { rootAlreadyCanonical: companyMode.active.canonicalWorkspaceRoot !== undefined },
-        );
+        if (companyMode.active === null || cachedCompanyRoot === null) return null;
+        const insideCompanyRoot = isPathInsideCompanyRoot(canonicalPath, cachedCompanyRoot, {
+          rootAlreadyCanonical: true,
+        });
         if (!insideCompanyRoot) return null;
       }
       if (yield* isServerInternalPath(canonicalPath)) return null;
@@ -763,7 +792,7 @@ export const enrichThreadReadResultMedia = Effect.fn("McpThreadMedia.enrichThrea
     if (item.type !== "assistant_message") continue;
     const fallbackText = item.text ?? "";
     const needsFullLookup = item.textTruncated === true || textOffset > 0 || item.text === null;
-    if (needsFullLookup || QUICK_IMAGE_HINT_PATTERN.test(fallbackText)) {
+    if (needsFullLookup || hasQuickImageHint(fallbackText)) {
       anyCandidate = true;
     }
     assistantIndices.push(i);
@@ -779,7 +808,7 @@ export const enrichThreadReadResultMedia = Effect.fn("McpThreadMedia.enrichThrea
   if (!anyCandidate) return result;
 
   const fullTexts = yield* resolveFullAssistantTexts(lookupTargets);
-  if (!fullTexts.some((text) => QUICK_IMAGE_HINT_PATTERN.test(text))) {
+  if (!fullTexts.some((text) => hasQuickImageHint(text))) {
     return result;
   }
 
@@ -788,6 +817,7 @@ export const enrichThreadReadResultMedia = Effect.fn("McpThreadMedia.enrichThrea
     worktreePath: result.thread.worktreePath,
     projectId: result.thread.projectId,
   });
+  const rootRealPathCache = new Map<string, string | null>();
 
   let changed = false;
   const nextItems: Array<McpThreadTimelineItemWithMedia> = [...result.items];
@@ -795,9 +825,10 @@ export const enrichThreadReadResultMedia = Effect.fn("McpThreadMedia.enrichThrea
   for (let j = 0; j < assistantIndices.length; j += 1) {
     const itemIndex = assistantIndices[j]!;
     const markdown = fullTexts[j]!;
-    if (!QUICK_IMAGE_HINT_PATTERN.test(markdown)) continue;
+    if (!hasQuickImageHint(markdown)) continue;
     const media = yield* extractMcpThreadMessageMedia({
       markdown,
+      rootRealPathCache,
       threadId: result.thread.threadId,
       ...(workspaceRoot ? { workspaceRoot } : {}),
     });
@@ -839,7 +870,7 @@ export const enrichThreadWaitResultMedia = Effect.fn("McpThreadMedia.enrichThrea
       if (item.type !== "assistant_message") continue;
       const fallbackText = item.text ?? "";
       const needsFullLookup = item.textTruncated === true || item.text === null;
-      if (needsFullLookup || QUICK_IMAGE_HINT_PATTERN.test(fallbackText)) {
+      if (needsFullLookup || hasQuickImageHint(fallbackText)) {
         anyCandidate = true;
       }
       interimIndices.push(i);
@@ -856,7 +887,7 @@ export const enrichThreadWaitResultMedia = Effect.fn("McpThreadMedia.enrichThrea
   let finalTargetIndex: number | undefined;
   if (finalMessage !== undefined && finalMessage !== null) {
     const needsFullLookup = finalMessage.textTruncated === true;
-    if (needsFullLookup || QUICK_IMAGE_HINT_PATTERN.test(finalMessage.text)) {
+    if (needsFullLookup || hasQuickImageHint(finalMessage.text)) {
       anyCandidate = true;
     }
     finalTargetIndex = lookupTargets.length;
@@ -872,13 +903,14 @@ export const enrichThreadWaitResultMedia = Effect.fn("McpThreadMedia.enrichThrea
   if (!anyCandidate) return result;
 
   const fullTexts = yield* resolveFullAssistantTexts(lookupTargets);
-  if (!fullTexts.some((text) => QUICK_IMAGE_HINT_PATTERN.test(text))) {
+  if (!fullTexts.some((text) => hasQuickImageHint(text))) {
     return result;
   }
 
   const workspaceRoot = yield* resolveWorkspaceRootForThread({
     threadId: result.threadId,
   });
+  const rootRealPathCache = new Map<string, string | null>();
 
   let interimsChanged = false;
   const nextInterims: Array<McpThreadTimelineItemWithMedia> | undefined = Array.isArray(interims)
@@ -888,9 +920,10 @@ export const enrichThreadWaitResultMedia = Effect.fn("McpThreadMedia.enrichThrea
   for (let j = 0; j < interimIndices.length; j += 1) {
     const interimIndex = interimIndices[j]!;
     const markdown = fullTexts[j]!;
-    if (!QUICK_IMAGE_HINT_PATTERN.test(markdown)) continue;
+    if (!hasQuickImageHint(markdown)) continue;
     const media = yield* extractMcpThreadMessageMedia({
       markdown,
+      rootRealPathCache,
       threadId: result.threadId,
       ...(workspaceRoot ? { workspaceRoot } : {}),
     });
@@ -904,9 +937,10 @@ export const enrichThreadWaitResultMedia = Effect.fn("McpThreadMedia.enrichThrea
   let finalChanged = false;
   if (finalTargetIndex !== undefined && finalMessage !== undefined && finalMessage !== null) {
     const markdown = fullTexts[finalTargetIndex]!;
-    if (QUICK_IMAGE_HINT_PATTERN.test(markdown)) {
+    if (hasQuickImageHint(markdown)) {
       const media = yield* extractMcpThreadMessageMedia({
         markdown,
+        rootRealPathCache,
         threadId: result.threadId,
         ...(workspaceRoot ? { workspaceRoot } : {}),
       });

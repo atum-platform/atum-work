@@ -96,6 +96,7 @@ import {
 } from "@t3tools/provider-core/server/mcpSession";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import {
+  guardAtumHandlersLayer,
   layerOptionalPeerLinksFallback,
   overlayAtumToolkit,
   withAtumToolkitOverlay,
@@ -1811,7 +1812,7 @@ export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, 
       >().layer,
     ),
     Layer.provide(McpServer.McpServer.layer),
-    Layer.provide(McpToolAccess.HandlersLayer.layer(handlers)),
+    Layer.provide(guardAtumHandlersLayer(effectiveToolkit, McpToolAccess.HandlersLayer.layer(handlers))),
   );
 };
 

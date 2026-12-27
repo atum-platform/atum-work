@@ -17,6 +17,7 @@ import {
   applyWorkPanelRenamed,
   useWorkFileViewStore,
 } from "../atum/workPanel";
+import { subscribeWorkPanelStream } from "../atum/workPanelStreamStore";
 import { offerAtumRightPanel } from "../atum/rightPanel";
 import { atumOpenThreadFrom, offerAtumOpenThread } from "../atum/openThread";
 import { atumDraftOverlayStyle } from "../atum/bannerAnchor";
@@ -729,26 +730,18 @@ export default function ChatView(props: ChatViewProps) {
   const serverThreadProjection = useQuietThreadProjection(routeThreadDetailRef);
   const workPanelEnvironmentId = routeThreadDetailRef?.environmentId ?? null;
   const workPanelThreadId = routeThreadDetailRef?.threadId ?? null;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribes to the external thread state atom to forward Work panel open requests into the right panel store.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribes to the dedicated Work panel stream to forward Work panel open/rename events into the right panel store.
   useEffect(() => {
     if (workPanelEnvironmentId === null || workPanelThreadId === null) return;
     const targetRef = scopeThreadRef(workPanelEnvironmentId, workPanelThreadId);
-    const atom = environmentThreadStateAtom(workPanelEnvironmentId, workPanelThreadId);
-    return appAtomRegistry.subscribe(
-      atom,
-      (result) => {
-        if (!AsyncResult.isSuccess(result)) return;
-        const request = result.value.latestWorkPanelOpenRequest;
-        if (request !== undefined) {
-          applyWorkPanelOpenRequest(targetRef, request);
-        }
-        const renamed = result.value.latestWorkPanelRenamedEvent;
-        if (renamed !== undefined) {
-          applyWorkPanelRenamed(targetRef, renamed);
-        }
-      },
-      { immediate: true },
-    );
+    return subscribeWorkPanelStream(targetRef, (state) => {
+      if (state.latestWorkPanelOpenRequest !== undefined) {
+        applyWorkPanelOpenRequest(targetRef, state.latestWorkPanelOpenRequest);
+      }
+      if (state.latestWorkPanelRenamedEvent !== undefined) {
+        applyWorkPanelRenamed(targetRef, state.latestWorkPanelRenamedEvent);
+      }
+    });
   }, [workPanelEnvironmentId, workPanelThreadId]);
   const serverProjection = serverThreadProjection?.projection ?? null;
   // Only the shell-less fallback needs these; with a shell, the shell carries them.

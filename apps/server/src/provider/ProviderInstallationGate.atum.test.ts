@@ -6,14 +6,17 @@ import * as Fiber from "effect/Fiber";
 import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
 
-import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
+import {
+  DEFAULT_UPDATE_DRAIN_TIMEOUT,
+  makeAtumInstallationGate,
+} from "../atum/providerInstallationGateWrapper.ts";
 
 const INSTANCE_ID = ProviderInstanceId.make("codex");
 const OTHER_INSTANCE_ID = ProviderInstanceId.make("codex_work");
 
 it.effect("holds an update until a held turn's scope closes, and queues new holds behind it", () =>
   Effect.gen(function* () {
-    const gate = yield* ProviderInstallationGate.ProviderInstallationGate;
+    const gate = makeAtumInstallationGate();
     const log: Array<string> = [];
     const turn = yield* Scope.make();
     yield* gate.hold(INSTANCE_ID).pipe(Effect.provideService(Scope.Scope, turn));
@@ -38,12 +41,12 @@ it.effect("holds an update until a held turn's scope closes, and queues new hold
     yield* Fiber.join(update);
     yield* Fiber.join(later);
     assert.deepStrictEqual(log, ["update ran", "later turn started"]);
-  }).pipe(Effect.provide(ProviderInstallationGate.layer)),
+  }),
 );
 
 it.effect("steps an update aside when held work outlasts the drain, returning every permit", () =>
   Effect.gen(function* () {
-    const gate = yield* ProviderInstallationGate.ProviderInstallationGate;
+    const gate = makeAtumInstallationGate();
     const log: Array<string> = [];
     const turn = yield* Scope.make();
     // The drain takes the free instance first, then times out on the held one.
@@ -55,7 +58,7 @@ it.effect("steps an update aside when held work outlasts the drain, returning ev
         Effect.sync(() => log.push("update ran")),
       )
       .pipe(Effect.flip, Effect.forkScoped({ startImmediately: true }));
-    yield* TestClock.adjust(ProviderInstallationGate.DEFAULT_UPDATE_DRAIN_TIMEOUT);
+    yield* TestClock.adjust(DEFAULT_UPDATE_DRAIN_TIMEOUT);
     assert.strictEqual((yield* Fiber.join(busy))._tag, "ProviderInstallationBusyError");
 
     // Nothing stays drained or excluded: work and a later update both proceed.
@@ -69,5 +72,5 @@ it.effect("steps an update aside when held work outlasts the drain, returning ev
       Effect.sync(() => log.push("update ran")),
     );
     assert.deepStrictEqual(log, ["other work ran", "update ran"]);
-  }).pipe(Effect.provide(ProviderInstallationGate.layer)),
+  }),
 );

@@ -61,6 +61,11 @@ import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
+import {
+  DEFAULT_UPDATE_DRAIN_TIMEOUT,
+  layerAtumInstallationGate,
+  makeAtumInstallationGate,
+} from "../atum/providerInstallationGateWrapper.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
@@ -888,7 +893,7 @@ function layerTest(input: {
           layerProviderEventIngestorTest,
           layerConfiguredMcpRegistry,
           layerManagerStores,
-          input.installationGateLayer ?? ProviderInstallationGate.layer,
+          input.installationGateLayer ?? layerAtumInstallationGate,
           ThreadCommandExecutor.layer,
           ...(input.serverSettingsLayer === undefined ? [] : [input.serverSettingsLayer]),
           layerTestProjectService,
@@ -1284,7 +1289,6 @@ it.effect("ProviderSessionManagerV2 opens provider sessions inside the installat
                   Effect.andThen(gated),
                   Effect.ensuring(Effect.sync(() => log.push("exit"))),
                 ),
-              hold: () => Effect.void,
               update: () => Effect.die("unused"),
               setInstallationResolver: () => Effect.void,
             }),
@@ -1374,7 +1378,7 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const state = yield* Ref.make(emptyState);
-      const gate = ProviderInstallationGate.make();
+      const gate = makeAtumInstallationGate();
       const log: Array<string> = [];
       yield* Effect.gen(function* () {
         const session = yield* openGatedSession(state, "update-before-turn");
@@ -1407,7 +1411,7 @@ it.effect(
             requiresInstallationWhileRunning: false,
             installationGateLayer: Layer.succeed(
               ProviderInstallationGate.ProviderInstallationGate,
-              gate,
+              gate as unknown as ProviderInstallationGate.ProviderInstallationGate["Service"],
             ),
             startTurn: Effect.sync(() => {
               log.push("turn started");
@@ -1423,7 +1427,7 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const state = yield* Ref.make(emptyState);
-      const gate = ProviderInstallationGate.make();
+      const gate = makeAtumInstallationGate();
       const log: Array<string> = [];
       yield* Effect.gen(function* () {
         const session = yield* openGatedSession(state, "turn-before-update");
@@ -1449,7 +1453,7 @@ it.effect(
             idleTimeoutMs: 60_000,
             installationGateLayer: Layer.succeed(
               ProviderInstallationGate.ProviderInstallationGate,
-              gate,
+              gate as unknown as ProviderInstallationGate.ProviderInstallationGate["Service"],
             ),
           }),
         ),
@@ -1462,7 +1466,7 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const state = yield* Ref.make(emptyState);
-      const gate = ProviderInstallationGate.make();
+      const gate = makeAtumInstallationGate();
       const log: Array<string> = [];
       yield* Effect.gen(function* () {
         const session = yield* openGatedSession(state, "turn-outlasts-drain");
@@ -1473,7 +1477,7 @@ it.effect(
             Effect.sync(() => log.push("update ran")),
           )
           .pipe(Effect.flip, Effect.forkScoped({ startImmediately: true }));
-        yield* TestClock.adjust(ProviderInstallationGate.DEFAULT_UPDATE_DRAIN_TIMEOUT);
+        yield* TestClock.adjust(DEFAULT_UPDATE_DRAIN_TIMEOUT);
         const busy = yield* Fiber.join(update);
         assert.strictEqual(busy._tag, "ProviderInstallationBusyError");
         assert.deepStrictEqual(log, []);
@@ -1488,7 +1492,7 @@ it.effect(
             idleTimeoutMs: 60_000,
             installationGateLayer: Layer.succeed(
               ProviderInstallationGate.ProviderInstallationGate,
-              gate,
+              gate as unknown as ProviderInstallationGate.ProviderInstallationGate["Service"],
             ),
           }),
         ),
@@ -1501,7 +1505,7 @@ it.effect.each(["closeInstance", "an interrupted release"] as const)(
   (releasedBy) =>
     Effect.gen(function* () {
       const state = yield* Ref.make(emptyState);
-      const gate = ProviderInstallationGate.make();
+      const gate = makeAtumInstallationGate();
       const scopeCloseReached = yield* Deferred.make<void>();
       const resumeSessionScopeClose = yield* Deferred.make<void>();
       const log: Array<string> = [];
@@ -1542,7 +1546,7 @@ it.effect.each(["closeInstance", "an interrupted release"] as const)(
             resumeSessionScopeClose,
             installationGateLayer: Layer.succeed(
               ProviderInstallationGate.ProviderInstallationGate,
-              gate,
+              gate as unknown as ProviderInstallationGate.ProviderInstallationGate["Service"],
             ),
           }),
         ),
@@ -1555,7 +1559,7 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const state = yield* Ref.make(emptyState);
-      const gate = ProviderInstallationGate.make();
+      const gate = makeAtumInstallationGate();
       const pauseRead = yield* Ref.make(false);
       const readReached = yield* Deferred.make<void>();
       const scopeCloseReached = yield* Deferred.make<void>();
@@ -1605,7 +1609,7 @@ it.effect(
             ),
             installationGateLayer: Layer.succeed(
               ProviderInstallationGate.ProviderInstallationGate,
-              gate,
+              gate as unknown as ProviderInstallationGate.ProviderInstallationGate["Service"],
             ),
           }),
         ),
@@ -1618,7 +1622,7 @@ it.effect.each(["a failed start", "an interrupted start", "a released session"] 
   (ending) =>
     Effect.gen(function* () {
       const state = yield* Ref.make(emptyState);
-      const gate = ProviderInstallationGate.make();
+      const gate = makeAtumInstallationGate();
       const startEntered = yield* Deferred.make<void>();
       const log: Array<string> = [];
       yield* Effect.gen(function* () {
@@ -1651,7 +1655,7 @@ it.effect.each(["a failed start", "an interrupted start", "a released session"] 
             idleTimeoutMs: 60_000,
             installationGateLayer: Layer.succeed(
               ProviderInstallationGate.ProviderInstallationGate,
-              gate,
+              gate as unknown as ProviderInstallationGate.ProviderInstallationGate["Service"],
             ),
             startTurn:
               ending === "a failed start"
