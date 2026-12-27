@@ -81,7 +81,7 @@ export function createEnvironmentThreadShellAtoms(
       const key = shellKey(thread);
       if (!upstream.has(key)) continue;
       const parent = thread.delegatedFrom;
-      if (parent === undefined) continue;
+      if (parent == null) continue;
       const parentThread = get(base.environmentThreadIndexAtom(parent.environmentId)).get(
         parent.threadId,
       );

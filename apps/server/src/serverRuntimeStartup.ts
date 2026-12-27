@@ -744,14 +744,10 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
     );
 
     yield* Effect.logDebug("startup phase: waiting for http listener");
-    const { updateOutcome } = yield* Effect.all(
-      {
-        http: runStartupPhase("http.wait", Deferred.await(httpListening)),
-        auxiliary: runStartupPhase("auxiliary-roots.parked", options?.awaitAuxiliaryParked ?? Effect.void),
-        updateOutcome: launcher.prepareTrial({ baseDir: serverConfig.baseDir }),
-      },
-      { concurrency: "unbounded" },
-    );
+    yield* runStartupPhase("http.wait", Deferred.await(httpListening));
+    yield* runStartupPhase("auxiliary-roots.parked", options?.awaitAuxiliaryParked ?? Effect.void);
+
+    const updateOutcome = yield* launcher.prepareTrial({ baseDir: serverConfig.baseDir });
 
     yield* Effect.logDebug("startup phase: publishing welcome event", {
       environmentId: environment.environmentId,

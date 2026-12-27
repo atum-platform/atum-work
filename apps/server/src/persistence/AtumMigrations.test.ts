@@ -1322,7 +1322,7 @@ describe("AtumMigrations", () => {
               SELECT thread_id
               FROM orchestration_v2_projection_threads
               WHERE project_id = 'proj-1'
-                AND json_extract(payload_json, '$.hidden') IS NOT 1
+                AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.hidden') END IS NOT 1
               ORDER BY updated_at DESC
             `;
             assert.ok(
@@ -1330,6 +1330,31 @@ describe("AtumMigrations", () => {
                 row.detail.includes("orchestration_v2_projection_threads_visible_idx"),
               ),
               `Expected EXPLAIN QUERY PLAN to use orchestration_v2_projection_threads_visible_idx, got: ${JSON.stringify(plan)}`,
+            );
+
+            // The index predicate runs on every write. A payload that is not JSON must still
+            // store, as it does upstream, instead of failing the write (or this migration).
+            const now = "2026-12-28T00:00:00.000Z";
+            yield* sql`
+              INSERT INTO orchestration_v2_projection_threads (
+                thread_id, project_id, title, default_provider, runtime_mode,
+                interaction_mode, active_provider_thread_id, created_at, updated_at,
+                archived_at, deleted_at, payload_json
+              ) VALUES (
+                'thread-not-json', 'proj-1', 'Legacy', 'codex', 'full-access',
+                'default', NULL, ${now}, ${now},
+                NULL, NULL, '{not json'
+              )
+            `;
+            const stored = yield* sql<{ readonly thread_id: string }>`
+              SELECT thread_id
+              FROM orchestration_v2_projection_threads
+              WHERE project_id = 'proj-1'
+                AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.hidden') END IS NOT 1
+            `;
+            assert.deepStrictEqual(
+              stored.map((row) => row.thread_id),
+              ["thread-not-json"],
             );
           }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
         } finally {

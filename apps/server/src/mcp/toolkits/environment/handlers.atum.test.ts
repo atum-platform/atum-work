@@ -16,6 +16,7 @@ import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 
 import * as McpToolkitSupport from "../../../../testkit/McpToolkitSupport.ts";
+import { guardAtumHandlersLayer } from "../../../atum/mcpToolkitOverlay.ts";
 import * as McpSignIn from "../../../mcpApps/McpSignIn.ts";
 import * as EventSink from "../../../orchestration-v2/EventSink.ts";
 import * as ProjectStore from "../../../orchestration-v2/ProjectStore.ts";
@@ -123,7 +124,11 @@ const layerEnvironment = (
     ),
   );
 
-  return McpToolAccess.HandlersLayer.layer(EnvironmentHandlers.layer).pipe(
+  // Production applies the Atum guard around the handlers layer (McpHttpServer.toolkitRegistration).
+  return guardAtumHandlersLayer(
+    EnvironmentToolkit,
+    McpToolAccess.HandlersLayer.layer(EnvironmentHandlers.layer),
+  ).pipe(
     Layer.provideMerge(
       Layer.mergeAll(
         layerSignIn,

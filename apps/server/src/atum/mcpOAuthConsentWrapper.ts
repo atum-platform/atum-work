@@ -30,7 +30,8 @@ const AUTHORIZATION_CODE_TTL_MS = 10 * 60_000;
  * and spends the authorization code, attaching `nativeForwardConsent` to the issued session.
  */
 export const AtumMcpExchangeConsentHook = Context.Reference<
-  (() => Effect.Effect<string | undefined, EnvironmentAuth.ServerAuthInvalidCredentialError>) | undefined
+  | (() => Effect.Effect<string | undefined, EnvironmentAuth.ServerAuthInvalidCredentialError>)
+  | undefined
 >("t3/atum/McpExchangeConsentHook", {
   defaultValue: () => undefined,
 });
@@ -144,40 +145,42 @@ export const wrapMcpOAuthForAtum = <E, R>(baseLayer: Layer.Layer<McpOAuth.McpOAu
         }),
         exchangeCode: Effect.fn("McpOAuth.atum.exchangeCode")(function* (input) {
           const code = input.token.code && Redacted.value(input.token.code);
-          const pending = code
-            ? yield* Ref.modify(pendingConsents, (current) => {
-                const found = current.get(code);
-                if (found === undefined) return [undefined, current] as const;
-                const next = new Map(current);
-                next.delete(code);
-                return [found, next] as const;
-              })
-            : undefined;
+          // Only read the binding here. Upstream rejects a malformed request without spending the
+          // code, so dropping the binding now would let a valid retry mint a session that lost its
+          // native consent. The hook below runs once upstream has spent the code.
+          const pending = code ? (yield* Ref.get(pendingConsents)).get(code) : undefined;
 
           const path = forwardGrantsFile;
           const clientId = input.token.client_id;
           const consentHook =
             path && pending?.forwardConsent && clientId
               ? () =>
-                  checkConsent(
-                    input.request,
-                    "oauth_exchange_code",
-                    async () => {
-                      const current = await forwardGrant(path, clientId);
-                      if (consentFingerprint(current) !== pending.forwardConsent) {
-                        throw new Error("Consent changed");
-                      }
-                      return serializeForwardGrant(current);
-                    },
-                    new EnvironmentAuth.ServerAuthInvalidCredentialError({}),
+                  Ref.update(pendingConsents, (current) => {
+                    if (!code || !current.has(code)) return current;
+                    const next = new Map(current);
+                    next.delete(code);
+                    return next;
+                  }).pipe(
+                    Effect.andThen(
+                      checkConsent(
+                        input.request,
+                        "oauth_exchange_code",
+                        async () => {
+                          const current = await forwardGrant(path, clientId);
+                          if (consentFingerprint(current) !== pending.forwardConsent) {
+                            throw new Error("Consent changed");
+                          }
+                          return serializeForwardGrant(current);
+                        },
+                        new EnvironmentAuth.ServerAuthInvalidCredentialError({}),
+                      ),
+                    ),
                   )
               : undefined;
 
           return yield* base.exchangeCode(input).pipe(
             Effect.provideService(AtumMcpExchangeConsentHook, consentHook),
-            Effect.mapError((error) =>
-              error instanceof AuthMcpTokenError ? error : error,
-            ),
+            Effect.mapError((error) => (error instanceof AuthMcpTokenError ? error : error)),
           );
         }),
       });

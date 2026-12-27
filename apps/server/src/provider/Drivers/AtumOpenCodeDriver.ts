@@ -12,6 +12,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -47,7 +48,10 @@ const parseVersionFromStdout = (stdout: string): string | null => {
  */
 export const verifyOpenRouterFreePolicyPlugin = Effect.fn(
   "AtumOpenCodeDriver.verifyOpenRouterFreePolicyPlugin",
-)(function* (connection: OpenCode2Server.OpenCode2Connection, directory: string) {
+)(function* (
+  connection: Pick<OpenCode2Server.OpenCode2Connection, "client" | "version">,
+  directory: string,
+) {
   const error = new OpenCodeRuntime.OpenCodeRuntimeError({
     operation: "plugin.list",
     detail: "OpenRouter Free could not verify its pricing policy.",
@@ -69,6 +73,28 @@ export const verifyOpenRouterFreePolicyPlugin = Effect.fn(
   ) {
     return yield* error;
   }
+});
+
+/**
+ * Verifies the pricing policy on one managed OpenCode server process. Every server this instance
+ * starts passes through here, including the one the stock driver uses for sessions, so a session
+ * never runs on a server whose policy plugin failed to activate.
+ */
+export const verifyOpenRouterFreeServerProcess = Effect.fn(
+  "AtumOpenCodeDriver.verifyOpenRouterFreeServerProcess",
+)(function* (
+  openCode2Client: OpenCode2ClientService.OpenCode2Client["Service"],
+  server: Pick<OpenCodeRuntime.OpenCodeServerProcess, "url" | "serverPassword" | "version">,
+  directory: string,
+) {
+  const api = yield* openCode2Client.connect({
+    baseUrl: server.url,
+    password: Redacted.make(server.serverPassword ?? ""),
+  });
+  yield* verifyOpenRouterFreePolicyPlugin(
+    { client: api.client, version: server.version },
+    directory,
+  );
 });
 
 export const AtumOpenCodeDriver = {
@@ -142,6 +168,7 @@ export const AtumOpenCodeDriver = {
     const dbPath = pathService.join(isolatedRoot, "data", "opencode", "opencode.db");
     const openRouterConnected = hasOpenRouterCredential(dbPath);
     const allowUnauthenticatedServer = yield* Ref.make(false);
+    const openCode2Client = yield* OpenCode2ClientService.makeLazy;
 
     // Enforce OpenCode 2.3.x and prevent launching a managed server before first connection.
     const guardedRuntime: OpenCodeRuntime.OpenCodeRuntime["Service"] = {
@@ -173,11 +200,12 @@ export const AtumOpenCodeDriver = {
               detail: "OpenRouter Free is not connected yet.",
             });
           }
-          return yield* baseRuntime.startOpenCodeServerProcess(startInput);
+          const server = yield* baseRuntime.startOpenCodeServerProcess(startInput);
+          yield* verifyOpenRouterFreeServerProcess(openCode2Client, server, startInput.directory);
+          return server;
         }),
     };
 
-    const openCode2Client = yield* OpenCode2ClientService.makeLazy;
     const openCode2Server = yield* OpenCode2Server.make({
       binaryPath: "opencode",
       serverUrl: "",
@@ -269,7 +297,9 @@ export const AtumOpenCodeDriver = {
           "start",
           "Could not connect OpenRouter. Try again.",
         );
-        const current = yield* decoratedSnapshot.refresh.pipe(Effect.orElseSucceed(() => undefined));
+        const current = yield* decoratedSnapshot.refresh.pipe(
+          Effect.orElseSucceed(() => undefined),
+        );
         if (!current?.installed) {
           yield* installOpenRouterFreeOpenCode({
             instanceId,
@@ -352,7 +382,9 @@ export const AtumOpenCodeDriver = {
       ...base,
       snapshot: decoratedSnapshot,
       snapshotForCwd: (cwd) =>
-        base.snapshotForCwd ? base.snapshotForCwd(cwd).pipe(Effect.flatMap(decorateSnapshot)) : decoratedSnapshot.getSnapshot,
+        base.snapshotForCwd
+          ? base.snapshotForCwd(cwd).pipe(Effect.flatMap(decorateSnapshot))
+          : decoratedSnapshot.getSnapshot,
       orchestrationAdapter: guardedAdapter,
       auth: openRouterAuth,
       invalidateCaches: Effect.all([base.invalidateCaches ?? Effect.void, openCode2Server.forget], {

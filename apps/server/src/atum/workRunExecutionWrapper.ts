@@ -52,17 +52,14 @@ export const recordPinnedRunDeliverable = (entry: PinnedRunDeliverableContext): 
   pinnedRunDeliverables.set(entry.runId, entry);
 };
 
-export const getPinnedRunDeliverable = (
-  runId: RunId,
-): PinnedRunDeliverableContext | undefined => pinnedRunDeliverables.get(runId);
+export const getPinnedRunDeliverable = (runId: RunId): PinnedRunDeliverableContext | undefined =>
+  pinnedRunDeliverables.get(runId);
 
 export const clearPinnedRunDeliverable = (runId: RunId): void => {
   pinnedRunDeliverables.delete(runId);
 };
 
-export const takePinnedRunDeliverable = (
-  runId: RunId,
-): PinnedRunDeliverableContext | undefined => {
+export const takePinnedRunDeliverable = (runId: RunId): PinnedRunDeliverableContext | undefined => {
   const entry = pinnedRunDeliverables.get(runId);
   if (entry !== undefined) pinnedRunDeliverables.delete(runId);
   return entry;
@@ -93,15 +90,29 @@ export const wrapRunExecutionServiceForAtum = <E, R>(
     Effect.gen(function* () {
       const base = yield* RunExecutionService.RunExecutionServiceV2;
       const path = yield* Path.Path;
-      const configOpt = yield* Effect.serviceOption(ServerConfig.ServerConfig);
-      const projectionsOpt = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
-      const workPanelService = yield* Effect.serviceOption(WorkPanelService.WorkPanelService);
-      const workFileWriter = yield* Effect.serviceOption(WorkFileWriter.WorkFileWriter);
+      const builtConfig = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+      const builtProjections = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
+      const builtWorkPanel = yield* Effect.serviceOption(WorkPanelService.WorkPanelService);
+      const builtWorkFileWriter = yield* Effect.serviceOption(WorkFileWriter.WorkFileWriter);
 
       return RunExecutionService.RunExecutionServiceV2.of({
         ...base,
         startRootRun: Effect.fn("RunExecutionServiceV2.atum.startRootRun")(function* (input) {
           const pending = yield* AtumPendingRunStart;
+          // These are optional and untracked, so a layer built before they exist would read
+          // none. The run's own fiber is asked too, which is where upstream's code read them.
+          const configOpt = Option.isSome(builtConfig)
+            ? builtConfig
+            : yield* Effect.serviceOption(ServerConfig.ServerConfig);
+          const projectionsOpt = Option.isSome(builtProjections)
+            ? builtProjections
+            : yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
+          const workPanelService = Option.isSome(builtWorkPanel)
+            ? builtWorkPanel
+            : yield* Effect.serviceOption(WorkPanelService.WorkPanelService);
+          const workFileWriter = Option.isSome(builtWorkFileWriter)
+            ? builtWorkFileWriter
+            : yield* Effect.serviceOption(WorkFileWriter.WorkFileWriter);
           const workScratchRoot = Option.isSome(configOpt)
             ? path.join(configOpt.value.baseDir, "scratch")
             : undefined;
@@ -149,14 +160,14 @@ export const wrapRunExecutionServiceForAtum = <E, R>(
               : undefined;
 
           // Pin run's captured cwd & runId for finalization (never trust mutable thread state later).
-          if (workOutput !== undefined || isNormalUserTurn) {
-            recordPinnedRunDeliverable({
-              threadId: effectiveInput.run.threadId,
-              runId: effectiveInput.run.id,
-              cwd: effectiveInput.checkpointScope.cwd,
-              workOutput,
-            });
-          }
+          // Every run is pinned: a tool can save a host-synced deliverable in any turn, and
+          // finalization needs the run's folder to record it.
+          recordPinnedRunDeliverable({
+            threadId: effectiveInput.run.threadId,
+            runId: effectiveInput.run.id,
+            cwd: effectiveInput.checkpointScope.cwd,
+            workOutput,
+          });
 
           if (Option.isSome(workPanelService) && activePanelContext !== undefined) {
             yield* workPanelService.value
@@ -252,20 +263,50 @@ export const wrapRunExecutionServiceForAtum = <E, R>(
             ...(workAuthoringContext === undefined ? [] : [workAuthoringContext]),
           ];
 
-          const result = yield* base.startRootRun(effectiveInput).pipe(
-            extraAppContext.length === 0
-              ? (effect) => effect
-              : Effect.provideService(AtumTurnExtraAppContext, extraAppContext),
-          );
+          // §5.5: advance journalAckedSeq only once the provider accepted the turn. A failed or
+          // cancelled dispatch still returns normally from `startRootRun`, so the acknowledgement
+          // and the extra entries ride on the session's own `startTurn`.
+          const acknowledgeDelivered =
+            deliveredThrough !== undefined && Option.isSome(workPanelService)
+              ? workPanelService.value
+                  .acknowledgeUserEdits(effectiveInput.run.threadId, deliveredThrough)
+                  .pipe(Effect.ignore)
+              : undefined;
+          const session = effectiveInput.session;
+          const dispatchInput =
+            extraAppContext.length === 0 && acknowledgeDelivered === undefined
+              ? effectiveInput
+              : {
+                  ...effectiveInput,
+                  session: {
+                    ...session,
+                    startTurn: (turnInput: ProviderAdapter.ProviderAdapterTurnInput) =>
+                      session
+                        .startTurn(
+                          extraAppContext.length === 0
+                            ? turnInput
+                            : {
+                                ...turnInput,
+                                appContext: [...(turnInput.appContext ?? []), ...extraAppContext],
+                              },
+                        )
+                        .pipe(
+                          // Already merged above; keep the session manager from adding them twice.
+                          Effect.provideService(AtumTurnExtraAppContext, []),
+                          Effect.tap(() => acknowledgeDelivered ?? Effect.void),
+                        ),
+                  },
+                };
 
-          // Advance journalAckedSeq only after provider turn dispatch succeeds.
-          if (deliveredThrough !== undefined && Option.isSome(workPanelService)) {
-            yield* workPanelService.value
-              .acknowledgeUserEdits(effectiveInput.run.threadId, deliveredThrough)
-              .pipe(Effect.ignore);
-          }
-
-          return result;
+          // A recovered native session starts the turn on another runtime; the reference carries
+          // the entries to it through `ProviderSessionManager`.
+          return yield* base
+            .startRootRun(dispatchInput)
+            .pipe(
+              extraAppContext.length === 0
+                ? (effect) => effect
+                : Effect.provideService(AtumTurnExtraAppContext, extraAppContext),
+            );
         }),
       });
     }),

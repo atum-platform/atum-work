@@ -41,12 +41,24 @@ const ATUM_OMITTED_ADVERTISED_INPUT_PROPERTIES: Readonly<Record<string, Readonly
     "ensureModelSelection",
     "returnNextPosition",
   ]),
-  t3_thread_wait: new Set([
-    "wakeOnInterimAfterPosition",
-    "includeInterims",
-    "includeFinalMessage",
-  ]),
+  t3_thread_wait: new Set(["wakeOnInterimAfterPosition", "includeInterims", "includeFinalMessage"]),
 };
+
+/**
+ * Marker the Atum platform relay looks for in the `t3_thread_launch` description
+ * before it sends a `work-learning-v1:` launch.
+ */
+const ATUM_THREAD_LAUNCH_SUFFIX = " Relay via work-learning-v1.";
+
+/**
+ * Keeps the programmatic input properties and the `work-learning-v1` marker in `tools/list`.
+ * The Atum platform relay refuses to launch without them, so the non-Work `/mcp` transport
+ * turns this on. Off for the Work agent view and the upstream context budget.
+ */
+export const AtumAdvertiseProgrammaticMcpFields = Context.Reference<boolean>(
+  "atum/mcp/AtumAdvertiseProgrammaticMcpFields",
+  { defaultValue: () => false },
+);
 
 const pruneAdvertisedInputSchema = (toolName: string, inputSchema: unknown): unknown => {
   const omit = ATUM_OMITTED_ADVERTISED_INPUT_PROPERTIES[toolName];
@@ -221,15 +233,27 @@ export const withAtumToolkitOverlay = Effect.fnUntraced(function* <A, E, R>(
   registration: Effect.Effect<A, E, R>,
 ) {
   const server = yield* McpServer.McpServer;
+  const advertiseProgrammaticFields = yield* AtumAdvertiseProgrammaticMcpFields;
   const overlaidServer = McpServer.McpServer.of({
     ...server,
     addTool: Effect.fn("McpServer.addTool")(function* (options) {
       const name = options.tool.name;
-      const nextInputSchema = pruneAdvertisedInputSchema(name, options.tool.inputSchema);
+      const nextInputSchema = advertiseProgrammaticFields
+        ? options.tool.inputSchema
+        : pruneAdvertisedInputSchema(name, options.tool.inputSchema);
+      const description = options.tool.description;
+      const nextDescription =
+        advertiseProgrammaticFields &&
+        name === "t3_thread_launch" &&
+        description !== undefined &&
+        !description.includes(ATUM_THREAD_LAUNCH_SUFFIX.trim())
+          ? `${description}${ATUM_THREAD_LAUNCH_SUFFIX}`
+          : description;
       const tool =
-        nextInputSchema !== options.tool.inputSchema
+        nextInputSchema !== options.tool.inputSchema || nextDescription !== description
           ? new McpSchema.Tool({
               ...options.tool,
+              ...(nextDescription !== undefined ? { description: nextDescription } : {}),
               inputSchema: nextInputSchema as typeof options.tool.inputSchema,
             })
           : options.tool;
@@ -284,11 +308,16 @@ export const guardAtumToolHandler = <E>(
   E | OrchestratorMcpFailure,
   McpInvocationContext.McpInvocationContext
 >) => {
-  const rejectRemoteMcpServers = (
-    inner: (
-      params: unknown,
-    ) => Effect.Effect<unknown, E | OrchestratorMcpFailure, McpInvocationContext.McpInvocationContext>,
-  ) =>
+  const rejectRemoteMcpServers =
+    (
+      inner: (
+        params: unknown,
+      ) => Effect.Effect<
+        unknown,
+        E | OrchestratorMcpFailure,
+        McpInvocationContext.McpInvocationContext
+      >,
+    ) =>
     (params: unknown) =>
       Effect.gen(function* () {
         if (
@@ -301,8 +330,11 @@ export const guardAtumToolHandler = <E>(
           const scope = yield* McpInvocationContext.McpInvocationContext;
           const target = PeerForwarding.remoteTarget(
             scope,
-            (params as { readonly environmentId?: Parameters<typeof PeerForwarding.remoteTarget>[1] })
-              .environmentId,
+            (
+              params as {
+                readonly environmentId?: Parameters<typeof PeerForwarding.remoteTarget>[1];
+              }
+            ).environmentId,
           );
           if (target !== undefined) {
             return yield* new OrchestratorMcpFailure({

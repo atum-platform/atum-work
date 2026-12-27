@@ -96,6 +96,7 @@ import {
 } from "@t3tools/provider-core/server/mcpSession";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import {
+  AtumAdvertiseProgrammaticMcpFields,
   guardAtumHandlersLayer,
   layerOptionalPeerLinksFallback,
   overlayAtumToolkit,
@@ -1812,7 +1813,9 @@ export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, 
       >().layer,
     ),
     Layer.provide(McpServer.McpServer.layer),
-    Layer.provide(guardAtumHandlersLayer(effectiveToolkit, McpToolAccess.HandlersLayer.layer(handlers))),
+    Layer.provide(
+      guardAtumHandlersLayer(effectiveToolkit, McpToolAccess.HandlersLayer.layer(handlers)),
+    ),
   );
 };
 
@@ -2019,7 +2022,7 @@ export const layerMcpTransport = <RA, RE, RR>(
       ? layerVerifyPackagedBrand.pipe(
           Layer.provide(registrations.pipe(Layer.provide(Layer.succeed(WorkToolView, true)))),
         )
-      : registrations,
+      : registrations.pipe(Layer.provide(Layer.succeed(AtumAdvertiseProgrammaticMcpFields, true))),
   }).pipe(Layer.provide(layerMcpAuthMiddleware));
 
 export const layerWorkToolkit = Layer.mergeAll(

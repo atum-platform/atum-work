@@ -239,6 +239,31 @@ it.live(
             }
           }
         }
+        // A malformed first exchange leaves the code unspent, so it must leave the consent
+        // binding in place too: the retry is still checked against the native grant.
+        consentQueue = ["valid", "valid"];
+        const retried = yield* approve();
+        expect(retried.status).toBe(200);
+        const retriedCode = new URL(
+          ((yield* retried.json) as { redirectTo: string }).redirectTo,
+        ).searchParams.get("code")!;
+        const exchangeRetried = (verifier?: string) =>
+          httpClient.post("/oauth/mcp/token", {
+            body: HttpBody.text(
+              new URLSearchParams({
+                grant_type: "authorization_code",
+                code: retriedCode,
+                client_id,
+                redirect_uri: redirect,
+                ...(verifier === undefined ? {} : { code_verifier: verifier }),
+              }).toString(),
+              "application/x-www-form-urlencoded",
+            ),
+          });
+        expect((yield* exchangeRetried()).status).toBe(400);
+        consentQueue = ["revoked"];
+        expect((yield* exchangeRetried("a".repeat(43) + "-verifier-for-tests")).status).toBe(403);
+
         const token = yield* exchange();
         expect(token.status).toBe(200);
         const { access_token: clientToken } = (yield* token.json) as { access_token: string };

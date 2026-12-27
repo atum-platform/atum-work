@@ -32,6 +32,10 @@ import {
   issueAtumMcpCredential,
   wrapMcpSessionRegistryForAtum,
 } from "../atum/mcpSessionRegistryWrapper.ts";
+import {
+  AtumTurnExtraAppContext,
+  wrapProviderTurnControlForWork,
+} from "../atum/workAppContextWrapper.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -196,8 +200,14 @@ it.effect(
           driver,
           providerSessionId: sessionId,
           providerSession: { cwd: "/work/deck-folder" },
+          // ProviderSessionManager merges the Work entries into the live runtime's steerTurn.
           steerTurn: (steerInput: ProviderAdapter.ProviderAdapterSteerInput) =>
-            Effect.sync(() => void steered.push(steerInput)),
+            Effect.map(AtumTurnExtraAppContext, (extra) => {
+              const merged = [...(steerInput.appContext ?? []), ...extra];
+              steered.push(
+                merged.length === 0 ? steerInput : { ...steerInput, appContext: merged },
+              );
+            }),
         } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime;
 
         const registryLayer = wrapMcpSessionRegistryForAtum(McpSessionRegistry.layer).pipe(
@@ -225,7 +235,7 @@ it.effect(
 
         const layerControl = Layer.mergeAll(
           registryLayer,
-          ProviderTurnControlService.layer.pipe(
+          wrapProviderTurnControlForWork(ProviderTurnControlService.layer).pipe(
             Layer.provide(
               Layer.mergeAll(
                 layerProjectionStore(() =>

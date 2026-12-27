@@ -50,19 +50,18 @@ export function createManagedRelaySession(
 export function setManagedRelaySession(
   registry: AtomRegistry.AtomRegistry,
   input: AtumManagedRelaySessionInput | null,
-): ManagedRelaySession | null {
+): void {
   if (input === null || input.cacheToken !== false) {
-    return setUpstreamManagedRelaySession(registry, input);
+    setUpstreamManagedRelaySession(registry, input);
+    return;
   }
   const current = registry.get(managedRelaySessionAtom);
   if (current !== null && current.accountId === input.accountId) {
     const control = uncachedSessionReaders.get(current);
     if (control !== undefined) {
       control.update(input.readClerkToken);
-      return current;
+      return;
     }
   }
-  const next = createManagedRelaySession(input);
-  registry.set(managedRelaySessionAtom, next);
-  return next;
+  registry.set(managedRelaySessionAtom, createManagedRelaySession(input));
 }

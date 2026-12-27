@@ -1,9 +1,12 @@
 import type { OrchestrationV2Run, ThreadId } from "@t3tools/contracts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
+import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as RunFinalizationService from "../orchestration-v2/RunFinalizationService.ts";
 import {
@@ -12,10 +15,7 @@ import {
   settleWorkDeliverable,
   workDeliverablesEnabled,
 } from "../project/workDeliverable.ts";
-import {
-  clearPinnedRunDeliverable,
-  getPinnedRunDeliverable,
-} from "./workRunExecutionWrapper.ts";
+import { clearPinnedRunDeliverable, getPinnedRunDeliverable } from "./workRunExecutionWrapper.ts";
 
 export class WorkArtifactRetitler extends Context.Service<
   WorkArtifactRetitler,
@@ -40,6 +40,8 @@ export const wrapRunFinalizationForWorkDeliverables = <E, R>(
     Effect.gen(function* () {
       const base = yield* RunFinalizationService.RunFinalizationService;
       const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const events = yield* EventSink.EventSinkV2;
+      const ids = yield* IdAllocator.IdAllocatorV2;
       const retitler = yield* Effect.serviceOption(WorkArtifactRetitler);
 
       return RunFinalizationService.RunFinalizationService.of({
@@ -85,10 +87,7 @@ export const wrapRunFinalizationForWorkDeliverables = <E, R>(
                 artifactId = saved.artifactId;
                 format = saved.format as OrchestrationV2Run["workDeliverableFormat"];
               } else if (pinned.workOutput !== undefined) {
-                const selectedFormat = yield* selectWorkDeliverable(
-                  pinned.cwd,
-                  pinned.workOutput,
-                );
+                const selectedFormat = yield* selectWorkDeliverable(pinned.cwd, pinned.workOutput);
                 if (selectedFormat !== undefined) {
                   artifactId = pinned.workOutput.artifactId;
                   format = selectedFormat as OrchestrationV2Run["workDeliverableFormat"];
@@ -98,6 +97,38 @@ export const wrapRunFinalizationForWorkDeliverables = <E, R>(
           }
 
           if (artifactId !== undefined && targetCwd !== undefined) {
+            if (run.workDeliverableId === undefined && format !== undefined) {
+              // The chat shows a run's receipt from these two fields. Upstream's terminal write
+              // no longer carries them, so record them here before the file settles. The run is
+              // read again and `delegatedCompletion` left out, as checkpoint capture does, so a
+              // cohort write made since is kept.
+              const current = yield* projections
+                .getRun(input.threadId, input.runId)
+                .pipe(Effect.mapError(refreshError));
+              if (current?.status === "completed" && current.workDeliverableId === undefined) {
+                const { delegatedCompletion: _delegatedCompletion, ...stored } = current;
+                yield* Effect.gen(function* () {
+                  yield* events.write({
+                    events: [
+                      {
+                        id: yield* ids.allocate.event({ threadId: input.threadId }),
+                        type: "run.updated",
+                        threadId: input.threadId,
+                        runId: input.runId,
+                        ...(current.rootNodeId === null ? {} : { nodeId: current.rootNodeId }),
+                        providerInstanceId: current.providerInstanceId,
+                        occurredAt: yield* DateTime.now,
+                        payload: {
+                          ...stored,
+                          workDeliverableId: artifactId,
+                          workDeliverableFormat: format,
+                        },
+                      },
+                    ],
+                  });
+                }).pipe(Effect.mapError(refreshError));
+              }
+            }
             const settled = yield* settleWorkDeliverable(
               {
                 threadId: input.threadId,

@@ -21,6 +21,8 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as RunFinalizationService from "../orchestration-v2/RunFinalizationService.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
@@ -103,6 +105,15 @@ describe("Wave 6 wrapper lifecycle invariants", () => {
                     scopes: [{ id: "scope-1", cwd: movedDir }],
                   } as never),
               }),
+            ),
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.mock(EventSink.EventSinkV2)({ write: () => Effect.succeed([]) }),
+                Layer.succeed(
+                  IdAllocator.IdAllocatorV2,
+                  {} as unknown as IdAllocator.IdAllocatorV2["Service"],
+                ),
+              ),
             ),
             Layer.provide(
               Layer.succeed(WorkArtifactRetitler, {

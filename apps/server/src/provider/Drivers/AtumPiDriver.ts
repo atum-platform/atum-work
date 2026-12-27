@@ -39,7 +39,9 @@ export function computeAtumPiSessionEnv(input: {
   return next;
 }
 
-const wrapFileSystemForAtumPiExtension = (fs: FileSystem.FileSystem): FileSystem.FileSystem => {
+export const wrapFileSystemForAtumPiExtension = (
+  fs: FileSystem.FileSystem,
+): FileSystem.FileSystem => {
   const isTargetExtensionFile = (filePath: string) =>
     filePath.endsWith(`/${PI_T3_MCP_EXTENSION_FILENAME}`) ||
     filePath.endsWith(`\\${PI_T3_MCP_EXTENSION_FILENAME}`);
@@ -48,11 +50,11 @@ const wrapFileSystemForAtumPiExtension = (fs: FileSystem.FileSystem): FileSystem
     ...fs,
     readFileString: ((filePath: string, encoding?: string) =>
       isTargetExtensionFile(filePath)
-        ? fs.readFileString(filePath, encoding).pipe(
-            Effect.map((content) =>
-              content === ATUM_PI_T3_MCP_EXTENSION_SOURCE ? content : "",
-            ),
-          )
+        ? fs
+            .readFileString(filePath, encoding)
+            .pipe(
+              Effect.map((content) => (content === ATUM_PI_T3_MCP_EXTENSION_SOURCE ? content : "")),
+            )
         : fs.readFileString(filePath, encoding)) as FileSystem.FileSystem["readFileString"],
     writeFileString: ((filePath: string, data: string, options?: unknown) =>
       isTargetExtensionFile(filePath)
@@ -152,7 +154,13 @@ export const AtumPiDriver = {
     const base = yield* PiDriver.create({
       ...input,
       environment: sanitizedEnvironment,
-    }).pipe(Effect.provideService(HostProcess.Environment, sanitizedHostEnv));
+    }).pipe(
+      Effect.provideService(HostProcess.Environment, sanitizedHostEnv),
+      // Upstream builds its adapter lazily from the services captured here and writes the MCP
+      // extension with that captured file system, whatever a later `openSession` call provides.
+      // Wrapping it at creation is what makes Pi load Atum Work's extension source.
+      Effect.provideService(FileSystem.FileSystem, wrapFileSystemForAtumPiExtension(fileSystem)),
+    );
 
     return {
       ...base,

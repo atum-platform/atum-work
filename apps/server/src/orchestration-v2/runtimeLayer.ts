@@ -226,11 +226,7 @@ const layerProviderTurnStartServiceProvided = wrapProviderTurnStartForAtum(
       ),
     ),
   ),
-).pipe(
-  Layer.provide(
-    Layer.mergeAll(layerEventSink, IdAllocator.layer),
-  ),
-);
+).pipe(Layer.provide(Layer.mergeAll(layerEventSink, IdAllocator.layer)));
 
 const layerProviderTurnControlServiceProvided = wrapProviderTurnControlForWork(
   ProviderTurnControlService.layer,
@@ -266,7 +262,7 @@ const layerCheckpointCaptureServiceProvided = CheckpointCaptureService.layer.pip
 );
 const layerRunFinalizationServiceProvided = wrapRunFinalizationForWorkDeliverables(
   RunFinalizationService.layer.pipe(Layer.provide(layerCheckpointCaptureServiceProvided)),
-);
+).pipe(Layer.provide(Layer.mergeAll(layerEventSink, IdAllocator.layer)));
 
 const layerOrchestratorProvided = Orchestrator.layer.pipe(
   Layer.provide(

@@ -5,6 +5,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as ProviderTurnControlService from "../orchestration-v2/ProviderTurnControlService.ts";
 import * as WorkPanelService from "../project/WorkPanelService.ts";
 import {
@@ -37,11 +38,16 @@ export const wrapProviderTurnControlForWork = <E, R>(
     Effect.gen(function* () {
       const base = yield* ProviderTurnControlService.ProviderTurnControlServiceV2;
       const projections = yield* ProjectionStore.ProjectionStoreV2;
-      const workPanelService = yield* Effect.serviceOption(WorkPanelService.WorkPanelService);
+      const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const builtWorkPanel = yield* Effect.serviceOption(WorkPanelService.WorkPanelService);
 
       return ProviderTurnControlService.ProviderTurnControlServiceV2.of({
         ...base,
         steer: Effect.fn("ProviderTurnControlService.atum.steer")(function* (input) {
+          // Optional and untracked: also ask the steering fiber, where upstream's code read it.
+          const workPanelService = Option.isSome(builtWorkPanel)
+            ? builtWorkPanel
+            : yield* Effect.serviceOption(WorkPanelService.WorkPanelService);
           const extraEntries: Array<ProviderAdapter.ProviderAdapterAppContextEntry> = [];
           yield* Effect.gen(function* () {
             const context = yield* projections.getProviderControlContext(input.threadId, input);
@@ -60,14 +66,17 @@ export const wrapProviderTurnControlForWork = <E, R>(
             const workPresentation =
               isNormalUserSteer && (yield* isActiveMcpWorkPresentation(input.threadId));
             if (!workPresentation) return;
-            const threadShell = yield* projections
-              .getThread(input.threadId)
-              .pipe(Effect.orElseSucceed(() => undefined));
-            const steerWorkspaceCwd = threadShell?.worktreePath ?? null;
+            // The live session's folder, as upstream's steer resolves it: a Work thread without a
+            // worktree runs in its project folder, which the thread shell does not carry.
+            const session = yield* sessions.get(input.providerSessionId);
+            const steerWorkspaceCwd = Option.getOrUndefined(session)?.providerSession?.cwd ?? null;
             const activePanelAppContext =
               storedMessage.activePanelContext !== undefined
                 ? yield* Effect.promise(() =>
-                    formatActivePanelAppContext(storedMessage.activePanelContext, steerWorkspaceCwd),
+                    formatActivePanelAppContext(
+                      storedMessage.activePanelContext,
+                      steerWorkspaceCwd,
+                    ),
                   )
                 : undefined;
             if (activePanelAppContext !== undefined) {
@@ -84,11 +93,13 @@ export const wrapProviderTurnControlForWork = <E, R>(
             }
           }).pipe(Effect.ignore);
 
-          return yield* base.steer(input).pipe(
-            extraEntries.length === 0
-              ? (effect) => effect
-              : Effect.provideService(AtumTurnExtraAppContext, extraEntries),
-          );
+          return yield* base
+            .steer(input)
+            .pipe(
+              extraEntries.length === 0
+                ? (effect) => effect
+                : Effect.provideService(AtumTurnExtraAppContext, extraEntries),
+            );
         }),
       });
     }),
