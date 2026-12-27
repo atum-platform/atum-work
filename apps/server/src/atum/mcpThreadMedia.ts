@@ -19,11 +19,13 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 
 import * as AssetAccess from "../assets/AssetAccess.ts";
 import * as AssetSigner from "../assets/AssetSigner.ts";
-import { openMediaFile } from "../assets/MediaFile.ts";
+import { mediaFileRevision, openMediaFile } from "../assets/MediaFile.ts";
+import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
 import * as ServerConfig from "../config.ts";
 import { guestHostImageType, matchesImageSignature } from "../guest/guestAttachments.ts";
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
@@ -447,6 +449,10 @@ export const extractMcpThreadMessageMedia = Effect.fn("McpThreadMedia.extract")(
   const path = pathOpt.value;
   const companyMode = Option.getOrUndefined(companyModeOpt);
   const currentContext = yield* Effect.context<never>();
+  const isServerInternalPath = yield* makeIsServerInternalPath.pipe(
+    Effect.provideService(ServerConfig.ServerConfig, serverConfigOpt.value),
+    Effect.provideService(Path.Path, path),
+  );
 
   const pipeline = yield* Effect.promise(() => import("@t3tools/shared/markdownPipeline")).pipe(
     Effect.catchCause(() => Effect.succeed(null)),
@@ -492,7 +498,8 @@ export const extractMcpThreadMessageMedia = Effect.fn("McpThreadMedia.extract")(
       if (canonicalMimeType === null) return null;
 
       // In company mode, restrict media files to the active company workspace root.
-      if (companyMode?.isCompanyMode && companyMode.active !== null) {
+      if (companyMode?.isCompanyMode) {
+        if (companyMode.active === null) return null;
         const insideCompanyRoot = isPathInsideCompanyRoot(
           canonicalPath,
           companyMode.active.canonicalWorkspaceRoot ?? companyMode.active.workspaceRoot,
@@ -500,6 +507,7 @@ export const extractMcpThreadMessageMedia = Effect.fn("McpThreadMedia.extract")(
         );
         if (!insideCompanyRoot) return null;
       }
+      if (yield* isServerInternalPath(canonicalPath)) return null;
 
       const inspected = yield* openMediaFile(canonicalPath).pipe(
         Effect.flatMap((file) => {
@@ -519,7 +527,7 @@ export const extractMcpThreadMessageMedia = Effect.fn("McpThreadMedia.extract")(
                 0,
               );
               return matchesImageSignature(canonicalMimeType, header.subarray(0, bytesRead))
-                ? { sizeBytes }
+                ? { sizeBytes, revision: mediaFileRevision(file.info) }
                 : null;
             },
             catch: () => null,
@@ -538,6 +546,22 @@ export const extractMcpThreadMessageMedia = Effect.fn("McpThreadMedia.extract")(
         },
         ...(input.workspaceRoot ? { workspaceRoot: input.workspaceRoot } : {}),
       }).pipe(
+        // AssetAccess re-resolves the path before stat. Restrict this one issue operation
+        // to the canonical file already admitted by the workspace and internal-path checks.
+        Effect.updateService(FileSystem.FileSystem, (fs) => ({
+          ...fs,
+          stat: (file) =>
+            file === canonicalPath
+              ? fs.stat(file)
+              : Effect.fail(
+                  PlatformError.systemError({
+                    _tag: "NotFound",
+                    module: "FileSystem",
+                    method: "stat",
+                    pathOrDescriptor: file,
+                  }),
+                ),
+        })),
         Effect.provide(
           currentContext as Context.Context<
             Effect.Services<ReturnType<typeof AssetAccess.issueAssetUrl>>
@@ -545,7 +569,8 @@ export const extractMcpThreadMessageMedia = Effect.fn("McpThreadMedia.extract")(
         ),
         Effect.catchCause(() => Effect.succeed(null)),
       );
-      if (issued === null) return null;
+      // A concurrent save can keep the same path while changing the image and its size.
+      if (issued === null || issued.fileRevision !== inspected.revision) return null;
 
       seenCanonicalPaths.add(canonicalPath);
       const filename = sanitizeMediaFilename(path.basename(canonicalPath));

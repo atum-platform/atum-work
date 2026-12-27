@@ -421,6 +421,42 @@ describe("mcpThreadMedia", () => {
             filename: "valid.png",
           });
 
+          // A renderer saving a new revision during URL issuance invalidates the old metadata.
+          const updating = path.join(dir, "render.PNG");
+          yield* fs.writeFile(updating, PNG_BYTES);
+          const updatingPath = yield* fs.realPath(updating);
+          const updatedBytes = new Uint8Array([...PNG_BYTES, 0]);
+          const updatingSource = `${updating}?v=1#preview`;
+          const renderMarkdown = `![Render](${updatingSource} "Preview")`;
+          const duringSave = yield* extractMcpThreadMessageMedia({
+            markdown: renderMarkdown,
+            threadId,
+          }).pipe(
+            Effect.provideService(FileSystem.FileSystem, {
+              ...fs,
+              stat: (file) =>
+                file === updatingPath
+                  ? fs.writeFile(file, updatedBytes).pipe(Effect.andThen(fs.stat(file)))
+                  : fs.stat(file),
+            }),
+            Effect.provide(shared),
+          );
+          expect(duringSave).toEqual([]);
+          const afterSave = yield* extractMcpThreadMessageMedia({
+            markdown: renderMarkdown,
+            threadId,
+          }).pipe(Effect.provide(shared));
+          expect(afterSave).toEqual([
+            {
+              source: updatingSource,
+              alt: "Render",
+              filename: "render.PNG",
+              mimeType: "image/png",
+              sizeBytes: updatedBytes.length,
+              relativeUrl: expect.stringMatching(/^\/api\/assets\//),
+            },
+          ]);
+
           // Cap at max 8 valid images per message even when 10 valid + 1 missing exist.
           const manyLines: Array<string> = [`![Missing](${missingPng})`];
           for (let i = 1; i <= 10; i += 1) {
@@ -461,8 +497,11 @@ describe("mcpThreadMedia", () => {
             canonicalWorkspaceRoot: yield* fs.realPath(companyRoot),
           } as unknown as CompanyMode.CompanyModeActive;
 
+          const companyLink = path.join(companyRoot, "linked.png");
+          yield* fs.symlink(validPath, companyLink);
           const companyMarkdown = [
             `![Outside Personal Brain](${validPath})`,
+            `![Linked Image](${companyLink})`,
             `![Inside Company Root](${insideCompanyImg})`,
           ].join("\n");
 
@@ -851,6 +890,17 @@ describe("mcpThreadMedia", () => {
             readTextJson.items.find((entry) => entry.itemId === "item:assistant-truncated-4")!
               .media,
           ).toEqual(truncatedReadItem.media);
+
+          // The last page may have no image syntax and no truncation flag.
+          const offsetCall = yield* callTool(4, "t3_thread_read", {
+            threadId,
+            itemId: "item:assistant-truncated-4",
+            textOffset: fullTruncatedAssistantText.length - 1,
+          });
+          const offsetPayload = offsetCall.structuredContent as typeof readPayload;
+          expect(offsetPayload.items[0]?.textTruncated).toBe(false);
+          expect(offsetPayload.items[0]?.text).toBe(")");
+          expect(offsetPayload.items[0]?.media?.[0]?.source).toBe(finalImagePath);
 
           // 2. t3_thread_wait: finalMessage.media (from >64 KiB truncated text) + assistant interims[].media.
           const waitCall = yield* callTool(3, "t3_thread_wait", {
