@@ -5,8 +5,10 @@ import * as NodeURL from "node:url";
 import { TRANSFORM_PATCHES } from "./atumWorkPatches.mjs";
 
 const webSrc = NodePath.resolve(NodeURL.fileURLToPath(new URL("../src", import.meta.url)));
+const repoRoot = NodePath.resolve(webSrc, "../../..");
 
 const toSrcPath = (rel) => NodePath.join(webSrc, rel);
+const toRepoPath = (rel) => NodePath.join(repoRoot, rel);
 
 /** Redirected ONLY when `VITE_ATUM_WORK_BUILD=1` (e.g. entry point that eagerly boots Work shell CSS). */
 const WORK_ONLY_RESOLVE_OVERRIDES = new Map([
@@ -33,12 +35,41 @@ const RESOLVE_OVERRIDES = new Map([
     toSrcPath("components/threadSidebarWidth.ts"),
     toSrcPath("atum/overrides/threadSidebarWidth.ts"),
   ],
+  [toRepoPath("packages/shared/src/keybindings.ts"), toSrcPath("atum/overrides/keybindings.ts")],
+  [
+    toRepoPath("packages/shared/src/toolActivityCopy.ts"),
+    toRepoPath("packages/shared/src/atumToolActivityCopy.ts"),
+  ],
+  [
+    toRepoPath("packages/client-runtime/src/rpc/clientGroup.ts"),
+    toRepoPath("packages/client-runtime/src/rpc/atumClientGroup.ts"),
+  ],
+  [
+    toRepoPath("packages/client-runtime/src/relay/managedRelayState.ts"),
+    toRepoPath("packages/client-runtime/src/relay/atumManagedRelayState.ts"),
+  ],
+  [
+    toRepoPath("packages/client-runtime/src/state/providerInstanceDisplay.ts"),
+    toRepoPath("packages/client-runtime/src/state/atumProviderInstanceDisplay.ts"),
+  ],
+  [
+    toRepoPath("packages/client-runtime/src/state/threadTagFilter.ts"),
+    toRepoPath("packages/client-runtime/src/state/atumThreadTagFilter.ts"),
+  ],
+  [
+    toRepoPath("packages/client-runtime/src/state/threadShell.ts"),
+    toRepoPath("packages/client-runtime/src/state/atumThreadShell.ts"),
+  ],
 ]);
 
+const toKebabCase = (name) => name.replace(/([a-z0-9])([A-Z])/gu, "$1-$2").toLowerCase();
+
 const BASENAME_HINTS = new Set(
-  [...WORK_ONLY_RESOLVE_OVERRIDES.keys(), ...RESOLVE_OVERRIDES.keys()].map((filePath) =>
-    NodePath.basename(filePath, NodePath.extname(filePath)),
-  ),
+  [...WORK_ONLY_RESOLVE_OVERRIDES.keys(), ...RESOLVE_OVERRIDES.keys()].flatMap((filePath) => {
+    const base = NodePath.basename(filePath, NodePath.extname(filePath));
+    const kebab = toKebabCase(base);
+    return kebab === base ? [base] : [base, kebab];
+  }),
 );
 
 const TRANSFORM_BY_PATH = new Map(

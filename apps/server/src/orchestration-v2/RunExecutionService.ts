@@ -34,7 +34,6 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -44,18 +43,8 @@ import * as SqlError from "effect/sql/SqlError";
 import * as Stream from "effect/Stream";
 
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
-import { isActiveMcpWorkPresentation } from "../atum/mcpSessionRegistryWrapper.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
-import * as WorkFileWriter from "../project/WorkFileWriter.ts";
-import * as WorkPanelService from "../project/WorkPanelService.ts";
-import {
-  consumeRunWorkDeliverable,
-  formatActivePanelAppContext,
-  prepareWorkAuthoringContext,
-  prepareWorkDeliverable,
-  selectWorkDeliverable,
-} from "../project/workDeliverable.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CheckpointService from "./CheckpointService.ts";
 import { ThreadViewers } from "./ThreadViewers.ts";
@@ -69,6 +58,7 @@ import { PROVIDER_STOP_REASON_SIGNAL } from "@t3tools/provider-core/server/subag
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import { readMessageMediaSizes } from "../assets/MessageMediaSizes.ts";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as ProviderUsageAnalytics from "../telemetry/ProviderUsageAnalytics.ts";
@@ -765,9 +755,6 @@ export interface RunExecutionServiceV2StartRootRunInput {
   readonly message: ProviderAdapter.ProviderAdapterTurnMessage;
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy;
-  readonly activePanelContext?: import("@t3tools/contracts").ActivePanelContext | undefined;
-  readonly workPresentation?: boolean | undefined;
-  readonly workScratchRoot?: string;
 }
 
 type RunBaselineInput = Pick<
@@ -869,9 +856,6 @@ export const layer: Layer.Layer<
         readonly lostToolCalls?: ReadonlyArray<OrchestrationV2TurnItem>;
         readonly restoredHandoffs?: ReadonlyArray<OrchestrationV2ContextHandoff>;
         readonly terminal: ProviderTerminalEvent;
-        readonly workDeliverable?: Required<
-          Pick<OrchestrationV2Run, "workDeliverableId" | "workDeliverableFormat">
-        >;
         readonly completedAt?: DateTime.Utc;
         readonly failureItemPersisted: boolean;
         readonly refreshAfterTurn: Effect.Effect<void>;
@@ -986,7 +970,6 @@ export const layer: Layer.Layer<
           input.run;
         const finalizedRun: OrchestrationV2Run = {
           ...runWithoutDelegatedCompletion,
-          ...input.workDeliverable,
           status: persistedStatus,
           completedAt,
         };
@@ -1360,96 +1343,6 @@ export const layer: Layer.Layer<
         if (responseStreamingMode === null) {
           return;
         }
-        const isNormalUserTurn =
-          input.runtimePolicy.interactionMode === "default" &&
-          input.message.createdBy === "user" &&
-          !isDelegatedAppThread(input.appThread) &&
-          !input.message.text.trimStart().startsWith("/") &&
-          input.resume !== true;
-        const workOutput =
-          isNormalUserTurn &&
-          input.workScratchRoot !== undefined &&
-          input.appThread.worktreePath === input.checkpointScope.cwd
-            ? yield* prepareWorkDeliverable({
-                threadId: input.run.threadId,
-                runId: input.run.id,
-                workspace: input.checkpointScope.cwd,
-                scratchRoot: input.workScratchRoot,
-                allowMemo: true,
-              })
-            : undefined;
-        const workPanelService = yield* Effect.serviceOption(WorkPanelService.WorkPanelService);
-        const workFileWriter = yield* Effect.serviceOption(WorkFileWriter.WorkFileWriter);
-        if (Option.isSome(workPanelService) && input.activePanelContext !== undefined) {
-          yield* workPanelService.value.recordContext(input.run.threadId, input.activePanelContext);
-        } else if (Option.isSome(workPanelService) && isNormalUserTurn) {
-          yield* workPanelService.value.recordTurnConnection(input.run.threadId, undefined);
-        }
-        const turnWorkspaceCwd = input.checkpointScope.cwd ?? input.runtimePolicy.cwd ?? null;
-        const workPresentation =
-          input.workPresentation ?? (yield* isActiveMcpWorkPresentation(input.run.threadId));
-        const pendingJournal =
-          isNormalUserTurn && workPresentation && Option.isSome(workPanelService)
-            ? yield* workPanelService.value.getPendingUserEdits(input.run.threadId)
-            : undefined;
-        let deliveredThrough: number | undefined;
-        const effectivePanelContext =
-          input.activePanelContext ??
-          (isNormalUserTurn && workPresentation && Option.isSome(workPanelService)
-            ? yield* workPanelService.value.getContext(input.run.threadId)
-            : undefined);
-        const activePanelAppContext =
-          isNormalUserTurn &&
-          workPresentation &&
-          (effectivePanelContext !== undefined || (pendingJournal?.entries.length ?? 0) > 0)
-            ? yield* Effect.promise(() =>
-                formatActivePanelAppContext(effectivePanelContext, turnWorkspaceCwd, {
-                  pendingUserEdits: pendingJournal?.entries,
-                  onIncluded: (seq) => {
-                    deliveredThrough = seq;
-                  },
-                }),
-              )
-            : undefined;
-        // C7: Best-effort turn-start history clones for open files in view state (capped at 32).
-        if (
-          isNormalUserTurn &&
-          workPresentation &&
-          turnWorkspaceCwd !== null &&
-          Option.isSome(workFileWriter)
-        ) {
-          const persistedViewState = Option.isSome(workPanelService)
-            ? yield* workPanelService.value.getState(input.run.threadId)
-            : undefined;
-          const persistedOpenFiles =
-            persistedViewState !== undefined
-              ? persistedViewState.panel.surfaces.flatMap((surface) =>
-                  surface.kind === "file" ? [surface.relativePath] : [],
-                )
-              : [];
-          const openFilesFromView = Array.from(
-            new Set([...persistedOpenFiles, ...(effectivePanelContext?.openFilePaths ?? [])]),
-          );
-          if (openFilesFromView.length > 0) {
-            yield* workFileWriter.value
-              .snapshotTurnStart({
-                threadId: input.run.threadId,
-                workspaceRoot: turnWorkspaceCwd,
-                openRelativePaths: openFilesFromView,
-              })
-              .pipe(Effect.ignore);
-          }
-        }
-        const workAuthoringContext =
-          isNormalUserTurn && workPresentation
-            ? yield* prepareWorkAuthoringContext({
-                workspace: turnWorkspaceCwd,
-                messageText: input.message.text,
-                attachmentNames: input.message.attachments.map((attachment) => attachment.name),
-                activePanelContext: input.activePanelContext,
-                existingOutputKey: workOutput?.context.key,
-              })
-            : undefined;
         const terminalEvent = yield* Ref.make<ProviderTerminalEvent | null>(null);
         const latestTurnItemOrdinal = yield* Ref.make(input.providerTurnOrdinal * 100);
         const latestProviderThread = yield* Ref.make(input.providerThread);
@@ -1560,31 +1453,6 @@ export const layer: Layer.Layer<
           }
           const providerThread = yield* Ref.get(latestProviderThread);
           const openSubagents = yield* Ref.get(openRunOwnedSubagents);
-          const recordedWorkDeliverable =
-            terminal.status === "completed" && terminal.promptDropped !== true
-              ? consumeRunWorkDeliverable(input.run.threadId, input.run.id)
-              : undefined;
-          const savedWorkDeliverable =
-            recordedWorkDeliverable?.hostSynced === true ? recordedWorkDeliverable : undefined;
-          const workDeliverableFormat =
-            savedWorkDeliverable === undefined &&
-            workOutput !== undefined &&
-            terminal.status === "completed" &&
-            terminal.promptDropped !== true
-              ? yield* selectWorkDeliverable(input.checkpointScope.cwd, workOutput)
-              : undefined;
-          const settledWorkDeliverable =
-            savedWorkDeliverable !== undefined
-              ? {
-                  workDeliverableId: savedWorkDeliverable.artifactId,
-                  workDeliverableFormat: savedWorkDeliverable.format,
-                }
-              : workDeliverableFormat !== undefined && workOutput !== undefined
-                ? {
-                    workDeliverableId: workOutput.artifactId,
-                    workDeliverableFormat,
-                  }
-                : undefined;
           const writeTerminal = Effect.fnUntraced(
             function* (settledTerminal: ProviderTerminalEvent) {
               const restoredHandoffs =
@@ -1623,11 +1491,6 @@ export const layer: Layer.Layer<
                 ...(abandonedProviderTurn === undefined ? {} : { abandonedProviderTurn }),
                 ...(restoredHandoffs === undefined ? {} : { restoredHandoffs }),
                 terminal: settledTerminal,
-                ...(settledWorkDeliverable === undefined
-                  ? {}
-                  : {
-                      workDeliverable: settledWorkDeliverable,
-                    }),
                 failureItemPersisted: settledTerminal.status === "failed",
                 refreshAfterTurn,
               });
@@ -2774,12 +2637,6 @@ export const layer: Layer.Layer<
         );
         if (prepared === null) return;
         const { providerEventFiber, appContext, shouldStart } = prepared;
-        const turnAppContext = [
-          ...appContext,
-          ...(activePanelAppContext === undefined ? [] : [activePanelAppContext]),
-          ...(workOutput === undefined ? [] : [workOutput.context]),
-          ...(workAuthoringContext === undefined ? [] : [workAuthoringContext]),
-        ];
         const turnInput = {
           appThread: input.appThread,
           threadId: input.run.threadId,
@@ -2800,7 +2657,7 @@ export const layer: Layer.Layer<
           message: input.message,
           modelSelection: input.modelSelection,
           runtimePolicy: input.runtimePolicy,
-          ...(turnAppContext.length === 0 ? {} : { appContext: turnAppContext }),
+          ...(appContext.length === 0 ? {} : { appContext }),
           ...(input.readLatestProviderTurnOrdinal === undefined
             ? {}
             : { readLatestProviderTurnOrdinal: input.readLatestProviderTurnOrdinal }),
@@ -2857,14 +2714,6 @@ export const layer: Layer.Layer<
                   );
         yield* Effect.andThen(shouldStart, startTurn).pipe(
           Effect.tap(() => launches.accepted(input.attempt.id)),
-          // §5.5: Advance journalAckedSeq ONLY once provider turn dispatch is confirmed delivered.
-          Effect.tap(() =>
-            deliveredThrough !== undefined && Option.isSome(workPanelService)
-              ? workPanelService.value
-                  .acknowledgeUserEdits(input.run.threadId, deliveredThrough)
-                  .pipe(Effect.ignore)
-              : Effect.void,
-          ),
           // Wait for acceptance so abandoned startup cannot leave a refresher
           // on the already-detached ingestion fiber.
           Effect.tap(() =>

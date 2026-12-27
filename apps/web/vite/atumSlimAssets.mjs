@@ -37,8 +37,19 @@ const stripQuery = (id) => {
   return queryIndex === -1 ? id : id.slice(0, queryIndex);
 };
 
+/**
+ * Strips legacy `.woff` and `.ttf` `@font-face` fallbacks from KaTeX CSS in modern Work builds,
+ * keeping `.woff2` only (~500 KB saved in client assets with zero loss on Chromium/WebKit).
+ */
+export function stripLegacyKatexFontRules(css) {
+  return css
+    .replace(/,?\s*url\([^)]*KaTeX_[^)]+\.woff\)\s*format\(["']woff["']\)/giu, "")
+    .replace(/,?\s*url\([^)]*KaTeX_[^)]+\.ttf\)\s*format\(["']truetype["']\)/giu, "");
+}
+
 function transformBetterOfficeSlim(code, id) {
-  if (/[/\\]@betteroffice[/\\](?:pptx|xlsx)[/\\]dist[/\\]/.test(id)) {
+  const cleanId = stripQuery(id);
+  if (/[/\\]@betteroffice[/\\](?:pptx|xlsx)[/\\]dist[/\\]/.test(cleanId)) {
     if (code.includes("pptx_wasm_lean_bg.wasm") || code.includes("xlsx_wasm_lean_bg.wasm")) {
       return {
         code: code
@@ -62,6 +73,14 @@ export function atumSlimAssetsWorkerPlugin() {
     configResolved(config) {
       isBuild = config.command === "build";
     },
+    resolveId(source) {
+      if (isBuild && source.startsWith("pdfjs-dist/legacy")) {
+        throw new Error(
+          `Atum Work slim build forbids importing legacy pdfjs build: "${source}". Use "pdfjs-dist" instead.`,
+        );
+      }
+      return null;
+    },
     transform(code, id) {
       if (!isBuild) return null;
       return transformBetterOfficeSlim(code, id);
@@ -69,7 +88,8 @@ export function atumSlimAssetsWorkerPlugin() {
   };
 }
 
-// Drops 3D device models/Three.js, lean BetterOffice WASMs, and dead Clerk/SRE mathmaps in Work builds.
+// Drops 3D device models/Three.js, lean BetterOffice WASMs, KaTeX legacy .ttf/.woff fonts,
+// pdfjs-dist/legacy imports, and dead Clerk/SRE mathmaps in Work builds.
 export function atumSlimAssetsPlugin() {
   let isBuild = false;
   return {
@@ -80,6 +100,11 @@ export function atumSlimAssetsPlugin() {
     },
     async resolveId(source, importer, options) {
       if (!isBuild || !importer) return null;
+      if (source.startsWith("pdfjs-dist/legacy")) {
+        throw new Error(
+          `Atum Work slim build forbids importing legacy pdfjs build: "${source}". Use "pdfjs-dist" instead.`,
+        );
+      }
       if (DEVICE_VIEWER_PACKAGES.has(source)) {
         return VIRTUAL_DEVICE_VIEWER_STUB;
       }
@@ -123,6 +148,13 @@ export function atumSlimAssetsPlugin() {
     },
     transform(code, id) {
       if (!isBuild) return null;
+      const cleanId = stripQuery(id);
+      if (/[/\\]katex[/\\].*\.css$/i.test(cleanId)) {
+        const stripped = stripLegacyKatexFontRules(code);
+        if (stripped !== code) {
+          return { code: stripped, map: null };
+        }
+      }
       return transformBetterOfficeSlim(code, id);
     },
   };

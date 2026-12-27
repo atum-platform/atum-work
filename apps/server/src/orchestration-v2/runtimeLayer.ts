@@ -80,10 +80,19 @@ import { wrapProjectServiceForCompanyMode } from "../atum/company/companyProject
 import { wrapProjectStoreForCompanyMode } from "../atum/company/companyProjectStoreWrapper.ts";
 import { wrapRuntimePolicyForAtum } from "../atum/runtimePolicyWrapper.ts";
 import { wrapThreadForkService } from "../atum/threadForkWrapper.ts";
+import { wrapProviderTurnControlForWork } from "../atum/workAppContextWrapper.ts";
+import {
+  layerAtumThreadTitleRegeneration,
+  retitleForFirstArtifact,
+} from "../atum/workThreadTitleWrapper.ts";
 import {
   WorkArtifactRetitler,
   wrapRunFinalizationForWorkDeliverables,
 } from "../atum/workRunFinalizationWrapper.ts";
+import { wrapRunExecutionServiceForAtum } from "../atum/workRunExecutionWrapper.ts";
+import { wrapThreadLaunchServiceForAtum } from "../atum/workThreadLaunchWrapper.ts";
+import { wrapThreadManagementServiceForAtum } from "../atum/workThreadManagementWrapper.ts";
+import { wrapProviderTurnStartForAtum } from "../atum/workTurnStartWrapper.ts";
 
 const layerProjectStore = wrapProjectStoreForCompanyMode(ProjectStore.layer);
 const layerThreadForkService = wrapThreadForkService(ThreadForkService.layer);
@@ -181,41 +190,47 @@ const layerProviderAuthServiceProvided = ProviderAuthService.layer.pipe(
   Layer.provide(layerProviderSessionManagerProvided),
 );
 
-const layerRunExecutionServiceProvided = RunExecutionService.layer.pipe(
-  Layer.provide(
-    Layer.mergeAll(
-      DelegateLaunches.layer,
-      McpAppModelContext.layer,
-      PreviewAgentActivity.layer,
-      layerCheckpointServiceProvided,
-      layerEventSink,
-      ThreadViewers.layer,
-      IdAllocator.layer,
-      layerProviderEventIngestorProvided,
-      TurnItemPositionStore.layer,
-      ThreadCommandExecutor.layer,
+const layerRunExecutionServiceProvided = wrapRunExecutionServiceForAtum(
+  RunExecutionService.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        DelegateLaunches.layer,
+        McpAppModelContext.layer,
+        PreviewAgentActivity.layer,
+        layerCheckpointServiceProvided,
+        layerEventSink,
+        ThreadViewers.layer,
+        IdAllocator.layer,
+        layerProviderEventIngestorProvided,
+        TurnItemPositionStore.layer,
+        ThreadCommandExecutor.layer,
+      ),
     ),
   ),
 );
 
-const layerProviderTurnStartServiceProvided = ProviderTurnStartService.layer.pipe(
-  Layer.provide(
-    Layer.mergeAll(
-      DelegateLaunches.layer,
-      BackgroundCompactionService.layer,
-      layerContextHandoffServiceProvided,
-      layerEventSink,
-      IdAllocator.layer,
-      layerProjectStore,
-      layerProviderSessionManagerProvided,
-      layerProviderAuthServiceProvided,
-      layerRunExecutionServiceProvided,
-      TurnItemPositionStore.layer,
+const layerProviderTurnStartServiceProvided = wrapProviderTurnStartForAtum(
+  ProviderTurnStartService.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        DelegateLaunches.layer,
+        BackgroundCompactionService.layer,
+        layerContextHandoffServiceProvided,
+        layerEventSink,
+        IdAllocator.layer,
+        layerProjectStore,
+        layerProviderSessionManagerProvided,
+        layerProviderAuthServiceProvided,
+        layerRunExecutionServiceProvided,
+        TurnItemPositionStore.layer,
+      ),
     ),
   ),
-);
+).pipe(Layer.provide(Layer.mergeAll(layerEventSink, IdAllocator.layer)));
 
-const layerProviderTurnControlServiceProvided = ProviderTurnControlService.layer.pipe(
+const layerProviderTurnControlServiceProvided = wrapProviderTurnControlForWork(
+  ProviderTurnControlService.layer,
+).pipe(
   Layer.provide(
     Layer.mergeAll(layerEventSink, McpAppModelContext.layer, layerProviderSessionManagerProvided),
   ),
@@ -247,7 +262,7 @@ const layerCheckpointCaptureServiceProvided = CheckpointCaptureService.layer.pip
 );
 const layerRunFinalizationServiceProvided = wrapRunFinalizationForWorkDeliverables(
   RunFinalizationService.layer.pipe(Layer.provide(layerCheckpointCaptureServiceProvided)),
-);
+).pipe(Layer.provide(Layer.mergeAll(layerEventSink, IdAllocator.layer)));
 
 const layerOrchestratorProvided = Orchestrator.layer.pipe(
   Layer.provide(
@@ -290,16 +305,18 @@ const layerAgentSessionImporterProvided = AgentSessionImporter.layer.pipe(
   ),
 );
 
-const layerThreadManagementProvided = ThreadManagementService.layerWithLegacyImporter.pipe(
-  Layer.provide(
-    Layer.mergeAll(
-      layerOrchestratorProvided,
-      layerLegacyV1ThreadImporterProvided,
-      layerCommandReceiptStoreProvided,
-      layerProviderSessionManagerProvided,
+const layerThreadManagementProvided = wrapThreadManagementServiceForAtum(
+  ThreadManagementService.layerWithLegacyImporter.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        layerOrchestratorProvided,
+        layerLegacyV1ThreadImporterProvided,
+        layerCommandReceiptStoreProvided,
+        layerProviderSessionManagerProvided,
+      ),
     ),
   ),
-);
+).pipe(Layer.provide(layerOrchestratorProvided));
 export const layerProjectSetupScriptRunner = ProjectSetupScriptRunner.layer.pipe(
   Layer.provide(layerProjectService),
   // Whether a thread came from a linked environment, which skips setup.
@@ -308,18 +325,20 @@ export const layerProjectSetupScriptRunner = ProjectSetupScriptRunner.layer.pipe
 const layerManagedProjectFoldersProvided = ManagedProjectFolders.layer.pipe(
   Layer.provide(layerProjectService),
 );
-const layerThreadLaunchProvided = ThreadLaunchService.layer.pipe(
-  Layer.provide(
-    Layer.mergeAll(
-      layerProjectSetupScriptRunner,
-      layerManagedProjectFoldersProvided,
-      layerThreadManagementProvided,
-      layerCommandReceiptStoreProvided,
-      layerEventSink,
-      IdAllocator.layer,
-    ).pipe(Layer.provideMerge(layerProjectService)),
+const layerThreadLaunchProvided = wrapThreadLaunchServiceForAtum(
+  ThreadLaunchService.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        layerProjectSetupScriptRunner,
+        layerManagedProjectFoldersProvided,
+        layerThreadManagementProvided,
+        layerCommandReceiptStoreProvided,
+        layerEventSink,
+        IdAllocator.layer,
+      ).pipe(Layer.provideMerge(layerProjectService)),
+    ),
   ),
-);
+).pipe(Layer.provide(layerManagedProjectFoldersProvided));
 const layerThreadImportProvided = ThreadImportService.layer.pipe(
   Layer.provide(Layer.merge(layerEventSink, layerThreadManagementProvided)),
 );
@@ -364,16 +383,14 @@ const layerThreadWorkspaceServiceProvided = ThreadWorkspaceService.layer.pipe(
 const layerProviderContinuationWorkerProvided = ProviderContinuationService.layer.pipe(
   Layer.provide(Layer.merge(layerThreadManagementProvided, IdAllocator.layer)),
 );
-const layerThreadTitleRegenerationProvided = ThreadTitleRegenerationService.layer.pipe(
+const layerThreadTitleRegenerationProvided = layerAtumThreadTitleRegeneration.pipe(
   Layer.provide(Layer.merge(layerThreadManagementProvided, ProjectStore.layer)),
 );
 const layerWorkArtifactRetitler = Layer.effect(
   WorkArtifactRetitler,
   Effect.map(ThreadManagementService.ThreadManagementService, (threads) => ({
     retitle: (input) =>
-      ThreadTitleRegenerationService.retitleForFirstArtifact(threads, input).pipe(
-        Effect.orElseSucceed(() => false),
-      ),
+      retitleForFirstArtifact(threads, input).pipe(Effect.orElseSucceed(() => false)),
   })),
 ).pipe(Layer.provide(layerThreadManagementProvided));
 

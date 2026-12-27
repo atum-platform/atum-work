@@ -2,12 +2,12 @@
  * `work.design.editGrant`: the server's grant that renders a signed page preview for editing,
  * with the exact bytes (and their hash) every edit is bound to (plan 6.3 G-2, G-5).
  */
-import { createEnvironmentRpcCommand, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { WS_METHODS, type EnvironmentId } from "@t3tools/contracts";
 import { createContext, useContext } from "react";
 
-import { connectionAtomRuntime } from "../../connection/runtime";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { createWorkRpcCommand } from "../workRpcClient";
 
 export interface WorkDesignEditGrant {
   readonly grant: string;
@@ -25,7 +25,7 @@ export interface WorkDesignTransport {
 
 let command: ReturnType<typeof makeCommand> | undefined;
 function makeCommand() {
-  return createEnvironmentRpcCommand(connectionAtomRuntime, {
+  return createWorkRpcCommand({
     label: "environment-data:work:design-edit-grant",
     tag: WS_METHODS.workDesignEditGrant,
   });

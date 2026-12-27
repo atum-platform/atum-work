@@ -10,7 +10,7 @@ import type * as Schema from "effect/Schema";
 import * as HtmlRender from "../../../htmlRender/HtmlRender.ts";
 import * as ProcessRunner from "../../../processRunner.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
-import * as ThreadTitleRegenerationService from "../../../orchestration-v2/ThreadTitleRegenerationService.ts";
+import { retitleForFirstArtifact } from "../../../atum/workThreadTitleWrapper.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as WorkFileWriter from "../../../project/WorkFileWriter.ts";
 import * as WorkPanelBroker from "../../../project/WorkPanelBroker.ts";
@@ -966,7 +966,7 @@ export const makeHandlers = Effect.fn("WorkToolkit.makeHandlers")(function* (opt
           const artifactTitle = saved.saved.artifactTitle;
           if (artifactTitle !== undefined) {
             const threads = yield* ThreadManagementService.ThreadManagementService;
-            yield* ThreadTitleRegenerationService.retitleForFirstArtifact(threads, {
+            yield* retitleForFirstArtifact(threads, {
               threadId: scope.thread.threadId,
               artifactTitle,
             }).pipe(Effect.ignore);

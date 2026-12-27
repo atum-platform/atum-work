@@ -65,8 +65,15 @@ import * as DesktopPeerAuthority from "../atum/desktopPeer/authority.ts";
 import { fenceRequest } from "../atum/desktopPeer/gate.ts";
 import {
   DESKTOP_PEER_PAIRING_SUBJECT,
+  DesktopPeerUnavailableError,
   type DesktopPeerAction,
 } from "../atum/desktopPeer/protocol.ts";
+import {
+  AtumPendingDesktopPeerGrantId,
+  DesktopPeerSessionManager,
+  wrapSessionStoreForAtum,
+} from "../atum/desktopPeer/sessionStoreWrapper.ts";
+import { AtumMcpExchangeConsentHook } from "../atum/mcpOAuthConsentWrapper.ts";
 import {
   isCompanyDisallowedRemoteSubject,
   isCompanyLocalLoopbackHttpRequest,
@@ -894,6 +901,7 @@ export const make = Effect.gen(function* () {
   const policy = yield* EnvironmentAuthPolicy.EnvironmentAuthPolicy;
   const bootstrapCredentials = yield* PairingGrantStore.PairingGrantStore;
   const sessions = yield* SessionStore.SessionStore;
+  const desktopPeerSessions = yield* DesktopPeerSessionManager;
   const desktopPeers = yield* DesktopPeerAuthority.DesktopPeerAuthority;
   const secretStore = yield* ServerSecretStore.ServerSecretStore;
   const digest = yield* Digest.Digest;
@@ -935,7 +943,7 @@ export const make = Effect.gen(function* () {
     ref: DesktopPeerAuthority.DesktopPeerRef,
     action: DesktopPeerAction,
   ) {
-    const admission = yield* sessions.admitDesktopPeer(ref, action);
+    const admission = yield* desktopPeerSessions.admitDesktopPeer(ref, action);
     switch (admission.status) {
       case "current":
         return;
@@ -951,7 +959,7 @@ export const make = Effect.gen(function* () {
       // An outage has removed nobody, so the peer keeps its session and may try again.
       case "unavailable":
         return yield* new ServerAuthSessionCredentialValidationError({
-          cause: new SessionStore.DesktopPeerUnavailableError({}),
+          cause: new DesktopPeerUnavailableError({}),
         });
     }
   });
@@ -965,7 +973,7 @@ export const make = Effect.gen(function* () {
     if (session.subject !== DESKTOP_PEER_PAIRING_SUBJECT) return session;
     const ref = { sessionId: session.sessionId };
     yield* requireDesktopPeer(ref, action);
-    yield* fenceRequest(request, (next) => sessions.admitDesktopPeer(ref, next));
+    yield* fenceRequest(request, (next) => desktopPeerSessions.admitDesktopPeer(ref, next));
     return session;
   });
 
@@ -1239,13 +1247,15 @@ export const make = Effect.gen(function* () {
           ...(previousSession?.method === "browser-session-cookie"
             ? { replaceSessionId: previousSession.sessionId }
             : {}),
-          ...(desktopPeerGrantId === undefined ? {} : { desktopPeerGrantId }),
           client: {
             ...requestMetadata,
             ...(grant.label ? { label: grant.label } : {}),
           },
         })
-        .pipe(Effect.mapError((cause) => new ServerAuthAuthenticatedSessionIssueError({ cause }))),
+        .pipe(
+          Effect.provideService(AtumPendingDesktopPeerGrantId, desktopPeerGrantId),
+          Effect.mapError((cause) => new ServerAuthAuthenticatedSessionIssueError({ cause })),
+        ),
     );
     return {
       response: {
@@ -1414,7 +1424,6 @@ export const make = Effect.gen(function* () {
                       }
                     : {}),
                   ...(renewable ? { renewalWindow: RENEWABLE_SESSION_WINDOW } : {}),
-                  ...(desktopPeerGrantId === undefined ? {} : { desktopPeerGrantId }),
                   replaceActiveForSubjectAndMethod: grant.method === "desktop-bootstrap",
                   client: {
                     ...requestMetadata,
@@ -1422,6 +1431,7 @@ export const make = Effect.gen(function* () {
                   },
                 })
                 .pipe(
+                  Effect.provideService(AtumPendingDesktopPeerGrantId, desktopPeerGrantId),
                   Effect.mapError(
                     (cause) => new ServerAuthAuthenticatedAccessTokenIssueError({ cause }),
                   ),
@@ -1998,31 +2008,38 @@ export const make = Effect.gen(function* () {
     return yield* revokeSession(session.value.sessionId);
   });
 
-  const issueMcpClientSession: EnvironmentAuth["Service"]["issueMcpClientSession"] = (input) => {
-    const issue = sessions
-      .issue({
-        subject: MCP_CLIENT_SUBJECT,
-        method: "bearer-access-token",
-        scopes: mcpClientScopes(input.access),
-        ttl: MCP_CLIENT_SESSION_TTL,
-        ...(input.access === "read-only" ? {} : { runtimeModeCeiling: input.access }),
-        peerLink: input.peerLink,
-        client: { ...input.client, label: input.label, deviceType: "bot" },
-      })
-      .pipe(
-        Effect.map((issued) => ({
-          sessionId: issued.sessionId,
-          token: issued.token,
-          expiresAt: issued.expiresAt,
-        })),
-        Effect.mapError((cause) => new ServerAuthSessionTokenIssueError({ cause })),
-      );
-    return (
-      input.approvedAtRevocationCount === undefined
+  const issueMcpClientSession: EnvironmentAuth["Service"]["issueMcpClientSession"] = (input) =>
+    Effect.gen(function* () {
+      const consentHook = yield* AtumMcpExchangeConsentHook;
+      const hookConsent = consentHook === undefined ? undefined : yield* consentHook();
+      const nativeForwardConsent = input.client.nativeForwardConsent ?? hookConsent;
+      const issue = sessions
+        .issue({
+          subject: MCP_CLIENT_SUBJECT,
+          method: "bearer-access-token",
+          scopes: mcpClientScopes(input.access),
+          ttl: MCP_CLIENT_SESSION_TTL,
+          ...(input.access === "read-only" ? {} : { runtimeModeCeiling: input.access }),
+          peerLink: input.peerLink,
+          client: {
+            ...input.client,
+            ...(nativeForwardConsent ? { nativeForwardConsent } : {}),
+            label: input.label,
+            deviceType: "bot",
+          },
+        })
+        .pipe(
+          Effect.map((issued) => ({
+            sessionId: issued.sessionId,
+            token: issued.token,
+            expiresAt: issued.expiresAt,
+          })),
+          Effect.mapError((cause) => new ServerAuthSessionTokenIssueError({ cause })),
+        );
+      return yield* input.approvedAtRevocationCount === undefined
         ? issue
-        : issueUnlessOthersRevokedSince(input.approvedAtRevocationCount, issue)
-    ).pipe(Effect.withSpan("EnvironmentAuth.issueMcpClientSession"));
-  };
+        : issueUnlessOthersRevokedSince(input.approvedAtRevocationCount, issue);
+    }).pipe(Effect.withSpan("EnvironmentAuth.issueMcpClientSession"));
 
   const consumeMcpApprovalCode: EnvironmentAuth["Service"]["consumeMcpApprovalCode"] = (
     code,
@@ -2067,7 +2084,7 @@ export const make = Effect.gen(function* () {
     { forceRevokeRemoteClients: companyModeActive !== null },
   );
   // Before anything is served: peers paired by an older version were never bound to a caller.
-  const unboundPeers = yield* sessions.revokeUnboundDesktopPeers({
+  const unboundPeers = yield* desktopPeerSessions.revokeUnboundDesktopPeers({
     all: companyModeActive !== null || managedPolicy.document !== undefined,
   });
   if (unboundPeers > 0) {
@@ -2188,7 +2205,7 @@ const revokePairedClientsThePolicyDisallows = Effect.fn(
 
 export const layer = Layer.effect(EnvironmentAuth, make).pipe(
   Layer.provideMerge(PairingGrantStore.layer),
-  Layer.provideMerge(SessionStore.layer),
+  Layer.provideMerge(wrapSessionStoreForAtum(SessionStore.layer)),
   Layer.provideMerge(EnvironmentAuthPolicy.layer),
 );
 

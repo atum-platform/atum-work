@@ -405,7 +405,9 @@ const mcpRules = (
     ? []
     : [
         { action: "t3-code-*", resource: "*", effect: "deny" as const },
-        { action: "atum-work-*", resource: "*", effect: "deny" as const },
+        ...(mcpServerName.startsWith("atum-work-")
+          ? [{ action: "atum-work-*", resource: "*", effect: "deny" as const }]
+          : []),
         { action: `${mcpServerName}_*`, resource: "*", effect: "allow" as const },
       ]),
   // Registrations are shared per directory, so another thread's user servers

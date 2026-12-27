@@ -20,8 +20,9 @@ import {
   ThreadId,
   TurnItemId,
   WS_METHODS,
-  WsRpcGroup,
+  AtumWsRpcGroup,
   type VcsStatusStreamEvent,
+  type WorkPanelStreamEvent,
   type ModelSelection,
   type OrchestrationProjectShell,
   type OrchestrationV2Command,
@@ -599,6 +600,8 @@ const handlers: Record<string, (input: never) => unknown> = {
         if (vcsStatusSubscriber === queue) vcsStatusSubscriber = null;
       };
     }),
+  [WS_METHODS.workPanelSubscribe]: () =>
+    subscribe<WorkPanelStreamEvent>([{ kind: "synchronized" }], () => () => {}),
   [WS_METHODS.subscribeServerConfig]: subscribeConfig,
 };
 
@@ -607,7 +610,7 @@ const client = new Proxy(handlers, {
   get: (target, method: string) =>
     target[method] ??
     (() => {
-      const rpc = WsRpcGroup.requests.get(method);
+      const rpc = AtumWsRpcGroup.requests.get(method);
       return rpc && RpcSchema.isStreamSchema(rpc.successSchema) ? Stream.never : Effect.never;
     }),
 });

@@ -6,7 +6,7 @@ import {
   providerAccentForegroundColor,
   providerInstanceInitials,
   shouldShowInstanceBadge,
-} from "./providerInstanceDisplay.ts";
+} from "./atumProviderInstanceDisplay.ts";
 
 const codex = ProviderDriverKind.make("codex");
 const acpRegistry = ProviderDriverKind.make("acpRegistry");

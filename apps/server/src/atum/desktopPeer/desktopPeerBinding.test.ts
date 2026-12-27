@@ -45,6 +45,10 @@ import { CurrentDesktopPeerConnector } from "./connector.ts";
 import { CurrentDesktopPeerSession } from "./gate.ts";
 import { mintDesktopPeerBootstrap } from "./http.ts";
 import { DESKTOP_PEER_PAIRING_SUBJECT, type DesktopPeerBinding } from "./protocol.ts";
+import {
+  AtumPendingDesktopPeerGrantId,
+  DesktopPeerSessionManager,
+} from "./sessionStoreWrapper.ts";
 import { layerAuth, makeBinding, makeFakeDesktop } from "./testkit.ts";
 
 const METADATA = { deviceType: "desktop" as const, ipAddress: "203.0.113.9" };
@@ -231,8 +235,11 @@ it.layer(layerPlatform)("desktop peer binding", (it) => {
         .pipe(Effect.flip);
       // The same order without the earlier link revocation: the transaction itself refuses.
       yield* sessions
-        .issue({ subject: DESKTOP_PEER_PAIRING_SUBJECT, desktopPeerGrantId: "unknown-grant" })
-        .pipe(Effect.flip);
+        .issue({ subject: DESKTOP_PEER_PAIRING_SUBJECT })
+        .pipe(
+          Effect.provideService(AtumPendingDesktopPeerGrantId, "unknown-grant"),
+          Effect.flip,
+        );
       expect(
         (yield* sessions.listActive()).filter(
           ({ subject }) => subject === DESKTOP_PEER_PAIRING_SUBJECT,
@@ -304,6 +311,7 @@ it.layer(layerPlatform)("desktop peer online check", (it) => {
     return Effect.gen(function* () {
       const auth = yield* EnvironmentAuth.EnvironmentAuth;
       const sessions = yield* SessionStore.SessionStore;
+      const desktopPeerSessions = yield* DesktopPeerSessionManager;
       const removed = yield* pair("a-1");
       const other = yield* pair("a-2", { callerId: "0d9f3f1c-2222-4c1e-9d10-000000000009" });
       const mcp = yield* auth.issueMcpClientSession({
@@ -340,14 +348,14 @@ it.layer(layerPlatform)("desktop peer online check", (it) => {
     const { desktop, connector } = makeFakeDesktop();
     return Effect.gen(function* () {
       const auth = yield* EnvironmentAuth.EnvironmentAuth;
-      const sessions = yield* SessionStore.SessionStore;
+      const desktopPeerSessions = yield* DesktopPeerSessionManager;
       const peer = yield* pair("a-1");
       const waiting = Option.getOrThrow(yield* mint("a-2"));
       desktop.answer = { status: "unavailable" };
-      yield* sessions.reconcileDesktopPeers;
+      yield* desktopPeerSessions.reconcileDesktopPeers;
       expect(yield* isLive(peer.sessionId)).toBe(true);
       desktop.answer = { status: "revoked", reason: "host_withdrawn" };
-      yield* sessions.reconcileDesktopPeers;
+      yield* desktopPeerSessions.reconcileDesktopPeers;
       expect(yield* isLive(peer.sessionId)).toBe(false);
       desktop.answer = { status: "current" };
       yield* auth
@@ -361,6 +369,7 @@ it.layer(layerPlatform)("desktop peer online check", (it) => {
     return Effect.gen(function* () {
       const auth = yield* EnvironmentAuth.EnvironmentAuth;
       const sessions = yield* SessionStore.SessionStore;
+      const desktopPeerSessions = yield* DesktopPeerSessionManager;
       const removed = yield* pair("a-1");
       const phone = yield* pair("a-2", {
         callerKind: "mobile",
@@ -386,7 +395,7 @@ it.layer(layerPlatform)("desktop peer online check", (it) => {
         issuedBefore: (yield* DateTime.now).epochMilliseconds,
         reason: "device_removed",
       } as const;
-      yield* sessions.endDesktopPeers(notice);
+      yield* desktopPeerSessions.endDesktopPeers(notice);
       yield* Fiber.join(socket);
       expect((yield* boundSessionOf("a-1"))?.revoke_reason).toBe("device_removed");
       for (const { sessionId } of [phone, mcp]) expect(yield* isLive(sessionId)).toBe(true);
@@ -396,7 +405,7 @@ it.layer(layerPlatform)("desktop peer online check", (it) => {
       yield* TestClock.adjust("2 minutes");
       expect(Option.isSome(yield* mint("a-4"))).toBe(true);
 
-      yield* sessions.endDesktopPeers({ ...notice, callerId: null, reason: "signed_out" });
+      yield* desktopPeerSessions.endDesktopPeers({ ...notice, callerId: null, reason: "signed_out" });
       expect(yield* isLive(phone.sessionId)).toBe(false);
       expect(yield* isLive(mcp.sessionId)).toBe(true);
     }).pipe(Effect.provide(layerAuth(connector)));
@@ -406,13 +415,13 @@ it.layer(layerPlatform)("desktop peer online check", (it) => {
     const { desktop, connector } = makeFakeDesktop();
     return Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      const sessions = yield* SessionStore.SessionStore;
+      const desktopPeerSessions = yield* DesktopPeerSessionManager;
       const peer = yield* pair("a-1");
       yield* sql`
         CREATE TRIGGER block_revoke BEFORE UPDATE OF revoked_at ON atum_desktop_peer_bindings
         BEGIN SELECT RAISE(ABORT, 'disk full'); END
       `;
-      const admit = sessions.admitDesktopPeer({ sessionId: peer.sessionId }, "http");
+      const admit = desktopPeerSessions.admitDesktopPeer({ sessionId: peer.sessionId }, "http");
       desktop.answer = { status: "revoked", reason: "signed_out" };
       expect((yield* admit).status).toBe("revoked");
       // Later removal notices during the same write outage must never displace this one.
@@ -426,7 +435,7 @@ it.layer(layerPlatform)("desktop peer online check", (it) => {
       expect((yield* admit).status).toBe("revoked");
       expect(yield* isLive(peer.sessionId)).toBe(true);
       yield* sql`DROP TRIGGER block_revoke`;
-      yield* sessions.reconcileDesktopPeers;
+      yield* desktopPeerSessions.reconcileDesktopPeers;
       expect(yield* isLive(peer.sessionId)).toBe(false);
       expect((yield* boundSessionOf("a-1"))?.revoke_reason).toBe("signed_out");
     }).pipe(Effect.provide(layerAuth(connector)));
@@ -435,9 +444,9 @@ it.layer(layerPlatform)("desktop peer online check", (it) => {
   it.effect("never lets a use join a check that was already running", () => {
     const { desktop, connector } = makeFakeDesktop();
     return Effect.gen(function* () {
-      const sessions = yield* SessionStore.SessionStore;
+      const desktopPeerSessions = yield* DesktopPeerSessionManager;
       const peer = yield* pair("a-1");
-      const admit = sessions.admitDesktopPeer({ sessionId: peer.sessionId }, "http");
+      const admit = desktopPeerSessions.admitDesktopPeer({ sessionId: peer.sessionId }, "http");
       desktop.asked.length = 0;
       const running = yield* Deferred.make<void>();
       desktop.before = Effect.andThen(
@@ -763,9 +772,12 @@ it.layer(layerPlatform)("desktop peers across restarts", (it) => {
             expect(peerSession?.revoked_at).not.toBeNull();
             expect(peerLink?.revoked_at).not.toBeNull();
 
-            // 5. Run Atum migration 008 on that same DB.
+            // 5. Run Atum migrations (008 + 009) on that same DB.
             const ran = yield* runAtumMigrations();
-            expect(ran).toEqual([[8, "DesktopPeerBindings"]]);
+            expect(ran).toEqual([
+              [8, "DesktopPeerBindings"],
+              [9, "WorkThreadHiddenIndex"],
+            ]);
             expect(yield* hasDesktopPeerBindingsTable).toBe(true);
           }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: databasePath })));
 
@@ -900,7 +912,7 @@ it.layer(layerPlatform)("desktop peers across restarts", (it) => {
           const start = Effect.provide(
             Layer.fresh(layerAuth(connector, { baseDir, databasePath })),
           );
-          const upgraded = { upstream: 164, atum: 8, peerTables: 2 };
+          const upgraded = { upstream: 164, atum: 9, peerTables: 2 };
           const peer = yield* Effect.gen(function* () {
             expect(yield* schemaState).toEqual(upgraded);
             const authority = yield* DesktopPeerAuthority.DesktopPeerAuthority;

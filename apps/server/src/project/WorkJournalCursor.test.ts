@@ -21,6 +21,7 @@ import {
   ThreadId,
   WORK_THREAD_VIEW_STATE_MAX_USER_EDITS,
   WORK_USER_EDITS_MAX_BYTES,
+  type ActivePanelContext,
   type OrchestrationV2AppThread,
   type OrchestrationV2CheckpointScope,
   type OrchestrationV2ExecutionNode,
@@ -41,6 +42,10 @@ import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderEventIngestor from "../orchestration-v2/ProviderEventIngestor.ts";
 import * as RunExecutionService from "../orchestration-v2/RunExecutionService.ts";
+import {
+  AtumPendingRunStart,
+  wrapRunExecutionServiceForAtum,
+} from "../atum/workRunExecutionWrapper.ts";
 import * as DelegateLaunches from "../orchestration-v2/DelegateLaunches.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
@@ -206,7 +211,7 @@ describe("Work typed userEdits journal, overflow collapse, and RunExecutionServi
           sqliteLayer,
           workPanelLayer,
           workWriterLayer,
-          RunExecutionService.layer.pipe(
+          wrapRunExecutionServiceForAtum(RunExecutionService.layer).pipe(
             Layer.provide(
               Layer.mergeAll(
                 workPanelLayer,
@@ -254,7 +259,22 @@ describe("Work typed userEdits journal, overflow collapse, and RunExecutionServi
             const sql = yield* SqlClient.SqlClient;
             const workPanel = yield* WorkPanelService.WorkPanelService;
             const workWriter = yield* WorkFileWriter.WorkFileWriter;
-            const runExec = yield* RunExecutionService.RunExecutionServiceV2;
+            const runExecBase = yield* RunExecutionService.RunExecutionServiceV2;
+            // ProviderTurnStartService hands the panel context over this way in production.
+            const runExec = {
+              startRootRun: (
+                input: Parameters<typeof runExecBase.startRootRun>[0] & {
+                  readonly activePanelContext?: ActivePanelContext;
+                  readonly workPresentation?: boolean;
+                },
+              ) =>
+                runExecBase.startRootRun(input).pipe(
+                  Effect.provideService(AtumPendingRunStart, {
+                    activePanelContext: input.activePanelContext,
+                    workPresentation: input.workPresentation,
+                  }),
+                ),
+            };
 
             // Seed thread row for work_thread_view_state FK/guard.
             const now = "2026-12-13T12:00:00.000Z";

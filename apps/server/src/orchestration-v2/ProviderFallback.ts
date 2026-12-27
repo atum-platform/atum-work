@@ -9,7 +9,7 @@ import {
   type ServerSettings,
 } from "@t3tools/contracts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
-import { applicableUsageWindows, exhaustedUsageWindows } from "@t3tools/shared/usageLimits";
+import { applicableUsageWindows, exhaustedUsageWindows } from "@t3tools/shared/atumUsageLimits";
 import * as Effect from "effect/Effect";
 
 type ExhaustedUntil = ProviderFallbackState["exhaustedUntil"];

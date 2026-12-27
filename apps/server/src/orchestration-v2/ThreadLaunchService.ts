@@ -3,7 +3,6 @@ import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { modelSelectionsEqual } from "@t3tools/shared/model";
 import {
   CommandId,
   TASK_FOLDER_DEFAULT_REPOSITORIES_MAX,
@@ -27,8 +26,6 @@ import {
   ProjectId,
   type RunId,
   type RuntimeMode,
-  type WorkDocumentFormat,
-  type WorkStarterFile,
   type ScheduledTaskId,
   type GitCommandError,
   type GitManagerServiceError,
@@ -51,7 +48,6 @@ import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
-import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import {
   buildTemporaryWorktreeBranchName,
@@ -65,8 +61,6 @@ import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import type * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { parseGitCloneProgressLine } from "../project/gitCloneProgress.ts";
 import * as ProjectService from "../project/ProjectService.ts";
-import { getActiveCompanyMode } from "../atum/company/companyMode.ts";
-import { assertPathInsideCompanyRoot } from "../atum/company/companyProjectGuard.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
@@ -83,26 +77,9 @@ import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
-import { prepareWorkStarter, workStarterFile } from "../project/workStarter.ts";
-import { UNTITLED_THREAD_TITLE } from "./workUntitledThreadTitle.ts";
 
 // The agent waits for its branch name; a rate-limited provider would hold it for minutes.
 const BRANCH_NAME_TIMEOUT = "20 seconds";
-
-export function unattendedLaunchMatches(
-  thread: { readonly unattended?: true | undefined; readonly modelSelection: ModelSelection },
-  request: {
-    readonly unattended?: true | undefined;
-    readonly modelSelection?: ModelSelection | undefined;
-  },
-) {
-  return (
-    (!thread.unattended && !request.unattended) ||
-    (thread.unattended === request.unattended &&
-      request.modelSelection !== undefined &&
-      modelSelectionsEqual(thread.modelSelection, request.modelSelection))
-  );
-}
 
 export type ThreadLaunchWorkspaceStrategy =
   | { readonly type: "root"; readonly branch?: string | undefined }
@@ -128,7 +105,6 @@ export interface ThreadLaunchInitialMessage {
   readonly text: string;
   readonly attachments: ReadonlyArray<ChatAttachment>;
   readonly context?: import("@t3tools/contracts").OrchestrationMessageContext | undefined;
-  readonly activePanelContext?: import("@t3tools/contracts").ActivePanelContext | undefined;
   /** Ask the first run for a result as data matching this JSON Schema. */
   readonly outputSchema?: Readonly<Record<string, Schema.Json>> | undefined;
 }
@@ -140,9 +116,6 @@ export interface ThreadLaunchInput {
   readonly projectCheckStartedAt?: string;
   readonly projectId: ProjectId;
   readonly title: string;
-  readonly hidden?: boolean;
-  readonly unattended?: true;
-  readonly cloudBrowserRelay?: true;
   readonly reviewPullRequest?: ResolvedTarget;
   readonly generateTitle?: boolean;
   /** The caller chose `title`, so a first message keeps it. */
@@ -154,7 +127,6 @@ export interface ThreadLaunchInput {
   /** The group a new thread starts in. */
   readonly group?: ThreadGroup;
   readonly workspaceStrategy: ThreadLaunchWorkspaceStrategy;
-  readonly workFormat?: WorkDocumentFormat;
   readonly initialMessage?: ThreadLaunchInitialMessage;
   readonly importedNativeThread?: {
     readonly ref: {
@@ -199,7 +171,6 @@ export interface ThreadLaunchResult {
   readonly projection: OrchestrationV2ThreadProjection;
   /** The launch's last write (the initial message, else the thread claim) was accepted before this call. */
   readonly resumed: boolean;
-  readonly workStarter?: WorkStarterFile;
   readonly sequence?: number;
 }
 
@@ -382,7 +353,7 @@ const make = Effect.gen(function* () {
   const git = yield* GitWorkflow.GitWorkflowService;
   const checkpointStore = yield* CheckpointStore.CheckpointStore;
   const setupScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
-  const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
+  const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const textGeneration = yield* TextGeneration.TextGeneration;
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
@@ -391,7 +362,6 @@ const make = Effect.gen(function* () {
   const eventSink = yield* EventSink.EventSinkV2;
   const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
   const taskFolders = yield* TaskFolders.TaskFolders;
-  const workStarterServices = yield* Effect.context<FileSystem.FileSystem | Path.Path>();
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -775,7 +745,7 @@ const make = Effect.gen(function* () {
               ? settings.textGenerationModelSelection
               : ServerSettings.resolveSourceControlWriterModelSelection(
                   settings,
-                  Option.isSome(providerRegistry) ? yield* providerRegistry.value.getProviders : [],
+                  yield* providerRegistry.getProviders,
                   input.projectId,
                 );
           return yield* textGeneration
@@ -1272,9 +1242,7 @@ const make = Effect.gen(function* () {
               return;
             }
             // A composer may have scanned the worktree before the script linked its skills.
-            if (Option.isSome(providerRegistry)) {
-              yield* providerRegistry.value.rescanWorkspace(setup.cwd);
-            }
+            yield* providerRegistry.rescanWorkspace(setup.cwd);
             yield* setupTracker.stageStatus(
               threadId,
               "setup-script",
@@ -1584,52 +1552,8 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const workLaunchLock = yield* Semaphore.make(1);
-  const companyModeActive = yield* getActiveCompanyMode;
-  const launchThread = Effect.fn("ThreadLaunchService.launch")(
-    function* (request: ThreadLaunchInput) {
-      if (companyModeActive !== null) {
-        const isScratch = yield* managedFolders.isScratchProject(request.projectId);
-        if (isScratch || request.workFormat !== undefined) {
-          return yield* mapError(
-            request,
-            "resolve-project",
-          )("Scratch threads are refused in company mode.");
-        }
-        if (
-          companyModeActive.boundProjectId !== null &&
-          request.projectId !== companyModeActive.boundProjectId
-        ) {
-          return yield* mapError(
-            request,
-            "resolve-project",
-          )(
-            `Threads in company mode must belong to the bound project "${companyModeActive.boundProjectId}".`,
-          );
-        }
-        if (request.workspaceStrategy.type === "worktree" && "path" in request.workspaceStrategy) {
-          const candidate = (request.workspaceStrategy as { readonly path?: unknown }).path;
-          if (typeof candidate === "string") {
-            yield* assertPathInsideCompanyRoot(
-              companyModeActive,
-              candidate,
-              "Thread worktree path",
-            ).pipe(Effect.mapError(mapError(request, "resolve-project")));
-          }
-        }
-      }
-      if (
-        request.workFormat !== undefined &&
-        (request.workspaceStrategy.type !== "root" ||
-          request.reuseExistingThread === true ||
-          request.initialMessage !== undefined ||
-          !(yield* managedFolders.isScratchProject(request.projectId)))
-      ) {
-        return yield* mapError(
-          request,
-          "resolve-project",
-        )("Work starters require a new Scratch thread.");
-      }
+  const launch: ThreadLaunchService["Service"]["launch"] = Effect.fn("ThreadLaunchService.launch")(
+    function* (request) {
       // Scratch has no Git repository. Normalize before folder allocation so
       // durable preparation and retries use the thread's own Scratch folder.
       const input: ThreadLaunchInput =
@@ -1698,31 +1622,6 @@ const make = Effect.gen(function* () {
         yield* validateReusableThread(input, candidateThreadId);
       }
 
-      const workStarter =
-        input.workFormat === undefined ? undefined : workStarterFile(input.workFormat);
-      if (
-        workStarter !== undefined &&
-        Option.isSome(launchReceipt) &&
-        launchReceipt.value.status === "accepted"
-      ) {
-        const projection = yield* threads
-          .getThreadProjection(launchReceipt.value.threadId)
-          .pipe(Effect.mapError(mapError(input, "create-thread", candidateThreadId)));
-        if (
-          launchReceipt.value.commandType !== "thread.create" ||
-          projection.thread.projectId !== input.projectId ||
-          projection.thread.id !== candidateThreadId ||
-          projection.thread.worktreePath === null
-        ) {
-          return yield* mapError(
-            input,
-            "create-thread",
-            candidateThreadId,
-          )("The previous Work launch does not match this request.");
-        }
-        return { threadId: candidateThreadId, projection, resumed: true, workStarter };
-      }
-
       const workspaceStrategy: ThreadLaunchWorkspaceStrategy =
         input.workspaceStrategy.type === "root" && Option.isNone(launchReceipt)
           ? Option.match(
@@ -1739,19 +1638,6 @@ const make = Effect.gen(function* () {
               },
             )
           : input.workspaceStrategy;
-      if (workStarter !== undefined && Option.isNone(launchReceipt)) {
-        if (workspaceStrategy.type !== "existing_worktree") {
-          return yield* mapError(
-            input,
-            "provision-worktree",
-            candidateThreadId,
-          )("Could not allocate a Scratch folder.");
-        }
-        yield* prepareWorkStarter(workspaceStrategy.worktreePath, workStarter.format).pipe(
-          Effect.provideContext(workStarterServices),
-          Effect.mapError(mapError(input, "provision-worktree", candidateThreadId)),
-        );
-      }
       const initialBranch = yield* Effect.interruptible(
         launchBranch(workspaceStrategy, project.workspaceRoot),
       );
@@ -1778,9 +1664,6 @@ const make = Effect.gen(function* () {
                 : { linkedSender: input.initialMessage.linkedSender }),
               attachments: input.initialMessage.attachments,
               ...(input.initialMessage.context ? { context: input.initialMessage.context } : {}),
-              ...(input.initialMessage.activePanelContext === undefined
-                ? {}
-                : { activePanelContext: input.initialMessage.activePanelContext }),
               ...(input.initialMessage.outputSchema === undefined
                 ? {}
                 : { outputSchema: input.initialMessage.outputSchema }),
@@ -1799,12 +1682,7 @@ const make = Effect.gen(function* () {
               commandId: input.commandId,
               threadId: candidateThreadId,
               projectId: input.projectId,
-              // A Work document starter opens empty; its first message names it, whatever
-              // placeholder (often localized) the client showed.
-              title: input.workFormat === undefined ? input.title : UNTITLED_THREAD_TITLE,
-              ...(input.hidden === true ? { hidden: true } : {}),
-              ...(input.unattended ? { unattended: true } : {}),
-              ...(input.cloudBrowserRelay ? { cloudBrowserRelay: true } : {}),
+              title: input.title,
               ...(input.titleRenamed === true ? { titleRenamed: true } : {}),
               modelSelection: input.modelSelection,
               runtimeMode: input.runtimeMode,
@@ -1845,13 +1723,6 @@ const make = Effect.gen(function* () {
         .pipe(Effect.mapError(mapError(input, "resolve-project", threadId)));
       if (committedThread?.projectId !== input.projectId) {
         return yield* mapError(input, "resolve-project", threadId)("Project identity changed.");
-      }
-      if (!unattendedLaunchMatches(committedThread, input)) {
-        return yield* mapError(
-          input,
-          "create-thread",
-          threadId,
-        )("The request ID must reuse the original unattended setting and model selection.");
       }
       let runId: RunId | null = null;
       let messageSequence: number | undefined;
@@ -2017,18 +1888,12 @@ const make = Effect.gen(function* () {
             ? Option.isSome(launchReceipt) || claimed.replayed === true
             : messageWasAlreadyAccepted,
         ...(messageSequence === undefined ? {} : { sequence: messageSequence }),
-        ...(workStarter === undefined ? {} : { workStarter }),
       };
     },
     // The message commits a preparing run that only this call schedules, so a
     // caller that goes away must not stop the launch between the two.
     Effect.uninterruptible,
   );
-
-  const launch: ThreadLaunchService["Service"]["launch"] = (input) =>
-    input.workFormat === undefined
-      ? launchThread(input)
-      : workLaunchLock.withPermit(launchThread(input));
 
   const prepareRun: ThreadLaunchService["Service"]["prepareRun"] = Effect.fn(
     "ThreadLaunchService.prepareRun",
@@ -2126,9 +1991,6 @@ const make = Effect.gen(function* () {
                   ? {}
                   : { scheduledTaskId: message.scheduledTaskId }),
                 ...(message.context ? { context: message.context } : {}),
-                ...(message.activePanelContext === undefined
-                  ? {}
-                  : { activePanelContext: message.activePanelContext }),
                 ...(run.outputSchema === undefined ? {} : { outputSchema: run.outputSchema }),
               },
             }),

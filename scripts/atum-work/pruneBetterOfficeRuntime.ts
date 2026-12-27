@@ -117,6 +117,7 @@ const PRUNABLE_FILES: ReadonlyArray<string> = [
 const MAC_ONLY_PRUNABLE_SUBTREES: ReadonlyArray<string> = [
   "node-pty/third_party/conpty",
   "node-pty/src",
+  "node-pty/deps",
 ];
 
 async function isDirectory(path: string) {
@@ -241,6 +242,15 @@ export async function pruneBetterOfficeServerDuplicates(
   for (const subtree of PRUNABLE_SUBTREES) {
     await removeTree(subtree);
   }
+  // Remove any remaining non-runtime Playwright Vite UI bundles under playwright-core/lib/vite/*.
+  const playwrightViteDir = NodePath.join(nodeModulesDir, "playwright-core", "lib", "vite");
+  if (await isDirectory(playwrightViteDir)) {
+    for (const entry of await NodeFSP.readdir(playwrightViteDir, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        await removeTree(NodePath.posix.join("playwright-core/lib/vite", entry.name));
+      }
+    }
+  }
   for (const relFile of PRUNABLE_FILES) {
     const full = NodePath.join(nodeModulesDir, relFile);
     const stat = await NodeFSP.lstat(full).catch(() => undefined);
@@ -252,15 +262,22 @@ export async function pruneBetterOfficeServerDuplicates(
     for (const subtree of MAC_ONLY_PRUNABLE_SUBTREES) {
       await removeTree(subtree);
     }
-    // Prune foreign node-pty prebuilds (win32-*, linux-*, and non-target darwin arch).
+    // Prune foreign node-pty prebuilds (win32-*, linux-*, and non-target darwin arch), and drop
+    // duplicate node-pty/build output when the matching darwin prebuild binary is present.
     const nodePtyPrebuilds = NodePath.join(nodeModulesDir, "node-pty", "prebuilds");
     if (await isDirectory(nodePtyPrebuilds)) {
       const keepEntry = options.arch ? `darwin-${options.arch}` : "darwin-";
+      let hasMatchingDarwinPrebuild = false;
       for (const entry of await NodeFSP.readdir(nodePtyPrebuilds)) {
         const keep = options.arch ? entry === keepEntry : entry.startsWith(keepEntry);
-        if (!keep) {
+        if (keep) {
+          hasMatchingDarwinPrebuild = true;
+        } else {
           await removeTree(NodePath.posix.join("node-pty/prebuilds", entry));
         }
+      }
+      if (hasMatchingDarwinPrebuild) {
+        await removeTree("node-pty/build");
       }
     }
     if (options.atumWorkSlim) {

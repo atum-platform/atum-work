@@ -1131,8 +1131,8 @@ describe("AtumMigrations", () => {
               },
             );
             assert.deepStrictEqual(atumRows.at(-1), {
-              migration_id: 8,
-              name: "DesktopPeerBindings",
+              migration_id: 9,
+              name: "WorkThreadHiddenIndex",
             });
 
             const columns = yield* sql<{ readonly name: string; readonly pk: number }>`
@@ -1293,6 +1293,70 @@ describe("AtumMigrations", () => {
           if (gapBlocked.status === "blocked") {
             assert.include(gapBlocked.reason, "7_CompanyDoor");
           }
+        } finally {
+          NodeFS.rmSync(tempDir, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  it.effect(
+    "applies Atum migration 9 (WorkThreadHiddenIndex) and uses partial index for visible-thread queries",
+    () =>
+      Effect.gen(function* () {
+        const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "atum-mig-009-"));
+        const dbPath = NodePath.join(tempDir, "statev2.sqlite");
+        try {
+          yield* Effect.gen(function* () {
+            yield* runMigrations();
+            const sql = yield* SqlClient.SqlClient;
+            const indexes = yield* sql<{ readonly name: string }>`
+              SELECT name
+              FROM sqlite_master
+              WHERE type = 'index'
+                AND name = 'orchestration_v2_projection_threads_visible_idx'
+            `;
+            assert.strictEqual(indexes.length, 1);
+
+            const plan = yield* sql<{ readonly detail: string }>`
+              EXPLAIN QUERY PLAN
+              SELECT thread_id
+              FROM orchestration_v2_projection_threads
+              WHERE project_id = 'proj-1'
+                AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.hidden') END IS NOT 1
+              ORDER BY updated_at DESC
+            `;
+            assert.ok(
+              plan.some((row) =>
+                row.detail.includes("orchestration_v2_projection_threads_visible_idx"),
+              ),
+              `Expected EXPLAIN QUERY PLAN to use orchestration_v2_projection_threads_visible_idx, got: ${JSON.stringify(plan)}`,
+            );
+
+            // The index predicate runs on every write. A payload that is not JSON must still
+            // store, as it does upstream, instead of failing the write (or this migration).
+            const now = "2026-12-28T00:00:00.000Z";
+            yield* sql`
+              INSERT INTO orchestration_v2_projection_threads (
+                thread_id, project_id, title, default_provider, runtime_mode,
+                interaction_mode, active_provider_thread_id, created_at, updated_at,
+                archived_at, deleted_at, payload_json
+              ) VALUES (
+                'thread-not-json', 'proj-1', 'Legacy', 'codex', 'full-access',
+                'default', NULL, ${now}, ${now},
+                NULL, NULL, '{not json'
+              )
+            `;
+            const stored = yield* sql<{ readonly thread_id: string }>`
+              SELECT thread_id
+              FROM orchestration_v2_projection_threads
+              WHERE project_id = 'proj-1'
+                AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.hidden') END IS NOT 1
+            `;
+            assert.deepStrictEqual(
+              stored.map((row) => row.thread_id),
+              ["thread-not-json"],
+            );
+          }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
         } finally {
           NodeFS.rmSync(tempDir, { recursive: true, force: true });
         }

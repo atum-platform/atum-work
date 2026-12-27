@@ -21,6 +21,7 @@ import * as ApnsDeliveries from "../agentActivity/ApnsDeliveries.ts";
 import * as ApnsDeliveryQueue from "../agentActivity/ApnsDeliveryQueue.ts";
 import * as FcmDeliveryQueueConsumer from "../agentActivity/FcmDeliveryQueueConsumer.ts";
 import * as FcmDeliveryQueueSender from "../agentActivity/FcmDeliveryQueueSender.ts";
+import { layerAtumIdentityProvider } from "../auth/AtumAssertion.ts";
 import * as IdentityProvider from "../auth/IdentityProvider.ts";
 import * as CloudflareApiPause from "../environments/CloudflareApiPause.ts";
 import * as RelayConfiguration from "../Config.ts";
@@ -130,7 +131,9 @@ export const layer = Api.make(
       ? Redacted.make("")
       : yield* Config.Redacted("CLERK_SECRET_KEY");
     const clerkPublishableKey = atumEnabled ? "" : yield* Config.String("CLERK_PUBLISHABLE_KEY");
-    const clerkJwtAudience = atumEnabled ? "" : yield* Config.String("CLERK_JWT_AUDIENCE");
+    const clerkJwtAudience = atumAssertion
+      ? atumAssertion.audience
+      : yield* Config.String("CLERK_JWT_AUDIENCE");
     const clerkWebhookSigningSecret = atumEnabled
       ? undefined
       : Option.getOrUndefined(
@@ -266,7 +269,6 @@ export const layer = Api.make(
         ...(fcmServiceAccount ? { fcmServiceAccount } : {}),
         apns: apnsCredentials,
         apnsDeliveryJobSigningSecret: yield* apnsDeliveryJobSigningSecret,
-        ...(atumAssertion ? { atumAssertion } : {}),
         clerkSecretKey,
         clerkPublishableKey,
         clerkJwtAudience,
@@ -385,7 +387,9 @@ export const layer = Api.make(
           layerTunnelReleaseQueueSender,
         ),
       ),
-      Layer.provideMerge(IdentityProvider.layerClerk),
+      Layer.provideMerge(
+        atumAssertion ? layerAtumIdentityProvider(atumAssertion) : IdentityProvider.layerClerk,
+      ),
       Layer.provideMerge(layerDb),
       Layer.provideMerge(layerConfig),
     );

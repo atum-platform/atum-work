@@ -14,7 +14,7 @@ import {
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import * as DateTime from "effect/DateTime";
+import type * as DateTime from "effect/DateTime";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -22,72 +22,14 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
 import * as ServerSettings from "../serverSettings.ts";
-import * as WorkFileWriter from "../project/WorkFileWriter.ts";
-import * as WorkPanelService from "../project/WorkPanelService.ts";
-import { renameWorkStarterForTitle } from "../project/workStarterRename.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import type { OrchestratorV2Error } from "./Orchestrator.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import { forkInheritedRunOrdinals, ProjectionStoreThreadNotFoundError } from "./ProjectionStore.ts";
-import { isUntitledThreadTitle } from "./workUntitledThreadTitle.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 
 import { formatThreadTitleContext } from "@t3tools/provider-core/server/threadTitleContext";
 import { timeoutResponse } from "@t3tools/provider-core/server/textGenerationOperations";
-
-const DETERMINISTIC_FALLBACK_MAX_WORDS = 8;
-const DETERMINISTIC_FALLBACK_MAX_CHARS = 80;
-
-/**
- * Deterministic title fallback (first 8 words, trimmed at word boundary) used when title model
- * generation fails or returns a placeholder on an untitled thread so no session stays
- * "New thread" / "Untitled" after its first turn.
- */
-export function deriveDeterministicFallbackThreadTitle(
-  message: string,
-  attachments?: ReadonlyArray<Pick<ChatAttachment, "name">>,
-): string | undefined {
-  const cleanedLine = message
-    .replace(/\r\n/gu, "\n")
-    .split("\n")
-    .map((line) =>
-      line
-        .trim()
-        .replace(/^(?:#{1,6}\s+|[-*+]\s+|>\s+|\d+\.\s+)/u, "")
-        .replace(/`+/gu, "")
-        .trim(),
-    )
-    .filter(Boolean)
-    .join(" ");
-
-  let candidate = cleanedLine ?? "";
-  if (candidate.length === 0 && attachments !== undefined && attachments.length > 0) {
-    const firstName = attachments[0]?.name.trim() ?? "";
-    const base = firstName.split(/[\\/]/u).at(-1) ?? "";
-    const dot = base.lastIndexOf(".");
-    const stem = dot > 0 ? base.slice(0, dot) : base;
-    candidate = stem.replace(/[_-]+/gu, " ").trim();
-  }
-  const words = candidate
-    .replace(/\s+/gu, " ")
-    .trim()
-    .split(" ")
-    .filter((word) => word.length > 0)
-    .slice(0, DETERMINISTIC_FALLBACK_MAX_WORDS);
-  if (words.length === 0) return undefined;
-
-  let joined = words
-    .join(" ")
-    .replace(/[,;:]+$/u, "")
-    .trim();
-  if (joined.length > DETERMINISTIC_FALLBACK_MAX_CHARS) {
-    const slice = joined.slice(0, DETERMINISTIC_FALLBACK_MAX_CHARS);
-    const lastSpace = slice.lastIndexOf(" ");
-    joined = (lastSpace > 0 ? slice.slice(0, lastSpace) : slice).replace(/[,;:]+$/u, "").trim();
-  }
-  if (joined.length === 0 || isUntitledThreadTitle(joined)) return undefined;
-  return joined;
-}
 
 export class ThreadTitleRegenerationService extends Context.Service<
   ThreadTitleRegenerationService,
@@ -142,12 +84,6 @@ const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const textGeneration = yield* TextGeneration.TextGeneration;
   const fileSystem = yield* FileSystem.FileSystem;
-  const workFileWriter = Option.getOrUndefined(
-    yield* Effect.serviceOption(WorkFileWriter.WorkFileWriter),
-  );
-  const workPanel = Option.getOrUndefined(
-    yield* Effect.serviceOption(WorkPanelService.WorkPanelService),
-  );
 
   const complete = (input: {
     readonly threadId: ThreadId;
@@ -220,7 +156,6 @@ const make = Effect.gen(function* () {
   const execute: ThreadTitleRegenerationService["Service"]["execute"] = Effect.fn(
     "ThreadTitleRegenerationService.execute",
   )(function* (input) {
-    let deterministicFallbackTitle: string | undefined;
     const outcome: Outcome | { readonly status: "stale" } = yield* Effect.gen(function* () {
       const projection = yield* threads.getThreadRecords(
         input.threadId,
@@ -259,37 +194,6 @@ const make = Effect.gen(function* () {
           projection.messages.filter((message) => !message.streaming),
         );
       }
-      const settings = resolveProjectSettings(
-        yield* serverSettings.getSettings,
-        projection.thread.projectId,
-      ).settings;
-      const work = settings.atumSurfaceMode === "work";
-      const artifactTitle = projection.thread.titleRegeneration.workArtifactTitle;
-      if (artifactTitle !== undefined && !work) return { status: "unchanged" as const };
-      if (artifactTitle !== undefined) {
-        deterministicFallbackTitle = artifactTitle;
-        context = {
-          ...context,
-          message: `${context.message}\n\nPrimary artifact produced: "${artifactTitle}"`.trim(),
-        };
-      } else if (
-        work &&
-        projection.thread.titleRenamed !== true &&
-        (input.kind.type === "initial" || isUntitledThreadTitle(projection.thread.title))
-      ) {
-        const first = projection.messages
-          .filter((message) => message.role === "user" && !message.streaming)
-          .toSorted(
-            (a, b) => DateTime.toEpochMillis(a.createdAt) - DateTime.toEpochMillis(b.createdAt),
-          )[0];
-        if (first) {
-          deterministicFallbackTitle =
-            deriveDeterministicFallbackThreadTitle(
-              isAttachmentOnlyBootstrapPrompt(first.text) ? "" : first.text,
-              first.attachments,
-            ) ?? "Work session";
-        }
-      }
       // A deleted source should not cost the fork its title.
       const inherited = yield* forkSource(projection.thread).pipe(
         Effect.catchTags({
@@ -309,6 +213,10 @@ const make = Effect.gen(function* () {
           message: "This thread has no messages to title yet.",
         };
       }
+      const settings = resolveProjectSettings(
+        yield* serverSettings.getSettings,
+        projection.thread.projectId,
+      ).settings;
       // Storage cleanup removes worktrees but keeps the path; CLIs cannot spawn in a missing cwd.
       const worktreePath = projection.thread.worktreePath;
       const worktreeExists =
@@ -321,30 +229,13 @@ const make = Effect.gen(function* () {
         attachments: context.attachments,
         ...(input.kind.type === "regenerate" ? { previousTitle: projection.thread.title } : {}),
         ...(inherited === undefined ? {} : { forkSource: inherited }),
-        instructions:
-          artifactTitle === undefined
-            ? settings.threadTitleInstructions
-            : [
-                settings.threadTitleInstructions,
-                `Name this session cleanly after its settled artifact ("${artifactTitle}").`,
-              ]
-                .filter(Boolean)
-                .join("\n"),
+        instructions: settings.threadTitleInstructions,
         modelSelection: settings.textGenerationModelSelection,
-        threadModelSelection: projection.thread.modelSelection,
         projectId: projection.thread.projectId,
       });
       const generatedTitle = result.title.trim();
-      if (
-        generatedTitle === "New thread" ||
-        (work && (generatedTitle.length === 0 || isUntitledThreadTitle(generatedTitle)))
-      ) {
-        if (deterministicFallbackTitle !== undefined) {
-          return { status: "renamed" as const, title: deterministicFallbackTitle };
-        }
-        return { status: "unchanged" as const };
-      }
-      return input.kind.type === "regenerate" && generatedTitle === projection.thread.title.trim()
+      return generatedTitle === "New thread" ||
+        (input.kind.type === "regenerate" && generatedTitle === projection.thread.title.trim())
         ? { status: "unchanged" as const }
         : { status: "renamed" as const, title: result.title };
     }).pipe(
@@ -364,13 +255,7 @@ const make = Effect.gen(function* () {
               threadId: input.threadId,
               requestId: input.requestId,
               cause,
-            }).pipe(
-              Effect.as(
-                deterministicFallbackTitle !== undefined
-                  ? ({ status: "renamed" as const, title: deterministicFallbackTitle } as const)
-                  : ({ status: "failed" as const, message: failureMessage(cause) } as const),
-              ),
-            ),
+            }).pipe(Effect.as({ status: "failed" as const, message: failureMessage(cause) })),
       ),
     );
 
@@ -378,59 +263,9 @@ const make = Effect.gen(function* () {
       return;
     }
     yield* complete({ ...input, outcome });
-    if (outcome.status === "renamed" && workFileWriter !== undefined) {
-      yield* Effect.gen(function* () {
-        const shell = yield* threads.getThreadShell(input.threadId);
-        if (shell === null || shell.deletedAt !== null) return;
-        const settings = resolveProjectSettings(
-          yield* serverSettings.getSettings,
-          shell.projectId,
-        ).settings;
-        if (settings.atumSurfaceMode !== "work") return;
-        let workspaceRoot = shell.worktreePath;
-        if (workspaceRoot === null) {
-          const project = yield* projects.get(shell.projectId);
-          workspaceRoot = Option.isSome(project) ? project.value.workspaceRoot : null;
-        }
-        if (workspaceRoot === null) return;
-        yield* renameWorkStarterForTitle({
-          threadId: input.threadId,
-          workspaceRoot,
-          sessionTitle: outcome.title,
-          workFileWriter,
-          workPanel,
-        });
-      }).pipe(Effect.ignore);
-    }
   });
 
   return ThreadTitleRegenerationService.of({ execute });
-});
-
-// The native command receipt deduplicates concurrent settlements and survives restarts.
-// The outbox owns generation, so saving a document never waits for a title model.
-export const retitleForFirstArtifact = Effect.fn(
-  "ThreadTitleRegenerationService.retitleForFirstArtifact",
-)(function* (
-  threads: ThreadManagementService.ThreadManagementService["Service"],
-  input: {
-    readonly threadId: ThreadId;
-    readonly artifactTitle: string;
-  },
-) {
-  const title = input.artifactTitle.replace(/\s+/gu, " ").trim();
-  if (!title || isUntitledThreadTitle(title)) return false;
-  const result = yield* threads.dispatch({
-    type: "thread.metadata.update",
-    commandId: CommandId.make(`artifact-retitle:${input.threadId}:1`),
-    threadId: input.threadId,
-    regenerateTitle: true,
-    workArtifactTitle: title,
-  });
-  return (
-    !result.replayed &&
-    result.storedEvents.some(({ event }) => event.type === "thread.metadata-updated")
-  );
 });
 
 export const layer = Layer.effect(ThreadTitleRegenerationService, make);

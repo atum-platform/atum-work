@@ -1,6 +1,6 @@
 import type { ProviderDriverKind } from "@t3tools/contracts";
 
-import { antigravityUnattendedVersionRefusal } from "../provider/acp/AntigravityAcpSupport.ts";
+import { antigravityUnattendedVersionRefusal } from "../provider/Drivers/AtumAntigravityAcpSupport.ts";
 
 export function unattendedProviderRefusal(
   driver: ProviderDriverKind | undefined,

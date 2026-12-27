@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { acpCompatibilityKeys, assertWorkBrandText } from "@t3tools/shared/workBrandCheck";
 import { atumAcpPromptWithInstructions as t3AcpPromptWithInstructions } from "@t3tools/shared/workInstructions";
+import { AtumAdvertiseProgrammaticMcpFields } from "../atum/mcpToolkitOverlay.ts";
 import { WorkToolView } from "../mcp/WorkToolView.ts";
 import { ProviderInstanceId } from "@t3tools/contracts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -391,4 +392,57 @@ it.effect("advertises an Atum tool catalog and first-party instructions", () =>
       acpCompatibilityKeys,
     );
   }).pipe(Effect.provide(layerAtumAdvertisedTools)),
+);
+
+const layerAtumPlatformAdvertisedTools = McpHttpServer.layerTools.pipe(
+  Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+  Layer.provide(PullRequestSyncReactor.layer),
+  Layer.provide(layerPeersAndHandoff),
+  Layer.provide(Layer.succeed(AtumAdvertiseProgrammaticMcpFields, true)),
+);
+
+// The Atum platform relay reads `tools/list` on the non-Work `/mcp` endpoint and refuses to
+// launch, attach servers, or use the fast path unless these properties and the
+// `work-learning-v1` marker are advertised. `layerMcpTransport` turns this flag on there.
+it.effect("advertises the platform relay launch contract on the non-Work endpoint", () =>
+  Effect.gen(function* () {
+    const mcp = yield* McpServer.McpServer;
+    const advertised = (name: string) => {
+      const tool = mcp.tools.find((entry) => entry.tool.name === name)?.tool;
+      expect(tool, name).toBeDefined();
+      return {
+        description: tool?.description ?? "",
+        properties: Object.keys(
+          (tool?.inputSchema as { readonly properties?: Record<string, unknown> } | undefined)
+            ?.properties ?? {},
+        ),
+      };
+    };
+    const launch = advertised("t3_thread_launch");
+    expect(launch.properties).toEqual(
+      expect.arrayContaining([
+        "hidden",
+        "unattended",
+        "unattendedAgentTools",
+        "mcpServers",
+        "cloudBrowserRelay",
+      ]),
+    );
+    expect(launch.description).toContain("work-learning-v1");
+    expect(advertised("t3_thread_send").properties).toEqual(
+      expect.arrayContaining([
+        "mcpServers",
+        "cloudBrowserRelay",
+        "ensureModelSelection",
+        "returnNextPosition",
+      ]),
+    );
+    expect(advertised("t3_thread_wait").properties).toEqual(
+      expect.arrayContaining([
+        "wakeOnInterimAfterPosition",
+        "includeInterims",
+        "includeFinalMessage",
+      ]),
+    );
+  }).pipe(Effect.provide(layerAtumPlatformAdvertisedTools)),
 );

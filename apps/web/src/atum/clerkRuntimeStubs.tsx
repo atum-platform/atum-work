@@ -3,7 +3,7 @@ import { T } from "gt-react";
 import { LogInIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
-import { useConnectAuth } from "../cloud/connectAuth";
+import { useAtumAuth } from "../cloud/connectAuth";
 import { hasCloudPublicConfig } from "../cloud/publicConfig";
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "../components/ui/sidebar";
 
@@ -44,7 +44,7 @@ export function T3ConnectSidebarSignIn() {
 }
 
 function ConfiguredAtumSidebarSignIn() {
-  const { isLoaded, isSignedIn } = useConnectAuth();
+  const { isLoaded, isSignedIn } = useAtumAuth();
   if (!isLoaded || isSignedIn) return null;
   return (
     <SidebarMenu>

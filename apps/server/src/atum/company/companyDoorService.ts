@@ -40,6 +40,7 @@ import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import { sendToThreadWithCompanyActor } from "../workThreadManagementWrapper.ts";
 import { buildBoundedThreadProjection } from "../../orchestration-v2/threadHistoryPaging.ts";
 import * as OrchestrationEventStore from "../../persistence/OrchestrationEventStore.ts";
 import * as ServerSettings from "../../serverSettings.ts";
@@ -1811,20 +1812,18 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
             stampedAt: ticketClaims.stampedAt,
           };
 
-          const sendResult = yield* deps.threadManagement
-            .sendToThread({
-              projectId: eligible.thread.projectId,
-              threadId: typedThreadId,
-              commandId,
-              messageId: typedMessageId,
-              text,
-              attachments: [],
-              mode: "queue",
-              createdBy: "user",
-              creationSource: "mobile",
-              companyActor,
-            })
-            .pipe(
+          const sendResult = yield* sendToThreadWithCompanyActor(deps.threadManagement, {
+            projectId: eligible.thread.projectId,
+            threadId: typedThreadId,
+            commandId,
+            messageId: typedMessageId,
+            text,
+            attachments: [],
+            mode: "queue",
+            createdBy: "user",
+            creationSource: "mobile",
+            companyActor,
+          }).pipe(
               Effect.map((value) => ({ ok: true as const, value })),
               Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
             );

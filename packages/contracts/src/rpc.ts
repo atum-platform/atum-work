@@ -15,6 +15,8 @@ import {
   WorkPanelReportError,
   WorkPanelReportInput,
   WorkPanelReportResult,
+  WorkPanelStreamEvent,
+  WorkPanelSubscribeInput,
 } from "./workPanel.ts";
 import {
   OrchestrationV2SearchThreadError,
@@ -835,6 +837,7 @@ export const WS_METHODS = {
   subscribeAuthAccess: "subscribeAuthAccess",
   subscribeResourceTelemetry: "subscribeResourceTelemetry",
   workPanelReport: "work.panel.report",
+  workPanelSubscribe: "work.panel.subscribe",
   workPanelBrokerConnect: "work.panel.broker.connect",
   workPanelBrokerUpdateOpenFiles: "work.panel.broker.updateOpenFiles",
   workPanelBrokerRespond: "work.panel.broker.respond",
@@ -2796,6 +2799,13 @@ const WsWorkPanelReportRpc = Rpc.make(WS_METHODS.workPanelReport, {
   error: Schema.Union([WorkPanelReportError, EnvironmentAuthorizationError]),
 });
 
+const WsWorkPanelSubscribeRpc = Rpc.make(WS_METHODS.workPanelSubscribe, {
+  payload: WorkPanelSubscribeInput,
+  success: WorkPanelStreamEvent,
+  error: Schema.Union([WorkPanelReportError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
 const WsWorkPanelBrokerConnectRpc = Rpc.make(WS_METHODS.workPanelBrokerConnect, {
   payload: WorkPanelBrokerConnectInput,
   success: WorkPanelBrokerServerEvent,
@@ -3120,7 +3130,11 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2SubscribeThreadRpc,
   WsOrchestrationV2SubscribeCommandOutputRpc,
   WsOrchestrationV2SubscribePromptSuggestionRpc,
+).middleware(RpcScopeAuthorization);
+
+export const WorkWsRpcGroup = RpcGroup.make(
   WsWorkPanelReportRpc,
+  WsWorkPanelSubscribeRpc,
   WsWorkPanelBrokerConnectRpc,
   WsWorkPanelBrokerUpdateOpenFilesRpc,
   WsWorkPanelBrokerRespondRpc,
@@ -3128,3 +3142,5 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkFilesRestoreHistoryRpc,
   WsWorkDesignEditGrantRpc,
 ).middleware(RpcScopeAuthorization);
+
+export const AtumWsRpcGroup = WsRpcGroup.merge(WorkWsRpcGroup).middleware(RpcScopeAuthorization);

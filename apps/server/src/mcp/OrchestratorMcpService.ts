@@ -141,6 +141,10 @@ import {
   makeMcpAttachmentSender,
   type McpAttachmentSendError,
 } from "../atum/mcpSendStage.ts";
+import {
+  AtumWakeOnInterimAfterPosition,
+  didWakeOnInterim,
+} from "../atum/workThreadManagementWrapper.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as AttachmentClaims from "../orchestration-v2/AttachmentClaims.ts";
 import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
@@ -4475,11 +4479,16 @@ const make = Effect.gen(function* () {
           timeoutMs: waitTimeoutMs,
           ...(input.untilDelegatedWorkSettled === true ? { untilDelegatedWorkSettled: true } : {}),
           ...(input.untilOutput === true ? { untilOutput: true } : {}),
-          ...(input.wakeOnInterimAfterPosition === undefined
-            ? {}
-            : { wakeOnInterimAfterPosition: input.wakeOnInterimAfterPosition }),
         })
-        .pipe(Effect.mapError(threadManagementFailure));
+        .pipe(
+          input.wakeOnInterimAfterPosition === undefined
+            ? (effect) => effect
+            : Effect.provideService(
+                AtumWakeOnInterimAfterPosition,
+                input.wakeOnInterimAfterPosition,
+              ),
+          Effect.mapError(threadManagementFailure),
+        );
       const status = result.run === null ? "idle" : runOutcome(result.run);
       // A task's first run carries no task id; the child's untagged runs continue that task
       // until it has a result.
@@ -4512,7 +4521,7 @@ const make = Effect.gen(function* () {
           (request) => request.status === "pending" && request.responseCapability.type === "live",
         );
 
-      const shouldReadInterims = input.includeInterims === true || result.wokeOnInterim === true;
+      const shouldReadInterims = input.includeInterims === true || didWakeOnInterim(result);
       let interims: ReadonlyArray<OrchestratorMcpThreadTimelineItem> | undefined;
       let nextPosition: number | null | undefined;
       if (shouldReadInterims) {
@@ -4607,7 +4616,7 @@ const make = Effect.gen(function* () {
       let finalMessage: OrchestratorMcpThreadWaitFinalMessage | null | undefined;
       const isTerminal =
         !result.timedOut &&
-        result.wokeOnInterim !== true &&
+        !didWakeOnInterim(result) &&
         result.run !== null &&
         ThreadManagementService.isTerminalRunStatus(result.run.status);
       const finalRun =
@@ -4702,7 +4711,7 @@ const make = Effect.gen(function* () {
               resultRun: { runId: result.resultRun.id, status: runOutcome(result.resultRun) },
             }),
         ...(result.run?.output === undefined ? {} : { output: result.run.output.value }),
-        ...(result.wokeOnInterim === true ? { wokeOnInterim: true } : {}),
+        ...(didWakeOnInterim(result) ? { wokeOnInterim: true } : {}),
         ...(interims === undefined ? {} : { interims }),
         ...(nextPosition === undefined ? {} : { nextPosition }),
         ...(finalMessage === undefined ? {} : { finalMessage }),

@@ -39,6 +39,7 @@ import { describe } from "vite-plus/test";
 
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
 import * as RpcAuthorization from "../../auth/RpcAuthorization.ts";
+import { layerAtumRpcAuthorization } from "../rpcAuthorizationWrapper.ts";
 import * as SessionStore from "../../auth/SessionStore.ts";
 import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
 import * as AnalyticsService from "../../telemetry/AnalyticsService.ts";
@@ -330,7 +331,7 @@ it.effect("refuses a peer trust, forwarding and lasting credentials its scopes w
                 return { sequence: 1 };
               }),
             ),
-            RpcAuthorization.layer(AuthDesktopPeerClientScopes, undefined, {
+            layerAtumRpcAuthorization(AuthDesktopPeerClientScopes, undefined, {
               desktopPeer: peer
                 ? {
                     sessionId,

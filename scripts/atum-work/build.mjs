@@ -52,6 +52,8 @@ const env = Object.fromEntries(
 Object.assign(env, {
   APP_VERSION: version,
   VITE_ATUM_WORK_BUILD: "1",
+  // Release builds prune web .map files during staging anyway; skip generating them up front.
+  T3CODE_WEB_SOURCEMAP: "false",
   // No VITE_HOSTED_APP_CHANNEL: it makes the client a hosted static app that never connects
   // to the server serving it, so Work would open on "No computer connected".
   VITE_RELEASE_CHANNEL: "stable",

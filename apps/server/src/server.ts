@@ -95,7 +95,15 @@ import {
   wrapAuthenticatedAuthForAtum,
 } from "./atum/desktopBootstrapHttp.ts";
 import { wrapMcpSessionRegistryForAtum } from "./atum/mcpSessionRegistryWrapper.ts";
+import { wrapKeybindingsForAtum } from "./atum/keybindingsWrapper.ts";
+import {
+  layerAtumMcpClientAuthenticator,
+  wrapMcpOAuthForAtum,
+} from "./atum/mcpOAuthConsentWrapper.ts";
+import { layerAtumInstallationGate } from "./atum/providerInstallationGateWrapper.ts";
 import { wrapServerEnvironmentForAtum } from "./atum/serverEnvironmentWrapper.ts";
+import { wrapServerSettingsForAtum } from "./atum/serverSettingsWrapper.ts";
+import { wrapTextGenerationForAtum } from "./atum/textGenerationWrapper.ts";
 import {
   layerWorkBrowserApiCors,
   layerWorkDesignEditMiddleware,
@@ -122,7 +130,11 @@ import * as SecretCheck from "./secrets/SecretCheck.ts";
 import * as SecretResolver from "./secrets/SecretResolver.ts";
 import * as ProviderInstanceRegistryHydration from "./provider/ProviderInstanceRegistryHydration.ts";
 import { BUILT_IN_DRIVERS } from "./provider/builtInDrivers.ts";
+import { installAtumAcpRegistryDriver } from "./provider/Drivers/AtumAcpRegistryDriver.ts";
+import { installAtumAntigravityDriver } from "./provider/Drivers/AtumAntigravityDriver.ts";
 import { installAtumKiroDriver } from "./provider/Drivers/AtumKiroDriver.ts";
+import { installAtumOpenCodeDriver } from "./provider/Drivers/AtumOpenCodeDriver.ts";
+import { installAtumPiDriver } from "./provider/Drivers/AtumPiDriver.ts";
 import * as ProviderHostPathWatcher from "./provider/ProviderHostPathWatcher.ts";
 import * as ProjectSettingsOverrideSweep from "./provider/ProjectSettingsOverrideSweep.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
@@ -372,7 +384,7 @@ const layerManagedPolicyAndCompanyMode = CompanyProfile.layerServerPolicyAndComp
 const layerSharedCompanyDoorTunnelRegistry = layerCompanyDoorTunnelHandlerRegistry;
 
 const layerServerSettings = wrapServerSettingsForCompanyMode(
-  ServerSettings.layer.pipe(Layer.provide(ServerSecretStore.layer)),
+  wrapServerSettingsForAtum(ServerSettings.layer.pipe(Layer.provide(ServerSecretStore.layer))),
 ).pipe(
   Layer.provideMerge(layerManagedPolicyAndCompanyMode),
   Layer.provideMerge(SqlitePersistence.layerConfig),
@@ -580,7 +592,11 @@ const layerGitManager = GitManager.layer.pipe(
   Layer.provideMerge(WorktreeSetupTracker.layer),
   Layer.provideMerge(GitVcsDriver.layer),
   Layer.provideMerge(layerSourceControlProviderRegistry),
-  Layer.provideMerge(TextGeneration.layer.pipe(Layer.provide(layerSourceControlProviderRegistry))),
+  Layer.provideMerge(
+    wrapTextGenerationForAtum(TextGeneration.layer).pipe(
+      Layer.provide(layerSourceControlProviderRegistry),
+    ),
+  ),
 );
 
 const layerGit = Layer.empty.pipe(
@@ -939,7 +955,9 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   Layer.provideMerge(layerVcs),
   Layer.provideMerge(Layer.mergeAll(layerTerminal, layerPreview, layerDevice)),
   Layer.provideMerge(HistoryReads.layer.pipe(Layer.provideMerge(layerPersistence))),
-  Layer.provideMerge(Layer.mergeAll(Keybindings.layer, UsageLimitSources.layer)),
+  Layer.provideMerge(
+    Layer.mergeAll(wrapKeybindingsForAtum(Keybindings.layer), UsageLimitSources.layer),
+  ),
   Layer.provideMerge(wrapProviderRegistryFreshness(ProviderRegistry.layer)),
   Layer.provideMerge(
     Layer.merge(
@@ -947,6 +965,10 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
         Layer.unwrap(
           Effect.gen(function* () {
             installAtumKiroDriver(BUILT_IN_DRIVERS);
+            installAtumAntigravityDriver(BUILT_IN_DRIVERS);
+            installAtumAcpRegistryDriver(BUILT_IN_DRIVERS);
+            installAtumOpenCodeDriver(BUILT_IN_DRIVERS);
+            installAtumPiDriver(BUILT_IN_DRIVERS);
             const companyMode = yield* CompanyMode.CompanyMode;
             const base = ProviderInstanceRegistryHydration.layer.pipe(
               Layer.provide(SqlitePersistence.layerConfig),
@@ -965,7 +987,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ),
   // One gate for the server, below hydration so the Claude adapter sees it: layers memoize by
   // reference, so the runtime layer shares it.
-  Layer.provideMerge(ProviderInstallationGate.layer),
+  Layer.provideMerge(layerAtumInstallationGate),
   // Provider hydration builds the Claude runner, which reports agents to the same scanner the
   // terminal and preview layers share.
   Layer.provideMerge(layerPortScanner),
@@ -1066,7 +1088,7 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.mergeAll(
     HttpApiBuilder.layer(EnvironmentHttpApi).pipe(
       Layer.provide(AuthHttp.layer),
-      Layer.provide(McpOAuthHttp.layer.pipe(Layer.provide(McpOAuth.layer))),
+      Layer.provide(McpOAuthHttp.layer.pipe(Layer.provide(wrapMcpOAuthForAtum(McpOAuth.layer)))),
       Layer.provide(PeerClientPairingHttp.layer.pipe(Layer.provide(PeerClientPairing.layerIssuer))),
       Layer.provide(CloudHttp.layer),
       Layer.provide(OrchestrationHttp.layer),
@@ -1132,7 +1154,7 @@ const layerMakeRoutes = Layer.mergeAll(
             ProviderAdapterRegistry.layerFromProviderInstanceRegistry,
           ),
         ),
-        Layer.provide(McpOAuth.layerMcpClientAuthenticator),
+        Layer.provide(layerAtumMcpClientAuthenticator),
         Layer.provide(ProjectionStoreV2.layer),
         Layer.provide(McpLaunchReceipts.layer),
       );

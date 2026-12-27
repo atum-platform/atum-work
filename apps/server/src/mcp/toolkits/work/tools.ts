@@ -83,7 +83,7 @@ export const WorkPanelStateTool = Tool.make("work_panel_state", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
   .annotate(Tool.OpenWorld, false)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenOutsideWorkThreads);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 export const WorkOpenFileTool = Tool.make("work_open_file", {
   description:
@@ -146,7 +146,7 @@ export const WorkOpenFileTool = Tool.make("work_open_file", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, false)
   .annotate(Tool.OpenWorld, false)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenOutsideWorkThreads);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 export const WorkCommitFileTool = Tool.make("work_commit_file", {
   description:
@@ -209,7 +209,7 @@ export const WorkCommitFileTool = Tool.make("work_commit_file", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
   .annotate(Tool.OpenWorld, false)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenOutsideWorkThreads);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const WorkLiveEditFailureCode = Schema.Literals([
   "STALE_TARGET",
@@ -311,7 +311,7 @@ export const WorkLiveEditTool = Tool.make("work_live_edit", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
   .annotate(Tool.OpenWorld, false)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenOutsideWorkThreads);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const PptxInspectSuccess = Schema.Struct({
   format: Schema.Literal("pptx"),
@@ -400,7 +400,7 @@ export const WorkOfficeInspectTool = Tool.make("work_office_inspect", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
   .annotate(Tool.OpenWorld, false)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenOutsideWorkThreads);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 export const WorkOfficeRenderPreviewTool = Tool.make("work_office_render_preview", {
   description:
@@ -440,7 +440,7 @@ export const WorkOfficeRenderPreviewTool = Tool.make("work_office_render_preview
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
   .annotate(Tool.OpenWorld, false)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenOutsideWorkThreads);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 export const WorkDeliverableSaveTool = Tool.make("work_deliverable_save", {
   description:
@@ -481,7 +481,7 @@ export const WorkDeliverableSaveTool = Tool.make("work_deliverable_save", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, false)
   .annotate(Tool.OpenWorld, false)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenOutsideWorkThreads);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 export const WorkToolkit = Toolkit.make(
   WorkPanelStateTool,

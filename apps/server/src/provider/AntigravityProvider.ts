@@ -184,36 +184,6 @@ export function buildAntigravityModelsFromSession(
   });
 }
 
-/**
- * A running thread reports the catalog as that one session sees it (a resumed or just-switched
- * session can list only its own model). That is a view of the account's models, not the account's
- * catalog, so it can add or refresh models but never removes one, and it never moves the default.
- * Only the catalog probe, which has no workspace, replaces the list.
- */
-export function mergeAntigravityModels(
-  previous: ReadonlyArray<ServerProviderModel>,
-  reported: ReadonlyArray<ServerProviderModel>,
-): ReadonlyArray<ServerProviderModel> {
-  if (previous.length === 0) return reported;
-  const keepDefault = previous.some((model) => model.isDefault);
-  const adopt = (model: ServerProviderModel, prior?: ServerProviderModel): ServerProviderModel => {
-    if (!keepDefault) return model;
-    const { isDefault: _isDefault, aliases: _aliases, ...rest } = model;
-    return prior?.isDefault
-      ? { ...rest, isDefault: true, ...(prior.aliases ? { aliases: prior.aliases } : {}) }
-      : rest;
-  };
-  const latest = new Map(reported.map((model) => [model.slug, model]));
-  const known = new Set(previous.map((model) => model.slug));
-  return [
-    ...previous.map((prior) => {
-      const model = latest.get(prior.slug);
-      return model ? adopt(model, prior) : prior;
-    }),
-    ...reported.filter((model) => !known.has(model.slug)).map((model) => adopt(model)),
-  ];
-}
-
 function nativeCommands(
   commands: ReadonlyArray<EffectAcpSchema.AvailableCommand>,
 ): ReadonlyArray<ServerProviderSlashCommand> {
@@ -686,14 +656,11 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
             ...(email && !draft.usageLimits?.needsUsageAccess ? { email } : {}),
           },
           checkedAt: updatedAt,
-          models: (() => {
-            const reported = buildAntigravityModelsFromSession(
-              started.sessionSetupResult,
-              thinkingLevels,
-              { defaultModel: defaultModelSlug, authoritative, supportsAudioInput },
-            );
-            return cwd === undefined ? reported : mergeAntigravityModels(draft.models, reported);
-          })(),
+          models: buildAntigravityModelsFromSession(started.sessionSetupResult, thinkingLevels, {
+            defaultModel: defaultModelSlug,
+            authoritative,
+            supportsAudioInput,
+          }),
           supportedRuntimeModes,
           supportsTextGeneration,
           ...(isOtherAccount(draft, email) ? { usageLimits: undefined } : {}),
@@ -750,21 +717,18 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
 
   const onConfigOptionsUpdated = Effect.fn("AntigravityProvider.onConfigOptionsUpdated")(function* (
     configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption>,
-    update?: string | { readonly cwd?: string; readonly fromCatalogProbe?: boolean },
+    update?: { readonly fromCatalogProbe?: boolean },
   ) {
-    const cwd = typeof update === "string" ? update : update?.cwd;
     // Only catalog probes report a model's default level; live sessions carry per-thread overrides.
-    const authoritative = typeof update === "object" && update?.fromCatalogProbe === true;
+    const authoritative = update?.fromCatalogProbe === true;
     observeThinkingLevels(configOptions, authoritative);
     yield* SubscriptionRef.updateSome(metadata, (state) => {
       if (state.draft.auth.status !== "authenticated") return Option.none();
-      const reported = buildAntigravityModelsFromSession({ configOptions }, thinkingLevels, {
+      const models = buildAntigravityModelsFromSession({ configOptions }, thinkingLevels, {
         defaultModel: defaultModelSlug,
         authoritative,
         supportsAudioInput: state.supportsAudioInput,
       });
-      const models =
-        cwd === undefined ? reported : mergeAntigravityModels(state.draft.models, reported);
       if (Equal.equals(state.draft.models, models)) return Option.none();
       return Option.some({ ...state, draft: { ...state.draft, models } });
     });

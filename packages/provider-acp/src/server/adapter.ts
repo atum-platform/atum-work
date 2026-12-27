@@ -38,6 +38,7 @@ import {
   parseGoalCommand,
   type TurnTokenUsage,
 } from "@t3tools/contracts";
+import { atumProviderName, resolveAtumCanonicalModelSlug } from "@t3tools/shared/atumModels";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { AgentScope, AgentScopeThreadId } from "@t3tools/shared/AgentScope";
 import { parseGrepOutput } from "@t3tools/shared/grepOutput";
@@ -59,6 +60,7 @@ import { SpawnExecutableResolution } from "@t3tools/shared/shell";
 import { FILE_HEADERS_ONLY, formatPatch, structuredPatch } from "diff";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -134,6 +136,7 @@ import {
   attachCompanyAcpApprovalMark,
   buildManagedAcpCommandApprovalMark,
   clearCompanyAcpApprovalMark,
+  COMPANY_MANAGED_ACP_INSTANCE_ID,
   readExpectedCompanyEvidenceDigest,
   verifyLiveCompanyApprovalEvidenceDigest,
   type CompanyAcpCommandApprovalMark,
@@ -2882,6 +2885,15 @@ function shouldPersistToolUpdate(
   return persist;
 }
 
+/**
+ * Forces HTTP MCP server advertisement for ACP Registry adapters (such as Hermes ACP) without
+ * modifying upstream `packages/provider-acp-registry/src/server/mcpTransport.ts`.
+ */
+export const AtumForceAcpHttpMcp = Context.Reference<boolean>(
+  "@t3tools/provider-acp/server/adapter/AtumForceAcpHttpMcp",
+  { defaultValue: () => false },
+);
+
 export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: AcpAdapterOptions) {
   const random = yield* SecureRandom.SecureRandom;
   const fileSystem = yield* FileSystem.FileSystem;
@@ -2901,7 +2913,20 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
   const host = yield* ProviderHost.ProviderHost;
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   yield* mcpSessions.recoversToolResultImages(options.instanceId);
-  const { flavor, selfInvocation: self } = options;
+  const { flavor: rawFlavor, selfInvocation: self } = options;
+  const forceHttpMcp = yield* AtumForceAcpHttpMcp;
+  const isAtumManaged = atumProviderName(options.instanceId, rawFlavor.driver) !== undefined;
+  const isPrimaryCompanyManagedAcp = String(options.instanceId) === COMPANY_MANAGED_ACP_INSTANCE_ID;
+  const flavor: AcpAdapterFlavor = {
+    ...rawFlavor,
+    ...(rawFlavor.mcpOverHttp === undefined && forceHttpMcp ? { mcpOverHttp: true } : {}),
+    ...(rawFlavor.resolveModelId === undefined && isAtumManaged
+      ? { resolveModelId: (selection) => resolveAtumCanonicalModelSlug(selection.model) }
+      : {}),
+    ...(rawFlavor.companyManagedCommandEvidence === undefined && isPrimaryCompanyManagedAcp
+      ? { companyManagedCommandEvidence: true }
+      : {}),
+  };
   const callLauncher = yield* writeAcpMcpCallLauncher(host.paths.stateDir);
   const resolveExecutable = yield* SpawnExecutableResolution;
   const hostPlatform = yield* HostProcess.Platform;

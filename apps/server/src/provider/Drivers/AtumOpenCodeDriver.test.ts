@@ -11,6 +11,8 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import { ProviderHost } from "@t3tools/provider-core/server/ProviderHost";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
+import * as OpenCodeRuntime from "@t3tools/provider-opencode/server/OpenCodeRuntime";
+import * as OpenCode2Client from "@t3tools/provider-opencode/server/v2/OpenCode2Client";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -20,9 +22,36 @@ import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as HttpClient from "effect/http/HttpClient";
 
-import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
-import * as OpenCode2Client from "./v2/OpenCode2ClientService.ts";
-import { OpenCodeDriver } from "./driver.ts";
+import { AtumOpenCodeDriver, verifyOpenRouterFreeServerProcess } from "./AtumOpenCodeDriver.ts";
+
+type PolicyClient = Parameters<typeof verifyOpenRouterFreeServerProcess>[0];
+
+const policyClient = (plugins: ReadonlyArray<{ id: string; status: string }>) => {
+  const connected: Array<string> = [];
+  const client = {
+    connect: (input: { readonly baseUrl: string }) => {
+      connected.push(input.baseUrl);
+      return Effect.succeed({
+        client: {
+          model: { list: () => Effect.succeed({ data: [] }) },
+          plugin: {
+            list: () =>
+              Effect.succeed({
+                data: plugins.map(({ id, status }) => ({ id, state: { status } })),
+              }),
+          },
+        },
+      });
+    },
+  } as unknown as PolicyClient;
+  return { client, connected };
+};
+
+const sessionServer = (version: string) => ({
+  url: "http://127.0.0.1:4096",
+  serverPassword: "secret",
+  version,
+});
 
 const reachedServer = (operation: string) =>
   Effect.fail(
@@ -50,17 +79,30 @@ const layer = Layer.mergeAll(
     ProviderEventLoggers.NoOpProviderEventLoggers,
   ),
   Layer.succeed(OpenCodeRuntime.OpenCodeRuntime, openCode2Runtime),
-  Layer.effectDiscard(
-    OpenCode2Client.makeLazy.pipe(
-      Effect.flatMap((client) =>
-        client.connect({ baseUrl: "http://127.0.0.1:4096", password: "" }),
-      ),
-      Effect.provideService(HttpClient.HttpClient, noHttp),
-    ),
-  ),
 ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
-it.layer(layer, { excludeTestServices: true })("OpenRouter Free (Atum)", (it) => {
+it.layer(layer, { excludeTestServices: true })("OpenRouter Free (AtumOpenCodeDriver)", (it) => {
+  it.effect("verifies the pricing policy on the exact server process that was started", () =>
+    Effect.gen(function* () {
+      const active = policyClient([{ id: "atum.openrouter-free", status: "active" }]);
+      yield* verifyOpenRouterFreeServerProcess(active.client, sessionServer("2.3.2"), "/work");
+      assert.deepEqual(active.connected, ["http://127.0.0.1:4096"]);
+
+      for (const [plugins, version] of [
+        [[], "2.3.2"],
+        [[{ id: "atum.openrouter-free", status: "error" }], "2.3.2"],
+        [[{ id: "atum.openrouter-free", status: "active" }], "2.4.0"],
+      ] as const) {
+        const error = yield* verifyOpenRouterFreeServerProcess(
+          policyClient(plugins).client,
+          sessionServer(version),
+          "/work",
+        ).pipe(Effect.flip);
+        assert.equal(error.detail, "OpenRouter Free could not verify its pricing policy.");
+      }
+    }),
+  );
+
   it.effect("accepts a 2.3 patch but leaves the server off before the first connection", () =>
     Effect.gen(function* () {
       const { paths } = yield* ProviderHost;
@@ -86,12 +128,12 @@ it.layer(layer, { excludeTestServices: true })("OpenRouter Free (Atum)", (it) =>
           return reachedServer("start");
         },
       };
-      const provider = yield* OpenCodeDriver.create({
+      const provider = yield* AtumOpenCodeDriver.create({
         instanceId: ProviderInstanceId.make("openrouter-free"),
         displayName: undefined,
         environment: [],
         enabled: true,
-        config: OpenCodeDriver.defaultConfig(),
+        config: AtumOpenCodeDriver.defaultConfig(),
       }).pipe(
         Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, runtime),
         Effect.provideService(HttpClient.HttpClient, noHttp),

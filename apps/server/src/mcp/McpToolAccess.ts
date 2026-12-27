@@ -25,7 +25,6 @@ import {
   type DispatchModeRefusal,
 } from "../orchestration-v2/DispatchModeLimit.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
-import { guardAtumToolHandler } from "../atum/mcpToolkitOverlay.ts";
 import * as ToolFailures from "./ToolFailures.ts";
 import {
   assertFullAccessNamingLink,
@@ -453,7 +452,6 @@ const linksUnavailable = new OrchestratorMcpFailure({
 const THREAD_ONLY = new Set<unknown>([
   McpInvocationContext.hiddenFromOutsideClients,
   McpInvocationContext.hiddenWithoutBackgroundWait,
-  McpInvocationContext.hiddenOutsideWorkThreads,
 ]);
 
 /**
@@ -497,12 +495,6 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const target = PeerForwarding.remoteTarget(scope, environmentId);
         if (target === undefined) return yield* here(params);
-        if ("mcpServers" in params && params.mcpServers !== undefined) {
-          return yield* new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message: "Thread MCP credentials must be sent directly to the target environment.",
-          });
-        }
         if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
         yield* (remote as RemoteCheck<typeof params>)(params);
         if (Option.isNone(forwarding)) return yield* linksUnavailable;
@@ -515,12 +507,10 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
   }
   // The MCP result of a declared failure is its message, so its code is noted here for analytics.
   for (const [name, handle] of Object.entries(handlers)) {
-    const guarded = guardAtumToolHandler(
-      name,
-      handle as (params: unknown) => Effect.Effect<unknown, Tool.Failure<Tools[keyof Tools]>>,
-    );
     handlers[name] = (params: unknown) =>
-      guarded(params).pipe(
+      (handle as (params: unknown) => Effect.Effect<unknown, Tool.Failure<Tools[keyof Tools]>>)(
+        params,
+      ).pipe(
         Effect.tapError(
           Effect.fnUntraced(function* (error) {
             const failure = yield* ToolFailures.ToolCallFailure;

@@ -614,9 +614,14 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
       { concurrency: 2 },
     );
 
-    const welcomeBase = yield* resolveWelcomeBase;
-    const environment = yield* serverEnvironment.getDescriptor;
-    const legacyMigrationThreadCount = yield* legacyV1ThreadImporter.pendingThreadCount;
+    const { welcomeBase, environment, legacyMigrationThreadCount } = yield* Effect.all(
+      {
+        welcomeBase: resolveWelcomeBase,
+        environment: serverEnvironment.getDescriptor,
+        legacyMigrationThreadCount: legacyV1ThreadImporter.pendingThreadCount,
+      },
+      { concurrency: "unbounded" },
+    );
     if (legacyMigrationThreadCount > 0) {
       yield* lifecycleEvents.publish({
         version: 1,

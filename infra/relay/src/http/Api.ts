@@ -75,7 +75,6 @@ import * as EnvironmentLinks from "../environments/EnvironmentLinks.ts";
 import * as HeldHooks from "../hooks/HeldHooks.ts";
 import * as HookInbox from "../hooks/HookInbox.ts";
 import * as LiveActivities from "../agentActivity/LiveActivities.ts";
-import { verifyAtumAssertion } from "../auth/AtumAssertion.ts";
 import * as RelayConfiguration from "../Config.ts";
 import * as AgentActivityPublisher from "../agentActivity/AgentActivityPublisher.ts";
 import * as EnvironmentConnector from "../environments/EnvironmentConnector.ts";
@@ -1282,9 +1281,7 @@ export const layerTokenApi = HttpApiBuilder.group(
           scope: args.payload.scope,
         });
         yield* Effect.annotateCurrentSpan({
-          "relay.auth.mode": config.atumAssertion
-            ? "atum_assertion_exchange"
-            : "clerk_bearer_token_exchange",
+          "relay.auth.mode": "clerk_bearer_token_exchange",
           "relay.oauth.client_id": args.payload.client_id,
           "relay.oauth.scopes": args.payload.scope,
         });
@@ -1292,23 +1289,11 @@ export const layerTokenApi = HttpApiBuilder.group(
           return yield* new HttpApiError.Unauthorized({});
         }
 
-        const verified = yield* (
-          config.atumAssertion
-            ? verifyAtumAssertion(config.atumAssertion, args.payload.subject_token).pipe(
-                Effect.mapError((cause) => new ClerkTokenVerificationFailed({ cause })),
-                Effect.map(({ sub }) => ({ sub })),
-              )
-            : verifyClerkBearerToken(identityProvider, args.payload.subject_token).pipe(
-                Effect.flatMap((verified) =>
-                  verified.sub && hasExpectedClerkAudience(verified.aud, config.clerkJwtAudience)
-                    ? Effect.succeed({ sub: verified.sub })
-                    : Effect.fail(
-                        new ClerkTokenVerificationFailed({ cause: "missing_relay_audience" }),
-                      ),
-                ),
-              )
+        const verified = yield* verifyClerkBearerToken(
+          identityProvider,
+          args.payload.subject_token,
         ).pipe(Effect.catch(() => relayAuthInvalidError("invalid_bearer")));
-        if (!verified.sub) {
+        if (!verified.sub || !hasExpectedClerkAudience(verified.aud, config.clerkJwtAudience)) {
           return yield* relayAuthInvalidError("invalid_bearer");
         }
         const proofKeyThumbprint = yield* requireDpopProof().pipe(
@@ -1984,21 +1969,15 @@ export function verifyRelayClientBearerToken(
   identityProvider: IdentityProvider.IdentityProvider["Service"],
   token: string,
 ) {
-  if (config.atumAssertion) {
-    return verifyAtumAssertion(config.atumAssertion, token).pipe(
-      Effect.mapError((cause) => new ClerkTokenVerificationFailed({ cause })),
-      Effect.map(({ sub, mode }) => ({ sub, mode: mode as string })),
-    );
-  }
   return verifyClerkBearerToken(identityProvider, token).pipe(
     Effect.flatMap((verified) =>
       verified.sub && hasExpectedClerkAudience(verified.aud, config.clerkJwtAudience)
-        ? Effect.succeed({ sub: verified.sub, mode: "clerk_session_bearer" as string })
+        ? Effect.succeed({ sub: verified.sub, mode: "clerk_session_bearer" as const })
         : Effect.fail(new ClerkTokenVerificationFailed({ cause: "missing_relay_audience" })),
     ),
     Effect.catch(() =>
       verifyClerkOAuthBearerToken(identityProvider, token).pipe(
-        Effect.map((verified) => ({ ...verified, mode: "clerk_oauth_bearer" as string })),
+        Effect.map((verified) => ({ ...verified, mode: "clerk_oauth_bearer" as const })),
       ),
     ),
   );

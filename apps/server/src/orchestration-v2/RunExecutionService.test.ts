@@ -37,6 +37,11 @@ import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
+import {
+  AtumPendingRunStart,
+  wrapRunExecutionServiceForAtum,
+} from "../atum/workRunExecutionWrapper.ts";
+import { AtumTurnExtraAppContext } from "../atum/workAppContextWrapper.ts";
 import * as DelegateLaunches from "./DelegateLaunches.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
@@ -84,7 +89,13 @@ it.effect(
           driver,
           events: Stream.empty,
           startTurn: (input: ProviderAdapter.ProviderAdapterTurnInput) =>
-            Deferred.succeed(started, input).pipe(Effect.asVoid),
+            Effect.flatMap(AtumTurnExtraAppContext, (extra) => {
+              const merged = [...(input.appContext ?? []), ...extra];
+              return Deferred.succeed(
+                started,
+                merged.length === 0 ? input : { ...input, appContext: merged },
+              );
+            }).pipe(Effect.asVoid),
         } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime,
         run: {
           id: runId,
@@ -113,20 +124,23 @@ it.effect(
           createdBy: "user",
           creationSource: "web",
         },
-        activePanelContext: {
-          isOpen: true,
-          activeSurfaceId: "file:pitch.pptx",
-          activeFile: { relativePath: "pitch.pptx", slideIndex: 2, slideCount: 9 },
-          openFilePaths: ["pitch.pptx", "notes.md"],
-        },
-        workPresentation: true,
         modelSelection: { instanceId: providerInstanceId, model: "gpt-5.4" },
         runtimePolicy: {
           runtimeMode: "full-access",
           interactionMode: "default",
           cwd: "/work/deck-folder",
         },
-      });
+      }).pipe(
+        Effect.provideService(AtumPendingRunStart, {
+          activePanelContext: {
+            isOpen: true,
+            activeSurfaceId: "file:pitch.pptx",
+            activeFile: { relativePath: "pitch.pptx", slideIndex: 2, slideCount: 9 },
+            openFilePaths: ["pitch.pptx", "notes.md"],
+          },
+          workPresentation: true,
+        }),
+      );
 
       const input = yield* Deferred.await(started);
       assert.deepEqual(
@@ -138,7 +152,7 @@ it.effect(
       assert.include(input.appContext?.[1]?.text ?? "", "detected: pptx");
     }).pipe(
       Effect.provide(
-        RunExecutionService.layer.pipe(
+        wrapRunExecutionServiceForAtum(RunExecutionService.layer).pipe(
           Layer.provide(
             Layer.mergeAll(
               PreviewAgentActivity.layer,
@@ -189,7 +203,13 @@ it.effect(
           driver,
           events: Stream.empty,
           startTurn: (input: ProviderAdapter.ProviderAdapterTurnInput) =>
-            Deferred.succeed(started, input).pipe(Effect.asVoid),
+            Effect.flatMap(AtumTurnExtraAppContext, (extra) => {
+              const merged = [...(input.appContext ?? []), ...extra];
+              return Deferred.succeed(
+                started,
+                merged.length === 0 ? input : { ...input, appContext: merged },
+              );
+            }).pipe(Effect.asVoid),
         } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime,
         run: {
           id: runId,
@@ -218,26 +238,29 @@ it.effect(
           createdBy: "user",
           creationSource: "web",
         },
-        activePanelContext: {
-          isOpen: true,
-          activeSurfaceId: "file:pitch.pptx",
-          activeFile: { relativePath: "pitch.pptx", slideIndex: 2, slideCount: 9 },
-          openFilePaths: ["pitch.pptx", "notes.md"],
-        },
-        workPresentation: false,
         modelSelection: { instanceId: providerInstanceId, model: "gpt-5.4" },
         runtimePolicy: {
           runtimeMode: "full-access",
           interactionMode: "default",
           cwd: "/work/api-repo",
         },
-      });
+      }).pipe(
+        Effect.provideService(AtumPendingRunStart, {
+          activePanelContext: {
+            isOpen: true,
+            activeSurfaceId: "file:pitch.pptx",
+            activeFile: { relativePath: "pitch.pptx", slideIndex: 2, slideCount: 9 },
+            openFilePaths: ["pitch.pptx", "notes.md"],
+          },
+          workPresentation: false,
+        }),
+      );
 
       const input = yield* Deferred.await(started);
       assert.isUndefined(input.appContext);
     }).pipe(
       Effect.provide(
-        RunExecutionService.layer.pipe(
+        wrapRunExecutionServiceForAtum(RunExecutionService.layer).pipe(
           Layer.provide(
             Layer.mergeAll(
               PreviewAgentActivity.layer,

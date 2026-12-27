@@ -814,6 +814,14 @@
       "types": "./src/toolActivityCopy.ts",
       "import": "./src/toolActivityCopy.ts"
     },
+    "./atumToolActivityCopy": {
+      "types": "./src/atumToolActivityCopy.ts",
+      "import": "./src/atumToolActivityCopy.ts"
+    },
+    "./atumUsageLimits": {
+      "types": "./src/atumUsageLimits.ts",
+      "import": "./src/atumUsageLimits.ts"
+    },
     "./promptLinksCopy": {
       "types": "./src/promptLinksCopy.ts",
       "import": "./src/promptLinksCopy.ts"

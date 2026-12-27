@@ -470,27 +470,46 @@ export const signMacArchiveContents = Effect.fn("signMacArchiveContents")(functi
     .map((entry) => path.join(input.contentDir, entry));
 
   // Strip local symbols (-x keeps all global/N-API exports) from staged native addons/helpers
-  // before codesign, leaving the Node SEA executable untouched so its embedded blob stays intact.
-  for (const target of libraries) {
-    yield* runCommand(
-      ChildProcess.make("strip", ["-x", target]),
-      `strip -x ${path.relative(input.contentDir, target)}`,
-    );
-  }
+  // before codesign (parallelized with concurrency 4), leaving the Node SEA executable untouched
+  // so its embedded blob stays intact.
+  yield* Effect.forEach(
+    libraries,
+    (target) =>
+      runCommand(
+        ChildProcess.make("strip", ["-x", target]),
+        `strip -x ${path.relative(input.contentDir, target)}`,
+      ),
+    { concurrency: 4, discard: true },
+  );
 
-  for (const target of [...libraries, input.executablePath]) {
-    yield* runCommand(
-      ChildProcess.make("codesign", [
-        "--force",
-        "--sign",
-        identity,
-        ...(identity === "-" ? [] : ["--options", "runtime", "--timestamp"]),
-        ...(target === input.executablePath ? ["--entitlements", entitlements] : []),
-        target,
-      ]),
-      `codesign ${path.relative(input.contentDir, target)}`,
-    );
-  }
+  yield* Effect.forEach(
+    libraries,
+    (target) =>
+      runCommand(
+        ChildProcess.make("codesign", [
+          "--force",
+          "--sign",
+          identity,
+          ...(identity === "-" ? [] : ["--options", "runtime", "--timestamp"]),
+          target,
+        ]),
+        `codesign ${path.relative(input.contentDir, target)}`,
+      ),
+    { concurrency: 4, discard: true },
+  );
+
+  yield* runCommand(
+    ChildProcess.make("codesign", [
+      "--force",
+      "--sign",
+      identity,
+      ...(identity === "-" ? [] : ["--options", "runtime", "--timestamp"]),
+      "--entitlements",
+      entitlements,
+      input.executablePath,
+    ]),
+    `codesign ${path.relative(input.contentDir, input.executablePath)}`,
+  );
   if (identity === "-") {
     yield* Effect.log("[cli-archive] Signed ad hoc (no T3CODE_CLI_MAC_SIGN_IDENTITY).");
     return;
@@ -764,13 +783,21 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
       "tar (zip)",
     );
   } else {
+    // Use parallel pigz -9 when installed on PATH for faster tarball compression, falling back to gzip -9.
+    const hasPigz = yield* runCommand(
+      ChildProcess.make("sh", ["-c", "command -v pigz >/dev/null"]),
+      "detect pigz",
+    ).pipe(
+      Effect.as(true),
+      Effect.orElseSucceed(() => false),
+    );
     // npm rejects Linux hardlink entries; macOS pnpm clones and bsdtar lacks this flag.
     yield* runCommand(
       ChildProcess.make(
         "tar",
         [
           ...(input.platform === "linux" ? ["--hard-dereference"] : []),
-          "-czf",
+          ...(hasPigz ? ["--use-compress-program=pigz -9", "-cf"] : ["-czf"]),
           archivePath,
           "-C",
           stageRoot,
@@ -783,7 +810,7 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
           },
         },
       ),
-      "tar (gzip)",
+      hasPigz ? "tar (pigz -9)" : "tar (gzip)",
     );
   }
   const stat = yield* fs.stat(archivePath);

@@ -28,6 +28,7 @@ import * as WorkFileWriter from "./project/WorkFileWriter.ts";
 import * as WorkPanelBroker from "./project/WorkPanelBroker.ts";
 import * as WorkPanelService from "./project/WorkPanelService.ts";
 import { renameWorkStarterForTitle } from "./project/workStarterRename.ts";
+import { launchAtumThreadIntake } from "./atum/workThreadLaunchWrapper.ts";
 import { isUntitledThreadTitle } from "./orchestration-v2/workUntitledThreadTitle.ts";
 import {
   filterHiddenWorkHistoryEntries,
@@ -155,10 +156,11 @@ import {
   WorkFilesHistoryError,
   WorkPanelBrokerRpcError,
   WorkPanelReportError,
+  type WorkPanelStreamEvent,
   type TerminalMetadataStreamEvent,
   type PullRequestRef,
   WS_METHODS,
-  WsRpcGroup,
+  AtumWsRpcGroup,
 } from "@t3tools/contracts";
 import {
   HttpRouter,
@@ -323,7 +325,9 @@ import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import { DESKTOP_PEER_PAIRING_SUBJECT } from "./atum/desktopPeer/protocol.ts";
 import { requiredScopeForDeviceList, rpcAuthorizationError } from "./auth/RpcAuthorization.ts";
-import * as RpcAuthorization from "./auth/RpcAuthorization.ts";
+import { DesktopPeerSessionManager } from "./atum/desktopPeer/sessionStoreWrapper.ts";
+import { layerAtumRpcAuthorization } from "./atum/rpcAuthorizationWrapper.ts";
+import { makeAtumRpcInstrumentationLayer } from "./atum/workRpcInstrumentationWrapper.ts";
 import * as RpcInstrumentation from "./observability/RpcInstrumentation.ts";
 import * as ProcessDiagnostics from "./diagnostics/ProcessDiagnostics.ts";
 import * as ProcessResourceMonitor from "./diagnostics/ProcessResourceMonitor.ts";
@@ -1234,7 +1238,7 @@ function projectFileFailureContext(
 const PROVIDER_STATUS_DEBOUNCE_MS = 200;
 
 // Middleware added later wraps middleware added earlier, so instrumentation wraps authorization.
-const ServerWsRpcGroup = WsRpcGroup.middleware(RpcInstrumentation.RpcInstrumentation);
+const ServerWsRpcGroup = AtumWsRpcGroup.middleware(RpcInstrumentation.RpcInstrumentation);
 
 type ServerWsRpc = RpcGroup.Rpcs<typeof ServerWsRpcGroup>;
 const serverWsRpcs = Array.from(ServerWsRpcGroup.requests.values());
@@ -1564,48 +1568,11 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
     preloadAdapter?: ProviderRegistry.ProviderRegistry["Service"]["preloadAdapter"],
   ) {
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
-    const workPanelService = yield* Effect.serviceOption(WorkPanelService.WorkPanelService);
-    const workFileWriter = yield* Effect.serviceOption(WorkFileWriter.WorkFileWriter);
-    const projectsService = yield* Effect.serviceOption(ProjectService.ProjectService);
-    const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
     const dedupeBodies = input.acceptDedupedBodies === true;
     const textDeltas = input.acceptTextDeltas === true;
     const compactItemBodies = input.acceptCompactItemBodies === true;
     const pruneOffWindowMessages =
       input.acceptBoundedSnapshot === true && input.acceptPrunedOffWindowMessages === true;
-    const withWorkPanelEvents = <E, R>(
-      stream: Stream.Stream<OrchestrationV2ThreadStreamItem, E, R>,
-    ): Stream.Stream<OrchestrationV2ThreadStreamItem, E, R> =>
-      Option.isNone(workPanelService)
-        ? stream
-        : Stream.merge(
-            stream,
-            Stream.merge(
-              Stream.merge(
-                workPanelService.value.subscribeOpenFile(input.threadId).pipe(
-                  Stream.map((request): OrchestrationV2ThreadStreamItem => ({
-                    kind: "work-panel-open",
-                    request,
-                  })),
-                ),
-                workPanelService.value.subscribeRenamed(input.threadId).pipe(
-                  Stream.map((event): OrchestrationV2ThreadStreamItem => ({
-                    kind: "work-panel-renamed",
-                    event,
-                  })),
-                ),
-              ),
-              workPanelService.value
-                .subscribeState(input.threadId, initialWorkPanelState?.revision ?? 0, startRename)
-                .pipe(
-                  Stream.map((state): OrchestrationV2ThreadStreamItem => ({
-                    kind: "work-panel-state",
-                    state,
-                  })),
-                ),
-            ),
-            { haltStrategy: "left" },
-          );
     // Replay, snapshot, and live tail share one encoder and deduper: each must see every delivered record.
     // Compact after delta encoding: a settling item's final chunk must match its full streamed text.
     const withLiveDedupe = <E, R>(stream: Stream.Stream<OrchestrationV2ThreadStreamItem, E, R>) => {
@@ -1613,11 +1580,9 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
       const compacted = compactItemBodies
         ? Stream.map(withDeltas, compactThreadStreamItemForWire)
         : withDeltas;
-      return withWorkPanelEvents(
-        dedupeBodies
-          ? Stream.suspend(() => Stream.map(compacted, makeLiveBodyDeduper()))
-          : compacted,
-      );
+      return dedupeBodies
+        ? Stream.suspend(() => Stream.map(compacted, makeLiveBodyDeduper()))
+        : compacted;
     };
     const applicationEvents = yield* OrchestrationEventStore.OrchestrationEventStore;
 
@@ -1687,78 +1652,15 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
         );
     });
 
-    // Pre-W2 titled Work sessions rename any remaining default starter file on first open after W2 (§4.3 item 1).
-    // Fork in the background and memoize per writer+thread so thread open never blocks on filesystem stat/rename I/O.
-    const startRename = Effect.gen(function* () {
-      if (Option.isNone(workFileWriter) || Option.isNone(serverSettings)) return;
-      const writer = workFileWriter.value;
-      const checks = checkedWorkStarterRenameThreadsByWriter.get(writer) ?? {
-        pending: new Set<ThreadId>(),
-        checked: new Set<ThreadId>(),
-      };
-      checkedWorkStarterRenameThreadsByWriter.set(writer, checks);
-      const { pending, checked } = checks;
-      if (pending.has(input.threadId) || checked.has(input.threadId)) return;
-      pending.add(input.threadId);
-      yield* Effect.gen(function* () {
-        const shell = yield* threadManagement.getThreadShell(input.threadId);
-        if (shell === null || shell.deletedAt !== null || isUntitledThreadTitle(shell.title)) {
-          return;
-        }
-        const settings = resolveProjectSettings(
-          yield* serverSettings.value.getSettings,
-          shell.projectId,
-        ).settings;
-        if (settings.atumSurfaceMode !== "work") return;
-        let workspaceRoot = shell.worktreePath;
-        if (workspaceRoot === null && Option.isSome(projectsService)) {
-          const project = yield* projectsService.value.getById(shell.projectId);
-          workspaceRoot = Option.isSome(project) ? project.value.workspaceRoot : null;
-        }
-        if (workspaceRoot === null) return;
-        yield* renameWorkStarterForTitle({
-          threadId: input.threadId,
-          workspaceRoot,
-          sessionTitle: shell.title,
-          workFileWriter: writer,
-          workPanel: Option.getOrUndefined(workPanelService),
-        });
-        if (checked.size >= 512) checked.clear();
-        checked.add(input.threadId);
-      }).pipe(
-        Effect.catchCause(() =>
-          Effect.logWarning("Work starter rename failed. The next open will retry.", {
-            threadId: input.threadId,
-          }),
-        ),
-        Effect.ensuring(Effect.sync(() => pending.delete(input.threadId))),
-      );
-    }).pipe(Effect.forkDetach, Effect.asVoid);
-    if (Option.isNone(workPanelService)) yield* startRename;
-
-    const initialWorkPanelState = Option.isSome(workPanelService)
-      ? yield* workPanelService.value.getState(input.threadId)
-      : undefined;
-
     // The marker shares the initial chunk, so RPC sends it without waiting for an Ack.
     const initialThenLive = (
       items: ReadonlyArray<OrchestrationV2ThreadStreamItem>,
       liveAfterSequence: number,
     ) => {
-      const initialItems: ReadonlyArray<OrchestrationV2ThreadStreamItem> =
-        initialWorkPanelState === undefined
-          ? items
-          : [
-              ...items,
-              {
-                kind: "work-panel-state" as const,
-                state: initialWorkPanelState,
-              },
-            ];
       return rpcInitialItems(
         input.requestCompletionMarker === true
-          ? [...initialItems, { kind: "synchronized" as const }]
-          : initialItems,
+          ? [...items, { kind: "synchronized" as const }]
+          : items,
       ).pipe(Stream.concat(eventStreamFrom(liveAfterSequence)), withLiveDedupe);
     };
 
@@ -3051,7 +2953,8 @@ export const layerAuthAccessWsRpc = (currentSessionId: AuthSessionId) =>
     Effect.gen(function* () {
       const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
       const bootstrapCredentials = yield* PairingGrantStore.PairingGrantStore;
-      const sessions = yield* SessionStore.SessionStore;
+      const desktopPeerSessionsOpt = yield* Effect.serviceOption(DesktopPeerSessionManager);
+  const sessions = yield* SessionStore.SessionStore;
       const loadAuthAccessSnapshot = () =>
         Effect.all({
           pairingLinks: serverAuth.listPairingLinks(),
@@ -4100,7 +4003,7 @@ export const layerWsRpc = (
                         projectId: input.projectId,
                         workspaceStrategy,
                       });
-                      return yield* ThreadMessageIntake.launchThread({
+                      return yield* launchAtumThreadIntake({
                         ...(projectCheckStartedAt && { projectCheckStartedAt }),
                         commandId: input.commandId,
                         ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
@@ -4264,6 +4167,106 @@ export const layerWsRpc = (
             return trackWorkPanelConnection(connectionId).pipe(
               Effect.andThen(workPanelService.value.reportState(connectionId, input)),
               Effect.map((result) => ({ ...result, connectionId })),
+            );
+          },
+          [WS_METHODS.workPanelSubscribe]: (input, metadata) => {
+            if (Option.isNone(workPanelService)) {
+              return Stream.fail(
+                new WorkPanelReportError({
+                  code: "unavailable",
+                  message: "Work panel service is unavailable.",
+                }),
+              );
+            }
+            const panel = workPanelService.value;
+            const connectionId = workPanelConnectionId(metadata);
+            const startRename = Effect.gen(function* () {
+              if (Option.isNone(workFileWriter)) return;
+              const writer = workFileWriter.value;
+              const checks = checkedWorkStarterRenameThreadsByWriter.get(writer) ?? {
+                pending: new Set<ThreadId>(),
+                checked: new Set<ThreadId>(),
+              };
+              checkedWorkStarterRenameThreadsByWriter.set(writer, checks);
+              const { pending, checked } = checks;
+              if (pending.has(input.threadId) || checked.has(input.threadId)) return;
+              pending.add(input.threadId);
+              yield* Effect.gen(function* () {
+                const shell = yield* threadManagement.getThreadShell(input.threadId);
+                if (
+                  shell === null ||
+                  shell.deletedAt !== null ||
+                  isUntitledThreadTitle(shell.title)
+                ) {
+                  return;
+                }
+                const settings = resolveProjectSettings(
+                  yield* serverSettings.getSettings,
+                  shell.projectId,
+                ).settings;
+                if (settings.atumSurfaceMode !== "work") return;
+                let workspaceRoot = shell.worktreePath;
+                if (workspaceRoot === null) {
+                  const project = yield* projectService.getById(shell.projectId);
+                  workspaceRoot = Option.isSome(project) ? project.value.workspaceRoot : null;
+                }
+                if (workspaceRoot === null) return;
+                yield* renameWorkStarterForTitle({
+                  threadId: input.threadId,
+                  workspaceRoot,
+                  sessionTitle: shell.title,
+                  workFileWriter: writer,
+                  workPanel: panel,
+                });
+                if (checked.size >= 512) checked.clear();
+                checked.add(input.threadId);
+              }).pipe(
+                Effect.catchCause(() =>
+                  Effect.logWarning("Work starter rename failed. The next open will retry.", {
+                    threadId: input.threadId,
+                  }),
+                ),
+                Effect.ensuring(Effect.sync(() => pending.delete(input.threadId))),
+              );
+            }).pipe(Effect.forkDetach, Effect.asVoid);
+
+            return Stream.unwrap(
+              Effect.gen(function* () {
+                yield* trackWorkPanelConnection(connectionId);
+                const initialState = yield* panel.getState(input.threadId);
+                const liveStream: Stream.Stream<WorkPanelStreamEvent> = Stream.merge(
+                  Stream.merge(
+                    panel.subscribeOpenFile(input.threadId).pipe(
+                      Stream.map((request): WorkPanelStreamEvent => ({
+                        kind: "work-panel-open",
+                        request,
+                      })),
+                    ),
+                    panel.subscribeRenamed(input.threadId).pipe(
+                      Stream.map((event): WorkPanelStreamEvent => ({
+                        kind: "work-panel-renamed",
+                        event,
+                      })),
+                    ),
+                  ),
+                  panel
+                    .subscribeState(input.threadId, initialState?.revision ?? 0, startRename)
+                    .pipe(
+                      Stream.map((state): WorkPanelStreamEvent => ({
+                        kind: "work-panel-state",
+                        state,
+                      })),
+                    ),
+                );
+                const initialEvents: ReadonlyArray<WorkPanelStreamEvent> =
+                  initialState === undefined
+                    ? [{ kind: "synchronized" }]
+                    : [
+                        { kind: "work-panel-state", state: initialState },
+                        { kind: "synchronized" },
+                      ];
+                return Stream.concat(Stream.fromIterable(initialEvents), liveStream);
+              }),
             );
           },
           [WS_METHODS.workPanelBrokerConnect]: (input, metadata) => {
@@ -5606,7 +5609,8 @@ export const makeWsRoute = <E, R>(
         );
       }
       const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
-      const sessions = yield* SessionStore.SessionStore;
+      const desktopPeerSessionsOpt = yield* Effect.serviceOption(DesktopPeerSessionManager);
+  const sessions = yield* SessionStore.SessionStore;
       const analytics = yield* AnalyticsService.AnalyticsService;
       const session = yield* serverAuth.authenticateWebSocketUpgrade(request, "rpc").pipe(
         Effect.catchIf(EnvironmentAuth.isServerAuthCredentialError, (error) =>
@@ -5633,7 +5637,7 @@ export const makeWsRoute = <E, R>(
         url.value.searchParams.get(SOCKET_ACK_WINDOW_QUERY_PARAM),
       );
       const middleware = Layer.merge(
-        RpcAuthorization.layer(
+        layerAtumRpcAuthorization(
           session.scopes,
           (method, payload) => {
             // Anonymous product signal: the feature and its enum variant,
@@ -5652,17 +5656,18 @@ export const makeWsRoute = <E, R>(
           },
           {
             subject: session.subject,
-            ...(session.subject === DESKTOP_PEER_PAIRING_SUBJECT
+            ...(session.subject === DESKTOP_PEER_PAIRING_SUBJECT &&
+            Option.isSome(desktopPeerSessionsOpt)
               ? {
                   desktopPeer: {
                     sessionId: session.sessionId,
-                    markThreads: sessions.markDesktopPeerThreads,
+                    markThreads: desktopPeerSessionsOpt.value.markDesktopPeerThreads,
                   },
                 }
               : {}),
           },
         ),
-        RpcInstrumentation.makeRpcInstrumentationLayer({
+        makeAtumRpcInstrumentationLayer({
           userAgent: request.headers["user-agent"],
           surface: clientAnalyticsProps.surface,
         }),

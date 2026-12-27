@@ -76,13 +76,7 @@ import {
   resolveAntigravityInstanceDirectories,
   type AntigravityAuthConfig,
 } from "../antigravityAuthSupport.ts";
-import { prepareUnattendedAntigravityProfile } from "../antigravityUnattendedAuthSupport.ts";
-import {
-  antigravityUnattendedVersionRefusal,
-  makeAntigravityAcpRuntime,
-  readAntigravityProfileMcpNames,
-  type AntigravityAcpRuntimeInput,
-} from "../acp/AntigravityAcpSupport.ts";
+import type { AntigravityAcpRuntimeInput } from "../acp/AntigravityAcpSupport.ts";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import type { ServerProviderDraft } from "@t3tools/provider-core/server/snapshotProbe";
 import {
@@ -631,7 +625,6 @@ export const AntigravityDriver: ProviderDriver<
     const prepareSpawn = Effect.fn("AntigravityDriver.prepareSpawn")(function* (
       cwd: string,
       baseEnv: NodeJS.ProcessEnv,
-      unattended?: { readonly allowedMcpServerNames: ReadonlyArray<string> },
       profileMcpLogFile?: string,
     ): Effect.fn.Return<
       {
@@ -681,56 +674,6 @@ export const AntigravityDriver: ProviderDriver<
             : cause,
         ),
       );
-      const effectiveProfile = unattended
-        ? yield* Effect.gen(function* () {
-            const unattendedTempParent = path.join(profile.acpDirectory, "tmp");
-            yield* fileSystem
-              .makeDirectory(unattendedTempParent, { recursive: true, mode: 0o700 })
-              .pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new ProviderSetupError({
-                      instanceId,
-                      operation: "start",
-                      detail: "Could not create an Antigravity runtime temp directory.",
-                      cause,
-                    }),
-                ),
-              );
-            const runtimeTempDirectory = yield* Effect.acquireRelease(
-              fileSystem
-                .makeTempDirectory({ directory: unattendedTempParent, prefix: "run-" })
-                .pipe(
-                  Effect.mapError(
-                    (cause) =>
-                      new ProviderSetupError({
-                        instanceId,
-                        operation: "start",
-                        detail: "Could not create an Antigravity runtime temp directory.",
-                        cause,
-                      }),
-                  ),
-                ),
-              (directory) =>
-                fileSystem
-                  .remove(directory, { recursive: true, force: true })
-                  .pipe(
-                    Effect.catch(() =>
-                      Effect.logWarning("Could not remove an Antigravity runtime temp directory."),
-                    ),
-                  ),
-            );
-            return yield* prepareUnattendedAntigravityProfile({
-              profile,
-              auth,
-              allowedMcpServerNames: unattended.allowedMcpServerNames,
-              runtimeTempDirectory,
-            }).pipe(
-              Effect.provideService(FileSystem.FileSystem, fileSystem),
-              Effect.provideService(Path.Path, path),
-            );
-          })
-        : profile;
       // Read after the profile is prepared: on Windows that copies the user's current mcp_config.json.
       const { readAntigravityProfileMcpNames } = yield* loadAcpSupport;
       const profileMcpNames = yield* readAntigravityProfileMcpNames(profileDirectory).pipe(
@@ -752,7 +695,7 @@ export const AntigravityDriver: ProviderDriver<
         profileMcpNames,
         spawn: buildAntigravityAcpSpawnInput({
           installation: executable,
-          profile: effectiveProfile,
+          profile,
           cwd,
           baseEnv,
           auth,
@@ -822,23 +765,11 @@ export const AntigravityDriver: ProviderDriver<
       // `buildAntigravityAcpSpawnInput` sets `extendEnv: false`, so thread variables only reach the
       // agent's shell through `baseEnv`.
       const { processEnvironment: threadEnvironment, profileMcpLogFile, ...runtimeInput } = input;
-      const allowedUnattendedMcpServerNames = runtimeInput.unattended
-        ? Array.from(
-            new Set(
-              [...(runtimeInput.httpMcpServers ?? []), ...(runtimeInput.mcpServers ?? [])]
-                .map((server) => server.name)
-                .filter((name): name is string => typeof name === "string"),
-            ),
-          )
-        : [];
       const { executable, spawn, profileMcpNames } = yield* prepareSpawn(
         runtimeInput.cwd,
-        runtimeInput.unattended || threadEnvironment === undefined
+        threadEnvironment === undefined
           ? processEnvironment
           : { ...processEnvironment, ...threadEnvironment },
-        runtimeInput.unattended
-          ? { allowedMcpServerNames: allowedUnattendedMcpServerNames }
-          : undefined,
         profileMcpLogFile,
       );
       const { makeAntigravityAcpRuntime } = yield* loadAcpSupport;
@@ -857,15 +788,6 @@ export const AntigravityDriver: ProviderDriver<
           ? yield* externalExecutableIdentity(executable.executablePath)
           : undefined;
         const version = (yield* runtime.initialize()).agentInfo?.version;
-        if (runtimeInput.unattended) {
-          const unattendedVersionRefusal = antigravityUnattendedVersionRefusal(version);
-          if (unattendedVersionRefusal !== undefined) {
-            return yield* new AcpErrors.AcpTransportError({
-              detail: unattendedVersionRefusal,
-              cause: unattendedVersionRefusal,
-            });
-          }
-        }
         const refused = yield* runtimeIncompatibility(executable, version);
         // An unversioned or late handshake cannot supersede a known version.
         if (version && identity && attempt > completedExternalAttempt) {
@@ -1293,11 +1215,11 @@ export const AntigravityDriver: ProviderDriver<
       planSelectionTransition: (transition) => Effect.succeed(acpSelectionTransition(transition)),
       loadModule: () =>
         Promise.all([
-          import("../../orchestration-v2/Adapters/AtumAntigravityAdapter.ts"),
+          import("../../orchestration-v2/Adapters/AntigravityAdapter.ts"),
           import("@t3tools/provider-acp/server/nativeLogging"),
         ]),
       create: Effect.fn("AntigravityDriver.createAdapter")(function* ([
-        { makeAtumAntigravityAdapter: makeAntigravityAdapter },
+        { makeAntigravityAdapter },
         { makeAcpNativeLoggerFactory },
       ]) {
         const makeNativeLogger = yield* makeAcpNativeLoggerFactory();

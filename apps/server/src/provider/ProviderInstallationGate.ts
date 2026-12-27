@@ -2,14 +2,10 @@ import type { ProviderInstanceId } from "@t3tools/contracts";
 import type { ProviderMaintenanceCapabilities } from "@t3tools/provider-core/server/maintenanceResolver";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
-import * as Duration from "effect/Duration";
-import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
-import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
-import * as Schedule from "effect/Schedule";
-import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Schedule from "effect/Schedule";
 import * as Semaphore from "effect/Semaphore";
 
 import { fileInstallingMarker } from "./providerMaintenanceCommandCoordinator.ts";
@@ -29,24 +25,6 @@ interface InstanceGate {
 }
 
 const ROOM_PERMITS = Number.MAX_SAFE_INTEGER;
-
-/**
- * Turns hold the room for their whole run, which can be long or wait on new work on the same
- * installation (a parent turn awaiting a delegated child). An update therefore excludes new work
- * only this long while it waits for running work to finish, then steps aside and reports busy.
- */
-export const DEFAULT_UPDATE_DRAIN_TIMEOUT = Duration.seconds(30);
-
-export class ProviderInstallationBusyError extends Schema.TaggedError<ProviderInstallationBusyError>()(
-  "ProviderInstallationBusyError",
-  {
-    instanceIds: Schema.Array(Schema.String),
-  },
-) {
-  override get message(): string {
-    return "Provider work is still running on this installation. The update will be retried once it finishes.";
-  }
-}
 
 /** One driver's CLI at one location; a `null` location matches the driver's CLI anywhere. */
 export interface Installation {
@@ -73,20 +51,14 @@ export class ProviderInstallationGate extends Context.Service<
       session?: RunningSession,
     ) => Effect.Effect<A, E, R>;
     /**
-     * Holds the instance's installation until the caller's scope closes, for work that outlives one
-     * effect (a provider turn). Waits like `execute` while an update runs or waits.
-     */
-    readonly hold: (instanceId: ProviderInstanceId) => Effect.Effect<void, never, Scope.Scope>;
-    /**
      * Runs an installation update after the instances' in-flight work, excluding new work. Naming
-     * the `installation` also holds back new work on other T3 servers on this machine. Fails with
-     * `ProviderInstallationBusyError`, without running it, when that work outlasts the drain.
+     * the `installation` also holds back new work on other T3 servers on this machine.
      */
     readonly update: <A, E, R>(
       instanceIds: ReadonlyArray<ProviderInstanceId>,
       effect: Effect.Effect<A, E, R>,
       installation?: LocatedInstallation | null,
-    ) => Effect.Effect<A, E | ProviderInstallationBusyError, R>;
+    ) => Effect.Effect<A, E, R>;
     /** Names the installation an instance runs, so `execute` can wait for another server's update. */
     readonly setInstallationResolver: (
       resolve: (instanceId: ProviderInstanceId) => Effect.Effect<Installation | null>,
@@ -129,21 +101,7 @@ export const launchedInstallation = (
   return found ? installingIdentity(capabilities) : installation(capabilities, null);
 };
 
-export const make = (
-  markerOrOptions?:
-    | InstallingMarker
-    | { readonly updateDrainTimeout?: Duration.Input },
-  maybeOptions?: { readonly updateDrainTimeout?: Duration.Input },
-) => {
-  const marker =
-    markerOrOptions !== undefined && "isInstalling" in markerOrOptions
-      ? markerOrOptions
-      : fileInstallingMarker();
-  const options =
-    markerOrOptions !== undefined && !("isInstalling" in markerOrOptions)
-      ? markerOrOptions
-      : maybeOptions;
-  const drainTimeout = options?.updateDrainTimeout ?? DEFAULT_UPDATE_DRAIN_TIMEOUT;
+export const make = (marker: InstallingMarker) => {
   // Instances are few and configured, so their gates are kept for the server's lifetime.
   const gates = new Map<ProviderInstanceId, InstanceGate>();
   const gateFor = (instanceId: ProviderInstanceId) =>
@@ -192,15 +150,6 @@ export const make = (
     );
   });
 
-  const hold = Effect.fn("ProviderInstallationGate.hold")(function* (
-    instanceId: ProviderInstanceId,
-  ) {
-    const gate = yield* gateFor(instanceId);
-    yield* gate.turnstile.withPermits(1)(Effect.void);
-    // Takes the permit and registers its release in one step, so an interrupt cannot leak it.
-    yield* gate.room.takeScoped(1);
-  });
-
   const update = Effect.fn("ProviderInstallationGate.update")(function* <A, E, R>(
     instanceIds: ReadonlyArray<ProviderInstanceId>,
     effect: Effect.Effect<A, E, R>,
@@ -221,31 +170,13 @@ export const make = (
         yield* Deferred.succeed(session.requestIdleRelease, undefined);
       for (const session of sessions) yield* Deferred.await(session.closed);
     });
-    // Permits drained before a timeout stay in `drainScope`, so stepping aside returns them all.
-    const drainThenRun: Effect.Effect<A, E | ProviderInstallationBusyError, R> =
-      Effect.acquireUseRelease(
-        Scope.make(),
-        (drainScope) =>
-          Effect.gen(function* () {
-            const drained = yield* Effect.forEach(
-              instanceGates,
-              (gate) => gate.room.takeScoped(ROOM_PERMITS),
-              { discard: true },
-            ).pipe(
-              Effect.provideService(Scope.Scope, drainScope),
-              Effect.timeoutOption(drainTimeout),
-            );
-            if (Option.isNone(drained)) {
-              return yield* new ProviderInstallationBusyError({ instanceIds: [...instanceIds] });
-            }
-            yield* drainSessions;
-            return yield* marked;
-          }),
-        (drainScope) => Scope.close(drainScope, Exit.void),
-      );
+    const drained = instanceGates.reduceRight(
+      (inner, gate) => gate.room.withPermits(ROOM_PERMITS)(inner),
+      Effect.andThen(drainSessions, marked),
+    );
     return yield* instanceGates.reduceRight(
       (inner, gate) => gate.turnstile.withPermits(1)(inner),
-      drainThenRun,
+      drained,
     );
   });
 
@@ -256,7 +187,7 @@ export const make = (
       resolveInstallation = resolve;
     });
 
-  return ProviderInstallationGate.of({ execute, hold, update, setInstallationResolver });
+  return ProviderInstallationGate.of({ execute, update, setInstallationResolver });
 };
 
 export const layer = Layer.sync(ProviderInstallationGate, () => make(fileInstallingMarker()));

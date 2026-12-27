@@ -5,7 +5,6 @@
  */
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
-  createEnvironmentRpcCommand,
   isAtomCommandInterrupted,
   runAtomCommand,
   squashAtomCommandFailure,
@@ -21,8 +20,8 @@ import {
 import { createContext, useContext } from "react";
 import { create } from "zustand";
 
-import { connectionAtomRuntime } from "../connection/runtime";
 import { appAtomRegistry } from "../rpc/atomRegistry";
+import { createWorkRpcCommand } from "./workRpcClient";
 
 export interface WorkHistoryTarget {
   readonly environmentId: EnvironmentId;
@@ -62,11 +61,11 @@ export interface WorkHistoryTransport {
 }
 
 const makeCommands = () => ({
-  list: createEnvironmentRpcCommand(connectionAtomRuntime, {
+  list: createWorkRpcCommand({
     label: "environment-data:work:history-list",
     tag: WS_METHODS.workFilesListHistory,
   }),
-  restore: createEnvironmentRpcCommand(connectionAtomRuntime, {
+  restore: createWorkRpcCommand({
     label: "environment-data:work:history-restore",
     tag: WS_METHODS.workFilesRestoreHistory,
   }),

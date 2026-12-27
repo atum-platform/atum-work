@@ -1,9 +1,20 @@
+import * as Schema from "effect/Schema";
+
 /**
  * `atum.work-desktop-peer/1`: one signed-in Atum Desktop opens Work and Code on another Mac of the
  * same owner. The target Mac's Desktop verifies the caller's assertion; this server only trades an
  * approved assertion for a short-lived one-time pairing credential that `POST /oauth/token` takes.
  * See docs/atum/work-desktop-peer-1217.md.
  */
+export class DesktopPeerUnavailableError extends Schema.TaggedError<DesktopPeerUnavailableError>()(
+  "DesktopPeerUnavailableError",
+  {},
+) {
+  override get message(): string {
+    return "This Mac's Desktop could not confirm the peer's access.";
+  }
+}
+
 export const DESKTOP_PEER_PROTOCOL = "atum.work-desktop-peer/1" as const;
 export const DESKTOP_PEER_EXCHANGE_PATH = "/api/atum/desktop-peer/exchange" as const;
 /** Route on Desktop's loopback connector (the listener the phone door also asks). */

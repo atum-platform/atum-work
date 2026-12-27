@@ -5,7 +5,7 @@ import {
   antigravitySupportsUnattended,
   antigravityUnattendedPermissionDisposition,
   antigravityUnattendedVersionRefusal,
-} from "./AntigravityAcpSupport.ts";
+} from "../Drivers/AtumAntigravityAcpSupport.ts";
 
 describe("Antigravity unattended ACP isolation", () => {
   it("denies every tool in tool-free unattended sessions and admits only verified relay MCP calls when attached", () => {

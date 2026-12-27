@@ -22,11 +22,11 @@ import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as HostPowerMonitor from "../background/HostPowerMonitor.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { buildAntigravityModelsFromSession } from "./AntigravityProvider.ts";
 import {
-  buildAntigravityModelsFromSession,
-  makeAntigravityProvider,
+  makeAtumAntigravityProvider,
   mergeAntigravityModels,
-} from "./AntigravityProvider.ts";
+} from "./Drivers/AtumAntigravityAcpSupport.ts";
 import * as ProviderHostLive from "./ProviderHostLive.ts";
 
 const decodeSettings = Schema.decodeSync(AntigravitySettings);
@@ -122,7 +122,7 @@ const makeHarness = Effect.fn("makeAntigravityProviderAtumHarness")(function* ()
   const probe = yield* Ref.make<Effect.Effect<EffectAcpSchema.InitializeResponse, ProbeError>>(
     Deferred.await(initialProbe),
   );
-  const provider = yield* makeAntigravityProvider(
+  const provider = yield* makeAtumAntigravityProvider(
     decodeSettings({ enabled: true, customModels: ["do-not-seed-me"] }),
     {
       stampIdentity: (snapshot) => Effect.succeed({ ...snapshot, instanceId, driver }),

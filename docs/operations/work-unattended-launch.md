@@ -40,6 +40,14 @@ one `atum-agent-tools` attachment. Use the existing secret transport and an
 allowlisted relay origin with the path `/a/<enrolled-agent>/mcp`. Work verifies
 the scheduled grant and the attached agent before it starts the thread.
 
+Only the `/mcp` endpoint advertises these programmatic properties
+(`hidden`, `unattended`, `unattendedAgentTools`, `mcpServers`,
+`cloudBrowserRelay`, the `t3_thread_send` and `t3_thread_wait` fast-path
+fields) and the `work-learning-v1` marker in the `t3_thread_launch`
+description. The Work agent view at `/mcp/agent` omits them from `tools/list`.
+`AtumAdvertiseProgrammaticMcpFields` in
+`apps/server/src/atum/mcpToolkitOverlay.ts` controls this.
+
 ## Verified Provider Isolation Boundaries
 
 Work stamps `unattended: true` on the thread, allocates a dedicated per-thread

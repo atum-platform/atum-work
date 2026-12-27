@@ -16,6 +16,7 @@ import * as HttpServer from "effect/http/HttpServer";
 import { RelayApi } from "@t3tools/contracts/relay";
 import * as Configuration from "../Config.ts";
 import * as Api from "../http/Api.ts";
+import { layerAtumIdentityProvider } from "./AtumAssertion.ts";
 import * as CloudMintSigner from "./CloudMintSigner.ts";
 import * as RelayTokens from "./RelayTokens.ts";
 import * as IdentityProvider from "./IdentityProvider.ts";
@@ -62,26 +63,26 @@ it.live("native HTTP token exchange enforces Atum identity and DPoP replay", () 
         }),
       }),
     } as unknown as Db.RelayDb["Service"];
+    const atumAssertionPolicy = {
+      issuer,
+      audience,
+      jwks: decodeJwksKeySet({
+        keys: [
+          {
+            ...platform.publicKey.export({ format: "jwk" }),
+            kid: "test",
+            alg: "EdDSA",
+            use: "sig",
+          },
+        ],
+      }),
+    };
     const config = Configuration.layer({
       relayIssuer: audience,
-      atumAssertion: {
-        issuer,
-        audience,
-        jwks: decodeJwksKeySet({
-          keys: [
-            {
-              ...platform.publicKey.export({ format: "jwk" }),
-              kid: "test",
-              alg: "EdDSA",
-              use: "sig",
-            },
-          ],
-        }),
-      },
       apns: null,
       clerkSecretKey: Redacted.make(""),
       clerkPublishableKey: "",
-      clerkJwtAudience: "",
+      clerkJwtAudience: audience,
       apnsDeliveryJobSigningSecret: Redacted.make("fixture"),
       cloudMintPrivateKey: Redacted.make(
         broker.privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
@@ -91,7 +92,7 @@ it.live("native HTTP token exchange enforces Atum identity and DPoP replay", () 
       managedEndpointNamespace: undefined,
     });
     const services = Layer.mergeAll(
-      IdentityProvider.layerClerk,
+      layerAtumIdentityProvider(atumAssertionPolicy),
       RelayTokens.layer.pipe(Layer.provide(CloudMintSigner.layer)),
       Dpop.layer.pipe(Layer.provide(Layer.succeed(Db.RelayDb, db))),
     ).pipe(Layer.provideMerge(config), Layer.provideMerge(PlatformNodeCrypto.layer));

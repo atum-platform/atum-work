@@ -41,7 +41,7 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import { Tool, Toolkit } from "effect/ai";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
-import * as McpOAuth from "../auth/McpOAuth.ts";
+import { layerAtumMcpClientAuthenticator } from "../atum/mcpOAuthConsentWrapper.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -59,6 +59,7 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { wrapThreadManagementServiceForAtum } from "../atum/workThreadManagementWrapper.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
@@ -525,7 +526,7 @@ describe("Slice 4 fast-path MCP relay", () => {
         const createdRuns = new Map<ThreadId, Array<OrchestrationV2Run>>();
 
         const authAndReceiptsLayer = Layer.mergeAll(
-          McpOAuth.layerMcpClientAuthenticator,
+          layerAtumMcpClientAuthenticator,
           McpLaunchReceipts.layer,
         ).pipe(
           Layer.provideMerge(EnvironmentAuth.layer),
@@ -1124,7 +1125,8 @@ describe("Slice 4 fast-path MCP relay", () => {
                     modelSelection: input.modelSelection,
                     runtimeMode: input.runtimeMode,
                     interactionMode: input.interactionMode,
-                    cloudBrowserRelay: input.cloudBrowserRelay,
+                    cloudBrowserRelay: (input as { readonly cloudBrowserRelay?: true })
+                      .cloudBrowserRelay,
                     deletedAt: null,
                   } as unknown as OrchestrationV2ThreadShell;
                   const run = {
@@ -1425,17 +1427,19 @@ describe("Slice 4 fast-path MCP relay", () => {
           },
         });
 
-        const baseThreadManagementLayer = ThreadManagementService.layer.pipe(
-          Layer.provide(orchestratorLayer),
-          Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
-          Layer.provide(
-            CommandReceiptStore.layer.pipe(
-              Layer.provide(SqlitePersistence.layerMemory),
-              Layer.provide(NodeServices.layer),
+        const baseThreadManagementLayer = wrapThreadManagementServiceForAtum(
+          ThreadManagementService.layer.pipe(
+            Layer.provide(orchestratorLayer),
+            Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+            Layer.provide(
+              CommandReceiptStore.layer.pipe(
+                Layer.provide(SqlitePersistence.layerMemory),
+                Layer.provide(NodeServices.layer),
+              ),
             ),
+            Layer.provide(ServerSettings.layerTest()),
           ),
-          Layer.provide(ServerSettings.layerTest()),
-        );
+        ).pipe(Layer.provide(orchestratorLayer));
         const spyThreadManagementLayer = Layer.effect(
           ThreadManagementService.ThreadManagementService,
           Effect.gen(function* () {

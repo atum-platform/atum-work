@@ -4,7 +4,6 @@ import {
   type ProviderDriverKind,
   type ServerProvider,
 } from "@t3tools/contracts";
-import { atumProviderName } from "@t3tools/shared/atumModels";
 import { graphemeCutIndex } from "@t3tools/shared/String";
 
 function humanizeSlug(slug: string): string {
@@ -18,8 +17,6 @@ function humanizeSlug(slug: string): string {
 export function resolveProviderInstanceDisplayName(
   snapshot: Pick<ServerProvider, "instanceId" | "driver" | "displayName">,
 ): string {
-  const managedName = atumProviderName(snapshot.instanceId, snapshot.driver);
-  if (managedName) return managedName;
   const trimmedSnapshotName = snapshot.displayName?.trim();
   const kindLabel = PROVIDER_DISPLAY_NAMES[snapshot.driver] ?? humanizeSlug(snapshot.driver);
   if (trimmedSnapshotName && trimmedSnapshotName !== kindLabel) return trimmedSnapshotName;
@@ -140,16 +137,6 @@ export function providerAccentForegroundColor(accentColor: string) {
   return blackContrast >= whiteContrast ? "#000000" : "#ffffff";
 }
 
-function isAtumProviderInstance(entry: {
-  readonly instanceId?: string | undefined;
-  readonly driverKind: ProviderDriverKind;
-}): boolean {
-  return (
-    entry.instanceId !== undefined &&
-    atumProviderName(entry.instanceId, entry.driverKind) !== undefined
-  );
-}
-
 /**
  * Size of the initials tab beside a provider logo, in px. Web and mobile both read it so the
  * tab looks the same. The letters stay at 9px or more; smaller text is not readable.
@@ -173,18 +160,14 @@ export function providerInstanceTabMetrics(iconSize: number) {
 }
 
 interface ProviderInstanceBadgeEntry {
-  readonly instanceId?: string | undefined;
   readonly driverKind: ProviderDriverKind;
   readonly acpRegistryAgentId?: string | undefined;
   readonly enabled: boolean;
-  readonly showInPicker?: boolean | undefined;
 }
 
 /** Instances whose logos look alike, so only their badges tell them apart. */
 function isBadgeSibling(entry: ProviderInstanceBadgeEntry, candidate: ProviderInstanceBadgeEntry) {
   if (candidate.driverKind !== entry.driverKind) return false;
-  if (isAtumProviderInstance(candidate)) return false;
-  if ((candidate.showInPicker === false) !== (entry.showInPicker === false)) return false;
   // Historical threads still need to distinguish accounts that are all disabled.
   if (entry.enabled && !candidate.enabled) return false;
   return (
@@ -192,17 +175,11 @@ function isBadgeSibling(entry: ProviderInstanceBadgeEntry, candidate: ProviderIn
   );
 }
 
-/**
- * The initials badge tells apart instances that share a driver's icon. Hidden instances
- * (`showInPicker: false`) are compared only among themselves. Atum's provider draws its own
- * mark, so it takes no badge and gives none.
- */
 export function shouldShowInstanceBadge(
   entry: ProviderInstanceBadgeEntry & { readonly accentColor?: string | undefined },
   entries: Iterable<ProviderInstanceBadgeEntry>,
 ): boolean {
   if (normalizeProviderAccentColor(entry.accentColor)) return true;
-  if (isAtumProviderInstance(entry)) return false;
   let sharedProviderCount = 0;
   for (const candidate of entries) {
     if (isBadgeSibling(entry, candidate) && ++sharedProviderCount > 1) return true;

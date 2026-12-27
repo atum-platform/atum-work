@@ -19,7 +19,7 @@ import * as EffectAcpErrors from "effect-acp/errors";
 import {
   antigravityUnattendedPermissionDisposition,
   antigravityUnattendedVersionRefusal,
-} from "../../provider/acp/AntigravityAcpSupport.ts";
+} from "../../provider/Drivers/AtumAntigravityAcpSupport.ts";
 import { antigravityCommandOutlivesPrompt } from "../../provider/acp/AntigravityProtocol.ts";
 import { watchAtumAntigravityPromptOutcome } from "../../provider/acp/AtumAntigravityTurnOutcome.ts";
 import {

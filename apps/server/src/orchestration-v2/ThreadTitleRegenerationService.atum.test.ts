@@ -26,6 +26,8 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
+import { AtumPreferredTextGenModel } from "../atum/textGenerationWrapper.ts";
+import { retitleForFirstArtifact } from "../atum/workThreadTitleWrapper.ts";
 import * as ThreadTitleRegeneration from "./ThreadTitleRegenerationService.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -52,8 +54,14 @@ function makeHarness(
   } = {},
 ) {
   const layerDatabase = SqlitePersistence.layerMemory;
+  const preferredModels: Array<unknown> = [];
   const generateThreadTitle = vi.fn(
-    options.generateTitle ?? (() => Effect.succeed({ title: "Generated title" })),
+    (input: Parameters<TextGeneration.TextGeneration["Service"]["generateThreadTitle"]>[0]) =>
+      Effect.gen(function* () {
+        preferredModels.push(yield* AtumPreferredTextGenModel);
+        const fn = options.generateTitle ?? (() => Effect.succeed({ title: "Generated title" }));
+        return yield* fn(input);
+      }),
   );
   const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
     { name: "thread-title-regeneration" },
@@ -101,6 +109,7 @@ function makeHarness(
       layerDatabase,
     ),
     generateThreadTitle,
+    preferredModels,
   };
 }
 
@@ -381,10 +390,7 @@ describe("ThreadTitleRegenerationService (Atum)", () => {
           const titled = yield* threads.getThreadProjection(threadId);
           assert.equal(titled.thread.title, "Generated title", key);
           // The thread model is offered for fallback when the title model cannot run.
-          assert.deepEqual(
-            harness.generateThreadTitle.mock.calls.at(-1)?.[0]?.threadModelSelection,
-            modelSelection,
-          );
+          assert.deepEqual(harness.preferredModels.at(-1), modelSelection);
 
           const laterRequest = CommandId.make(`${prefix}:later`);
           yield* threads.dispatch({
@@ -746,7 +752,7 @@ describe("ThreadTitleRegenerationService (Atum)", () => {
             threadId,
             text: "Create a pitch deck for our Q4 board meeting",
           });
-          const firstRetitled = yield* ThreadTitleRegeneration.retitleForFirstArtifact(threads, {
+          const firstRetitled = yield* retitleForFirstArtifact(threads, {
             threadId,
             artifactTitle: "Q4 Investor Pitch",
           });
@@ -764,7 +770,7 @@ describe("ThreadTitleRegenerationService (Atum)", () => {
           assert.equal(afterFirst.thread.title, "Q4 Investor Pitch");
           assert.equal(afterFirst.thread.titleRenamed, false);
 
-          const secondRetitled = yield* ThreadTitleRegeneration.retitleForFirstArtifact(threads, {
+          const secondRetitled = yield* retitleForFirstArtifact(threads, {
             threadId,
             artifactTitle: "Second Artifact Title",
           });
@@ -779,7 +785,7 @@ describe("ThreadTitleRegenerationService (Atum)", () => {
             title: "My Custom Session Name",
             titleRenamed: true,
           });
-          const manualRetitled = yield* ThreadTitleRegeneration.retitleForFirstArtifact(threads, {
+          const manualRetitled = yield* retitleForFirstArtifact(threads, {
             threadId: manualThreadId,
             artifactTitle: "Q4 Investor Pitch",
           });
