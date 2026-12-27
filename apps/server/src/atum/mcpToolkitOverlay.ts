@@ -1,7 +1,11 @@
 import {
   McpTurnAttachments,
   OrchestratorMcpFailure,
+  OrchestratorMcpThreadReadResult,
   OrchestratorMcpThreadServers,
+  OrchestratorMcpThreadTimelineItem,
+  OrchestratorMcpThreadWaitFinalMessage,
+  OrchestratorMcpThreadWaitResult,
   PeerLinkError,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -15,6 +19,11 @@ import { McpSchema, McpServer, type Tool, Toolkit } from "effect/ai";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
+import {
+  enrichThreadReadResultMedia,
+  enrichThreadWaitResultMedia,
+  McpThreadMessageMediaSchema,
+} from "./mcpThreadMedia.ts";
 
 const ATUM_FEEDBACK_DESCRIPTION =
   "Report T3 Code tool or CLI problems, confusing guidance, missing features, or other product feedback. Paraphrase. Exclude user code and never quote messages, code, files, or names. When asked, open the approval card now. The user chooses whether to include the selected `turns`. Keep conversation text out of the report.";
@@ -60,20 +69,60 @@ export const AtumThreadLaunchParameters = Schema.Struct({
 });
 export type AtumThreadLaunchInput = typeof AtumThreadLaunchParameters.Type;
 
+export const AtumThreadTimelineItem = Schema.Struct({
+  ...OrchestratorMcpThreadTimelineItem.fields,
+  media: Schema.optional(Schema.Array(McpThreadMessageMediaSchema)),
+});
+
+export const AtumThreadReadResult = Schema.Struct({
+  ...OrchestratorMcpThreadReadResult.fields,
+  items: Schema.Array(AtumThreadTimelineItem),
+});
+
+export const AtumThreadWaitFinalMessage = Schema.Struct({
+  ...OrchestratorMcpThreadWaitFinalMessage.fields,
+  media: Schema.optional(Schema.Array(McpThreadMessageMediaSchema)),
+});
+
+export const AtumThreadWaitResult = Schema.Struct({
+  ...OrchestratorMcpThreadWaitResult.fields,
+  interims: Schema.optional(Schema.Array(AtumThreadTimelineItem)),
+  finalMessage: Schema.optional(Schema.NullOr(AtumThreadWaitFinalMessage)),
+});
+
 /**
- * Overlays Atum-specific parameter extensions on top of upstream toolkits before
- * schema advertisement and decoding (e.g., `t3_thread_launch`'s optional
- * `hidden`, `unattended`, `unattendedAgentTools`, `mcpServers`,
- * `cloudBrowserRelay`, and `McpTurnAttachments`).
+ * Overlays Atum-specific parameter and result schema extensions on top of upstream toolkits before
+ * schema advertisement and decoding (e.g., `t3_thread_launch`'s optional `hidden`, `unattended`,
+ * `unattendedAgentTools`, `mcpServers`, `cloudBrowserRelay`, and `McpTurnAttachments`; and
+ * `t3_thread_read` / `t3_thread_wait`'s optional `media[]` assistant image delivery metadata).
  */
 export const overlayAtumToolkit = <Tools extends Record<string, Tool.Any>>(
   toolkit: Toolkit.Toolkit<Tools>,
 ): Toolkit.Toolkit<Tools> => {
-  if (!("t3_thread_launch" in toolkit.tools)) return toolkit;
+  const needsOverlay =
+    "t3_thread_launch" in toolkit.tools ||
+    toolkit.tools.t3_thread_read?.successSchema === OrchestratorMcpThreadReadResult ||
+    toolkit.tools.t3_thread_wait?.successSchema === OrchestratorMcpThreadWaitResult;
+  if (!needsOverlay) return toolkit;
   return Toolkit.make(
-    ...Object.values(toolkit.tools).map((tool) =>
-      tool.name === "t3_thread_launch" ? tool.setParameters(AtumThreadLaunchParameters) : tool,
-    ),
+    ...Object.values(toolkit.tools).map((tool) => {
+      if (tool.name === "t3_thread_launch") {
+        return tool.setParameters(AtumThreadLaunchParameters);
+      }
+      if (
+        tool.name === "t3_thread_read" &&
+        tool.successSchema === OrchestratorMcpThreadReadResult
+      ) {
+        return tool.setSuccess(AtumThreadReadResult);
+      }
+      if (
+        tool.name === "t3_thread_wait" &&
+        tool.successSchema === OrchestratorMcpThreadWaitResult
+      ) {
+        return tool.setSuccess(AtumThreadWaitResult);
+      }
+      return tool;
+    }),
   ) as unknown as Toolkit.Toolkit<Tools>;
 };
 
@@ -176,9 +225,10 @@ export const withAtumToolkitOverlay = Effect.fnUntraced(function* <A, E, R>(
 });
 
 /**
- * Guards individual MCP tool handlers for Atum Work policies without modifying upstream handler
- * modules (e.g., preventing Work threads from attaching arbitrary MCP servers via
- * `t3_mcp_server_update`).
+ * Guards and enriches individual MCP tool handlers for Atum Work policies without modifying
+ * upstream handler modules (e.g., preventing Work threads from attaching arbitrary MCP servers via
+ * `t3_mcp_server_update`, and attaching signed local image `media[]` metadata to assistant
+ * messages returned by `t3_thread_read` and `t3_thread_wait`).
  */
 export const guardAtumToolHandler = <E>(
   name: string,
@@ -190,17 +240,39 @@ export const guardAtumToolHandler = <E>(
   E | OrchestratorMcpFailure,
   McpInvocationContext.McpInvocationContext
 >) => {
-  if (name !== "t3_mcp_server_update") return handle;
-  return (params: unknown) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      if (scope.thread?.workPresentation === true || scope.managedWork === true) {
-        return yield* new OrchestratorMcpFailure({
-          code: "thread_mcp_attachment_denied",
-          message:
-            "Work threads must attach MCP servers through the Work thread MCP admission guard.",
-        });
-      }
-      return yield* handle(params);
-    });
+  if (name === "t3_mcp_server_update") {
+    return (params: unknown) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        if (scope.thread?.workPresentation === true || scope.managedWork === true) {
+          return yield* new OrchestratorMcpFailure({
+            code: "thread_mcp_attachment_denied",
+            message:
+              "Work threads must attach MCP servers through the Work thread MCP admission guard.",
+          });
+        }
+        return yield* handle(params);
+      });
+  }
+  if (name === "t3_thread_read") {
+    return (params: unknown) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const result = yield* handle(params);
+        return yield* enrichThreadReadResultMedia(scope, params, result).pipe(
+          Effect.catchCause(() => Effect.succeed(result)),
+        );
+      });
+  }
+  if (name === "t3_thread_wait") {
+    return (params: unknown) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const result = yield* handle(params);
+        return yield* enrichThreadWaitResultMedia(scope, params, result).pipe(
+          Effect.catchCause(() => Effect.succeed(result)),
+        );
+      });
+  }
+  return handle;
 };
