@@ -11,7 +11,10 @@ import * as DateTime from "effect/DateTime";
 import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
 import { fallbackTextGenerationModelSelection } from "@t3tools/shared/serverSettings";
 import * as ServerSettings from "../serverSettings.ts";
-import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
+import type {
+  ProviderTextGeneration,
+  ThreadTitleGenerationInput as BaseThreadTitleGenerationInput,
+} from "@t3tools/provider-core/server/textGeneration";
 import { TextGenerationError } from "@t3tools/contracts";
 
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
@@ -31,13 +34,22 @@ export type {
   PrContentGenerationResult,
   ReviewGuideGenerationInput,
   ReviewGuideGenerationResult,
-  ThreadTitleGenerationInput,
   ThreadTitleGenerationResult,
   TranscriptionPostProcessingInput,
   TranscriptionPostProcessingResult,
 } from "@t3tools/provider-core/server/textGeneration";
 
-export class TextGeneration extends Context.Service<TextGeneration, ProviderTextGeneration>()(
+export interface ThreadTitleGenerationInput extends BaseThreadTitleGenerationInput {
+  readonly threadModelSelection?: ModelSelection | undefined;
+}
+
+export interface AtumTextGeneration extends Omit<ProviderTextGeneration, "generateThreadTitle"> {
+  readonly generateThreadTitle: (
+    input: ThreadTitleGenerationInput,
+  ) => ReturnType<ProviderTextGeneration["generateThreadTitle"]>;
+}
+
+export class TextGeneration extends Context.Service<TextGeneration, AtumTextGeneration>()(
   "t3/textGeneration/TextGeneration",
 ) {}
 

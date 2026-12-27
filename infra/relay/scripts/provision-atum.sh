@@ -65,4 +65,4 @@ fi
 [[ "$RELAY_DATABASE_PROVIDER" != external || "${RELAY_DATABASE_MIGRATED:-}" = true ]] || { echo 'Run isolated relay migrations first; set RELAY_DATABASE_MIGRATED=true only on success' >&2; exit 2; }
 # Native stack manages Hyperdrive, Worker, queues,
 # state and managed DNS/tunnels. It generates the broker signing key itself.
-exec "$relay_dir/scripts/with-deps.sh" "$node_bin" "$relay_dir/../../node_modules/alchemy/bin/cli.js" deploy --config "$relay_dir/alchemy.run.ts" --stage prod --env-file "$config_file" --yes
+exec "$relay_dir/scripts/with-deps.sh" "$node_bin" "$relay_dir/../../node_modules/alchemy/bin/cli.js" deploy --config "$relay_dir/alchemy.atum.run.ts" --stage prod --env-file "$config_file" --yes

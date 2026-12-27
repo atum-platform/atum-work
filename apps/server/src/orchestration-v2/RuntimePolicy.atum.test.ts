@@ -1,7 +1,7 @@
 import { ProviderDriverKind } from "@t3tools/contracts";
 import { assert, it } from "@effect/vitest";
 
-import * as RuntimePolicy from "./RuntimePolicy.ts";
+import * as RuntimePolicy from "../atum/unattendedPolicy.ts";
 
 it("admits Claude, Codex, and Antigravity (>= 1.5.8) for unattended launch while refusing older or unverified runtimes", () => {
   for (const driver of ["claudeAgent", "codex", "antigravity"] as const) {

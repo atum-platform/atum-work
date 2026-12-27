@@ -1,10 +1,3 @@
-import { provisionNativeCaller } from "./toolkits/atum/nativeCaller.ts";
-import {
-  toolsEndpoint as nativeEndpoint,
-  token as nativeToken,
-  grantsFile as nativeGrantsFile,
-} from "./toolkits/atum/config.ts";
-import { forwardGrantsFile, ForwardAdmissionError } from "./toolkits/atum/forwardAdmission.ts";
 import { ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -16,7 +9,6 @@ import * as SynchronizedRef from "effect/SynchronizedRef";
 import { HttpServer } from "effect/http";
 import * as NetAddress from "effect/net/NetAddress";
 
-import { WORK_AGENT_MCP_PATH } from "./WorkToolView.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
@@ -29,9 +21,6 @@ export interface McpCredentialRequest {
   readonly browserToolsAvailable?: boolean;
   readonly capabilities?: ReadonlySet<McpInvocationContext.McpCapability>;
   readonly subagent?: boolean;
-  readonly workPresentation?: boolean;
-  /** Only these tools list and run for the token; omitted means every tool its capabilities reach. */
-  readonly toolAllowList?: ReadonlySet<string>;
 }
 
 export interface McpIssuedCredential {
@@ -43,7 +32,6 @@ export interface McpSessionRegistryShape {
   readonly resolve: (
     rawToken: string,
   ) => Effect.Effect<McpInvocationContext.McpThreadInvocationScope | undefined>;
-  readonly isWorkPresentation?: (threadId: ThreadId) => Effect.Effect<boolean>;
   readonly touch: (threadId: ThreadId) => Effect.Effect<void>;
   readonly revokeProviderSession: (providerSessionId: string) => Effect.Effect<void>;
   readonly revokeThread: (threadId: ThreadId) => Effect.Effect<void>;
@@ -146,7 +134,6 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
           providerSessionId,
           providerInstanceId: ProviderInstanceId.make(request.providerInstanceId),
           subagent: request.subagent === true,
-          workPresentation: request.workPresentation === true,
         },
         client: undefined,
         capabilities: new Set<McpInvocationContext.McpCapability>([
@@ -157,25 +144,7 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
           ...(request.capabilities ?? (browserToolsAvailable ? (["preview"] as const) : [])),
         ]),
         issuedAt: issuedAlive.wallMs,
-        ...(request.toolAllowList === undefined ? {} : { toolAllowList: request.toolAllowList }),
       };
-      if (forwardGrantsFile && nativeEndpoint && nativeToken && nativeGrantsFile) {
-        yield* Effect.tryPromise({
-          try: () =>
-            provisionNativeCaller({
-              forwardPath: forwardGrantsFile!,
-              grantsPath: nativeGrantsFile!,
-              endpoint: nativeEndpoint!,
-              token: nativeToken!,
-              caller: {
-                threadId: scope.thread.threadId,
-                providerSessionId,
-                providerInstanceId: scope.thread.providerInstanceId,
-              },
-            }),
-          catch: () => new ForwardAdmissionError({ message: "Native caller provisioning failed" }),
-        }).pipe(Effect.orDie);
-      }
       yield* SynchronizedRef.update(state, ({ records }) => {
         const next = new Map(records);
         next.set(tokenHash, { tokenHash, scope, lastAlive: issuedAlive, expired: false });
@@ -187,15 +156,10 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
           threadId: scope.thread.threadId,
           providerSessionId,
           providerInstanceId: scope.thread.providerInstanceId,
-          endpoint:
-            request.workPresentation === true
-              ? new URL(WORK_AGENT_MCP_PATH, endpoint).href
-              : endpoint,
-          workPresentation: request.workPresentation === true,
+          endpoint,
           authorizationHeader: `Bearer ${rawToken}`,
           browserToolsAvailable: scope.capabilities.has("preview"),
           capabilities: scope.capabilities,
-          ...(scope.toolAllowList === undefined ? {} : { toolAllowList: scope.toolAllowList }),
         },
       };
     },
@@ -221,18 +185,6 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
     });
   });
 
-  const isWorkPresentation: McpSessionRegistryShape["isWorkPresentation"] = Effect.fn(
-    "McpSessionRegistry.isWorkPresentation",
-  )(function* (threadId) {
-    const { records } = yield* SynchronizedRef.get(state);
-    for (const record of records.values()) {
-      if (record.scope.thread.threadId === threadId && record.scope.thread.workPresentation) {
-        return true;
-      }
-    }
-    return false;
-  });
-
   const touch: McpSessionRegistryShape["touch"] = Effect.fn("McpSessionRegistry.touch")(
     function* (threadId) {
       const alive = yield* currentAliveMark;
@@ -256,7 +208,6 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
   return McpSessionRegistry.of({
     issue,
     resolve,
-    isWorkPresentation,
     touch,
     revokeProviderSession: Effect.fn("McpSessionRegistry.revokeProviderSession")(
       function* (providerSessionId) {
@@ -292,11 +243,6 @@ export const layer = Layer.effect(McpSessionRegistry, make);
 
 export const touchActiveMcpThread = (threadId: ThreadId): Effect.Effect<void> =>
   activeMcpSessionRegistry ? activeMcpSessionRegistry.touch(threadId) : Effect.void;
-
-export const isActiveMcpWorkPresentation = (threadId: ThreadId): Effect.Effect<boolean> =>
-  typeof activeMcpSessionRegistry?.isWorkPresentation === "function"
-    ? activeMcpSessionRegistry.isWorkPresentation(threadId)
-    : Effect.succeed(false);
 
 export const __testing = {
   make: makeWithOptions,

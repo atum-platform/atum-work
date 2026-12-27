@@ -24,7 +24,7 @@ import { render } from "../../test/render";
 
 import { sha256Hex } from "~/components/files/artifactFileSync";
 import { BrowserDocumentFrame } from "~/components/files/BrowserDocumentFrame";
-import { workspaceAssetResource } from "~/components/files/filePreviewMode";
+import { workWorkspaceAssetResource as workspaceAssetResource } from "./workFilePreviewMode";
 import { WORK_DESIGN_STUDIO_FLAG } from "./design-studio/workDesignStudioFlag";
 import { filePreviewRenderer } from "./seams";
 import { getWorkEditorReload } from "./workVersionHistory";

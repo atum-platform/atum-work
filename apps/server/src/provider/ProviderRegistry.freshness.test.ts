@@ -18,6 +18,7 @@ import * as ModelManifest from "./ModelManifest.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderInstanceRegistryMutator from "./ProviderInstanceRegistryMutator.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
+import { wrapProviderRegistryFreshness } from "../atum/providerRegistryFreshnessWrapper.ts";
 import {
   readProviderStatusCache,
   resolveProviderStatusCachePath,
@@ -121,7 +122,7 @@ describe("ProviderRegistry boot freshness", () => {
         const scope = yield* Scope.make();
         yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
 
-        const runtimeLayer = ProviderRegistry.layer.pipe(
+        const runtimeLayer = wrapProviderRegistryFreshness(ProviderRegistry.layer).pipe(
           Layer.provide(
             Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
               getInstance: (requestedId) =>

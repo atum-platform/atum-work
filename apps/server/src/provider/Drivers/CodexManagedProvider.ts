@@ -42,12 +42,7 @@ import {
   type ProviderDriverCreateInput,
   type ProviderInstance,
 } from "@t3tools/provider-core/server/driver";
-import * as ServerConfig from "../../config.ts";
-import {
-  codexContinuationIdentity,
-  codexUnattendedTempRoot,
-  retireCodexUnattendedTempDirs,
-} from "./CodexHomeLayout.ts";
+import { codexContinuationIdentity } from "./CodexHomeLayout.ts";
 import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIdentity";
 import { HttpClient } from "effect/http";
 const DRIVER = ProviderDriverKind.make("codex");
@@ -70,14 +65,6 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const host = yield* ProviderHost.ProviderHost;
-  const serverConfig = yield* ServerConfig.ServerConfig;
-  const removeRetiredUnattendedTempDirs = yield* retireCodexUnattendedTempDirs(
-    codexUnattendedTempRoot(path, serverConfig.stateDir, instanceId),
-  ).pipe(
-    Effect.provideService(FileSystem.FileSystem, fileSystem),
-    Effect.provideService(Path.Path, path),
-  );
-  yield* Effect.forkScoped(removeRetiredUnattendedTempDirs);
   const providerScope = yield* Scope.Scope;
   const runtime = yield* makeCodexManagedRuntime({
     instanceId,

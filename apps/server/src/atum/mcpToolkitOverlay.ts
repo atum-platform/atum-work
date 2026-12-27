@@ -1,20 +1,107 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import {
+  McpTurnAttachments,
+  OrchestratorMcpFailure,
+  OrchestratorMcpThreadServers,
+  PeerLinkError,
+} from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 // oxlint-disable-next-line t3code/no-raw-mcp-registration -- Wraps McpServer.addTool inside McpHttpServer's toolkit registration to apply Atum metadata overlays centrally.
-import { McpSchema, McpServer } from "effect/ai";
+import { McpSchema, McpServer, type Tool, Toolkit } from "effect/ai";
 
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
 
 const ATUM_FEEDBACK_DESCRIPTION =
   "Report T3 Code tool or CLI problems, confusing guidance, missing features, or other product feedback. Paraphrase. Exclude user code and never quote messages, code, files, or names. When asked, open the approval card now. The user chooses whether to include the selected `turns`. Keep conversation text out of the report.";
 
-const HIDDEN_FROM_ATUM_AGENT_TOOLS = new Set<string>(["run_scheduled_task_now"]);
+const ATUM_THREAD_READ_DESCRIPTION =
+  "Read a thread by ID. `messages` (default) or `activity` (all items). Newest first. Page back with `beforePosition=earlierPosition`, or forward with `afterPosition=-1`, then `nextPosition`. Truncated text: `itemId`, `textOffset=nextTextOffset`. Marks a child's final result delivered. Cite its exact `link`.";
+
+const ATUM_ENVIRONMENT_LINK_DESCRIPTION =
+  "Open a card to link a machine the user names. Use their words for `hint` and pass `environmentId` or `url` if given. Returns `linked` if already linked, or `pending` with a later outcome in this thread. Never wait, poll, retry to check, or ask for a pairing code in chat.";
+
+const ATUM_THREAD_LAUNCH_SUFFIX = " Relay via work-learning-v1.";
+
+const ATUM_DESCRIPTION_OVERRIDES: Readonly<Record<string, string>> = {
+  t3_feedback: ATUM_FEEDBACK_DESCRIPTION,
+  t3_thread_read: ATUM_THREAD_READ_DESCRIPTION,
+  t3_environment_link: ATUM_ENVIRONMENT_LINK_DESCRIPTION,
+};
+
+const HIDDEN_FROM_ATUM_AGENT_TOOLS = new Set<string>([
+  "run_scheduled_task_now",
+  "schedule_task",
+  "list_scheduled_tasks",
+  "delete_scheduled_task",
+]);
 
 const HIDDEN_FROM_WORK_THREAD_TOOLS = new Set<string>([
   "t3_environment_preferences_update",
   "t3_mcp_server_update",
 ]);
+
+export const AtumThreadLaunchParameters = Schema.Struct({
+  ...ProjectToolkit.tools.t3_thread_launch.parametersSchema.fields,
+  hidden: Schema.optional(
+    Schema.Boolean.annotate({
+      description: "Hide from app lists. Reachable by ID.",
+    }),
+  ),
+  unattended: Schema.optional(Schema.Literal(true)),
+  unattendedAgentTools: Schema.optional(Schema.Literal(true)),
+  attachments: Schema.optional(McpTurnAttachments),
+  mcpServers: Schema.optional(OrchestratorMcpThreadServers),
+  cloudBrowserRelay: Schema.optional(Schema.Literal(true)),
+});
+export type AtumThreadLaunchInput = typeof AtumThreadLaunchParameters.Type;
+
+/**
+ * Overlays Atum-specific parameter extensions on top of upstream toolkits before
+ * schema advertisement and decoding (e.g., `t3_thread_launch`'s optional
+ * `hidden`, `unattended`, `unattendedAgentTools`, `mcpServers`,
+ * `cloudBrowserRelay`, and `McpTurnAttachments`).
+ */
+export const overlayAtumToolkit = <Tools extends Record<string, Tool.Any>>(
+  toolkit: Toolkit.Toolkit<Tools>,
+): Toolkit.Toolkit<Tools> => {
+  if (!("t3_thread_launch" in toolkit.tools)) return toolkit;
+  return Toolkit.make(
+    ...Object.values(toolkit.tools).map((tool) =>
+      tool.name === "t3_thread_launch" ? tool.setParameters(AtumThreadLaunchParameters) : tool,
+    ),
+  ) as unknown as Toolkit.Toolkit<Tools>;
+};
+
+export const AtumProjectToolkit = overlayAtumToolkit(ProjectToolkit);
+
+/**
+ * Provides a pass-through `PeerLinks` layer when present in context, or a clean
+ * refusal stub when absent (e.g. unit harnesses or company mode) so upstream
+ * `orchestrator/tools.ts` and `orchestrator/handlers.ts` stay untouched.
+ */
+export const layerOptionalPeerLinksFallback: Layer.Layer<PeerLinks.PeerLinks> = Layer.unwrap(
+  Effect.map(Effect.serviceOption(PeerLinks.PeerLinks), (existing) =>
+    Option.isSome(existing)
+      ? Layer.succeed(PeerLinks.PeerLinks, existing.value)
+      : Layer.mock(PeerLinks.PeerLinks)({
+          list: Effect.succeed([]),
+          names: Effect.succeed([]),
+          get: () => Effect.succeedNone,
+          unlink: () =>
+            Effect.fail(
+              new PeerLinkError({
+                reason: "disabled",
+                message: "Linked environments are not available in this environment.",
+              }),
+            ),
+        }),
+  ),
+);
 
 /** Returns the effective `McpSchema.EnabledWhen` predicate for a tool after Atum Work overlays. */
 export const resolveAtumToolEnabledWhen = (
@@ -31,9 +118,10 @@ export const resolveAtumToolEnabledWhen = (
 };
 
 /**
- * Applies Atum Work MCP toolkit metadata overlays (concise `t3_feedback` description and
- * `McpSchema.EnabledWhen` visibility guards) centrally at registration time so upstream toolkit
- * definitions under `apps/server/src/mcp/toolkits/*` stay byte-identical to `v0.1.17`.
+ * Applies Atum Work MCP toolkit metadata overlays (concise descriptions,
+ * `t3_thread_launch` relay copy, and `McpSchema.EnabledWhen` visibility guards)
+ * centrally at registration time so upstream toolkit definitions under
+ * `apps/server/src/mcp/toolkits/*` stay byte-identical to `v0.1.17`.
  */
 export const withAtumToolkitOverlay = Effect.fnUntraced(function* <A, E, R>(
   registration: Effect.Effect<A, E, R>,
@@ -43,11 +131,20 @@ export const withAtumToolkitOverlay = Effect.fnUntraced(function* <A, E, R>(
     ...server,
     addTool: Effect.fn("McpServer.addTool")(function* (options) {
       const name = options.tool.name;
+      const overrideDescription = ATUM_DESCRIPTION_OVERRIDES[name];
+      let nextDescription = overrideDescription ?? options.tool.description;
+      if (
+        name === "t3_thread_launch" &&
+        typeof nextDescription === "string" &&
+        !nextDescription.includes(ATUM_THREAD_LAUNCH_SUFFIX.trim())
+      ) {
+        nextDescription = `${nextDescription}${ATUM_THREAD_LAUNCH_SUFFIX}`;
+      }
       const tool =
-        name === "t3_feedback"
+        nextDescription !== options.tool.description
           ? new McpSchema.Tool({
               ...options.tool,
-              description: ATUM_FEEDBACK_DESCRIPTION,
+              description: nextDescription,
             })
           : options.tool;
 

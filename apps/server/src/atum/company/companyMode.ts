@@ -18,6 +18,7 @@ import {
   ProjectId,
   SERVER_EXIT_CODE_MANAGED_POLICY,
 } from "@t3tools/contracts";
+import { canonicalizeJsonValue } from "@t3tools/shared/canonicalDigest";
 import {
   COMPANY_MANAGED_DRIVER_KIND,
   COMPANY_MANAGED_INSTANCE_ID,
@@ -93,6 +94,8 @@ export interface CompanyModeActive {
   readonly binding: CompanyWorkBinding;
   readonly boundProjectId: ProjectId | null;
   readonly workspaceRoot: string;
+  /** Precomputed canonical (symlink-resolved) `workspaceRoot` cached once at startup. */
+  readonly canonicalWorkspaceRoot?: string | undefined;
   readonly trustedLaunch: CompanyAcpTrustedLaunchSpec;
   readonly profileDigest: string;
   readonly effectivePolicyDocument: ManagedPolicyDocument;
@@ -383,23 +386,6 @@ export const parseCompanyModeStartInputFromEnv = Effect.fn("CompanyMode.parseSta
     } satisfies CompanyModeStartInput;
   },
 );
-
-function canonicalizeJsonValue(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return value.map(canonicalizeJsonValue);
-  }
-  if (value !== null && typeof value === "object") {
-    const entries = Object.entries(value as Record<string, unknown>)
-      .filter(([, entryValue]) => entryValue !== undefined)
-      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
-    const ordered: Record<string, unknown> = {};
-    for (const [key, entryValue] of entries) {
-      ordered[key] = canonicalizeJsonValue(entryValue);
-    }
-    return ordered;
-  }
-  return value;
-}
 
 /** Deterministic SHA-256 hex digest of a canonicalized effective `ManagedPolicyDocument`. */
 export function computeCompanyProfileDigest(document: ManagedPolicyDocument): string {

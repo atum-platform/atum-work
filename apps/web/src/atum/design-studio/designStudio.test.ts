@@ -6,7 +6,7 @@ import {
 } from "@t3tools/shared/workDesignEdit";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
-import { workEditableOfficePath } from "../../components/files/filePreviewMode";
+import { workEditableOfficePath } from "../workFilePreviewMode";
 import { filePreviewRenderer } from "../seams";
 import {
   isEditableWorkHtml,

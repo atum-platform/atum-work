@@ -301,7 +301,7 @@ class AttachmentSendConflictError extends Schema.TaggedError<AttachmentSendConfl
   }
 }
 
-export const sendToThread = Effect.fn("ThreadMessageIntake.sendToThread")(function* (
+const sendToThread = Effect.fn("ThreadMessageIntake.sendToThread")(function* (
   input: ThreadManagement.ThreadManagementSendInput,
 ) {
   const threads = yield* ThreadManagement.ThreadManagementService;

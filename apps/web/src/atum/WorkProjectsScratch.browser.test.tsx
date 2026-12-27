@@ -18,13 +18,13 @@ import {
   PROJECT_ID,
   installFakeEnvironment,
   type FakeDriver,
-} from "../../test/fakeEnvironment";
+} from "../../test/fakeEnvironment.atum";
 import { render } from "../../test/render";
 
 vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
   const [actual, { fakeDriver }, Layer] = await Promise.all([
     importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
-    import("../../test/fakeEnvironment"),
+    import("../../test/fakeEnvironment.atum"),
     import("effect/Layer"),
   ]);
   return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };

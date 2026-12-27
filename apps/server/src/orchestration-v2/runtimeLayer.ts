@@ -75,9 +75,15 @@ import * as FeedbackStore from "../feedback/FeedbackStore.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as AgentSourceControlEnvironment from "../sourceControl/AgentSourceControlEnvironment.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
+import { wrapProviderAdapterRegistryForCompanyMode } from "../atum/company/companyAdapterRegistryWrapper.ts";
 import { wrapProjectServiceForCompanyMode } from "../atum/company/companyProjectServiceWrapper.ts";
 import { wrapProjectStoreForCompanyMode } from "../atum/company/companyProjectStoreWrapper.ts";
+import { wrapRuntimePolicyForAtum } from "../atum/runtimePolicyWrapper.ts";
 import { wrapThreadForkService } from "../atum/threadForkWrapper.ts";
+import {
+  WorkArtifactRetitler,
+  wrapRunFinalizationForWorkDeliverables,
+} from "../atum/workRunFinalizationWrapper.ts";
 
 const layerProjectStore = wrapProjectStoreForCompanyMode(ProjectStore.layer);
 const layerThreadForkService = wrapThreadForkService(ThreadForkService.layer);
@@ -91,10 +97,12 @@ const layerWorkspaceFoldersProvided = WorkspaceFolders.layer.pipe(
   Layer.provide(Layer.mergeAll(layerProjectStore, TaskFolderStore.layer, GitVcsDriver.layer)),
 );
 
-const layerRuntimePolicyProvided = RuntimePolicy.layerFromProjectStore.pipe(
-  Layer.provide(layerWorkspaceFoldersProvided),
-  Layer.provide(AgentSourceControlEnvironment.layer),
-  Layer.provide(layerProjectStore),
+const layerRuntimePolicyProvided = wrapRuntimePolicyForAtum(
+  RuntimePolicy.layerFromProjectStore.pipe(
+    Layer.provide(layerWorkspaceFoldersProvided),
+    Layer.provide(AgentSourceControlEnvironment.layer),
+    Layer.provide(layerProjectStore),
+  ),
 );
 
 const layerEventStoreProvided = EventStore.layerFromOrchestrationEventStore.pipe(
@@ -237,9 +245,9 @@ const layerCheckpointCaptureServiceProvided = CheckpointCaptureService.layer.pip
     ),
   ),
 );
-const layerRunFinalizationServiceProvided = RunFinalizationService.layer.pipe(
-  Layer.provide(layerCheckpointCaptureServiceProvided),
-);
+const layerRunFinalizationServiceProvided = wrapRunFinalizationForWorkDeliverables(
+  RunFinalizationService.layer.pipe(Layer.provide(layerCheckpointCaptureServiceProvided)),
+).pipe(Layer.provide(layerProjectStore));
 
 const layerOrchestratorProvided = Orchestrator.layer.pipe(
   Layer.provide(
@@ -360,9 +368,12 @@ const layerThreadTitleRegenerationProvided = ThreadTitleRegenerationService.laye
   Layer.provide(Layer.merge(layerThreadManagementProvided, ProjectStore.layer)),
 );
 const layerWorkArtifactRetitler = Layer.effect(
-  RunFinalizationService.WorkArtifactRetitler,
+  WorkArtifactRetitler,
   Effect.map(ThreadManagementService.ThreadManagementService, (threads) => ({
-    retitle: (input) => ThreadTitleRegenerationService.retitleForFirstArtifact(threads, input),
+    retitle: (input) =>
+      ThreadTitleRegenerationService.retitleForFirstArtifact(threads, input).pipe(
+        Effect.orElseSucceed(() => false),
+      ),
   })),
 ).pipe(Layer.provide(layerThreadManagementProvided));
 
@@ -441,7 +452,9 @@ export const layerCore = Layer.mergeAll(
 );
 
 const layerLeaves = Layer.mergeAll(
-  ProviderAdapterRegistry.layerFromProviderInstanceRegistry,
+  wrapProviderAdapterRegistryForCompanyMode(
+    ProviderAdapterRegistry.layerFromProviderInstanceRegistry,
+  ),
   // The adapters' drivers take this same layer, so memoization shares one queue.
   ProviderContinuationRequests.layer,
   layerRuntimePolicyProvided,

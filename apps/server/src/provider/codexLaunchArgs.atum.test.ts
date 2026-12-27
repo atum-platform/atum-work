@@ -4,7 +4,7 @@ import { describe, it } from "vite-plus/test";
 import {
   CODEX_UNATTENDED_APP_SERVER_CONFIG,
   codexUnattendedAppServerArgs,
-} from "./codexLaunchArgs.ts";
+} from "./codexUnattendedLaunchArgs.ts";
 
 describe("codexUnattendedAppServerArgs", () => {
   it("hardens unattended app-server launches without user launch args", () => {

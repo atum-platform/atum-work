@@ -44,6 +44,7 @@ import * as SqlError from "effect/sql/SqlError";
 import * as Stream from "effect/Stream";
 
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
+import { isActiveMcpWorkPresentation } from "../atum/mcpSessionRegistryWrapper.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 import * as WorkFileWriter from "../project/WorkFileWriter.ts";
@@ -1386,8 +1387,7 @@ export const layer: Layer.Layer<
         }
         const turnWorkspaceCwd = input.checkpointScope.cwd ?? input.runtimePolicy.cwd ?? null;
         const workPresentation =
-          input.workPresentation ??
-          (yield* McpSessionRegistry.isActiveMcpWorkPresentation(input.run.threadId));
+          input.workPresentation ?? (yield* isActiveMcpWorkPresentation(input.run.threadId));
         const pendingJournal =
           isNormalUserTurn && workPresentation && Option.isSome(workPanelService)
             ? yield* workPanelService.value.getPendingUserEdits(input.run.threadId)

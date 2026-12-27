@@ -63,10 +63,7 @@ export async function loadMcpBridge(
     readonly activatesOnRegistration?: boolean;
     readonly allowsTool?: (name: string) => boolean;
     readonly runtimeMode?: string;
-    readonly agentInstructions?: string;
     readonly inputSchema?: Record<string, unknown>;
-    readonly workPresentation?: boolean;
-    readonly nonGitWork?: boolean;
   } = {},
 ) {
   const handlers = new Map<string, AgentStartHook>();
@@ -108,18 +105,13 @@ export async function loadMcpBridge(
     process: {
       env: {
         T3_MCP_BROWSER_TOOLS: options.browserToolsAvailable ? "1" : "0",
-        T3_MCP_URL: options.workPresentation
-          ? "http://fixture.invalid/mcp/agent"
-          : "http://fixture.invalid/mcp",
+        T3_MCP_URL: "http://fixture.invalid/mcp",
         T3_MCP_BEARER_TOKEN: "fixture-token",
         T3_PI_MCP_EXTENSION_PATH: "/fixture/pi-t3-extension.ts",
         T3_PI_RUNTIME_MODE: options.runtimeMode,
-        T3_AGENT_INSTRUCTIONS: options.agentInstructions,
-        ATUM_WORK_NON_GIT: options.nonGitWork ? "1" : undefined,
       },
     },
     AbortSignal,
-    URL,
     NodeCrypto,
     NodePath,
     Type: { Unsafe: (schema: unknown) => schema },

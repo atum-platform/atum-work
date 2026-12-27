@@ -40,7 +40,11 @@ import * as EnvironmentAuth from "./EnvironmentAuth.ts";
 import * as AuthHttp from "./http.ts";
 import * as RpcAuthorization from "./RpcAuthorization.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
-import { isDirectLoopbackRequest } from "./utils.ts";
+import { isDirectLoopbackRequest } from "../atum/directLoopback.ts";
+import {
+  layerAuthSessionsRoute,
+  wrapAuthenticatedAuthForAtum,
+} from "../atum/desktopBootstrapHttp.ts";
 
 const STATIC_BOOTSTRAP_TOKEN = "desktop-loopback-bootstrap-secret-token";
 const ROTATING_BOOTSTRAP_SECRET = "desktop-loopback-hmac-secret";
@@ -79,9 +83,13 @@ const makeBaseAuthDependencies = (overrides: {
     Layer.provide(NodeServices.layer),
   );
 
-  const routesLayer = HttpApiBuilder.layer(LoopbackAuthTestApi).pipe(
-    Layer.provide([AuthHttp.layer, ConnectHttp.layer]),
-    Layer.provide(AuthHttp.layerAuthenticatedAuth),
+  const routesLayer = Layer.merge(
+    HttpApiBuilder.layer(LoopbackAuthTestApi).pipe(
+      Layer.provide([AuthHttp.layer, ConnectHttp.layer]),
+      Layer.provide(wrapAuthenticatedAuthForAtum(AuthHttp.layerAuthenticatedAuth)),
+    ),
+    layerAuthSessionsRoute,
+  ).pipe(
     Layer.provide(CloudLink.layer),
     Layer.provide(ServerSettings.ServerSettingsService.layerTest()),
     Layer.provide(EnvironmentKeys.layer),

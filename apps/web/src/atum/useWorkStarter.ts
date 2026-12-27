@@ -20,8 +20,8 @@ import { randomUUID } from "../lib/utils";
 import { useRightPanelStore } from "../rightPanelStore";
 import { waitForThreadShell } from "../state/entities";
 import { useEnvironmentScope } from "../state/session";
-import { threadEnvironment } from "../state/threads";
 import { useAtomCommand } from "../state/use-atom-command";
+import { launchWorkThreadCommand } from "./workThreadCommands";
 import { buildThreadRouteParams } from "../threadRoutes";
 import { DEFAULT_INTERACTION_MODE } from "../types";
 
@@ -36,7 +36,7 @@ export function useWorkStarter(input: {
 }) {
   const gt = useGT();
   const navigate = useNavigate();
-  const launch = useAtomCommand(threadEnvironment.launch, { reportFailure: false });
+  const launch = useAtomCommand(launchWorkThreadCommand, { reportFailure: false });
   const { environmentId, threadId } = input.thread;
   const canRead = useEnvironmentScope(environmentId, AuthFilesystemReadScope);
   const canWrite = useEnvironmentScope(environmentId, AuthFilesystemWriteScope);

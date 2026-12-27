@@ -74,10 +74,10 @@ import { workInstructionText } from "@t3tools/shared/workToolNames";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import {
-  buildRuntimeInstructions,
+  atumOrchestrationSystemPrompt as t3OrchestrationSystemPrompt,
+  buildAtumRuntimeInstructions as buildRuntimeInstructions,
   isNonGitWorkWorkspace,
-} from "@t3tools/provider-core/server/runtimeInstructions";
-import { t3OrchestrationSystemPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
+} from "@t3tools/shared/workInstructions";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { HTML_RENDER_TOOL_NAME } from "@t3tools/shared/htmlRender";

@@ -1260,15 +1260,7 @@ export const TRANSFORM_PATCHES_WAVE4 = {
     ],
     [
       'import { buildFileReviewComment, type ReviewCommentContext } from "~/reviewCommentContext";\nimport { assetEnvironment } from "~/state/assets";\n',
-      'import { buildFileReviewComment, type ReviewCommentContext } from "~/reviewCommentContext";\nimport { buildSlideReviewComment } from "~/atum/workSlideReviewComment";\nimport { extractDocumentTitleFromText } from "~/atum/documentTitle";\nimport { filePreviewRenderer, missingFileRenderer, workFileNotices } from "~/atum/seams";\nimport {\n  isWorkSheetsStudioEnabled,\n  isWorkSlidesStudioEnabled,\n} from "~/atum/studios/workStudioFlag";\nimport { isWorkDesignStudioEnabled } from "~/atum/design-studio/workDesignStudioFlag";\nimport { useActiveAtumSurfaceMode } from "~/atum/surfaceMode";\nimport {\n  getWorkEditorMountKey,\n  isWorkPanelHydrated,\n  selectPresentationSlide,\n  selectWorkFileViewState,\n  usePresentationSlideStore,\n  useWorkFileViewStore,\n  type WorkFileRevealTarget,\n} from "~/atum/workPanel";\nimport { assetEnvironment } from "~/state/assets";\n',
-    ],
-    [
-      "import {\n  filePreviewReadErrorMessage,\n",
-      "import {\n  fileExplorerPreference,\n  filePreviewReadErrorMessage,\n",
-    ],
-    [
-      "  shouldShowFileExplorer,\n  workspaceAssetResource,\n",
-      "  shouldShowFileExplorer,\n  workEditableOfficePath,\n  workspaceAssetResource,\n",
+      'import { buildFileReviewComment, type ReviewCommentContext } from "~/reviewCommentContext";\nimport { buildSlideReviewComment } from "~/atum/workSlideReviewComment";\nimport { extractDocumentTitleFromText } from "~/atum/documentTitle";\nimport { filePreviewRenderer, missingFileRenderer, workFileNotices } from "~/atum/seams";\nimport {\n  fileExplorerPreference,\n  workEditableOfficePath,\n  workWorkspaceAssetResource,\n} from "~/atum/workFilePreviewMode";\nimport {\n  isWorkSheetsStudioEnabled,\n  isWorkSlidesStudioEnabled,\n} from "~/atum/studios/workStudioFlag";\nimport { isWorkDesignStudioEnabled } from "~/atum/design-studio/workDesignStudioFlag";\nimport { useActiveAtumSurfaceMode } from "~/atum/surfaceMode";\nimport {\n  getWorkEditorMountKey,\n  isWorkPanelHydrated,\n  selectPresentationSlide,\n  selectWorkFileViewState,\n  usePresentationSlideStore,\n  useWorkFileViewStore,\n  type WorkFileRevealTarget,\n} from "~/atum/workPanel";\nimport { assetEnvironment } from "~/state/assets";\n',
     ],
     [
       "  revealRequestId: number;\n  onOpenFile: (relativePath: string, tabMode?: FileTabMode) => void;\n",
@@ -1288,7 +1280,7 @@ export const TRANSFORM_PATCHES_WAVE4 = {
     ],
     [
       '  const pdf = isPdfPreviewFile(props.absolutePath);\n  const resource = workspaceAssetResource({\n    kind: pdf ? "media-file" : "workspace-file",\n',
-      '  const pdf = isPdfPreviewFile(props.absolutePath);\n  const workMode = props.surfaceMode === "work";\n  const resource = workspaceAssetResource({\n    workMode,\n    kind: pdf ? "media-file" : "workspace-file",\n',
+      '  const pdf = isPdfPreviewFile(props.absolutePath);\n  const workMode = props.surfaceMode === "work";\n  const resource = workWorkspaceAssetResource({\n    workMode,\n    kind: pdf ? "media-file" : "workspace-file",\n',
     ],
     [
       '  const fileRevision = assetUrl._tag === "Success" ? assetUrl.fileRevision : undefined;\n  const latestRevision = fileRevision ?? assetRevision;\n  // The HTML frame keeps the URL it loaded, so it moves only once a re-minted URL has arrived.\n',

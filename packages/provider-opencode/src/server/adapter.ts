@@ -70,11 +70,11 @@ import {
   summarizeNativeProtocolPayload,
 } from "@t3tools/provider-core/server/nativeProtocolLogging";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
-import { t3OrchestrationSystemPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
 import {
-  buildRuntimeInstructions,
+  atumOrchestrationSystemPrompt as t3OrchestrationSystemPrompt,
+  buildAtumRuntimeInstructions as buildRuntimeInstructions,
   isNonGitWorkWorkspace,
-} from "@t3tools/provider-core/server/runtimeInstructions";
+} from "@t3tools/shared/workInstructions";
 import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
 import { readableProviderErrorMessage } from "./providerErrorMessage.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";

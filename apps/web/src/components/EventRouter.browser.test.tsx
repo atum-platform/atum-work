@@ -120,7 +120,7 @@ vi.mock(import("~/state/entities"), async (original) => {
   };
 });
 
-import { EventRouter } from "~/routes/__root";
+import { EventRouter } from "~/atum/overrides/patchedRoot";
 
 function withEventRouterFixture(): Disposable {
   state.setWelcome(null);

@@ -3,7 +3,6 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./relay/atum-identity": "./src/relay/atumIdentity.ts",
     "./mobile-terminal-input": "./src/mobileTerminalInput.ts",
     "./mobile-thread-title": "./src/mobileThreadTitle.ts",
     "./list-format": "./src/listFormat.ts",

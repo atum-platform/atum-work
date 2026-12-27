@@ -7,7 +7,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import { RightPanelTabs, type RightPanelTabsProps } from "~/atum/overrides/patchedExports";
 import { SharedTooltipProvider } from "~/components/ui/shared-tooltip";
-import type { RightPanelSurface } from "~/rightPanelStore";
+import type { RightPanelSurface } from "./overrides/patchedRightPanelStore";
 import { render } from "../../test/render";
 import { WorkMissingFileState } from "./WorkMissingFileState";
 import { missingFileRenderer } from "./seams";

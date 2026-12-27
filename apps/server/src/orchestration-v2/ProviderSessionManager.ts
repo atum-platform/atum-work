@@ -61,7 +61,7 @@ import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
 import * as ProjectService from "../project/ProjectService.ts";
-import { unattendedProviderRefusal } from "./RuntimePolicy.ts";
+import { unattendedProviderRefusal } from "../atum/unattendedPolicy.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import {
   EMPTY_MCP_PROVIDER_SESSION_TOOLS,
@@ -78,6 +78,7 @@ import { readLoginShellVariables } from "../os-jank.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
+import { issueAtumMcpCredential } from "../atum/mcpSessionRegistryWrapper.ts";
 import * as ThreadMcpServers from "../mcp/ThreadMcpServers.ts";
 import { getActiveCompanyMode } from "../atum/company/companyMode.ts";
 import { assertCompanySessionLaunchAllowed } from "../atum/company/companyLaunchGuard.ts";
@@ -1097,7 +1098,7 @@ export const layerWithOptions = (
               )
               .pipe(Effect.orDie);
             const workPresentation = presentation.epoch > 0;
-            const credential = yield* mcpSessionRegistry.issue({
+            const credential = yield* issueAtumMcpCredential(mcpSessionRegistry, {
               threadId,
               providerInstanceId,
               browserToolsAvailable,

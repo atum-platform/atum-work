@@ -232,13 +232,13 @@ export const make = (
               (gate) => gate.room.takeScoped(ROOM_PERMITS),
               { discard: true },
             ).pipe(
-              Effect.andThen(drainSessions),
               Effect.provideService(Scope.Scope, drainScope),
               Effect.timeoutOption(drainTimeout),
             );
             if (Option.isNone(drained)) {
               return yield* new ProviderInstallationBusyError({ instanceIds: [...instanceIds] });
             }
+            yield* drainSessions;
             return yield* marked;
           }),
         (drainScope) => Scope.close(drainScope, Exit.void),

@@ -2,13 +2,13 @@ import { it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import { describe, expect } from "vite-plus/test";
 
-import * as McpToolExposure from "./McpToolExposure.ts";
+import { makeWorkToolExposure } from "./WorkToolExposure.ts";
 
 describe("McpToolExposure", () => {
   it.effect("keeps Code-mode direct tools minimal without Work authoring tools", () =>
     Effect.gen(function* () {
       let announced = 0;
-      const exposure = McpToolExposure.make(
+      const exposure = makeWorkToolExposure(
         () => [
           { name: "work_panel_state", description: "Read panel state.", inputSchema: {} },
           { name: "html_preview", description: "Preview HTML.", inputSchema: {} },
@@ -38,7 +38,7 @@ describe("McpToolExposure", () => {
   );
 
   it("lists Work direct tools up front in Work presentation when deferred", () => {
-    const exposure = McpToolExposure.make(
+    const exposure = makeWorkToolExposure(
       () => [],
       () => Effect.void,
       true,

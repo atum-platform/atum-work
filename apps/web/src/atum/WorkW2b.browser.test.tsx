@@ -11,7 +11,10 @@ import fixtureUrl from "../../test/fixtures/docx/python-docx-report.docx?url";
 import { render } from "../../test/render";
 
 import { sha256Hex } from "~/components/files/artifactFileSync";
-import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelStore";
+import {
+  selectThreadRightPanelState,
+  useRightPanelStore,
+} from "./overrides/patchedRightPanelStore";
 import {
   applyWorkPanelOpenRequest,
   applyWorkPanelRenamed,

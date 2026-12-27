@@ -10,8 +10,9 @@ import * as Scope from "effect/Scope";
 import {
   codexAuthKeyringKey,
   prepareUnattendedCodexHome,
+  retireAllCodexUnattendedTempDirs,
   retireCodexUnattendedTempDirs,
-} from "./CodexHomeLayout.ts";
+} from "./CodexUnattendedHomeLayout.ts";
 
 const makeTempDir = Effect.fn("CodexHomeLayout.atum.test.makeTempDir")(function* (prefix: string) {
   const fileSystem = yield* FileSystem.FileSystem;
@@ -319,6 +320,24 @@ it.layer(NodeServices.layer)("CodexHomeLayout unattended isolation (Atum)", (it)
         expect(yield* fileSystem.exists(tempRoot)).toBe(false);
         yield* removeRetired;
         expect(yield* fileSystem.readDirectory(parent)).toEqual([]);
+      }),
+    );
+
+    it.effect("retires all instance unattended Codex temp roots in a single boot sweep", () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const stateDir = yield* makeTempDir("t3code-codex-boot-sweep-");
+        const baseDir = path.join(stateDir, "codex-unattended-tmp");
+        yield* writeTextFile(path.join(baseDir, "codex", "run-1", "config.toml"), "# stale\n");
+        yield* writeTextFile(
+          path.join(baseDir, "codex_work", "run-2", "config.toml"),
+          "# stale\n",
+        );
+        yield* writeTextFile(path.join(baseDir, "codex.old-abc", "runtime", "x"), "stale");
+
+        yield* retireAllCodexUnattendedTempDirs(stateDir);
+        expect(yield* fileSystem.readDirectory(baseDir)).toEqual([]);
       }),
     );
   });

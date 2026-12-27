@@ -90,6 +90,17 @@ import { layerAtumAnalytics } from "./telemetry/atumAnalytics.ts";
 import * as DelegatedTaskAnalytics from "./telemetry/DelegatedTaskAnalytics.ts";
 import * as ProviderUsageAnalytics from "./telemetry/ProviderUsageAnalytics.ts";
 import * as ModelManifest from "./provider/ModelManifest.ts";
+import {
+  layerAuthSessionsRoute,
+  wrapAuthenticatedAuthForAtum,
+} from "./atum/desktopBootstrapHttp.ts";
+import { wrapMcpSessionRegistryForAtum } from "./atum/mcpSessionRegistryWrapper.ts";
+import { wrapServerEnvironmentForAtum } from "./atum/serverEnvironmentWrapper.ts";
+import {
+  layerWorkBrowserApiCors,
+  layerWorkDesignEditMiddleware,
+} from "./atum/workHttpRoutes.ts";
+import { wrapWorkspaceFileSystemForAtum } from "./atum/workspaceFileSystemWrapper.ts";
 import * as ResetCreditCoordinator from "./provider/resetCreditCoordinator.ts";
 import * as EventNdjsonLogger from "./provider/EventNdjsonLogger.ts";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
@@ -229,6 +240,13 @@ import * as AuthHttp from "./auth/http.ts";
 import * as ReplayMarkers from "./auth/replayMarkers.ts";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import * as CodexManagedTokenBroker from "./provider/CodexManagedTokenBroker.ts";
+import { retireAllCodexUnattendedTempDirs } from "./provider/Drivers/CodexUnattendedHomeLayout.ts";
+import { wrapProviderAdapterRegistryForCompanyMode } from "./atum/company/companyAdapterRegistryWrapper.ts";
+import {
+  layerAtumModelCatalog,
+  wrapModelManifestForAtum,
+} from "./atum/modelManifestWrapper.ts";
+import { wrapProviderRegistryFreshness } from "./atum/providerRegistryFreshnessWrapper.ts";
 import * as WebhookRoute from "./scheduledTasks/webhookRoute.ts";
 import * as RelayDeliveryProof from "./scheduledTasks/RelayDeliveryProof.ts";
 import * as HeldHooksWaker from "./relay/HeldHooksWaker.ts";
@@ -648,7 +666,7 @@ const layerDevice = DeviceService.layer.pipe(
 
 const layerWorkspaceEntries = WorkspaceEntries.layer.pipe(Layer.provide(WorkspacePaths.layer));
 
-const layerWorkspaceFileSystem = WorkspaceFileSystem.layer.pipe(
+const layerWorkspaceFileSystem = wrapWorkspaceFileSystemForAtum(WorkspaceFileSystem.layer).pipe(
   Layer.provide(WorkspacePaths.layer),
   Layer.provide(layerWorkspaceEntries),
   Layer.provide(layerKnownWorkspaces),
@@ -668,7 +686,7 @@ const layerProjectFaviconResolver = ProjectFaviconResolver.layer.pipe(
   Layer.provide(T3ProjectFileLoader.layer),
 );
 
-const layerServerEnvironment = ServerEnvironment.layer.pipe(
+const layerServerEnvironment = wrapServerEnvironmentForAtum(ServerEnvironment.layer).pipe(
   Layer.provide(ServerSecretStore.layer),
   Layer.provide(layerServerSettings),
 );
@@ -922,7 +940,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   Layer.provideMerge(Layer.mergeAll(layerTerminal, layerPreview, layerDevice)),
   Layer.provideMerge(HistoryReads.layer.pipe(Layer.provideMerge(layerPersistence))),
   Layer.provideMerge(Layer.mergeAll(Keybindings.layer, UsageLimitSources.layer)),
-  Layer.provideMerge(ProviderRegistry.layer),
+  Layer.provideMerge(wrapProviderRegistryFreshness(ProviderRegistry.layer)),
   Layer.provideMerge(
     Layer.merge(
       provideCompanyAcpLaunchGuardIfActive(
@@ -968,7 +986,9 @@ const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
   Layer.provideMerge(
     Layer.mergeAll(
       layerProviderEventLoggers,
-      ModelManifest.layerModelCatalog.pipe(Layer.provideMerge(ModelManifest.layer)),
+      layerAtumModelCatalog.pipe(
+        Layer.provideMerge(wrapModelManifestForAtum(ModelManifest.layer)),
+      ),
       ResetCreditCoordinator.layer,
       ProviderLatestVersions.layer,
       ManagedMcpServers.layer,
@@ -1056,12 +1076,13 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provide(speechHttpApiLayer),
       Layer.provide(ServerHttp.layerServerEnvironmentHttpApi),
       Layer.provide(WebhookRoute.layer.pipe(Layer.provide(RelayDeliveryProof.layer))),
-      Layer.provide(AuthHttp.layerAuthenticatedAuth),
+      Layer.provide(wrapAuthenticatedAuthForAtum(AuthHttp.layerAuthenticatedAuth)),
       Layer.provide(ServerHttp.layerApiBodyLimit),
     ),
+    layerAuthSessionsRoute,
     ServerHttp.layerOtlpTracesProxyRoute,
     ServerHttp.layerDesktopReadinessProofRoute,
-    ServerHttp.layerAssetRoute,
+    ServerHttp.layerAssetRoute.pipe(Layer.provide(layerWorkDesignEditMiddleware)),
     ServerHttp.layerAttachmentUploadRoute,
     GuestHttp.layer,
     LinkThreadHttp.layer,
@@ -1106,7 +1127,11 @@ const layerMakeRoutes = Layer.mergeAll(
       const companyMode = yield* CompanyMode.CompanyMode;
       if (companyMode.isCompanyMode) return Layer.empty;
       return McpHttpServer.layer.pipe(
-        Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
+        Layer.provide(
+          wrapProviderAdapterRegistryForCompanyMode(
+            ProviderAdapterRegistry.layerFromProviderInstanceRegistry,
+          ),
+        ),
         Layer.provide(McpOAuth.layerMcpClientAuthenticator),
         Layer.provide(ProjectionStoreV2.layer),
         Layer.provide(McpLaunchReceipts.layer),
@@ -1182,7 +1207,7 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.provide(ServerSelfUpdate.layer.pipe(Layer.provide(layerDesktopAppUpdate))),
   Layer.provide(ProviderMaintenanceRunner.layer),
   Layer.provide(Layer.merge(layerCommandReadiness, layerCompanyRemoteSurfaceMiddleware)),
-  Layer.provide(ServerHttp.layerBrowserApiCors),
+  Layer.provide(layerWorkBrowserApiCors),
   Layer.provide(ServerHttp.layerHttpCompression),
 );
 
@@ -1295,6 +1320,7 @@ const layerMakeServer = Layer.unwrap(
         const cloudLink = yield* CloudLink.CloudLink;
         // CloudLink unlinks on startup when the policy turns Connect off; nothing to restore.
         if (!ManagedLimits.allowsConnect(yield* ManagedPolicy.ManagedPolicy)) {
+          yield* ServerActivation.forkParked(retireAllCodexUnattendedTempDirs(config.stateDir));
           yield* Deferred.succeed(cloudLinkParked, undefined).pipe(Effect.orDie);
           return;
         }
@@ -1520,6 +1546,7 @@ const layerMakeServer = Layer.unwrap(
             }
           }),
         );
+        yield* ServerActivation.forkParked(retireAllCodexUnattendedTempDirs(config.stateDir));
         yield* Deferred.succeed(cloudLinkParked, undefined).pipe(Effect.orDie);
       }),
     );
@@ -1571,7 +1598,11 @@ const layerMakeServer = Layer.unwrap(
       ),
       Layer.provideMerge(AgentMcpServers.layer.pipe(Layer.provide(layerServerSettings))),
       Layer.provideMerge(McpServerIcons.layer),
-      Layer.provideMerge(McpSessionRegistry.layer.pipe(Layer.provide(layerServerEnvironment))),
+      Layer.provideMerge(
+        wrapMcpSessionRegistryForAtum(McpSessionRegistry.layer).pipe(
+          Layer.provide(layerServerEnvironment),
+        ),
+      ),
       Layer.provide(Layer.merge(layerActivation, layerSharedCompanyDoorTunnelRegistry)),
       Layer.provideMerge(
         RelayTracing.layerServerRelayBroker.pipe(Layer.provide(layerManagedPolicyAndCompanyMode)),

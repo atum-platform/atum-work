@@ -33,17 +33,53 @@ export class CompanyProjectGuardError extends Schema.TaggedError<CompanyProjectG
   }
 }
 
-/**
- * Check that `candidatePath` resolves inside `companyWorkspaceRoot` (with symlink resolution).
- */
-export function isPathInsideCompanyRoot(
-  candidatePath: string,
-  companyWorkspaceRoot: string,
+const COMPANY_PATH_CACHE_MAX_ENTRIES = 512;
+const COMPANY_PATH_CACHE_TTL_MS = 5_000;
+
+interface CachedCanonicalPath {
+  readonly canonical: string;
+  readonly expiresAtMs: number;
+}
+
+const canonicalPathCache = new Map<string, CachedCanonicalPath>();
+
+export function clearCompanyPathCache(): void {
+  canonicalPathCache.clear();
+}
+
+export function canonicalizeCompanyPathCached(
+  targetPath: string,
+  options?: {
+    readonly now?: () => number;
+    readonly resolve?: (path: string) => string;
+  },
+): string {
+  const nowMs = (options?.now ?? Date.now)();
+  const cached = canonicalPathCache.get(targetPath);
+  if (cached !== undefined && cached.expiresAtMs > nowMs) {
+    // Refresh LRU order.
+    canonicalPathCache.delete(targetPath);
+    canonicalPathCache.set(targetPath, cached);
+    return cached.canonical;
+  }
+  const canonical = (options?.resolve ?? canonicalizeCompanyPath)(targetPath);
+  if (canonicalPathCache.size >= COMPANY_PATH_CACHE_MAX_ENTRIES) {
+    const oldestKey = canonicalPathCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      canonicalPathCache.delete(oldestKey);
+    }
+  }
+  canonicalPathCache.set(targetPath, {
+    canonical,
+    expiresAtMs: nowMs + COMPANY_PATH_CACHE_TTL_MS,
+  });
+  return canonical;
+}
+
+function isCanonicalPathInsideCanonicalRoot(
+  canonicalCandidate: string,
+  canonicalRoot: string,
 ): boolean {
-  if (!candidatePath || candidatePath.trim().length === 0) return false;
-  if (!NodePath.isAbsolute(candidatePath)) return false;
-  const canonicalRoot = canonicalizeCompanyPath(companyWorkspaceRoot);
-  const canonicalCandidate = canonicalizeCompanyPath(candidatePath);
   if (canonicalCandidate === canonicalRoot) return true;
   const prefix = canonicalRoot.endsWith(NodePath.sep)
     ? canonicalRoot
@@ -51,12 +87,34 @@ export function isPathInsideCompanyRoot(
   return canonicalCandidate.startsWith(prefix);
 }
 
+/**
+ * Check that `candidatePath` resolves inside `companyWorkspaceRoot` (with symlink resolution).
+ */
+export function isPathInsideCompanyRoot(
+  candidatePath: string,
+  companyWorkspaceRoot: string,
+  options?: { readonly rootAlreadyCanonical?: boolean },
+): boolean {
+  if (!candidatePath || candidatePath.trim().length === 0) return false;
+  if (!NodePath.isAbsolute(candidatePath)) return false;
+  const canonicalRoot = options?.rootAlreadyCanonical
+    ? companyWorkspaceRoot
+    : canonicalizeCompanyPathCached(companyWorkspaceRoot);
+  const canonicalCandidate = canonicalizeCompanyPathCached(candidatePath);
+  return isCanonicalPathInsideCanonicalRoot(canonicalCandidate, canonicalRoot);
+}
+
 export function assertPathInsideCompanyRoot(
   active: CompanyModeActive,
   candidatePath: string,
   label: string,
 ): Effect.Effect<void, CompanyProjectGuardError> {
-  if (!isPathInsideCompanyRoot(candidatePath, active.workspaceRoot)) {
+  const canonicalRoot = active.canonicalWorkspaceRoot;
+  const inside =
+    canonicalRoot !== undefined
+      ? isPathInsideCompanyRoot(candidatePath, canonicalRoot, { rootAlreadyCanonical: true })
+      : isPathInsideCompanyRoot(candidatePath, active.workspaceRoot);
+  if (!inside) {
     return Effect.fail(
       new CompanyProjectGuardError({
         code: "workspace_outside_company_root",

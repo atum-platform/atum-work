@@ -3,7 +3,7 @@
 import * as NodeCrypto from "node:crypto";
 // @effect-diagnostics-next-line nodeBuiltinImport:off
 import * as NodeFSP from "node:fs/promises";
-import { runBrowserLoginCommand } from "@t3tools/provider-core/server/providerAuthFlow";
+import { runBrowserLoginCommand } from "@t3tools/shared/browserLoginCommand";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";

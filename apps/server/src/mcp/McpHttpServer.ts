@@ -59,6 +59,7 @@ import * as MilestoneEvents from "../milestones/MilestoneEvents.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as PullRequestWatchService from "../pullRequest/PullRequestWatchService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
@@ -75,6 +76,7 @@ import * as McpClientInput from "./McpClientInput.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
 import * as McpToolExposure from "./McpToolExposure.ts";
+import { makeWorkToolExposure } from "./WorkToolExposure.ts";
 import * as ThreadMcpServers from "./ThreadMcpServers.ts";
 import * as ToolFailures from "./ToolFailures.ts";
 import * as McpWebhookTransport from "./McpWebhookTransport.ts";
@@ -93,7 +95,12 @@ import {
   parseMcpToolExposureMode,
 } from "@t3tools/provider-core/server/mcpSession";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
-import { withAtumToolkitOverlay } from "../atum/mcpToolkitOverlay.ts";
+import {
+  layerOptionalPeerLinksFallback,
+  overlayAtumToolkit,
+  withAtumToolkitOverlay,
+} from "../atum/mcpToolkitOverlay.ts";
+import { probeThreadGitWorkspaceBounded } from "../atum/gitWorkspaceProbe.ts";
 import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
 import * as PreviewControlsHandlers from "./toolkits/previewControls/handlers.ts";
 import * as FeedbackHandlers from "./toolkits/feedback/handlers.ts";
@@ -150,7 +157,7 @@ import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import { MCP_HTTP_PATH } from "../httpCors.ts";
 import { WORK_AGENT_MCP_PATH } from "./WorkToolView.ts";
 import { assertWorkBrandText } from "@t3tools/shared/workBrandCheck";
-import { buildCodexAdditionalContext } from "../provider/CodexDeveloperInstructions.ts";
+import { buildAtumCodexAdditionalContext as buildCodexAdditionalContext } from "../provider/WorkCodexDeveloperInstructions.ts";
 import { canonicalWorkToolName, workToolName } from "@t3tools/shared/workToolNames";
 import { isWorkToolVisible, projectWorkTool, WorkToolView } from "./WorkToolView.ts";
 import { requestUrl } from "../requestUrl.ts";
@@ -410,7 +417,10 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   );
   const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
   const projections = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
+  const projectStore = yield* Effect.serviceOption(ProjectStore.ProjectStoreV2);
   const workspaceFolders = yield* Effect.serviceOption(WorkspaceFolders.WorkspaceFolders);
+  const gitProbeFileSystem = yield* Effect.serviceOption(FileSystem.FileSystem);
+  const gitProbePath = yield* Effect.serviceOption(Path.Path);
   const sessions = yield* Effect.serviceOption(SessionStore.SessionStore);
   const desktopPeers = yield* Effect.serviceOption(DesktopPeerAuthority.DesktopPeerAuthority);
   // A peer Mac works on this one only; an agent it drives must not carry it on to linked ones.
@@ -468,20 +478,19 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     capacity: 1_000,
     timeToLive: Duration.minutes(1),
     lookup: (threadId: ThreadId): Effect.Effect<boolean | undefined> =>
-      Option.isNone(workspaceFolders) || Option.isNone(projections)
+      Option.isNone(workspaceFolders) ||
+      Option.isNone(projections) ||
+      Option.isNone(gitProbeFileSystem) ||
+      Option.isNone(gitProbePath)
         ? Effect.undefined
-        : projections.value.getThreadShell(threadId).pipe(
-            Effect.flatMap((thread) =>
-              thread === null
-                ? Effect.undefined
-                : workspaceFolders.value
-                    .forThread({
-                      projectId: thread.projectId,
-                      worktreePath: thread.worktreePath,
-                    })
-                    .pipe(Effect.map((workspace) => workspace.isGitRepository)),
-            ),
-            Effect.orElseSucceed(() => undefined),
+        : probeThreadGitWorkspaceBounded({
+            threadId,
+            projections: projections.value,
+            projects: Option.getOrUndefined(projectStore),
+            workspaceFolders: workspaceFolders.value,
+          }).pipe(
+            Effect.provideService(FileSystem.FileSystem, gitProbeFileSystem.value),
+            Effect.provideService(Path.Path, gitProbePath.value),
           ),
   });
   interface InFlightForgeLookup {
@@ -1774,8 +1783,9 @@ const provideRegistrationServices = <Services>() =>
 export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, RX>(
   toolkit: Toolkit.Toolkit<Tools>,
   handlers: McpToolAccess.HandlersLayer<Tools, EX, RX>,
-) =>
-  Layer.effectDiscard(
+) => {
+  const effectiveToolkit = overlayAtumToolkit(toolkit);
+  return Layer.effectDiscard(
     withWorkToolView(
       withAtumToolkitOverlay(
         withToolAnalytics(
@@ -1784,8 +1794,8 @@ export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, 
               withToolAllowList(
                 withClientInput(
                   withAdvertisedSchemas(
-                    toolkit,
-                    McpServer.registerToolkit(decodeAsAdvertised(toolkit)),
+                    effectiveToolkit,
+                    McpServer.registerToolkit(decodeAsAdvertised(effectiveToolkit)),
                   ),
                 ),
               ),
@@ -1803,6 +1813,7 @@ export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, 
     Layer.provide(McpServer.McpServer.layer),
     Layer.provide(McpToolAccess.HandlersLayer.layer(handlers)),
   );
+};
 
 /** A served tool without work-log copy in `T3_MCP_TOOLS` fails to compile here. */
 type RequirePresentation<Tools> = [Exclude<keyof Tools & string, T3McpToolId>] extends [never]
@@ -1848,7 +1859,11 @@ export const layerPreviewToolkit = Layer.mergeAll(
 export const layerOrchestratorToolkit = servedToolkitRegistration(
   OrchestratorToolkit,
   OrchestratorHandlers.layer,
-).pipe(Layer.provide(OrchestratorMcpService.layer), Layer.provide(ThreadMetadataMcpService.layer));
+).pipe(
+  Layer.provide(layerOptionalPeerLinksFallback),
+  Layer.provide(OrchestratorMcpService.layer),
+  Layer.provide(ThreadMetadataMcpService.layer),
+);
 
 export const layerThreadToolkit = servedToolkitRegistration(ThreadToolkit, ThreadHandlers.layer);
 const layerWorkflowToolkit = servedToolkitRegistration(WorkflowToolkit, WorkflowHandlers.layer);
@@ -2064,7 +2079,7 @@ const layerToolExposure = Layer.effect(
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
     const workPresentation = yield* WorkToolView;
-    return McpToolExposure.make(
+    return makeWorkToolExposure(
       () => {
         const fiber = Fiber.getCurrent();
         const scope =

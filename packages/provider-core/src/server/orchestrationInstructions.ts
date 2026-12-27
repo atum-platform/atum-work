@@ -1,4 +1,3 @@
-import { workInstructionText } from "@t3tools/shared/workToolNames";
 import type { ProviderInteractionMode } from "@t3tools/contracts";
 import type { McpToolExposureMode } from "./mcpSession.ts";
 
@@ -65,49 +64,6 @@ ${t3CodeOrchestrationSections(true, options).join("\n\n")}
 
 export const T3_CODE_ORCHESTRATION_INSTRUCTIONS = t3CodeOrchestrationInstructions();
 
-// Authoritative, cache-safe Atum Work orientation and multi-model delegation charter.
-// Each section stays well below Codex's 4,000-byte per-entry cap.
-export function workOrchestrationSections(options?: {
-  readonly isGitWorkspace?: boolean | undefined;
-}): ReadonlyArray<string> {
-  const isGitWorkspace = options?.isGitWorkspace !== false;
-  return [
-    `## Atum Work orientation & orchestration
-
-You are working in Atum Work, an AI workspace for documents, presentations, spreadsheets, designs, research, and code. The right-hand side panel previews live workspace files (.pptx, .docx, .xlsx, .html, .svg, Markdown, images, and media), and the Work summary and lineage card surfaces multi-model orchestration to the user.
-
-- Ordinary single-step edits need no delegation tools. Use \`delegate_task\` for specialized subtasks, parallel workstreams, or independent review.
-- Call \`orchestrator_capabilities\` once per thread before your first \`delegate_task\` to inspect connected providers, models, and options. Re-call only after an error or a user-requested provider change. Pass model settings in \`target.options\`. Never invent model slugs or silently switch away from an unavailable requested provider or model; report unavailability clearly.
-- Subagents: use your native subagent tool when the child runs on your provider and model with no extra settings (Claude \`Agent\` with \`run_in_background:false\`; Codex \`spawn_agent\`, then wait). Use \`delegate_task\` for another provider or model, custom settings, background execution (never a background \`Agent\`),${isGitWorkspace ? ' a separate checkout (`isolation:"worktree"`),' : ""} or whenever \`delegate_task\` is requested.${isGitWorkspace ? " Never make a child's checkout in the shell or in `task`." : ""} Workflow only when asked.
-- Every new delegate review or re-check is a new \`delegate_task\` (brief, findings, objections), never \`thread_send\`. Fix small review findings yourself instead of delegating them. When told to proceed without a delegate or run fewer, call \`task_cancel\` on the extras without starting replacements.
-- Follow a running delegate's \`next\` wakeup. Never poll \`task_status\`, sleep, or watch in loops. Stop a delegate you replace or no longer need with \`task_cancel\`, never \`thread_interrupt\` on a \`childThreadId\`.
-- As a subagent or delegated child, do the work yourself and do not spawn further subagents unless instructed.`,
-    `### Choosing & orchestrating models
-
-Inspect \`orchestrator_capabilities\` at runtime for exact available providers and model slugs, then route subtasks by model family strengths:
-- **Claude / Opus / Sonnet**: strong writing, nuanced synthesis, editorial taste, UI/UX, and visual craft.
-- **Codex / GPT / Sol**: structured analysis, code and scripts, spreadsheets and formulas, quantitative reasoning, and rigorous verification or review.
-- **Gemini / Neon**: deep research, multimodal and vision inspection, broad context synthesis, and fast iteration.
-- **Atum**: primary assistant and orchestrator combining workspace execution with connected account tools.
-
-Match the model family to the job and prefer reviewing important deliverables with a different family than the one that produced them.`,
-    `### Threads, visuals & preview
-
-- \`thread_launch\` and \`create_threads\` create new top-level threads only when the user explicitly asks for a new thread; "subagent", "delegate", and "parallel" never mean a new top-level thread.${isGitWorkspace ? " For a worktree thread, set `workspaceStrategy`: honor a requested base; otherwise independent work uses the default branch as `remote/branch` with `startFromOrigin:true` (or the local default when no remote exists), while dependent or stacked work uses its local base. Shell worktrees do not bind the thread." : ""}
-- Given a thread id, call \`thread_read\` before answering about it, and mention threads by their verbatim \`link\`. When asked to settle a thread (including this one), call \`thread_organize\`.
-- For linked environments, use \`environment_links\` and \`environment_link\`. For a login, token, PIN, pairing code, or password only the user can provide, call \`request_secret\` instead of asking in chat. Asked only to schedule: call \`schedule_task\` without running its prompt.
-- Rich inline visuals: answer data trends or comparisons with a chart and show requested inline visuals by passing an HTML file path or inline HTML to \`html_preview\`, then \`html_render\` (never start a server for it). For an image to export or send elsewhere, produce a \`.png\` file and link its absolute path instead of \`html_render\`.
-- Files & viewer: link every workspace file you cite or create by its absolute path in Markdown so it opens cleanly in the right-hand side panel.
-- Browser preview: use \`preview_*\` only when the current request asks for browser work or names a page or tab; never use \`preview_*\` unasked to verify your own edits. Close tabs you opened before replying unless the user asked for them.`,
-  ];
-}
-
-export function workOrchestrationInstructions(options?: {
-  readonly isGitWorkspace?: boolean | undefined;
-}): string {
-  return `\n\n${workOrchestrationSections(options).join("\n\n")}\n`;
-}
-
 export const T3_CODE_BROWSER_TOOL_INSTRUCTIONS = `
 
 ## T3 Code browser
@@ -152,8 +108,6 @@ Investigate with read-only actions and do not edit files or otherwise execute th
 export interface T3AcpInstructionState {
   readonly interactionMode: ProviderInteractionMode;
   readonly hasT3Mcp: boolean;
-  readonly workPresentation?: boolean | undefined;
-  readonly isGitWorkspace?: boolean | undefined;
   readonly hasDeviceTools: boolean;
   readonly hasBrowserTools: boolean;
   readonly toolExposure?: McpToolExposureMode | undefined;
@@ -171,65 +125,39 @@ export function t3AcpPromptWithInstructions(input: {
     input.previousState?.interactionMode === input.state.interactionMode &&
     input.previousState.hasT3Mcp === input.state.hasT3Mcp &&
     input.previousState.hasDeviceTools === input.state.hasDeviceTools &&
-    input.previousState.workPresentation === input.state.workPresentation &&
-    input.previousState.isGitWorkspace === input.state.isGitWorkspace &&
     input.previousState.hasBrowserTools === input.state.hasBrowserTools &&
     input.previousState.toolExposure === input.state.toolExposure
   ) {
     return input.prompt;
   }
-  const modeInstructions =
+  const instructions = [
     input.state.interactionMode === "plan"
       ? T3_CODE_ACP_PLAN_MODE_INSTRUCTIONS
-      : T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS;
-  const instructions = [
-    input.state.workPresentation ? workInstructionText(modeInstructions) : modeInstructions,
+      : T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS,
     ...(input.state.hasT3Mcp
       ? [
-          ...(input.state.hasBrowserTools
-            ? [
-                input.state.workPresentation
-                  ? workInstructionText(T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim())
-                  : T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim(),
-              ]
-            : []),
-          ...(input.state.hasDeviceTools
-            ? [
-                input.state.workPresentation
-                  ? workInstructionText(T3_CODE_DEVICE_TOOL_INSTRUCTIONS)
-                  : T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
-              ]
-            : []),
-          input.state.workPresentation
-            ? workOrchestrationInstructions({ isGitWorkspace: input.state.isGitWorkspace }).trim()
-            : T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim(),
+          ...(input.state.hasBrowserTools ? [T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()] : []),
+          ...(input.state.hasDeviceTools ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS] : []),
+          T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim(),
           ...(input.state.toolExposure === "deferred-proxy"
-            ? [
-                input.state.workPresentation
-                  ? workInstructionText(T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS)
-                  : T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS,
-              ]
+            ? [T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS]
             : []),
-          input.state.workPresentation
-            ? workInstructionText(T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS)
-            : T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS,
+          T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS,
         ]
       : []),
   ];
-  const tag = input.state.workPresentation ? "atum_work_instructions" : "t3_code_instructions";
-  const guidance = instructions.join("\n\n");
-  return `<${tag}>\n${guidance}\n</${tag}>\n\n<user_request>\n${input.prompt}\n</user_request>`;
+  return `<t3_code_instructions>\n${instructions.join("\n\n")}\n</t3_code_instructions>\n\n<user_request>\n${input.prompt}\n</user_request>`;
 }
 
 const T3_PROMPT_INSTRUCTIONS_ENVELOPE =
-  /^<(?:t3_code|atum_work)(?:_orchestration)?_instructions>[\s\S]*?<\/(?:t3_code|atum_work)(?:_orchestration)?_instructions>\s*<user_request>(?:\r?\n([\s\S]*)\r?\n|([\s\S]*))<\/user_request>(?=\s*$|\s*<runtime_info>)/;
+  /^<t3_code(?:_orchestration)?_instructions>[\s\S]*?<\/t3_code(?:_orchestration)?_instructions>\s*<user_request>(?:\r?\n([\s\S]*)\r?\n|([\s\S]*))<\/user_request>(?=\s*$|\s*<runtime_info>)/;
 // buildRuntimeInstructions' block always opens with this and is always the prompt's last block.
 const T3_RUNTIME_INSTRUCTIONS =
-  /^\s*<runtime_info>In case you're asked: you are running in (?:T3 Code|Atum Work)/;
+  /^\s*<runtime_info>In case you're asked: you are running in T3 Code/;
 
 /** Whether text opens like T3's prompt envelope, before its end has been seen. */
 export function startsWithT3PromptInstructions(text: string): boolean {
-  return /^<(?:t3_code|atum_work)(?:_orchestration)?_instructions>/.test(text);
+  return /^<t3_code(?:_orchestration)?_instructions>/.test(text);
 }
 
 /** Unwraps T3's prompt envelope and drops its runtime block when a provider echoes or replays a user prompt. */
@@ -240,27 +168,14 @@ export function stripT3PromptInstructions(text: string): string {
   return match[1] ?? match[2] ?? "";
 }
 
-const orchestrationInstructions = (
-  hasDeviceTools: boolean,
-  hasBrowserTools: boolean,
-  workPresentation = false,
-  isGitWorkspace?: boolean,
-) => {
-  const base = workPresentation
-    ? workOrchestrationInstructions({ isGitWorkspace })
-    : T3_CODE_ORCHESTRATION_INSTRUCTIONS;
-  const device = workPresentation
-    ? workInstructionText(T3_CODE_DEVICE_TOOL_INSTRUCTIONS)
-    : T3_CODE_DEVICE_TOOL_INSTRUCTIONS;
-  const browser = hasBrowserTools
-    ? "\n" +
-      (workPresentation
-        ? workInstructionText(T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim())
-        : T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()) +
-      "\n"
-    : "";
-  return base + browser + (hasDeviceTools ? `\n${device}\n` : "");
-};
+const orchestrationInstructions = (hasDeviceTools: boolean, hasBrowserTools: boolean) =>
+  T3_CODE_ORCHESTRATION_INSTRUCTIONS +
+  (hasBrowserTools ? `\n${T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()}\n` : "") +
+  (hasDeviceTools ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS}\n` : "");
+
+function prependT3OrchestrationInstructions(prompt: string, instructions: string): string {
+  return `<t3_code_orchestration_instructions>${instructions.trim()}</t3_code_orchestration_instructions>\n\n<user_request>\n${prompt}\n</user_request>`;
+}
 
 /** For providers whose instructions ride on the prompt, so a compacted conversation loses them. */
 export function t3OrchestrationPrompt(input: {
@@ -269,8 +184,6 @@ export function t3OrchestrationPrompt(input: {
   readonly hasDeviceTools: boolean;
   readonly hasBrowserTools: boolean;
   readonly orchestrationDelivered: boolean;
-  readonly workPresentation?: boolean | undefined;
-  readonly isGitWorkspace?: boolean | undefined;
   readonly deviceInstructionsDelivered: boolean;
   readonly browserInstructionsDelivered: boolean;
   /** Guidance for this provider's own tools, sent until `providerInstructionsDelivered`. */
@@ -278,53 +191,28 @@ export function t3OrchestrationPrompt(input: {
   readonly providerInstructionsDelivered?: boolean;
 }): string {
   if (!input.hasT3Mcp) return input.prompt;
-  const deviceInstructions = input.workPresentation
-    ? workInstructionText(T3_CODE_DEVICE_TOOL_INSTRUCTIONS)
-    : T3_CODE_DEVICE_TOOL_INSTRUCTIONS;
   const instructions = [
-    !input.orchestrationDelivered
-      ? orchestrationInstructions(
-          input.hasDeviceTools,
-          input.hasBrowserTools,
-          input.workPresentation === true,
-          input.isGitWorkspace,
-        )
-      : input.hasDeviceTools && !input.deviceInstructionsDelivered
-        ? deviceInstructions
-        : undefined,
-    input.orchestrationDelivered && input.hasBrowserTools && !input.browserInstructionsDelivered
-      ? input.workPresentation
-        ? workInstructionText(T3_CODE_BROWSER_TOOL_INSTRUCTIONS)
-        : T3_CODE_BROWSER_TOOL_INSTRUCTIONS
-      : undefined,
-    input.providerInstructionsDelivered === true
-      ? undefined
-      : input.providerInstructions === undefined
-        ? undefined
-        : input.workPresentation
-          ? workInstructionText(input.providerInstructions)
-          : input.providerInstructions,
+    ...(input.orchestrationDelivered
+      ? [
+          input.hasBrowserTools && !input.browserInstructionsDelivered
+            ? T3_CODE_BROWSER_TOOL_INSTRUCTIONS
+            : undefined,
+          input.hasDeviceTools && !input.deviceInstructionsDelivered
+            ? T3_CODE_DEVICE_TOOL_INSTRUCTIONS
+            : undefined,
+        ]
+      : [orchestrationInstructions(input.hasDeviceTools, input.hasBrowserTools)]),
+    input.providerInstructionsDelivered === true ? undefined : input.providerInstructions,
   ].flatMap((part) => (part === undefined ? [] : [part.trim()]));
-  if (instructions.length === 0) return input.prompt;
-  const tag = input.workPresentation
-    ? "atum_work_orchestration_instructions"
-    : "t3_code_orchestration_instructions";
-  const guidance = instructions.join("\n\n").trim();
-  return `<${tag}>${guidance}</${tag}>\n\n<user_request>\n${input.prompt}\n</user_request>`;
+  return instructions.length === 0
+    ? input.prompt
+    : prependT3OrchestrationInstructions(input.prompt, instructions.join("\n\n"));
 }
 
 export function t3OrchestrationSystemPrompt(
   hasT3Mcp: boolean,
   hasDeviceTools: boolean,
   hasBrowserTools: boolean,
-  workPresentation = false,
-  isGitWorkspace?: boolean,
 ): string | undefined {
-  if (!hasT3Mcp) return undefined;
-  return orchestrationInstructions(
-    hasDeviceTools,
-    hasBrowserTools,
-    workPresentation,
-    isGitWorkspace,
-  );
+  return hasT3Mcp ? orchestrationInstructions(hasDeviceTools, hasBrowserTools) : undefined;
 }

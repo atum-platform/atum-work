@@ -15,8 +15,8 @@ import { AcpRegistrySettings } from "../settings.ts";
 import * as NodeFSP from "node:fs/promises";
 import {
   make as makeProviderAuthFlow,
-  runBrowserLoginCommand,
 } from "@t3tools/provider-core/server/providerAuthFlow";
+import { runBrowserLoginCommand } from "@t3tools/shared/browserLoginCommand";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { createModelCapabilities } from "@t3tools/shared/model";
 import { atumProviderName, projectAtumModels } from "@t3tools/shared/atumModels";

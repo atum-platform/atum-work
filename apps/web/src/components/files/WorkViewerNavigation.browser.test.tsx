@@ -14,7 +14,10 @@ import {
   readActivePanelContext,
   usePresentationSlideStore,
 } from "~/atum/workPanel";
-import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelStore";
+import {
+  selectThreadRightPanelState,
+  useRightPanelStore,
+} from "~/atum/overrides/patchedRightPanelStore";
 
 const mocks = vi.hoisted(() => ({
   refreshProjectFile: vi.fn(),

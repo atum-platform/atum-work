@@ -3,7 +3,7 @@ import * as NodeTest from "node:test";
 import {
   createAtumConnectIdentity,
   managedEnvironmentMcpUrl,
-} from "../../../packages/client-runtime/src/relay/atumIdentity.ts";
+} from "../../../apps/web/src/atum/relayAtumIdentity.ts";
 const { default: test } = NodeTest;
 const assert = NodeAssert;
 

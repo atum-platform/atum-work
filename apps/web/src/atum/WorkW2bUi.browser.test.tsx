@@ -17,7 +17,7 @@ import { act, fakeTimers, render } from "../../test/render";
 
 import { sha256Hex } from "~/components/files/artifactFileSync";
 import { toastManager } from "~/components/ui/toast";
-import type { RightPanelSurface } from "~/rightPanelStore";
+import type { RightPanelSurface } from "./overrides/patchedRightPanelStore";
 
 import { resetWorkDocsStudioFallbacksForTests } from "./studios/workStudioFlag";
 import { WorkFileNotices } from "./WorkFileNotices";

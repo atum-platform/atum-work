@@ -391,3 +391,32 @@ export const defaultResolveWorkspaceRoot = (sql: SqlClient.SqlClient) =>
     `;
     return rows[0]?.root ?? null;
   }, Effect.orDie);
+
+export function resolveRelativePathWithinWorkspaceRoot(
+  pathApi: {
+    readonly isAbsolute: (p: string) => boolean;
+    readonly resolve: (...paths: ReadonlyArray<string>) => string;
+    readonly relative: (from: string, to: string) => string;
+    readonly sep: string;
+  },
+  workspaceRoot: string,
+  relativePath: string,
+): { readonly absolutePath: string; readonly relativePath: string } | undefined {
+  if (pathApi.isAbsolute(relativePath)) return undefined;
+  const absolutePath = pathApi.resolve(workspaceRoot, relativePath);
+  // Only the host separator becomes `/`: on POSIX `\` is a file name character.
+  const relativeToRoot = pathApi.relative(workspaceRoot, absolutePath).replaceAll(pathApi.sep, "/");
+  if (
+    relativeToRoot.length === 0 ||
+    relativeToRoot === "." ||
+    relativeToRoot.startsWith("../") ||
+    relativeToRoot === ".." ||
+    pathApi.isAbsolute(relativeToRoot)
+  ) {
+    return undefined;
+  }
+  return {
+    absolutePath,
+    relativePath: relativeToRoot,
+  };
+}

@@ -37,7 +37,7 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import { OrchestratorRuntimeModeAboveCeilingError } from "../../../orchestration-v2/Orchestrator.ts";
 import { outputRequestProblem } from "../../../orchestration-v2/runOutput.ts";
-import { unattendedProviderRefusal } from "../../../orchestration-v2/RuntimePolicy.ts";
+import { unattendedProviderRefusal } from "../../../atum/unattendedPolicy.ts";
 import { runOutcome } from "../../../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
@@ -82,8 +82,10 @@ import {
   resolveProjectId,
   unavailable,
 } from "../../threadAccess.ts";
+import { canonicalizeJsonValue } from "@t3tools/shared/canonicalDigest";
 import { ThreadToolkit } from "../thread/tools.ts";
 import { ProjectToolkit } from "./tools.ts";
+import type { AtumThreadLaunchInput } from "../../../atum/mcpToolkitOverlay.ts";
 
 const isAboveCeilingError = Schema.is(OrchestratorRuntimeModeAboveCeilingError);
 
@@ -234,20 +236,6 @@ const launchPrincipalScope = (
   return scope.requestNamespace;
 };
 
-function canonicalizeJsonValue(value: unknown): unknown {
-  if (value === null || typeof value !== "object") return value;
-  if (Array.isArray(value)) return value.map(canonicalizeJsonValue);
-  const record = value as Record<string, unknown>;
-  const sorted: Record<string, unknown> = {};
-  for (const key of Object.keys(record).toSorted()) {
-    const entry = record[key];
-    if (entry !== undefined) {
-      sorted[key] = canonicalizeJsonValue(entry);
-    }
-  }
-  return sorted;
-}
-
 const computeLaunchFingerprint = Effect.fn("mcp.computeLaunchFingerprint")(function* (
   payload: unknown,
 ) {
@@ -379,7 +367,7 @@ const notifyWhenLaunchEnds = Effect.fn("mcp.notifyWhenLaunchEnds")(
 );
 
 const launchesThread = McpToolAccess.startsThreads(
-  (input: Tool.Parameters<typeof ProjectToolkit.tools.t3_thread_launch>) => input,
+  (input: AtumThreadLaunchInput) => input,
   (input, { runtimeMode, interactionMode, linkOrigin }) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;

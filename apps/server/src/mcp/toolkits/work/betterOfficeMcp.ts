@@ -13,11 +13,9 @@ import {
 // oxlint-disable-next-line t3code/no-raw-mcp-registration -- Dynamic BetterOffice catalogue registers only through McpHttpServer's Work layer with admitBetterOfficeWorkCaller + hiddenOutsideWorkThreads.
 import { McpSchema, McpServer } from "effect/ai";
 import * as Context from "effect/Context";
-import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -97,6 +95,7 @@ export interface OfficeSessionEntry<S> {
 export interface OfficeSessionPoolOptions<S> {
   readonly maxSessions?: number;
   readonly idleTtlMs?: number;
+  readonly sweepIntervalMs?: number;
   readonly createSessionTimeoutMs?: number;
   readonly callTimeoutMs?: number;
   readonly closeAllTimeoutMs?: number;
@@ -115,6 +114,7 @@ export interface OfficeSessionPool<S> {
   readonly closeAll: () => Promise<void>;
   readonly size: () => number;
   readonly has: (threadId: ThreadId) => boolean;
+  readonly isSweeperArmed: () => boolean;
 }
 
 /**
@@ -128,13 +128,35 @@ export function createOfficeSessionPool<S>(
 ): OfficeSessionPool<S> {
   const maxSessions = options.maxSessions ?? MAX_ACTIVE_SESSIONS;
   const idleTtlMs = options.idleTtlMs ?? IDLE_SESSION_TTL_MS;
+  const sweepIntervalMs = options.sweepIntervalMs;
   const createSessionTimeoutMs = options.createSessionTimeoutMs ?? CREATE_SESSION_TIMEOUT_MS;
   const callTimeoutMs = options.callTimeoutMs ?? CALL_TOOL_TIMEOUT_MS;
   const closeAllTimeoutMs = options.closeAllTimeoutMs ?? CLOSE_ALL_DRAIN_TIMEOUT_MS;
   const now = options.now ?? (() => Date.now());
   const sessions = new Map<ThreadId, OfficeSessionEntry<S>>();
   const pending = new Map<ThreadId, Promise<void>>();
+  let sweepTimer: ReturnType<typeof setInterval> | undefined;
   let shutdown: Promise<void> | undefined;
+
+  const disarmSweeper = () => {
+    if (sweepTimer !== undefined) {
+      clearInterval(sweepTimer);
+      sweepTimer = undefined;
+    }
+  };
+
+  const syncSweeper = () => {
+    if (shutdown !== undefined || sessions.size === 0) {
+      disarmSweeper();
+      return;
+    }
+    if (sweepIntervalMs !== undefined && sweepIntervalMs > 0 && sweepTimer === undefined) {
+      sweepTimer = setInterval(() => {
+        void evictIdle();
+      }, sweepIntervalMs);
+      sweepTimer.unref?.();
+    }
+  };
 
   const collectExpiredIdle = (): Array<S> => {
     const cutoff = now() - idleTtlMs;
@@ -177,6 +199,7 @@ export function createOfficeSessionPool<S>(
 
   const evictIdle = async (): Promise<number> => {
     const expired = collectExpiredIdle();
+    syncSweeper();
     await closeBatch(expired);
     return expired.length;
   };
@@ -221,6 +244,7 @@ export function createOfficeSessionPool<S>(
       session: created,
       lastUsedAt: now(),
     });
+    syncSweeper();
     return created;
   };
 
@@ -229,6 +253,7 @@ export function createOfficeSessionPool<S>(
     // Shutdown may already have taken ownership while the tool call was in flight.
     if (current === undefined || current.session !== session) return;
     sessions.delete(threadId);
+    syncSweeper();
     await closeSessionBounded(session);
   };
 
@@ -263,6 +288,7 @@ export function createOfficeSessionPool<S>(
       try {
         await closeBatch([...collectExpiredIdle(), ...collectOverflowIdle()]);
       } finally {
+        syncSweeper();
         done.resolve();
       }
     }
@@ -270,6 +296,7 @@ export function createOfficeSessionPool<S>(
 
   const closeAll = (): Promise<void> => {
     shutdown ??= (async () => {
+      disarmSweeper();
       const inFlight = Array.from(pending.values());
       if (inFlight.length > 0) {
         await withTimeout(
@@ -280,6 +307,7 @@ export function createOfficeSessionPool<S>(
       }
       const active = Array.from(sessions.values(), (entry) => entry.session);
       sessions.clear();
+      disarmSweeper();
       await closeBatch(active);
     })();
     return shutdown;
@@ -291,6 +319,7 @@ export function createOfficeSessionPool<S>(
     closeAll,
     size: () => sessions.size,
     has: (threadId) => sessions.has(threadId),
+    isSweeperArmed: () => sweepTimer !== undefined,
   };
 }
 
@@ -485,6 +514,7 @@ export const layerBetterOfficeToolkit = Layer.effectDiscard(
     const pool = createOfficeSessionPool<ThreadOfficeSession>({
       maxSessions: MAX_ACTIVE_SESSIONS,
       idleTtlMs: IDLE_SESSION_TTL_MS,
+      sweepIntervalMs: IDLE_SWEEP_INTERVAL_MS,
       createSession: async (canonicalRoot) => {
         const runtime = loadBetterOfficeMcpRuntime();
         const officeServer = await runtime.createOfficeMcpServer({
@@ -511,13 +541,6 @@ export const layerBetterOfficeToolkit = Layer.effectDiscard(
         await session.server.close().catch(() => undefined);
       },
     });
-
-    yield* Effect.forkScoped(
-      Effect.promise(() => pool.evictIdle()).pipe(
-        Effect.uninterruptible,
-        Effect.repeat(Schedule.spaced(Duration.millis(IDLE_SWEEP_INTERVAL_MS))),
-      ),
-    );
 
     yield* Effect.addFinalizer(() => Effect.promise(() => pool.closeAll()));
 

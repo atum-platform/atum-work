@@ -17,7 +17,7 @@
     "testUtils",
     "/work(?:ToolNames|BrandCheck)\\.ts$",
     "/src/i18n/translations/",
-    "/src/atum/pet-kit/",
+    "/vendor/pet-kit/",
     "routeTree\\.gen\\.ts$"
   ],
   "extensions": [

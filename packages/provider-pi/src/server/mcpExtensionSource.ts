@@ -4,8 +4,8 @@ import {
   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
   t3CodeOrchestrationSections,
-  workOrchestrationInstructions,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
+import { workOrchestrationInstructions } from "@t3tools/shared/workInstructions";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
 import { SKILL_TRAILING_PUNCTUATION } from "@t3tools/shared/composerInlineTokens";
 import { SCRIPT_PUNCTUATION } from "@t3tools/shared/markdownLinks";
@@ -716,7 +716,7 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
   // bridge as the credential owner: mcp.json overrides native registrations.
   const supportsExposure = "registerMcpServer" in pi && typeof pi.registerMcpServer === "function";
   const directTools = new Set(["orchestrator_capabilities", "delegate_task", "task_status"]);
-  const workPresentation = new URL(endpoint).pathname === "/mcp/agent";
+  const workPresentation = endpoint.replace(/[?#].*$/, "").endsWith("/mcp/agent");
   const serverName = workPresentation ? "atum-work" : "t3-code";
   const publicPrefix = "mcp__" + serverName + "__";
   const ALIAS_PREFIX = "mcp__" + serverName.replaceAll("-", "_") + "__";

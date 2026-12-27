@@ -5,7 +5,7 @@ import * as FileSystem from "effect/FileSystem";
 
 import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcpSession";
 import type { ProviderAdapterRuntimePolicy } from "@t3tools/provider-core/server/ProviderAdapter";
-import { isNonGitWorkWorkspace } from "@t3tools/provider-core/server/runtimeInstructions";
+import { isNonGitWorkWorkspace } from "@t3tools/shared/workInstructions";
 import {
   ATUM_WORK_NON_GIT_ENV,
   PI_T3_MCP_EXTENSION_FILENAME,

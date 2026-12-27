@@ -32,7 +32,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import * as EnvironmentKeys from "../../cloud/environmentKeys.ts";
+import type { CompanySigningKey } from "./companySigningKey.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as CommandReceiptStore from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
@@ -124,7 +124,7 @@ export interface CompanyDoorServiceDeps {
   readonly serverSettings: ServerSettings.ServerSettingsService["Service"];
   readonly sql: SqlClient.SqlClient;
   readonly serverEnvironment: ServerEnvironment.ServerEnvironment["Service"];
-  readonly environmentSigningKey: EnvironmentKeys.EnvironmentSigningKey["Service"];
+  readonly environmentSigningKey: CompanySigningKey;
   readonly turnDiffProvider?: CompanyTurnDiffProvider;
   readonly cursorSigner?: CompanyCursorSigner;
   readonly now?: () => number;

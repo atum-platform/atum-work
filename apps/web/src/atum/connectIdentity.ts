@@ -1,4 +1,4 @@
-import { createAtumConnectIdentity } from "@t3tools/client-runtime/relay/atum-identity";
+import { createAtumConnectIdentity } from "./relayAtumIdentity";
 
 export const atumConnectIdentity = createAtumConnectIdentity({
   getAssertion: async () => {

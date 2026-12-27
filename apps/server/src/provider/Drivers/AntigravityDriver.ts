@@ -73,10 +73,10 @@ import {
   buildAntigravityAcpSpawnInput,
   isAntigravitySignInRequiredError,
   prepareAntigravityProfile,
-  prepareUnattendedAntigravityProfile,
   resolveAntigravityInstanceDirectories,
   type AntigravityAuthConfig,
 } from "../antigravityAuthSupport.ts";
+import { prepareUnattendedAntigravityProfile } from "../antigravityUnattendedAuthSupport.ts";
 import {
   antigravityUnattendedVersionRefusal,
   makeAntigravityAcpRuntime,
@@ -1293,11 +1293,11 @@ export const AntigravityDriver: ProviderDriver<
       planSelectionTransition: (transition) => Effect.succeed(acpSelectionTransition(transition)),
       loadModule: () =>
         Promise.all([
-          import("../../orchestration-v2/Adapters/AntigravityAdapter.ts"),
+          import("../../orchestration-v2/Adapters/AtumAntigravityAdapter.ts"),
           import("@t3tools/provider-acp/server/nativeLogging"),
         ]),
       create: Effect.fn("AntigravityDriver.createAdapter")(function* ([
-        { makeAntigravityAdapter },
+        { makeAtumAntigravityAdapter: makeAntigravityAdapter },
         { makeAcpNativeLoggerFactory },
       ]) {
         const makeNativeLogger = yield* makeAcpNativeLoggerFactory();

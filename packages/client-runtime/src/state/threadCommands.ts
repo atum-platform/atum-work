@@ -3,7 +3,6 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 import {
-  ORCHESTRATION_V2_WS_METHODS,
   WS_METHODS,
   type EnvironmentId,
   type OrchestrationV2ShellSnapshot,
@@ -275,11 +274,6 @@ export function createThreadEnvironmentAtoms<R, E>(
     ),
     linkIssue: threadCommand("link-issue", linkThreadIssue),
     unlinkIssue: threadCommand("unlink-issue", unlinkThreadIssue),
-    launch: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:thread:launch",
-      tag: ORCHESTRATION_V2_WS_METHODS.launchThread,
-      scheduler,
-    }),
     setGroup: threadCommand("set-group", setThreadGroup),
     setRuntimeMode: threadCommand("set-runtime-mode", setThreadRuntimeMode),
     setInteractionMode: threadCommand("set-interaction-mode", setThreadInteractionMode),

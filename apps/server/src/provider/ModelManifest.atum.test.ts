@@ -7,6 +7,7 @@ import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ModelManifest from "./ModelManifest.ts";
+import { ATUM_BUNDLED_MODEL_MANIFEST } from "../atum/modelManifestWrapper.ts";
 
 describe("resolveProviderCatalog", () => {
   it.each([
@@ -137,11 +138,11 @@ describe("resolveProviderCatalog", () => {
 
   it("includes gemini-4-neon in the bundled Antigravity current model catalog", () => {
     assert.include(
-      ModelManifest.BUNDLED_MODEL_MANIFEST.currentModels.antigravity ?? [],
+      ATUM_BUNDLED_MODEL_MANIFEST.currentModels.antigravity ?? [],
       "gemini-4-neon",
     );
     const antigravityCatalog = ModelManifest.resolveProviderCatalog(
-      ModelManifest.BUNDLED_MODEL_MANIFEST,
+      ATUM_BUNDLED_MODEL_MANIFEST,
       ProviderDriverKind.make("antigravity"),
     );
     assert.isNotNull(antigravityCatalog);

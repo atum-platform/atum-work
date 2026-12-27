@@ -9,6 +9,10 @@ import * as ServerConfig from "../config.ts";
 import * as KnownWorkspaces from "./KnownWorkspaces.ts";
 import * as WorkspaceEntries from "./WorkspaceEntries.ts";
 import * as WorkspaceFileSystem from "./WorkspaceFileSystem.ts";
+import {
+  WorkspaceStaleFileError,
+  wrapWorkspaceFileSystemForAtum,
+} from "../atum/workspaceFileSystemWrapper.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
 
 const layerKnownWorkspacesTest = Layer.succeed(
@@ -19,7 +23,7 @@ const layerKnownWorkspacesTest = Layer.succeed(
   }),
 );
 
-const layerTest = WorkspaceFileSystem.layer.pipe(
+const layerTest = wrapWorkspaceFileSystemForAtum(WorkspaceFileSystem.layer).pipe(
   Layer.provide(layerKnownWorkspacesTest),
   Layer.provideMerge(WorkspaceEntries.layer),
   Layer.provideMerge(WorkspacePaths.layer),
@@ -89,7 +93,7 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive (Atu
           })
           .pipe(Effect.flip);
 
-        expect(error).toBeInstanceOf(WorkspaceFileSystem.WorkspaceStaleFileError);
+        expect(error).toBeInstanceOf(WorkspaceStaleFileError);
         expect([...(yield* fileSystem.readFile(filePath))]).toEqual([...agentEdit]);
 
         // Against the bytes now on disk, the same save lands.

@@ -8,7 +8,7 @@ import type {
 } from "@t3tools/contracts";
 import { createElement, lazy, Suspense, type ReactNode } from "react";
 
-import type { RightPanelSurface } from "../rightPanelStore";
+import type { RightPanelSurface } from "./overrides/patchedRightPanelStore";
 import type { TurnDiffFileChange } from "../types";
 import { isWorkModeHiddenSurface } from "./surfaceMode.logic";
 import { WorkFileNotices, type WorkFileNoticesProps } from "./WorkFileNotices";

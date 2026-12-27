@@ -6,8 +6,8 @@ import {
 } from "@t3tools/contracts";
 import {
   make as makeProviderAuthFlow,
-  runBrowserLoginCommand,
 } from "@t3tools/provider-core/server/providerAuthFlow";
+import { runBrowserLoginCommand } from "@t3tools/shared/browserLoginCommand";
 import {
   authorizeOpenRouter,
   hasOpenRouterCredential,

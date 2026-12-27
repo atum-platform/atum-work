@@ -6,29 +6,14 @@ export const TOOL_SEARCH = "tool_search";
 export const TOOL_CALL = "tool_call";
 
 /** What a deferring client lists before it searches. Pi's extension declares the same three. */
-export const DIRECT_TOOLS: ReadonlySet<string> = new Set([
+const DIRECT_TOOLS: ReadonlySet<string> = new Set([
   "orchestrator_capabilities",
   "delegate_task",
   "task_status",
   TOOL_SEARCH,
 ]);
 
-/** Direct tools listed up front in Work presentation when deferred tool exposure is active. */
-export const WORK_DIRECT_TOOLS: ReadonlySet<string> = new Set([
-  ...DIRECT_TOOLS,
-  "work_panel_state",
-  "work_open_file",
-  "work_commit_file",
-  "work_live_edit",
-  "work_office_inspect",
-  "work_office_render_preview",
-  "work_deliverable_save",
-  "html_preview",
-  "html_render",
-  "ask_my_agent",
-]);
 const PROXY_DIRECT_TOOLS: ReadonlySet<string> = new Set([...DIRECT_TOOLS, TOOL_CALL]);
-const WORK_PROXY_DIRECT_TOOLS: ReadonlySet<string> = new Set([...WORK_DIRECT_TOOLS, TOOL_CALL]);
 
 const MAX_RESULTS = 10;
 // Antigravity caps inline MCP tool results around 10 KB; stay comfortably under it so JSON schemas never truncate.
@@ -92,9 +77,7 @@ const utf8Bytes = (value: unknown): number => {
 export const make = (
   tools: () => ReadonlyArray<SearchableTool>,
   announceListChanged: () => Effect.Effect<void>,
-  workPresentation = false,
 ) => {
-  const directTools = workPresentation ? WORK_DIRECT_TOOLS : DIRECT_TOOLS;
   const loaded = new Map<string, Set<string>>();
   const load = (providerSessionId: string, names: ReadonlyArray<string>) => {
     const listed = loaded.get(providerSessionId) ?? new Set<string>();
@@ -168,7 +151,7 @@ export const make = (
     }),
     isListed: (providerSessionId, tool, mode = "deferred") =>
       mode === "deferred-proxy"
-        ? (workPresentation ? WORK_PROXY_DIRECT_TOOLS : PROXY_DIRECT_TOOLS).has(tool)
-        : directTools.has(tool) || loaded.get(providerSessionId)?.has(tool) === true,
+        ? PROXY_DIRECT_TOOLS.has(tool)
+        : DIRECT_TOOLS.has(tool) || loaded.get(providerSessionId)?.has(tool) === true,
   });
 };

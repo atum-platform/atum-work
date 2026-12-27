@@ -465,6 +465,7 @@ export const loadCompanyProfileAndMode = Effect.fn("companyProfile.loadCompanyPr
       },
       boundProjectId: input.workProjectId ?? null,
       workspaceRoot: canonicalizeCompanyPath(input.workspaceRoot),
+      canonicalWorkspaceRoot: canonicalizeCompanyPath(input.workspaceRoot),
       trustedLaunch,
       profileDigest,
       effectivePolicyDocument: combinedDocument,

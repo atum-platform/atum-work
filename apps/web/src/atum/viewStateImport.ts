@@ -7,7 +7,7 @@ import {
   type ThreadPanelVisibility,
   type ThreadRightPanelState,
   useRightPanelStore,
-} from "../rightPanelStore";
+} from "./overrides/patchedRightPanelStore";
 import {
   migratePersistedPresentationSlideState,
   parsePresentationSlideKey,

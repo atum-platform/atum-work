@@ -11,7 +11,8 @@ import {
 import { AcpRegistrySettings } from "@t3tools/provider-acp-registry/settings";
 import { ProviderHost } from "@t3tools/provider-core/server/ProviderHost";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
-import { make, runBrowserLoginCommand } from "@t3tools/provider-core/server/providerAuthFlow";
+import { make } from "@t3tools/provider-core/server/providerAuthFlow";
+import { runBrowserLoginCommand } from "@t3tools/shared/browserLoginCommand";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -100,7 +101,6 @@ export const AtumKiroDriver = {
               }),
               cwd,
               env,
-              pinnedKiro,
             )
             .pipe(Effect.mapError(() => error));
           command = installed.spawn.command;

@@ -9,8 +9,8 @@ import {
   ServerSettingsPatch,
 } from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
-import { buildCodexAdditionalContext } from "./CodexDeveloperInstructions.ts";
+import { buildAtumRuntimeInstructions as buildRuntimeInstructions } from "@t3tools/shared/workInstructions";
+import { buildAtumCodexAdditionalContext as buildCodexAdditionalContext } from "./WorkCodexDeveloperInstructions.ts";
 import { makeClaudeQueryOptions } from "../orchestration-v2/Adapters/ClaudeAdapter.ts";
 
 const decodeSettingsPatch = Schema.decodeSync(ServerSettingsPatch);

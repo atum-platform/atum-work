@@ -1,4 +1,4 @@
-import icons from "../../phosphor-icons.json";
+import icons from "../../../src/atum/phosphor-icons.json";
 
 export type AkIconName = keyof typeof icons.light;
 export type AkIconWeight = "light" | "fill";

@@ -13,7 +13,8 @@ export function createAtumConnectIdentity(
     return {
       async getAssertion(): Promise<string> {
         const assertion = await platformOrigin.getAssertion();
-        if (typeof assertion !== "string" || !assertion) throw new Error("Invalid Atum assertion response");
+        if (typeof assertion !== "string" || !assertion)
+          throw new Error("Invalid Atum assertion response");
         return assertion;
       },
     };

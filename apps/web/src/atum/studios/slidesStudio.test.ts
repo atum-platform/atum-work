@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { ArtifactFileSync } from "../../components/files/artifactFileSync";
 import { isEditableWorkPptx, filePreviewRenderer } from "../seams";
-import { workEditableOfficePath } from "../../components/files/filePreviewMode";
+import { workEditableOfficePath } from "../workFilePreviewMode";
 import {
   slidesJournalEntries,
   slidesOpaqueEntry,
