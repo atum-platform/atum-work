@@ -1,8 +1,11 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Read the private startup pipe before providers can start.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Read the private startup pipe before providers can start.
 import * as NodeFS from "node:fs";
 
 export const grantsFile = process.env.ATUM_WORK_BINDINGS_FILE;
 delete process.env.ATUM_WORK_BINDINGS_FILE;
+// Presence negotiates signed-only native admission. Missing files must never downgrade it.
+export const policyOwner = process.env.ATUM_WORK_POLICY_OWNER;
+delete process.env.ATUM_WORK_POLICY_OWNER;
 
 export const endpoint = process.env.ATUM_WORK_CONNECTOR_URL;
 // The host may route bound tools directly to the S2 private listener while

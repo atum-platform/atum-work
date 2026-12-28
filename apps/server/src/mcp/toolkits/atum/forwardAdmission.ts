@@ -1,12 +1,14 @@
 // oxlint-disable effecttsgo/global-fetch -- Direct loopback /native-consent fetch outside Effect HttpClient.
 // oxlint-disable effecttsgo/global-date -- Local grant expiry checks and timeout accounting.
 // oxlint-disable effecttsgo/node-builtin-import -- Private consent adapter state, never model arguments.
-import { toolsEndpoint, token as connectorToken } from "./config.ts";
+import { policyOwner, toolsEndpoint, token as connectorToken } from "./config.ts";
 import { HttpServerResponse } from "effect/http";
 import * as Schema from "effect/Schema";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeCrypto from "node:crypto";
+import * as NodePath from "node:path";
+import * as NodeTimersPromises from "node:timers/promises";
 
 export interface ForwardGrant {
   clientId: string;
@@ -203,6 +205,9 @@ export async function lookupAtumClient(
   clientId: string,
   options?: NativeConsentOptions,
 ): Promise<boolean> {
+  // Membership needs an authentic list, not live consent: with no grants (or after a revoke) an
+  // ordinary client must still read as ordinary, exactly as the connector's empty list did.
+  if (policyOwner !== undefined) return includesClient(await signedConsent(path, true), clientId);
   const connector = nativeConnector(options);
   try {
     if (includesClient(await privateJson(path), clientId)) return true;
@@ -235,7 +240,7 @@ async function privateJson(path: string, expectedStamp?: string): Promise<unknow
   const stamp = expectedStamp ?? snapshotStamp(await NodeFSP.lstat(path, { bigint: true }));
   const handle = await NodeFSP.open(
     path,
-    NodeFS.constants.O_RDONLY | (NodeFS.constants.O_NOFOLLOW ?? 0),
+    NodeFS.constants.O_RDONLY | NodeFS.constants.O_NONBLOCK | (NodeFS.constants.O_NOFOLLOW ?? 0),
   );
   try {
     if (snapshotStamp(await handle.stat({ bigint: true })) !== stamp)
@@ -249,6 +254,95 @@ async function privateJson(path: string, expectedStamp?: string): Promise<unknow
   }
 }
 
+// One pinned connector, owner and home for the lifetime of this server. Check both files on
+// every admission (including post-call); a cached grant must never mask revocation or key loss.
+let latestSequence = 0;
+const CONSENT_REQUIRED = "Owner consent required";
+const SIGNED_CONSENT_REREAD_MS = [25, 50, 75] as const;
+// Desktop replaces the array and then its signature with two durable renames. A request landing
+// between them sees a torn pair: re-read briefly instead of answering a healthy Mac with 403.
+// A verified revocation is final at once, and nothing is admitted without a full verification.
+async function signedConsent(path: string, membership = false): Promise<unknown[]> {
+  if (!policyOwner || !connectorToken || !localMacId)
+    throw new Error("Missing private consent identity");
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await readSignedConsent(path, membership);
+    } catch (error) {
+      const wait = SIGNED_CONSENT_REREAD_MS[attempt];
+      if (wait === undefined || (error instanceof Error && error.message === CONSENT_REQUIRED))
+        throw error;
+      await NodeTimersPromises.setTimeout(wait);
+    }
+  }
+}
+async function readSignedConsent(path: string, membership: boolean): Promise<unknown[]> {
+  if (!policyOwner || !connectorToken || !localMacId)
+    throw new Error("Missing private consent identity");
+  const [directory, file, signature] = await Promise.all([
+    NodeFSP.lstat(NodePath.dirname(path)),
+    NodeFSP.lstat(path, { bigint: true }),
+    NodeFSP.lstat(`${path}.policy`, { bigint: true }),
+  ]);
+  if (!directory.isDirectory() || file.nlink !== 1n || signature.nlink !== 1n)
+    throw new Error("Invalid consent location");
+  const stamp = snapshotStamp(file);
+  const [rows, envelope] = await Promise.all([
+    privateJson(path, stamp),
+    privateJson(`${path}.policy`, snapshotStamp(signature)),
+  ]);
+  const { body, hmac } = envelope as {
+    body: {
+      version: number;
+      accountId: string;
+      hostId: string;
+      generation: number;
+      sequence: number;
+      updatedAt: number;
+      expiresAt: number;
+      consentGranted: boolean;
+      revoked: boolean;
+      stamp: string;
+    };
+    hmac: string;
+  };
+  const expected = NodeCrypto.createHmac("sha256", connectorToken)
+    .update("atum-forward-policy-v1\n")
+    .update(JSON.stringify([body, rows]))
+    .digest();
+  if (
+    typeof hmac !== "string" ||
+    !/^[0-9a-f]{64}$/.test(hmac) ||
+    !NodeCrypto.timingSafeEqual(expected, Buffer.from(hmac, "hex")) ||
+    body.version !== 1 ||
+    body.accountId !== policyOwner ||
+    body.hostId !== localMacId ||
+    body.stamp !== stamp ||
+    !Number.isSafeInteger(body.generation) ||
+    body.generation < 1 ||
+    !Number.isSafeInteger(body.sequence) ||
+    body.sequence < Math.max(1, latestSequence) ||
+    !Number.isFinite(body.updatedAt) ||
+    !Number.isFinite(body.expiresAt) ||
+    !Array.isArray(rows) ||
+    !rows.every(
+      (row: ForwardGrant) =>
+        row.binding.owner === policyOwner &&
+        row.actor === policyOwner &&
+        row.binding.mac === localMacId &&
+        row.binding.consent_revision === body.generation,
+    )
+  )
+    throw new Error("Invalid signed consent");
+  latestSequence = body.sequence;
+  if (
+    !membership &&
+    (body.revoked !== false || body.consentGranted !== true || body.expiresAt <= Date.now())
+  )
+    throw new Error(CONSENT_REQUIRED);
+  return rows;
+}
+
 export async function forwardGrant(
   path: string,
   clientId: string,
@@ -260,11 +354,14 @@ export async function forwardGrant(
   // When the live Desktop /native-consent connector is configured, consult it directly without
   // pre-statting the local snapshot file (which is unused in remote mode and can transiently
   // ENOENT during cold boot or rotation, misclassifying healthy/503 states as permanent 403).
-  const remote = nativeConnector(options);
+  const signed = policyOwner !== undefined;
+  const remote = signed ? undefined : nativeConnector(options);
   let stamp = "";
   let saved: { until: number; stamp: string; rows: unknown } | undefined;
   let rows: unknown;
-  if (remote) {
+  if (signed) {
+    rows = await signedConsent(path);
+  } else if (remote) {
     try {
       rows = await readNativeConsent(remote);
     } catch (error) {
@@ -323,7 +420,7 @@ export async function forwardGrant(
     cache.delete(path);
     throw new Error("Owner consent required");
   }
-  if (!remote && rows !== saved?.rows) {
+  if (!signed && !remote && rows !== saved?.rows) {
     setCachedGrantRows(path, {
       until: (now ?? Date.now()) + FORWARD_GRANT_CACHE_TTL_MS,
       stamp,

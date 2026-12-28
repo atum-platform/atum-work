@@ -1,10 +1,16 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Loopback connector fixture.
 import * as NodeHttp from "node:http";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Desktop wire fixture.
+import * as NodeCrypto from "node:crypto";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- BigInt file identity on the Desktop wire.
+import * as NodeFSP from "node:fs/promises";
 import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
@@ -170,13 +176,13 @@ it.live(
         grant.clientId = client_id;
         yield* fs.writeFileString(grantsPath, "[]");
         yield* fs.chmod(grantsPath, 0o600);
-        const approve = () =>
+        const approve = (approving = client_id) =>
           Effect.gen(function* () {
             const pairing = yield* peer.auth.issuePairingCredential();
             return yield* postJson("/oauth/mcp/decision", {
               authorization: {
                 response_type: "code",
-                client_id,
+                client_id: approving,
                 redirect_uri: redirect,
                 code_challenge: "DeB41nTVkPwpbbYecrnqtVq7VXLezustdHAK4SWt13c",
                 code_challenge_method: "S256",
@@ -349,6 +355,121 @@ it.live(
             }
           }
         }
+
+        // A new Desktop pins the owner at startup. Neither a cold OAuth flow nor dispatch
+        // (including its post-check) should touch a frozen Electron connector.
+        vi.spyOn(Connector, "policyOwner", "get").mockReturnValue("owner-1");
+        consentQueue = ["hang"];
+        const policy = `${grantsPath}.policy`;
+        let sequence = 0;
+        const publish = (
+          changes: Record<string, unknown> = {},
+          rows: ReadonlyArray<unknown> = [grant],
+        ) =>
+          Effect.gen(function* () {
+            const stat = yield* Effect.promise(() => NodeFSP.lstat(grantsPath, { bigint: true }));
+            const body = {
+              version: 1,
+              accountId: "owner-1",
+              hostId: "mac-test",
+              generation: 1,
+              sequence: ++sequence,
+              updatedAt: 1,
+              expiresAt: grant.expiresAt,
+              consentGranted: true,
+              revoked: false,
+              stamp: `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.size}:${stat.mode}`,
+              ...changes,
+            };
+            const hmac = NodeCrypto.createHmac("sha256", "connector-test-token")
+              .update("atum-forward-policy-v1\n")
+              .update(JSON.stringify([body, rows]))
+              .digest("hex");
+            yield* fs.writeFileString(`${policy}.next`, JSON.stringify({ body, hmac }), {
+              mode: 0o600,
+            });
+            yield* fs.rename(`${policy}.next`, policy);
+          });
+        yield* publish();
+        expect((yield* exchange()).status).toBe(200);
+        const benchmark = yield* Config.Boolean("ATUM_CONSENT_BENCH").pipe(
+          Config.withDefault(false),
+        );
+        // oxlint-disable-next-line t3code/no-wall-clock-in-tests -- Opt-in end-to-end loopback latency benchmark.
+        const start = benchmark ? performance.now() : 0;
+        const admitted = yield* callProbe(id++);
+        expect(admitted.status).toBe(200);
+        // oxlint-disable-next-line t3code/no-wall-clock-in-tests -- Opt-in real HTTP latency including both admission reads.
+        if (benchmark) expect(performance.now() - start).toBeLessThan(50);
+        expect(probeCalls).toBe(++expectedCalls);
+
+        // Desktop renames the array first and its signature second. A request landing between
+        // the two re-reads the pair instead of answering a healthy Mac with 403.
+        const replaceRows = (rows: ReadonlyArray<unknown>) =>
+          Effect.gen(function* () {
+            yield* fs.writeFileString(`${grantsPath}.next`, JSON.stringify(rows), { mode: 0o600 });
+            yield* fs.rename(`${grantsPath}.next`, grantsPath);
+          });
+        yield* replaceRows([grant]);
+        const signature = yield* Effect.forkChild(
+          // oxlint-disable-next-line t3code/no-real-time-wait-in-tests -- The torn window is a real-time race between two processes, and the reader's re-read is a real timer.
+          Effect.sleep("20 millis").pipe(Effect.andThen(publish())),
+        );
+        expect((yield* callProbe(id++)).status).toBe(200);
+        yield* Fiber.join(signature);
+        expect(probeCalls).toBe(++expectedCalls);
+
+        // With no grants Desktop signs an empty, not-granted list. An ordinary OAuth client
+        // must still read as ordinary; a listed client under a revoked signature never does.
+        const ordinary = yield* postJson("/oauth/mcp/register", {
+          client_name: "Ordinary",
+          redirect_uris: [redirect],
+        });
+        const { client_id: ordinaryId } = (yield* ordinary.json) as { client_id: string };
+        const notGranted = { consentGranted: false, revoked: true };
+        yield* replaceRows([]);
+        yield* publish(notGranted, []);
+        expect((yield* approve(ordinaryId)).status).toBe(200);
+        yield* replaceRows([grant]);
+        yield* publish(notGranted);
+        expect((yield* approve()).status).toBe(403);
+        expect((yield* approve(ordinaryId)).status).toBe(200);
+        yield* publish();
+        expect((yield* approve()).status).toBe(200);
+
+        const original = yield* fs.readFileString(policy);
+        for (const changes of [
+          { revoked: true },
+          { consentGranted: false },
+          { accountId: "wrong-owner" },
+          { hostId: "other-host" },
+          { generation: 2 },
+          { expiresAt: 1 },
+        ]) {
+          yield* publish(changes);
+          expect((yield* callProbe(id++)).status).toBe(403);
+        }
+        yield* fs.writeFileString(policy, original);
+        expect((yield* callProbe(id++)).status).toBe(403);
+        yield* publish();
+        const fresh = yield* fs.readFileString(policy);
+        yield* fs.writeFileString(policy, fresh.replace('"updatedAt":1', '"updatedAt":2'));
+        expect((yield* callProbe(id++)).status).toBe(403);
+        yield* fs.writeFileString(policy, "{}");
+        expect((yield* callProbe(id++)).status).toBe(403);
+        yield* publish();
+        yield* fs.chmod(policy, 0o644);
+        expect((yield* callProbe(id++)).status).toBe(403);
+        yield* fs.chmod(policy, 0o600);
+        yield* fs.rename(policy, `${policy}.target`);
+        expect((yield* callProbe(id++)).status).toBe(403);
+        yield* fs.symlink(`${policy}.target`, policy);
+        expect((yield* callProbe(id++)).status).toBe(403);
+        yield* publish();
+        yield* fs.writeFileString(grantsPath, JSON.stringify([{ ...grant, enabled: false }]));
+        expect((yield* callProbe(id++)).status).toBe(403);
+        expect(probeCalls).toBe(expectedCalls);
+        expect(consentQueue).toEqual(["hang"]);
       }),
     ).pipe(
       Effect.provide(
