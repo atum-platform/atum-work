@@ -27,6 +27,7 @@ import {
 } from "@t3tools/provider-acp/server/adapter";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { describe, expect, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -53,6 +54,11 @@ import {
   type CompanyStartGateDecision,
   type CompanyStartGateRequest,
 } from "./companyStartGate.ts";
+
+import { layerProjectionStore } from "../atumRuntimeLayer.ts";
+
+// Use the production Work composition inside the upstream replay harness.
+vi.mock("../../orchestration-v2/runtimeLayer.ts", () => import("../atumRuntimeLayer.ts"));
 
 const VALID_COMPANY_PROFILE: ManagedPolicyDocument = {
   schemaVersion: 1,
@@ -214,7 +220,6 @@ function buildHarnessLayer(options: {
 
   const base = Layer.mergeAll(
     layerDatabase,
-    ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest), Layer.provide(layerDatabase)),
     projectStoreLayer,
     ProviderReplayHarness.layerWithRegistry(
       {
@@ -230,6 +235,7 @@ function buildHarnessLayer(options: {
         ...(options.companyActive === undefined ? {} : { managedPolicy: VALID_COMPANY_PROFILE }),
       },
     ),
+    layerProjectionStore.pipe(Layer.provide(NodeCrypto.layerDigest), Layer.provide(layerDatabase)),
   );
 
   if (options.companyActive === undefined) {

@@ -1,4 +1,5 @@
 import type { KeybindingCommand, KeybindingRule, ResolvedKeybindingsConfig } from "@t3tools/contracts";
+import * as Equal from "effect/Equal";
 import * as UpstreamKeybindings from "@t3tools/shared/keybindings";
 
 export * from "@t3tools/shared/keybindings";
@@ -44,4 +45,15 @@ export function mergeWithDefaultKeybindings(
   return idx >= 0
     ? [...merged.slice(0, idx + 1), ATUM_MODE_TOGGLE_COMPILED, ...merged.slice(idx + 1)]
     : [...merged, ATUM_MODE_TOGGLE_COMPILED];
+}
+
+// Let upstream compress its own defaults. Keep the original rules whenever re-inserting
+// the Work shortcut would change precedence or lose a custom binding.
+export function extractKeybindingOverrides(
+  resolved: ResolvedKeybindingsConfig,
+): ResolvedKeybindingsConfig {
+  const stock = resolved.filter((rule) => rule.command !== ATUM_MODE_TOGGLE_COMMAND);
+  const overrides = UpstreamKeybindings.extractKeybindingOverrides(stock);
+  if (overrides === stock) return resolved;
+  return Equal.equals(mergeWithDefaultKeybindings(overrides), resolved) ? overrides : resolved;
 }

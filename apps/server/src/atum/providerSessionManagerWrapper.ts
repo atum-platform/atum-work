@@ -5,6 +5,7 @@ import {
   requireCloudBrowserRelayAttachment,
   type AtumOpenSessionFlags,
 } from "@t3tools/shared/workMcpSession";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -31,6 +32,10 @@ import { AtumPendingSessionFlagsRef } from "./workOrchestrationContext.ts";
 export const AtumActiveOpenSessionFlags = Context.Reference<AtumOpenSessionFlags | undefined>(
   "t3/atum/AtumActiveOpenSessionFlags",
   { defaultValue: () => undefined },
+);
+
+const registerSessionScope = Context.Reference<((scope: Scope.Closeable) => Effect.Effect<void>) | undefined>(
+  "t3/atum/registerSessionScope", { defaultValue: () => undefined },
 );
 
 export type AtumProviderSessionOpenInput = Parameters<
@@ -69,12 +74,6 @@ export function wrapProviderAdapterRegistryForAtum<E, R>(
             ...(rawInput as AtumOpenSessionFlags),
           };
           const isolated = openFlags.unattended === true || openFlags.cloudBrowserRelay === true;
-          const session = yield* adapter.openSession({
-            ...rawInput,
-            ...(openFlags.unattended ? { unattended: true as const } : {}),
-            ...(openFlags.cloudBrowserRelay ? { cloudBrowserRelay: true as const } : {}),
-          } as ProviderAdapter.ProviderAdapterOpenSessionInput & AtumOpenSessionFlags);
-
           const activeTurnLeases = new Map<string, Scope.Closeable>();
           const closeAllTurnLeases = Effect.gen(function* () {
             const leases = Array.from(activeTurnLeases.values());
@@ -83,7 +82,16 @@ export function wrapProviderAdapterRegistryForAtum<E, R>(
               discard: true,
             });
           });
-          yield* Effect.addFinalizer(() => closeAllTurnLeases.pipe(Effect.ignore));
+          // Register before opening. LIFO finalizers must stop the provider before releasing leases.
+          const scope = yield* Scope.fork(yield* Scope.Scope);
+          const register = yield* registerSessionScope;
+          if (register) yield* register(scope);
+          yield* Scope.addFinalizer(scope, closeAllTurnLeases);
+          const session = yield* adapter.openSession({
+            ...rawInput,
+            ...(openFlags.unattended ? { unattended: true as const } : {}),
+            ...(openFlags.cloudBrowserRelay ? { cloudBrowserRelay: true as const } : {}),
+          } as ProviderAdapter.ProviderAdapterOpenSessionInput & AtumOpenSessionFlags).pipe(Effect.provideService(Scope.Scope, scope));
 
           const wrappedEvents = session.events.pipe(
             Stream.tap((event) =>
@@ -207,6 +215,20 @@ export function wrapProviderSessionManagerForAtum<E, R>(
       const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
       const flagsBySessionId = new Map<ProviderSessionId, RecordedSessionFlags>();
 
+      const opening = yield* KeyedLock.make<ProviderSessionId>();
+      const scopes = new Map<ProviderSessionId, Scope.Closeable>();
+      const protectRelease = <T, E>(id: ProviderSessionId, release: Effect.Effect<T, E>) =>
+        Effect.suspend(() => {
+          const scope = scopes.get(id);
+          return release.pipe(Effect.onInterrupt(() =>
+            Effect.gen(function* () {
+              if (scope === undefined || scopes.get(id) !== scope || (yield* base.isLive(id))) return;
+              // The stock manager can be interrupted after removal, before initiating close.
+              yield* Scope.close(scope, Exit.void).pipe(Effect.forkDetach({ startImmediately: true }));
+            }),
+          ));
+        });
+
       return ProviderSessionManager.ProviderSessionManagerV2.of({
         ...base,
         open: Effect.fn("AtumProviderSessionManager.open")(function* (
@@ -255,25 +277,6 @@ export function wrapProviderSessionManagerForAtum<E, R>(
             );
           }
 
-          const existing = flagsBySessionId.get(input.providerSessionId);
-          if (existing !== undefined) {
-            const attached = existing.attachedThreadIds.has(input.threadId);
-            if (
-              Boolean(input.unattended) !== existing.unattended ||
-              (input.unattended && !attached)
-            ) {
-              return yield* openError("Unattended launch requires a dedicated provider session.");
-            }
-            if (
-              Boolean(input.cloudBrowserRelay) !== existing.cloudBrowserRelay ||
-              (input.cloudBrowserRelay && !attached)
-            ) {
-              return yield* openError(
-                "Cloud browser relay requires a dedicated provider session.",
-              );
-            }
-          }
-
           const adapter = yield* registry
             .get(input.modelSelection.instanceId)
             .pipe(Effect.mapError(openError));
@@ -298,6 +301,25 @@ export function wrapProviderSessionManagerForAtum<E, R>(
             );
           }
 
+          const existing = (yield* base.isLive(input.providerSessionId)) ? flagsBySessionId.get(input.providerSessionId) : undefined;
+          if (existing !== undefined) {
+            const attached = existing.attachedThreadIds.has(input.threadId);
+            if (
+              Boolean(input.unattended) !== existing.unattended ||
+              (input.unattended && !attached)
+            ) {
+              return yield* openError("Unattended launch requires a dedicated provider session.");
+            }
+            if (
+              Boolean(input.cloudBrowserRelay) !== existing.cloudBrowserRelay ||
+              (input.cloudBrowserRelay && !attached)
+            ) {
+              return yield* openError(
+                "Cloud browser relay requires a dedicated provider session.",
+              );
+            }
+          }
+
           const openFlags: AtumOpenSessionFlags = {
             ...(input.unattended ? { unattended: true as const } : {}),
             ...(input.cloudBrowserRelay ? { cloudBrowserRelay: true as const } : {}),
@@ -305,30 +327,35 @@ export function wrapProviderSessionManagerForAtum<E, R>(
 
           const handle = yield* base.open(input).pipe(
             Effect.provideService(AtumActiveOpenSessionFlags, openFlags),
+            Effect.provideService(registerSessionScope, (scope) => {
+              const id = input.providerSessionId;
+              scopes.set(id, scope);
+              flagsBySessionId.set(id, {
+                unattended: input.unattended === true,
+                cloudBrowserRelay: input.cloudBrowserRelay === true,
+                attachedThreadIds: new Set([input.threadId]),
+              });
+              return Scope.addFinalizer(scope, Effect.sync(() => {
+                if (scopes.get(id) === scope) {
+                  scopes.delete(id);
+                  flagsBySessionId.delete(id);
+                }
+              }));
+            }),
           );
 
-          const recorded = flagsBySessionId.get(input.providerSessionId);
-          if (recorded !== undefined) {
-            recorded.attachedThreadIds.add(input.threadId);
-          } else {
-            flagsBySessionId.set(input.providerSessionId, {
-              unattended: input.unattended === true,
-              cloudBrowserRelay: input.cloudBrowserRelay === true,
-              attachedThreadIds: new Set([input.threadId]),
-            });
-          }
+          flagsBySessionId.get(input.providerSessionId)?.attachedThreadIds.add(input.threadId);
           return handle;
+        }, (effect, input) => opening.withLock(input.providerSessionId, effect)),
+        close: (id) => protectRelease(id, base.close(id)),
+        release: (input) => protectRelease(input.providerSessionId, base.release(input)),
+        releaseUnlessBusy: (input) => protectRelease(input.providerSessionId, base.releaseUnlessBusy(input)),
+        detach: (input) => protectRelease(input.providerSessionId, base.detach(input)),
+        closeInstance: (instanceId) => Effect.suspend(() => {
+          let release = base.closeInstance(instanceId);
+          for (const id of scopes.keys()) release = protectRelease(id, release);
+          return release;
         }),
-        release: (input) =>
-          Effect.uninterruptibleMask((restore) =>
-            restore(base.release(input)).pipe(
-              Effect.ensuring(
-                Effect.sync(() => {
-                  flagsBySessionId.delete(input.providerSessionId);
-                }),
-              ),
-            ),
-          ),
         shutdown: base.shutdown.pipe(
           Effect.ensuring(
             Effect.sync(() => {

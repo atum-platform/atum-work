@@ -27,19 +27,16 @@ export function makeAtumHiddenThreadCache(
 ): AtumHiddenThreadCacheShape {
   const ttlMs = options?.ttlMs ?? HIDDEN_CACHE_TTL_MS;
   const now = options?.now ?? Date.now;
+  let revision = 0;
   let cached: { readonly ids: ReadonlySet<ThreadId>; readonly expiresAt: number } | undefined;
 
   const queryHiddenIds = sql<{ readonly thread_id: string }>`
     SELECT thread_id
     FROM orchestration_v2_projection_threads
-    WHERE deleted_at IS NULL
-      AND archived_at IS NULL
-      AND CASE WHEN json_valid(payload_json)
-        THEN json_extract(payload_json, '$.hidden')
-        ELSE NULL END = 1
+    WHERE deleted_at IS NULL AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.hidden') END = 1
   `.pipe(
     Effect.map((rows) => new Set(rows.map((row) => ThreadId.make(row.thread_id)))),
-    Effect.orElseSucceed(() => new Set<ThreadId>()),
+    Effect.orDie,
   );
 
   return AtumHiddenThreadCache.of({
@@ -48,15 +45,17 @@ export function makeAtumHiddenThreadCache(
       if (cached !== undefined && currentNow < cached.expiresAt) {
         return Effect.succeed(cached.ids);
       }
+      const generation = revision;
       return queryHiddenIds.pipe(
         Effect.tap((ids) =>
           Effect.sync(() => {
-            cached = { ids, expiresAt: now() + ttlMs };
+            if (generation === revision) cached = { ids, expiresAt: now() + ttlMs };
           }),
         ),
       );
     }),
     invalidate: Effect.sync(() => {
+      revision++;
       cached = undefined;
     }),
   });

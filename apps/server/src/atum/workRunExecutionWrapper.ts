@@ -29,7 +29,7 @@ export type PreparedWorkDeliverable = NonNullable<
 import { isActiveMcpWorkPresentation } from "./mcpSessionRegistryWrapper.ts";
 import { AtumTurnExtraAppContext } from "./workAppContextWrapper.ts";
 
-const RESUME_PROMPT = "Continue where you left off.";
+export const RESUME_PROMPT = "Continue where you left off.";
 
 export interface PinnedRunDeliverableContext {
   readonly threadId: ThreadId;

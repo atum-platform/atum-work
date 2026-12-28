@@ -16,7 +16,7 @@ import {
 import { reconciledV2PreviewHistory } from "../persistence/reconcileV2PreviewMigration.ts";
 import * as DesktopPeerAuthority from "./desktopPeer/authority.ts";
 
-const FIRST_V2_MIGRATION_ID = 53;
+const FIRST_V2_MIGRATION_ID = 55;
 
 /** Set to `true` during read-only inspection (`checkDatabaseFile`, `runMigrations` pre-check). */
 export const AtumSqliteReadOnlyCheck = Context.Reference<boolean>(

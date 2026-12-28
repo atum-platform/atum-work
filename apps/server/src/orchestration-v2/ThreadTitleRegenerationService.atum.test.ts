@@ -1,4 +1,5 @@
-import { assert, describe, it, vi } from "@effect/vitest";
+import { assert, describe, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import {
   CommandId,
   type ChatAttachment,
@@ -33,6 +34,9 @@ import * as ThreadTitleRegeneration from "./ThreadTitleRegenerationService.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
+
+// Use the production Work composition inside the upstream replay harness.
+vi.mock("./runtimeLayer.ts", () => import("../atum/atumRuntimeLayer.ts"));
 
 const projectId = ProjectId.make("project:title-regeneration");
 const modelSelection = {

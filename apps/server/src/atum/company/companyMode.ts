@@ -305,11 +305,14 @@ function readCachedCanonicalPathSync(cursor: string): string | undefined {
   const parent = NodePath.dirname(cursor);
   if (parent !== cursor) {
     const parentStat = NodeFS.lstatSync(parent, { throwIfNoEntry: false });
+    const grandparent = NodePath.dirname(parent);
     if (
       parentStat === undefined ||
       parentStat.isSymbolicLink() ||
       parentStat.dev !== entry.parentDev ||
-      parentStat.ino !== entry.parentIno
+      parentStat.ino !== entry.parentIno ||
+      // A moved subtree can preserve both inodes behind a newly inserted ancestor symlink.
+      NodeFS.realpathSync.native(grandparent) !== grandparent
     ) {
       canonicalPathCache.delete(cursor);
       return undefined;
@@ -327,7 +330,9 @@ function storeCachedCanonicalPath(
   stat: NodeFS.Stats | undefined,
   parentStat: NodeFS.Stats | undefined,
 ): void {
-  if (stat === undefined || stat.isSymbolicLink()) return;
+  // A resolved alias can be retargeted above the checked parent while preserving both
+  // leaf inodes. Only cache paths whose lexical and physical locations already agree.
+  if (cursor !== real || stat === undefined || stat.isSymbolicLink()) return;
   if (parentStat !== undefined && parentStat.isSymbolicLink()) return;
   canonicalPathCache.delete(cursor);
   canonicalPathCache.set(cursor, {
@@ -402,11 +407,14 @@ async function readCachedCanonicalPathAsync(cursor: string): Promise<string | un
   const parent = NodePath.dirname(cursor);
   if (parent !== cursor) {
     const parentStat = await NodeFSP.lstat(parent).catch(() => undefined);
+    const grandparent = NodePath.dirname(parent);
     if (
       parentStat === undefined ||
       parentStat.isSymbolicLink() ||
       parentStat.dev !== entry.parentDev ||
-      parentStat.ino !== entry.parentIno
+      parentStat.ino !== entry.parentIno ||
+      // A moved subtree can preserve both inodes behind a newly inserted ancestor symlink.
+      (await NodeFSP.realpath(grandparent).catch(() => undefined)) !== grandparent
     ) {
       canonicalPathCache.delete(cursor);
       return undefined;

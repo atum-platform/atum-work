@@ -102,6 +102,7 @@ export function useUpdateAtumWorkSettings(environmentId: EnvironmentId) {
         { reportFailure: false, reportDefect: false },
       );
       if (result._tag === "Success") {
+        inflightWorkSettingsByEnvironment.delete(environmentId);
         cachedWorkSettingsByEnvironment.set(environmentId, result.value);
         notifyWorkSettingsListeners();
       }

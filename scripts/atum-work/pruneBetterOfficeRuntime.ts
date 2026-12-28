@@ -160,6 +160,7 @@ async function isDirectory(path: string) {
 
 function isPrunableNonRuntimeFile(name: string, insideBetterOffice: boolean): boolean {
   const lower = name.toLowerCase();
+  if (lower.startsWith("license")) return false;
   if (NON_RUNTIME_NODE_MODULES_SUFFIXES.some((suffix) => lower.endsWith(suffix))) {
     return true;
   }
@@ -208,9 +209,19 @@ export async function pruneBetterOfficeServerDuplicates(
     removedFiles += 1;
   }
 
-  async function removeTree(relPath: string): Promise<void> {
+  // Generic directory names can also contain bundled addon binaries or third-party notices.
+  async function hasRuntimeAssets(dir: string): Promise<boolean> {
+    for (const entry of await NodeFSP.readdir(dir, { withFileTypes: true })) {
+      if (/^(?:license|skills$)|\.(?:node|dylib|wasm|zst)$/iu.test(entry.name)) return true;
+      if (entry.isDirectory() && (await hasRuntimeAssets(NodePath.join(dir, entry.name)))) return true;
+    }
+    return false;
+  }
+
+  async function removeTree(relPath: string, preserveRuntimeAssets = false): Promise<void> {
     const full = NodePath.join(nodeModulesDir, relPath);
     if (!(await isDirectory(full))) return;
+    if (preserveRuntimeAssets && (await hasRuntimeAssets(full))) return;
     async function countTree(dir: string): Promise<void> {
       for (const entry of await NodeFSP.readdir(dir, { withFileTypes: true })) {
         const child = NodePath.join(dir, entry.name);
@@ -375,7 +386,7 @@ export async function pruneBetterOfficeServerDuplicates(
           !sub.isSymbolicLink() &&
           PRUNABLE_PACKAGE_TOP_DIRS.has(sub.name.toLowerCase())
         ) {
-          await removeTree(NodePath.posix.join(pkgRel, sub.name));
+          await removeTree(NodePath.posix.join(pkgRel, sub.name), true);
         }
       }
     }
@@ -387,9 +398,10 @@ export async function pruneBetterOfficeServerDuplicates(
       const child = NodePath.join(dir, entry.name);
       if (entry.isDirectory()) {
         if (entry.name.endsWith(".dSYM")) {
-          await removeTree(NodePath.relative(nodeModulesDir, child).split(NodePath.sep).join("/"));
+          await removeTree(NodePath.relative(nodeModulesDir, child).split(NodePath.sep).join("/"), true);
           continue;
         }
+        if (entry.name === "skills") continue;
         await walkAndPrune(child, insideBetterOffice || child === scopeDir);
       } else if (entry.isFile() && isPrunableNonRuntimeFile(entry.name, insideBetterOffice)) {
         await removeFile(child);

@@ -776,6 +776,7 @@ it.layer(layerPlatform)("desktop peers across restarts", (it) => {
               [8, "DesktopPeerBindings"],
               [9, "WorkThreadHiddenIndex"],
               [10, "DesktopPeerBindingIndexes"],
+              [11, "WorkWriteTempsAndIndexes"],
             ]);
             expect(yield* hasDesktopPeerBindingsTable).toBe(true);
           }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: databasePath })));

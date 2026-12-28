@@ -55,7 +55,6 @@ export function useAtumSurfaceModeController(
   active: boolean,
 ) {
   const mode = useAtumSurfaceMode(projectId, environmentId);
-  const workSettings = useAtumWorkSettings(environmentId);
   const updateWorkSettings = useUpdateAtumWorkSettings(environmentId);
   const setMode = useStableCallback(async (id: string, value: AtumSurfaceMode) => {
     if (
@@ -68,7 +67,6 @@ export function useAtumSurfaceModeController(
     const result = await updateWorkSettings({
       projectSettingsOverrides: {
         [projectId]: {
-          ...workSettings.projectSettingsOverrides[projectId],
           atumSurfaceMode: value,
         },
       },

@@ -1,4 +1,5 @@
 import {
+  EnvironmentId,
   linkOriginIsFenced,
   type OrchestrationV2AppThread,
   type ThreadId,
@@ -8,7 +9,7 @@ import {
   EMPTY_MCP_PROVIDER_SESSION_TOOLS,
   type McpProviderSessionTools,
 } from "@t3tools/provider-core/server/mcpSession";
-import { readAtumMcpSessionMeta } from "@t3tools/shared/workMcpSession";
+import { attachAtumManagedMcpServers, readManagedServerGroupsForThread, readManagedServersForThread, readAtumMcpSessionMeta } from "@t3tools/shared/workMcpSession";
 import {
   DEFAULT_ATUM_WORK_SETTINGS,
   resolveAtumWorkProjectSettings,
@@ -27,6 +28,7 @@ import {
 } from "./atumWorkSettingsService.ts";
 import { OWN_THREAD_TOOL_ALLOW_LIST } from "./mcpInvocationHelpers.ts";
 import { issueAtumMcpCredential } from "./mcpSessionRegistryWrapper.ts";
+import { AtumActiveOpenSessionFlags } from "./providerSessionManagerWrapper.ts";
 import { snapshotWorkPresentation } from "./workPresentationStore.ts";
 
 interface CachedThreadPresentation {
@@ -108,6 +110,16 @@ export function wrapMcpProviderSessionsForAtum<E1, R1, E2, R2>(
         ...baseRegistry,
         issue: (input) =>
           Effect.gen(function* () {
+            const flags = yield* AtumActiveOpenSessionFlags;
+            if (flags?.unattended || flags?.cloudBrowserRelay) {
+              // Stock prepare requires an ID. Never mint or publish a bearer for isolated sessions.
+              return { config: {
+                threadId: input.threadId, providerInstanceId: input.providerInstanceId,
+                environmentId: EnvironmentId.make("isolated"),
+                providerSessionId: "isolated:" + input.threadId,
+                endpoint: "", authorizationHeader: "", browserToolsAvailable: false,
+              } };
+            }
             const existing = yield* baseSessions.read(input.threadId);
             const lineage = yield* projectionStore.getThread(input.threadId).pipe(
               Effect.map((thread) => thread.lineage),
@@ -193,10 +205,14 @@ export function wrapMcpProviderSessionsForAtum<E1, R1, E2, R2>(
         return surfaceMode === "work" ? agentTools([], tools.disabledSkills) : tools;
       });
 
-      return McpProviderSessions.McpProviderSessions.of({
+      const wrapped = McpProviderSessions.McpProviderSessions.of({
         ...baseSessions,
+        read: (id) => Effect.flatMap(AtumActiveOpenSessionFlags, (flags) =>
+          flags?.unattended || flags?.cloudBrowserRelay ? Effect.undefined : baseSessions.read(id)),
         set: (config) =>
           Effect.gen(function* () {
+            const flags = yield* AtumActiveOpenSessionFlags;
+            if (flags?.unattended || flags?.cloudBrowserRelay) return yield* baseSessions.clear(config.threadId);
             const cached = presentationByThread.get(config.threadId);
             const existingMeta = readAtumMcpSessionMeta(config);
             const workPresentation =
@@ -218,6 +234,10 @@ export function wrapMcpProviderSessionsForAtum<E1, R1, E2, R2>(
                 : ({ agentInstructions } as Record<string, unknown>)),
             });
           }),
+      });
+      return attachAtumManagedMcpServers(wrapped, {
+        readManagedServerGroupsForThread: (id) => readManagedServerGroupsForThread(baseSessions, id),
+        readManagedServersForThread: (id) => readManagedServersForThread(baseSessions, id),
       });
     }),
   );

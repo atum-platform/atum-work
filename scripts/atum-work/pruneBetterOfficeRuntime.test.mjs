@@ -600,6 +600,9 @@ test("Wave 8 pruning removes build artifacts, benchmark/coverage/.github dirs, k
     await write("native-pkg/build/libfoo.dylib", "dylib");
     await write("native-pkg/dist/index.mjs", "export const ok = 1;");
     await write("native-pkg/LICENSE", "MIT");
+    await write("native-pkg/docs/LICENSE.third-party", "MIT");
+    await write("native-pkg/examples/addon.node", "native");
+    await write("playwright-core/skills/browser/README.md", "instructions");
     await write("koffi/build/koffi/darwin_arm64/koffi.node", "koffi-bin");
     await write("koffi/src/koffi/src/static.js", "export const loadStatic = () => null;");
 
@@ -621,6 +624,9 @@ test("Wave 8 pruning removes build artifacts, benchmark/coverage/.github dirs, k
       "native-pkg/build/libfoo.dylib",
       "native-pkg/dist/index.mjs",
       "native-pkg/LICENSE",
+      "native-pkg/docs/LICENSE.third-party",
+      "native-pkg/examples/addon.node",
+      "playwright-core/skills/browser/README.md",
       "koffi/build/koffi/darwin_arm64/koffi.node",
       "koffi/src/koffi/src/static.js",
     ]) {

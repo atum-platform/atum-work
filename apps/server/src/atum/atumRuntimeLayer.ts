@@ -25,7 +25,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ThreadWorkspaceService from "../project/ThreadWorkspaceService.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
-import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
+import { layerAtumInstallationGate } from "./providerInstallationGateWrapper.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
@@ -103,11 +103,11 @@ import {
   layerAtumThreadTitleRegeneration,
   retitleForFirstArtifact,
 } from "./workThreadTitleWrapper.ts";
-import { wrapProviderTurnStartForAtum } from "./workTurnStartWrapper.ts";
+import { withPortableResumeSessions, wrapProviderTurnStartForAtum } from "./workTurnStartWrapper.ts";
 
 const layerProjectStore = wrapProjectStoreForCompanyMode(ProjectStore.layer);
 const layerThreadForkService = wrapThreadForkService(ThreadForkService.layer);
-const layerProjectionStore = wrapProjectionStoreForAtum(ProjectionStore.layer).pipe(
+export const layerProjectionStore = wrapProjectionStoreForAtum(ProjectionStore.layer).pipe(
   Layer.provideMerge(AtumHiddenThreadCache.layer),
 );
 
@@ -202,7 +202,7 @@ const layerProviderSessionManagerProvided = wrapProviderSessionManagerForAtum(
         layerEventSink,
         IdAllocator.layer,
         layerProviderEventIngestorProvided,
-        ProviderInstallationGate.layer,
+        layerAtumInstallationGate,
         ThreadCommandExecutor.layer,
         ThreadViewers.layer,
         layerAtumMcpSessionsForManager,
@@ -244,7 +244,7 @@ const layerProviderTurnStartServiceProvided = wrapProviderTurnStartForAtum(
         layerEventSink,
         IdAllocator.layer,
         layerProjectStore,
-        layerProviderSessionManagerProvided,
+        withPortableResumeSessions(layerProviderSessionManagerProvided),
         layerProviderAuthServiceProvided,
         layerRunExecutionServiceProvided,
         TurnItemPositionStore.layer,
@@ -507,12 +507,12 @@ const layerLeaves = Layer.mergeAll(
     wrapProviderAdapterRegistryForCompanyMode(
       ProviderAdapterRegistry.layerFromProviderInstanceRegistry,
     ),
-  ),
+  ).pipe(Layer.provide(layerAtumInstallationGate)),
   ProviderContinuationRequests.layer,
   layerRuntimePolicyProvided,
   layerProjectionStore,
   CommandOutputHub.layer.pipe(Layer.provide(Layer.merge(layerEventSink, layerProjectionStore))),
-  TextGeneration.layer.pipe(Layer.provide(ProviderInstallationGate.layer)),
+  TextGeneration.layer.pipe(Layer.provide(layerAtumInstallationGate)),
   layerThreadWorktreeRestore,
 );
 

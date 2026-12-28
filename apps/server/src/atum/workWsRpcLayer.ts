@@ -225,11 +225,9 @@ export const layerWorkWsRpc = (options: { readonly workPanelConnectionPrefix: st
 
           return Stream.unwrap(
             trackWorkPanelConnection(connectionId).pipe(
-              Effect.as(
-                panel
-                  .subscribeStream(input.threadId, startRename)
-                  .pipe(Stream.ensuring(disconnectWorkPanelConnection(connectionId))),
-              ),
+              // The socket owns the broker and all thread subscriptions. A tab switch only
+              // ends one stream and must not detach the other editors on this connection.
+              Effect.as(panel.subscribeStream(input.threadId, startRename)),
             ),
           );
         },
@@ -246,9 +244,6 @@ export const layerWorkWsRpc = (options: { readonly workPanelConnectionPrefix: st
           return Stream.unwrap(
             trackWorkPanelConnection(connectionId).pipe(
               Effect.andThen(workPanelBroker.value.connect(connectionId, input)),
-              Effect.map((stream) =>
-                stream.pipe(Stream.ensuring(disconnectWorkPanelConnection(connectionId))),
-              ),
             ),
           );
         },

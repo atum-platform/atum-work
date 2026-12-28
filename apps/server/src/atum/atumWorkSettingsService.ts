@@ -21,6 +21,7 @@ import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
 
+const decodeLegacySettings = Schema.decodeEffect(fromLenientJson(Schema.Unknown));
 const decodeWorkSettings = Schema.decodeUnknownEffect(fromLenientJson(AtumWorkSettings));
 const encodeWorkSettingsJson = Schema.encodeUnknownEffect(fromJsonStringPretty(AtumWorkSettings));
 
@@ -81,52 +82,41 @@ export const make = Effect.gen(function* () {
     if (yield* Ref.get(loadedRef)) {
       return;
     }
-    const exists = yield* fs.exists(settingsPath).pipe(Effect.orElseSucceed(() => false));
-    if (exists) {
-      const raw = yield* fs.readFileString(settingsPath).pipe(
-        Effect.mapError(
-          (cause) =>
-            new AtumWorkSettingsError({
-              settingsPath,
-              operation: "read",
-              message: "Failed to read Atum Work settings.",
-              cause,
-            }),
+    const read = (file: string) =>
+      fs.readFileString(file).pipe(
+        Effect.catch((cause) =>
+          cause.reason._tag === "NotFound"
+            ? Effect.undefined
+            : Effect.fail(new AtumWorkSettingsError({
+                settingsPath: file, operation: "read", message: "Failed to read settings.", cause,
+              })),
         ),
       );
+    const raw = yield* read(settingsPath);
+    if (raw !== undefined) {
       const decoded = yield* decodeWorkSettings(raw).pipe(
-        Effect.orElseSucceed(() => DEFAULT_ATUM_WORK_SETTINGS),
+        Effect.mapError((cause) => new AtumWorkSettingsError({
+          settingsPath, operation: "decode", message: "Failed to decode Atum Work settings.", cause,
+        })),
       );
       yield* Ref.set(stateRef, decoded);
-      yield* Ref.set(loadedRef, true);
-      return;
-    }
-
-    // First-boot transparent import from legacy pre-Wave-8 `settings.json` keys so upgrading
-    // users keep `agentInstructions`, `atumSurfaceMode`, `providerFallbackOrder`, and overrides.
-    const legacyExists = yield* fs
-      .exists(config.settingsPath)
-      .pipe(Effect.orElseSucceed(() => false));
-    if (legacyExists) {
-      const legacyRaw = yield* fs
-        .readFileString(config.settingsPath)
-        .pipe(Effect.orElseSucceed(() => null));
-      if (legacyRaw !== null) {
-        const parsed = yield* Effect.try(() => JSON.parse(legacyRaw) as unknown).pipe(
-          Effect.orElseSucceed(() => null),
+    } else {
+      // Read JSONC before the stock service can rewrite settings without the legacy keys.
+      const legacy = yield* read(config.settingsPath);
+      if (legacy !== undefined) {
+        const parsed = yield* decodeLegacySettings(legacy).pipe(
+          Effect.mapError((cause) => new AtumWorkSettingsError({
+            settingsPath: config.settingsPath, operation: "decode", message: "Failed to decode legacy settings.", cause,
+          })),
         );
-        const migratedPatch = extractLegacyWorkSettingsFromRawServerSettings(parsed);
-        if (migratedPatch !== null) {
-          const imported = applyAtumWorkSettingsPatch(DEFAULT_ATUM_WORK_SETTINGS, migratedPatch);
-          yield* persist(imported).pipe(Effect.ignore);
+        const patch = extractLegacyWorkSettingsFromRawServerSettings(parsed);
+        if (patch !== null) {
+          const imported = applyAtumWorkSettingsPatch(DEFAULT_ATUM_WORK_SETTINGS, patch);
+          yield* persist(imported);
           yield* Ref.set(stateRef, imported);
-          yield* Ref.set(loadedRef, true);
-          return;
         }
       }
     }
-
-    yield* Ref.set(stateRef, DEFAULT_ATUM_WORK_SETTINGS);
     yield* Ref.set(loadedRef, true);
   });
 
@@ -155,15 +145,12 @@ export const make = Effect.gen(function* () {
     );
 
   const streamChanges: Stream.Stream<AtumWorkSettings> = Stream.unwrap(
-    ensureLoaded.pipe(
-      Effect.andThen(Ref.get(stateRef)),
-      Effect.map((initial) =>
-        Stream.concat(Stream.make(initial), Stream.fromPubSub(pubsub)),
-      ),
-      Effect.orElseSucceed(() =>
-        Stream.concat(Stream.make(DEFAULT_ATUM_WORK_SETTINGS), Stream.fromPubSub(pubsub)),
-      ),
-    ),
+    Effect.gen(function* () {
+      yield* ensureLoaded.pipe(Effect.orDie);
+      const subscription = yield* PubSub.subscribe(pubsub);
+      const initial = yield* Ref.get(stateRef);
+      return Stream.concat(Stream.make(initial), Stream.fromSubscription(subscription));
+    }),
   );
 
   return AtumWorkSettingsService.of({
@@ -174,7 +161,7 @@ export const make = Effect.gen(function* () {
   });
 });
 
-export const layer = Layer.effect(AtumWorkSettingsService, make);
+export const layer = Layer.effect(AtumWorkSettingsService, make.pipe(Effect.tap((service) => service.start)));
 
 export const layerTest = (initial?: Partial<AtumWorkSettings>) =>
   Layer.effect(

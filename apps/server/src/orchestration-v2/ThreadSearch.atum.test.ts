@@ -12,6 +12,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
+import { layerProjectionStore } from "../atum/atumRuntimeLayer.ts";
 import { wrapThreadSearchForAtum } from "../atum/threadSearchWrapper.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -20,7 +21,7 @@ import * as ThreadSearch from "./ThreadSearch.ts";
 
 const layerTest = Layer.mergeAll(
   wrapThreadSearchForAtum(ThreadSearch.layer),
-  ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest)),
+  layerProjectionStore.pipe(Layer.provide(NodeCrypto.layerDigest)),
   ProjectStore.layer,
 ).pipe(Layer.provideMerge(SqlitePersistence.layerMemory));
 

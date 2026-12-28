@@ -1,5 +1,6 @@
 import {
-  OrchestrationV2AppThread,
+  type OrchestrationV2AppThread,
+  OrchestrationV2AppThreadJson,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
   ThreadId,
@@ -25,7 +26,7 @@ import {
   makeAtumHiddenThreadCache,
 } from "./hiddenThreadCache.ts";
 
-const decodeAppThread = Schema.decodeUnknownEffect(Schema.fromJsonString(OrchestrationV2AppThread));
+const decodeAppThread = Schema.decodeUnknownEffect(Schema.fromJsonString(OrchestrationV2AppThreadJson));
 const encodeIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 
 /**
@@ -164,6 +165,16 @@ export function wrapProjectionStoreForAtum<E, R>(
         ...base,
         apply: (event) =>
           base.apply(event).pipe(Effect.tap(() => maybeInvalidateHidden(event))),
+        applyStoredEvents: (events) =>
+          base.applyStoredEvents(events).pipe(
+            Effect.tap(() => events.some(({ event }) => event.type.startsWith("thread.")) ? hiddenCache.invalidate : Effect.void),
+          ),
+        getShellSnapshot: (options) =>
+          base.getShellSnapshot(options).pipe(
+            Effect.flatMap((snapshot) => hydrateShells(snapshot.threads).pipe(
+              Effect.map((threads) => ({ ...snapshot, threads })),
+            )),
+          ),
         listActiveShellIndex: () =>
           Effect.gen(function* () {
             const [entries, hiddenIds] = yield* Effect.all([

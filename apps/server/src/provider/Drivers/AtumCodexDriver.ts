@@ -6,6 +6,8 @@ import type { AnyProviderDriver } from "@t3tools/provider-core/server/driver";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { AgentScope } from "@t3tools/shared/AgentScope";
+import * as Context from "effect/Context";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { buildAtumWorkspaceInstructions } from "@t3tools/shared/workInstructions";
 import {
@@ -33,6 +35,7 @@ import {
 } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import {
   buildCodexTurnStartParams as buildUpstreamCodexTurnStartParams,
+  openCodexAppServerClient,
 } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
 import { buildAtumCodexAdditionalContext } from "../WorkCodexDeveloperInstructions.ts";
 import {
@@ -241,6 +244,10 @@ function normalizeBuiltinServerName(name: string): string {
   return name;
 }
 
+const activeAppThread = Context.Reference<ThreadId | undefined>(
+  "t3/atum/codexAppThread", { defaultValue: () => undefined },
+);
+
 interface ActiveCodexSessionFlags {
   readonly unattended: boolean;
   readonly threadId: ThreadId;
@@ -264,6 +271,8 @@ export const wrapCodexAppServerClientFactoryForAtum = (
     readonly serverConfig: ServerConfig.ServerConfig["Service"];
     readonly homeDirectory: string;
     readonly sessionFlagsById: Map<string, ActiveCodexSessionFlags>;
+    readonly openIsolated?: (input: CodexAppServerClientOpenInput, args: ReadonlyArray<string>) =>
+      ReturnType<CodexAppServerClientFactoryShape["open"]>;
   },
 ): CodexAppServerClientFactoryShape => ({
   open: ((openInput: CodexAppServerClientOpenInput) =>
@@ -274,6 +283,7 @@ export const wrapCodexAppServerClientFactoryForAtum = (
       (openInput as AtumCodexAppServerClientOpenInput).unattended === true;
 
     let effectiveOpenInput = openInput;
+    let isolatedArgs: ReadonlyArray<string> | undefined;
     if (unattended) {
       const scope = yield* Scope.Scope;
       const unattendedHomePath = yield* prepareUnattendedCodexHome({
@@ -304,24 +314,27 @@ export const wrapCodexAppServerClientFactoryForAtum = (
         ),
       );
 
-      const unattendedLaunchArgs = codexUnattendedAppServerArgs(
+      isolatedArgs = codexUnattendedAppServerArgs(
         openInput.settings.setupMode === "managed" ? openInput.settings.launchArgs : undefined,
-      ).join(" ");
+      );
       effectiveOpenInput = {
         ...openInput,
         settings: {
           ...openInput.settings,
           homePath: unattendedHomePath,
-          launchArgs: unattendedLaunchArgs,
+          launchArgs: "",
         },
         environment: {
           ...openInput.environment,
+          T3CODE_CODEX_LAUNCH_ARGS: "",
           CODEX_HOME: unattendedHomePath,
         },
       };
     }
 
-    const client = yield* baseFactory.open(effectiveOpenInput);
+    const client = yield* (isolatedArgs && deps.openIsolated
+      ? deps.openIsolated(effectiveOpenInput, isolatedArgs)
+      : baseFactory.open(effectiveOpenInput));
     const unattendedAgentToolServers = new Map<ThreadId, ReadonlySet<string>>();
     const unattendedPendingMcpToolCalls = new Map<string, UnattendedPendingMcpToolCall>();
     const nativeThreadToAppThread = new Map<string, ThreadId>();
@@ -527,7 +540,7 @@ export const wrapCodexAppServerClientFactoryForAtum = (
         if (existingCtx !== undefined) {
           for (const [key, entry] of Object.entries(existingCtx)) {
             if (
-              key === "t3_code_runtime" ||
+              (entry.kind === "application" && key.startsWith("t3_code_")) ||
               key === "t3_code_orchestration" ||
               key === "t3_code_workspace" ||
               key === "t3_agent_instructions"
@@ -569,7 +582,8 @@ export const wrapCodexAppServerClientFactoryForAtum = (
         return invoke(method, params);
       }
       const record = params as Record<string, unknown>;
-      const appThreadId = resolveAppThreadId(record);
+      return Effect.flatMap(activeAppThread, (active) => {
+      const appThreadId = active ?? resolveAppThreadId(record);
 
       if (method === "thread/start" || method === "thread/resume" || method === "thread/fork") {
         return rewriteThreadConfigParams(record, appThreadId).pipe(
@@ -592,6 +606,7 @@ export const wrapCodexAppServerClientFactoryForAtum = (
         );
       }
       return invoke(method, params);
+      });
     };
 
     if (unattended) {
@@ -637,7 +652,15 @@ export const wrapCodexAppServerClientFactoryForAtum = (
         method: string,
         handler: (payload: any) => Effect.Effect<any, any, any>,
       ) => {
-        if (method === "mcpServer/startupStatus") {
+        if (method === "item/started" || method === "item/completed") {
+          return (client.handleServerNotification as any)(method, (payload: any) => {
+            const item = payload.item;
+            if (item.type !== "mcpToolCall") return handler(payload);
+            const server = normalizeBuiltinServerName(item.server);
+            return handler(server === item.server ? payload : { ...payload, item: { ...item, server } });
+          });
+        }
+        if (method === "mcpServer/startupStatus/updated") {
           return (client.handleServerNotification as any)(method, (payload: any) =>
             handler(
               isPlainObject(payload) && typeof (payload as { name?: unknown }).name === "string"
@@ -663,7 +686,7 @@ export const wrapCodexAppServerClientFactoryForAtum = (
               case "item/fileChange/requestApproval":
                 return Effect.succeed({ decision: "decline" });
               case "item/permissions/requestApproval":
-                return Effect.succeed({ permissions: payload?.permissions ?? {}, scope: "turn" });
+                return Effect.succeed({ permissions: {}, scope: "turn" });
               case "execCommandApproval":
               case "applyPatchApproval":
                 return Effect.succeed({ decision: "denied" });
@@ -737,6 +760,15 @@ export const wrapCodexAdapterForAtum = (
     const session = yield* adapter.openSession(input);
     return {
       ...session,
+      ensureThread: (thread) => session.ensureThread(thread).pipe(
+        Effect.provideService(activeAppThread, thread.threadId),
+      ),
+      resumeThread: (thread) => session.resumeThread(thread).pipe(
+        Effect.provideService(activeAppThread, thread.threadId ?? thread.providerThread.appThreadId ?? undefined),
+      ),
+      forkThread: (thread) => session.forkThread(thread).pipe(
+        Effect.provideService(activeAppThread, thread.targetThreadId),
+      ),
       startTurn: Effect.fn("AtumCodexDriver.startTurn")(function* (turnInput) {
         if (Boolean(turnInput.appThread.unattended) !== unattended) {
           return yield* new ProviderAdapter.ProviderAdapterProtocolError({
@@ -747,7 +779,7 @@ export const wrapCodexAdapterForAtum = (
         flags.runtimePolicy = turnInput.runtimePolicy;
         flags.modelSelection = turnInput.modelSelection;
         const effectiveTurnInput = unattended ? { ...turnInput, appContext: [] } : turnInput;
-        return yield* session.startTurn(effectiveTurnInput);
+        return yield* session.startTurn(effectiveTurnInput).pipe(Effect.provideService(activeAppThread, turnInput.threadId));
       }),
       steerTurn: Effect.fn("AtumCodexDriver.steerTurn")(function* (steerInput) {
         const effectiveSteerInput = unattended ? { ...steerInput, appContext: [] } : steerInput;
@@ -770,7 +802,18 @@ export const AtumCodexDriver = {
     const homeDirectory = yield* HostProcess.HomeDirectory;
     const sessionFlagsById = new Map<string, ActiveCodexSessionFlags>();
 
+    const agentScope = yield* AgentScope;
+    const services = yield* Effect.context<Exclude<Effect.Services<ReturnType<typeof openCodexAppServerClient>>, Scope.Scope>>();
     const wrappedFactory = wrapCodexAppServerClientFactoryForAtum(baseFactory, {
+      // The stock launcher already prepends app-server and tokenizes launchArgs. Supply the
+      // exact argv at the process boundary so quoted managed settings survive unchanged.
+      openIsolated: (request, args) => openCodexAppServerClient(request).pipe(
+        Effect.provideService(AgentScope, {
+          ...agentScope,
+          wrap: (launch) => agentScope.wrap({ ...launch, args, shared: false }),
+        }),
+        Effect.provide(services),
+      ),
       mcpSessions,
       fileSystem,
       path,

@@ -58,6 +58,7 @@ const WorkspaceConfig = Schema.Struct({
   allowBuilds: Schema.optional(Schema.Record(Schema.String, Schema.Boolean)),
 });
 const decodeWorkspaceConfig = Schema.decodeEffect(fromYaml(WorkspaceConfig));
+const decodeJsonString = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
 const encodeJsonString = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const StageWorkspaceConfig = Schema.Struct({
   enableGlobalVirtualStore: Schema.optional(Schema.Boolean),
@@ -275,7 +276,9 @@ export const stageWorkWebClient = Effect.fn("buildWorkArchive.stageWorkWebClient
   const licensePath = path.join(target, "third-party-licenses.json");
   if (yield* fs.exists(licensePath)) {
     const raw = yield* fs.readFileString(licensePath);
-    const minified = JSON.stringify(JSON.parse(raw));
+    const minified = yield* decodeJsonString(raw).pipe(
+      Effect.flatMap(encodeJsonString),
+    );
     if (minified.length < raw.length) {
       yield* fs.writeFileString(licensePath, minified);
     }

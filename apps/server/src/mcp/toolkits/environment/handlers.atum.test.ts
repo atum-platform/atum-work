@@ -16,7 +16,7 @@ import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 
 import * as McpToolkitSupport from "../../../../testkit/McpToolkitSupport.ts";
-import { guardAtumHandlersLayer } from "../../../atum/mcpToolkitOverlay.ts";
+import { guardAtumHandlersLayer, overlayAtumToolkit } from "../../../atum/mcpToolkitOverlay.ts";
 import * as McpSignIn from "../../../mcpApps/McpSignIn.ts";
 import * as EventSink from "../../../orchestration-v2/EventSink.ts";
 import * as ProjectStore from "../../../orchestration-v2/ProjectStore.ts";
@@ -28,7 +28,7 @@ import * as McpSignInNotices from "../../McpSignInNotices.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { idleThreadProjection, liveThreadShell } from "../../McpToolAccess.testkit.ts";
 import * as EnvironmentHandlers from "./handlers.ts";
-import { EnvironmentToolkit } from "./tools.ts";
+import { EnvironmentToolkit as StockEnvironmentToolkit } from "./tools.ts";
 
 const environmentId = EnvironmentId.make("environment:preferences-atum");
 const threadId = ThreadId.make("thread:preferences-atum");
@@ -97,6 +97,8 @@ const seedState = Layer.effectDiscard(
     yield* eventSink.write({ events });
   }),
 );
+
+const EnvironmentToolkit = overlayAtumToolkit(StockEnvironmentToolkit);
 
 const layerEnvironment = (
   overrides: {

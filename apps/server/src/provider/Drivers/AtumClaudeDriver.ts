@@ -3,7 +3,7 @@ import type {
   Options as ClaudeQueryOptions,
   Query as ClaudeQuery,
 } from "@anthropic-ai/claude-agent-sdk";
-import { resolveSettings as resolveClaudeSettings } from "@anthropic-ai/claude-agent-sdk";
+import { query, resolveSettings as resolveClaudeSettings } from "@anthropic-ai/claude-agent-sdk";
 import {
   type ModelSelection,
   type OrchestrationV2AssistantMessageTurnItem,
@@ -32,6 +32,7 @@ import {
 import { workInstructionText } from "@t3tools/shared/workToolNames";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -45,12 +46,12 @@ import {
   type ClaudeAgentSdkQueryOpenInput,
   type ClaudeAgentSdkQueryOptions,
   type ClaudeAgentSdkQueryRunnerShape,
-  type ClaudeAgentSdkQuerySession,
+  type ClaudeQueryRunnerLayerEnv,
   type ClaudeAgentSdkThreadIdentity,
 } from "../../orchestration-v2/Adapters/ClaudeAdapterSupport.ts";
 import {
   makeClaudeQueryOptions as makeUpstreamClaudeQueryOptions,
-  makeLayerQueryRunner as makeUpstreamLayerQueryRunner,
+  makeClaudeQueryRunner,
   type ClaudeAgentSdkBindings,
 } from "../../orchestration-v2/Adapters/ClaudeAdapter.ts";
 import { ClaudeDriver } from "./ClaudeDriver.ts";
@@ -268,104 +269,80 @@ function buildManagedMcpServerMap(
   );
 }
 
-/**
- * Wraps upstream `makeLayerQueryRunner` so `strictMcpConfig: true` fails closed immediately
- * when `setMcpServers` times out or reports any server registration error (never retrying
- * without the required server).
- */
-export const makeAtumLayerQueryRunner = (sdk: ClaudeAgentSdkBindings = {}) => {
-  const baseLayer = makeUpstreamLayerQueryRunner(sdk);
-  return Layer.effect(
-    ClaudeAgentSdkQueryRunner,
-    Effect.gen(function* () {
-      const base = yield* ClaudeAgentSdkQueryRunner;
-      return ClaudeAgentSdkQueryRunner.of({
-        ...base,
-        open: (openInput) => {
-          if (!openInput.options.strictMcpConfig || openInput.options.mcpServers === undefined) {
-            return base.open(openInput);
-          }
-          const mcpServers = openInput.options.mcpServers;
-          const queryFn = sdk.query;
-          if (queryFn === undefined) {
-            return base.open(openInput);
-          }
-          return Effect.gen(function* () {
-            const { mcpServers: _stripped, ...launchOptions } = openInput.options;
-            const queryRuntime: ClaudeQuery = yield* Effect.try({
-              try: () =>
-                queryFn({
-                  prompt: (async function* () {})(),
-                  options: launchOptions as ClaudeQueryOptions,
-                }),
-              catch: (cause) =>
-                new ClaudeAgentSdkQueryRunnerError({
-                  method: "open",
-                  cause,
-                }),
-            });
-            yield* Effect.promise(() =>
-              queryRuntime.initializationResult().catch(() => undefined),
-            );
-            const failed = yield* Effect.tryPromise({
-              try: () => queryRuntime.setMcpServers(mcpServers),
-              catch: (cause) =>
-                new ClaudeAgentSdkQueryRunnerError({
-                  method: "setMcpServers",
-                  cause,
-                }),
-            }).pipe(
-              Effect.map((result) => Object.keys(result.errors)),
-              Effect.orElseSucceed(() => Object.keys(mcpServers)),
-              Effect.timeoutOrElse({
-                duration: CLAUDE_MCP_REGISTRATION_TIMEOUT,
-                orElse: () => Effect.succeed(Object.keys(mcpServers)),
-              }),
-            );
-            if (failed.length > 0) {
-              yield* Effect.tryPromise({
-                try: () => queryRuntime[Symbol.asyncDispose]?.() ?? Promise.resolve(),
-                catch: () => undefined,
-              }).pipe(Effect.ignore);
-              return yield* new ClaudeAgentSdkQueryRunnerError({
-                method: "setMcpServers",
-                cause: new Error("Claude could not register the required S2 browser attachment."),
-              });
-            }
-            const unsupported = (method: string) =>
-              Effect.fail(
-                new ClaudeAgentSdkQueryRunnerError({
-                  method,
-                  cause: new Error(`Unsupported strict test runner method: ${method}`),
-                }),
-              );
-            return {
-              messages: Stream.empty,
-              offer: () => Effect.void,
-              setModel: () => Effect.void,
-              applyFlagSettings: () => Effect.void,
-              setPermissionMode: () => Effect.void,
-              renameSession: () => Effect.void,
-              stopTask: () => Effect.void,
-              backgroundTasks: () => Effect.succeed(false),
-              mcpServerStatus: Effect.succeed([]),
-              readMcpResource: () => unsupported("readMcpResource"),
-              mcpAuthenticate: () => Effect.succeed(null),
-              mcpSubmitOAuthCallbackUrl: () => Effect.void,
-              reconnectMcpServer: () => Effect.void,
-              callMcpTool: () => unsupported("callMcpTool"),
-              listPermissionRules: Effect.succeed([]),
-              interrupt: Effect.void,
-              close: Effect.sync(() => {
-                queryRuntime.close();
-              }),
-            } satisfies ClaudeAgentSdkQuerySession;
-          });
+type ServerMap = NonNullable<ClaudeQueryOptions["mcpServers"]>;
+interface LiveClaudeQuery {
+  readonly query: ClaudeQuery;
+  readonly fixed: ServerMap;
+  managed: ServerMap;
+}
+
+const registerServers = (runtime: ClaudeQuery, servers: ServerMap) =>
+  Effect.tryPromise({
+    try: () => runtime.setMcpServers(servers),
+    catch: () => false as const,
+  }).pipe(
+    Effect.map((result) => Object.keys(result.errors).length === 0),
+    Effect.timeout(CLAUDE_MCP_REGISTRATION_TIMEOUT),
+    Effect.orElseSucceed(() => false),
+  );
+
+// Capture the actual SDK query while leaving prompt queues, event decoding and process
+// cleanup with the stock runner. Strict registration must never retry without the relay.
+const makeAtumRunner = (
+  sdk: ClaudeAgentSdkBindings,
+  live = new Map<ThreadId, LiveClaudeQuery>(),
+) => Effect.gen(function* () {
+  const services = yield* Effect.context<ClaudeQueryRunnerLayerEnv>();
+  const base = yield* makeClaudeQueryRunner(sdk);
+  return ClaudeAgentSdkQueryRunner.of({
+    ...base,
+    open: (input) => Effect.gen(function* () {
+      let runtime: ClaudeQuery | undefined;
+      const runner = yield* makeClaudeQueryRunner({
+        ...sdk,
+        query: (params) => {
+          runtime = (sdk.query ?? query)(params);
+          return runtime;
         },
-      });
+      }).pipe(Effect.provide(services));
+      const { mcpServers, ...options } = input.options;
+      const strict = options.strictMcpConfig && mcpServers !== undefined;
+      const session = yield* runner.open(strict ? { ...input, options } : input);
+      const current = runtime as ClaudeQuery | undefined;
+      if (!current) return session;
+      if (strict) {
+        const registered = yield* Effect.tryPromise({
+          try: () => current.initializationResult(),
+          catch: () => false as const,
+        }).pipe(
+          Effect.timeout("120 seconds"),
+          Effect.flatMap(() => registerServers(current, mcpServers)),
+          Effect.orElseSucceed(() => false),
+          Effect.onInterrupt(() => session.close.pipe(Effect.ignore)),
+        );
+        if (!registered) {
+          yield* session.close.pipe(Effect.ignore);
+          return yield* new ClaudeAgentSdkQueryRunnerError({
+            method: "setMcpServers",
+            cause: new Error("Claude could not register the required S2 browser attachment."),
+          });
+        }
+      }
+      if (input.untracked) return session;
+      const state = { query: current, fixed: { ...mcpServers }, managed: {} };
+      live.set(input.threadId, state);
+      return {
+        ...session,
+        close: session.close.pipe(Effect.ensuring(Effect.sync(() => {
+          if (live.get(input.threadId) === state) live.delete(input.threadId);
+        }))),
+      };
     }),
-  ).pipe(Layer.provide(baseLayer));
-};
+  });
+});
+
+export const makeAtumLayerQueryRunner = (sdk: ClaudeAgentSdkBindings = {}) =>
+  Layer.effect(ClaudeAgentSdkQueryRunner, makeAtumRunner(sdk));
 
 interface ActiveAtumClaudeTurnState {
   readonly unattended: boolean;
@@ -389,6 +366,7 @@ export const wrapClaudeQueryRunnerForAtum = (
     readonly fileSystem: FileSystem.FileSystem;
     readonly path: Path.Path;
     readonly turnStateByThread: Map<ThreadId, ActiveAtumClaudeTurnState>;
+    readonly live?: Map<ThreadId, LiveClaudeQuery>;
     readonly resolveHomePath: (env?: NodeJS.ProcessEnv) => Effect.Effect<string>;
   },
 ): ClaudeAgentSdkQueryRunnerShape => ({
@@ -405,6 +383,13 @@ export const wrapClaudeQueryRunnerForAtum = (
       openInput.threadId,
     );
 
+    const rememberManaged = (managed: ServerMap) => Effect.sync(() => {
+      const state = deps.live?.get(openInput.threadId);
+      if (state && !openInput.untracked) {
+        state.managed = managed;
+        for (const name of Object.keys(managed)) delete state.fixed[name];
+      }
+    });
     if (unattended) {
       const homePath = yield* deps.resolveHomePath(openInput.options.env);
       const managedMcp = yield* hasClaudeManagedMcpConfig().pipe(
@@ -449,7 +434,10 @@ export const wrapClaudeQueryRunnerForAtum = (
         ...(openInput.options.env === undefined ? {} : { environment: openInput.options.env }),
         ...(Object.keys(managedServers).length === 0 ? {} : { mcpServers: managedServers }),
       });
-      return yield* base.open({ ...openInput, options: unattendedOptions });
+      return yield* base.open({ ...openInput, options: {
+        ...unattendedOptions,
+        ...(openInput.options.pathToClaudeCodeExecutable ? { pathToClaudeCodeExecutable: openInput.options.pathToClaudeCodeExecutable } : {}),
+      } }).pipe(Effect.tap(() => rememberManaged(managedServers)));
     }
 
     const readOnlySandbox = turnState?.readOnlySandbox === true;
@@ -507,7 +495,7 @@ export const wrapClaudeQueryRunnerForAtum = (
         ...(cloudBrowserRelay ? { strictMcpConfig: true } : {}),
         ...(nextSystemPrompt === undefined ? {} : { systemPrompt: nextSystemPrompt }),
       },
-    });
+    }).pipe(Effect.tap(() => rememberManaged(managedMap)));
   }),
 });
 
@@ -610,6 +598,8 @@ export const wrapClaudeEventsForAtum = <E, R>(
 export const wrapClaudeAdapterForAtum = (
   adapter: ProviderAdapter.ProviderAdapter["Service"],
   turnStateByThread: Map<ThreadId, ActiveAtumClaudeTurnState>,
+  live?: Map<ThreadId, LiveClaudeQuery>,
+  sessions?: McpProviderSessions.McpProviderSessions["Service"],
 ): ProviderAdapter.ProviderAdapter["Service"] => ({
   ...adapter,
   openSession: Effect.fn("AtumClaudeDriver.openSession")(function* (openInput) {
@@ -619,7 +609,23 @@ export const wrapClaudeAdapterForAtum = (
       events: wrapClaudeEventsForAtum(session.events),
       startTurn: Effect.fn("AtumClaudeDriver.startTurn")(function* (turnInput) {
         const unattended = turnInput.appThread.unattended === true;
-        const readOnlySandbox = turnInput.runtimePolicy.runtimeMode === "approval-required";
+        const sandbox = turnInput.runtimePolicy.sandboxPolicy;
+        const readOnlySandbox = typeof sandbox === "object" && sandbox !== null && Reflect.get(sandbox, "type") === "readOnly";
+        const current = live?.get(turnInput.threadId);
+        if (current && sessions) {
+          const { host, relay } = yield* readManagedServerGroupsForThread(sessions, turnInput.threadId);
+          const managed = buildManagedMcpServerMap(unattended
+            ? relay.filter((server) => server.unattendedAgentTools)
+            : [...host, ...(readOnlySandbox && !turnInput.appThread.cloudBrowserRelay ? [] : relay)]);
+          if (!Equal.equals(current.managed, managed)) {
+            if (!(yield* registerServers(current.query, { ...managed, ...current.fixed }))) {
+              return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                driver: CLAUDE_PROVIDER, detail: "Claude could not refresh managed MCP servers.",
+              });
+            }
+            current.managed = managed;
+          }
+        }
         turnStateByThread.set(turnInput.threadId, {
           unattended,
           cloudBrowserRelay: turnInput.appThread.cloudBrowserRelay === true,
@@ -642,7 +648,8 @@ export const AtumClaudeDriver = {
     input: Parameters<typeof ClaudeDriver.create>[0],
   ) {
     const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
-    const baseRunner = yield* ClaudeAgentSdkQueryRunner;
+    const live = new Map<ThreadId, LiveClaudeQuery>();
+    const baseRunner = yield* makeAtumRunner({}, live);
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const turnStateByThread = new Map<ThreadId, ActiveAtumClaudeTurnState>();
@@ -652,6 +659,7 @@ export const AtumClaudeDriver = {
       fileSystem,
       path,
       turnStateByThread,
+      live,
       resolveHomePath: (env) =>
         resolveClaudeHomePath(input.config, env).pipe(
           Effect.provideService(Path.Path, path),
@@ -666,6 +674,8 @@ export const AtumClaudeDriver = {
       orchestrationAdapter: wrapClaudeAdapterForAtum(
         base.orchestrationAdapter,
         turnStateByThread,
+        live,
+        mcpSessions,
       ),
     };
   }),

@@ -11,6 +11,7 @@ import * as Option from "effect/Option";
 
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as ProviderTurnStartService from "../orchestration-v2/ProviderTurnStartService.ts";
 import * as RuntimePolicy from "../orchestration-v2/RuntimePolicy.ts";
 import { unavailableSelection, withWorkspaceModels } from "../provider/advertisedSelection.ts";
@@ -20,9 +21,37 @@ import {
   AtumPendingSessionFlagsRef,
   type AtumPendingSessionFlags,
 } from "./workOrchestrationContext.ts";
-import { AtumPendingRunStart } from "./workRunExecutionWrapper.ts";
+import { AtumPendingRunStart, RESUME_PROMPT } from "./workRunExecutionWrapper.ts";
 
 export { AtumPendingSessionFlagsRef, type AtumPendingSessionFlags };
+
+// The stock delivery closure reconstructs a prompt after startRootRun. Preserve the inline
+// handoff prefix and replace only the replayed request at the final session boundary.
+export const withPortableResumeSessions = <E, R>(
+  sessions: Layer.Layer<ProviderSessionManager.ProviderSessionManagerV2, E, R>,
+) => Layer.effect(
+  ProviderSessionManager.ProviderSessionManagerV2,
+  Effect.gen(function* () {
+    const base = yield* ProviderSessionManager.ProviderSessionManagerV2;
+    return ProviderSessionManager.ProviderSessionManagerV2.of({
+      ...base,
+      open: Effect.fn("AtumPortableResume.open")(function* (input) {
+        const session = yield* base.open(input);
+        if (!(yield* AtumPendingRunStart)?.portableResume) return session;
+        return {
+          ...session,
+          startTurn: (turn) => session.startTurn({
+            ...turn,
+            message: {
+              ...turn.message,
+              text: turn.message.text.slice(0, turn.inlineContextLength ?? 0) + RESUME_PROMPT,
+            },
+          }),
+        };
+      }),
+    });
+  }),
+).pipe(Layer.provide(sessions));
 
 /**
  * Wraps upstream `ProviderTurnStartService.layer` with:

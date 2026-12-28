@@ -1455,6 +1455,7 @@ export function acpMcpContext(
       ],
     })),
   ];
+  const { workPresentation } = readAtumMcpSessionMeta(session);
   // codex-acp 1.2.0 and pi-acp drop injected HTTP servers, so HTTP is opt-in per flavor.
   return {
     servers: [
@@ -1499,9 +1500,7 @@ export function acpMcpContext(
         : [],
     endpoint: session.endpoint,
     authorization: session.authorizationHeader,
-    ...(readAtumMcpSessionMeta(session).workPresentation === undefined
-      ? {}
-      : { workPresentation: readAtumMcpSessionMeta(session).workPresentation }),
+    ...(workPresentation === undefined ? {} : { workPresentation }),
     ...(bridgeToolExposure === undefined ? {} : { bridgeToolExposure }),
     processEnvironment: acpMcpProcessEnvironment(session, self, callLauncher),
   };

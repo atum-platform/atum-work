@@ -334,7 +334,7 @@ const layerProjectionReplayTest = ProjectionReplay.layer.pipe(
       EventStore.layerFromOrchestrationEventStore.pipe(
         Layer.provide(RuntimeLayer.layerEventInfrastructure),
       ),
-      ProjectionStore.layer,
+      RuntimeLayer.layerProjectionStore,
     ),
   ),
 );
@@ -344,7 +344,7 @@ const layerTest = Layer.mergeAll(
   layerProjectionReplayTest,
   RuntimeLayer.layerEventSink,
   ProjectStore.layer,
-  ProjectionStore.layer,
+  RuntimeLayer.layerProjectionStore,
   EffectOutbox.layer,
   ThreadCommandExecutor.layer,
 ).pipe(
@@ -803,7 +803,7 @@ const layerQueueResumeDisabledInstanceTest = Layer.mergeAll(
   RuntimeLayer.layer,
   RuntimeLayer.layerEventSink,
   ProjectStore.layer,
-  ProjectionStore.layer,
+  RuntimeLayer.layerProjectionStore,
   EffectOutbox.layer,
   ThreadCommandExecutor.layer,
 ).pipe(

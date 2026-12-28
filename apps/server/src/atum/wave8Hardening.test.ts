@@ -61,11 +61,12 @@ describe("Wave 8 hardening invariants (W8-1..W8-5, S1..S4, P1-1..P1-6)", () => {
       Effect.gen(function* () {
         const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "atum-w8-settings-"));
         try {
-          const settingsPath = NodePath.join(tempDir, "settings.json");
+          NodeFS.mkdirSync(NodePath.join(tempDir, "userdata"));
+          const settingsPath = NodePath.join(tempDir, "userdata", "settings.json");
           const projectId = ProjectId.make("project:legacy-w8");
           NodeFS.writeFileSync(
             settingsPath,
-            JSON.stringify(
+            "// legacy JSONC settings\n" + JSON.stringify(
               {
                 agentInstructions: "Legacy global guidance",
                 atumSurfaceMode: "code",
@@ -83,7 +84,7 @@ describe("Wave 8 hardening invariants (W8-1..W8-5, S1..S4, P1-1..P1-6)", () => {
           );
 
           const layer = layerAtumWorkSettings.pipe(
-            Layer.provide(ServerConfig.layerTest(tempDir, { prefix: "atum-w8-settings-" })),
+            Layer.provide(ServerConfig.layerTest(tempDir, tempDir)),
             Layer.provide(NodeServices.layer),
           );
 
@@ -104,13 +105,20 @@ describe("Wave 8 hardening invariants (W8-1..W8-5, S1..S4, P1-1..P1-6)", () => {
             "Legacy project guidance",
           );
 
-          const persistedPath = NodePath.join(tempDir, ATUM_WORK_SETTINGS_FILENAME);
+          const persistedPath = NodePath.join(tempDir, "userdata", ATUM_WORK_SETTINGS_FILENAME);
           assert.isTrue(NodeFS.existsSync(persistedPath));
           const persisted = JSON.parse(NodeFS.readFileSync(persistedPath, "utf8")) as Record<
             string,
             unknown
           >;
           assert.strictEqual(persisted.atumSurfaceMode, "code");
+
+          NodeFS.writeFileSync(settingsPath, '{"atumSurfaceMode":"work"}', "utf8");
+          const restarted = yield* Effect.flatMap(
+            AtumWorkSettingsService,
+            (service) => service.getSettings,
+          ).pipe(Effect.provide(layer));
+          assert.deepStrictEqual(restarted, settings);
         } finally {
           NodeFS.rmSync(tempDir, { recursive: true, force: true });
         }
@@ -142,6 +150,18 @@ describe("Wave 8 hardening invariants (W8-1..W8-5, S1..S4, P1-1..P1-6)", () => {
           // Advance within TTL: cache remains valid.
           fakeNow += 500;
           assert.strictEqual(canonicalizeCompanyPath(sub), expectedSub);
+
+          const ancestor = NodePath.join(NodeFS.realpathSync(root), "ancestor");
+          const nested = NodePath.join(ancestor, "parent", "leaf");
+          NodeFS.mkdirSync(nested, { recursive: true });
+          assert.strictEqual(canonicalizeCompanyPath(nested), nested);
+          const moved = NodePath.join(expectedOutside, "moved");
+          NodeFS.renameSync(ancestor, moved);
+          NodeFS.symlinkSync(moved, ancestor);
+          assert.strictEqual(
+            yield* Effect.promise(() => canonicalizeCompanyPathAsync(nested)),
+            NodePath.join(moved, "parent", "leaf"),
+          );
 
           // Replacing directory with a symlink to outside MUST immediately bust the inode-validated cache.
           NodeFS.rmdirSync(sub);
