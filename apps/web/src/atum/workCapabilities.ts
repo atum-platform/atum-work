@@ -4,6 +4,13 @@ import { WORK_WS_METHODS, type WorkEnvironmentCapabilities } from "@t3tools/shar
 import { useEffect, useSyncExternalStore } from "react";
 
 import { appAtomRegistry } from "../rpc/atomRegistry";
+import {
+  cachedWorkCapabilitiesByEnvironment,
+  inflightWorkCapabilitiesByEnvironment,
+  notifyWorkCapabilitiesListeners,
+  resetWorkCapabilitiesCacheForTests,
+  subscribeWorkCapabilities,
+} from "./workCapabilitiesCache";
 import { createWorkRpcCommand } from "./workRpcClient";
 
 const DEFAULT_WORK_CAPABILITIES: WorkEnvironmentCapabilities = {
@@ -18,10 +25,6 @@ type LegacyCapabilities = {
   readonly loopbackBootstrapAuth?: boolean | undefined;
 };
 
-const cachedByEnvironment = new Map<EnvironmentId, WorkEnvironmentCapabilities>();
-const inflightByEnvironment = new Map<EnvironmentId, symbol>();
-const listeners = new Set<() => void>();
-
 let cachedCommand:
   | ReturnType<typeof createWorkRpcCommand<typeof WORK_WS_METHODS.workEnvironmentCapabilities>>
   | undefined;
@@ -34,25 +37,15 @@ function getCapabilitiesCommand() {
   return cachedCommand;
 }
 
-function notify() {
-  for (const listener of listeners) {
-    listener();
-  }
-}
-
-function subscribe(listener: () => void) {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
-
 function requestCapabilities(environmentId: EnvironmentId) {
-  if (cachedByEnvironment.has(environmentId) || inflightByEnvironment.has(environmentId)) {
+  if (
+    cachedWorkCapabilitiesByEnvironment.has(environmentId) ||
+    inflightWorkCapabilitiesByEnvironment.has(environmentId)
+  ) {
     return;
   }
   const request = Symbol();
-  inflightByEnvironment.set(environmentId, request);
+  inflightWorkCapabilitiesByEnvironment.set(environmentId, request);
   void runAtomCommand(
     appAtomRegistry,
     getCapabilitiesCommand(),
@@ -60,23 +53,22 @@ function requestCapabilities(environmentId: EnvironmentId) {
     { reportFailure: false, reportDefect: false },
   )
     .then((result) => {
-      if (inflightByEnvironment.get(environmentId) === request && result._tag === "Success") {
-        cachedByEnvironment.set(environmentId, result.value);
-        notify();
+      if (
+        inflightWorkCapabilitiesByEnvironment.get(environmentId) === request &&
+        result._tag === "Success"
+      ) {
+        cachedWorkCapabilitiesByEnvironment.set(environmentId, result.value);
+        notifyWorkCapabilitiesListeners();
       }
     })
     .catch(() => undefined)
     .finally(() => {
-      if (inflightByEnvironment.get(environmentId) === request)
-        inflightByEnvironment.delete(environmentId);
+      if (inflightWorkCapabilitiesByEnvironment.get(environmentId) === request)
+        inflightWorkCapabilitiesByEnvironment.delete(environmentId);
     });
 }
 
-export function resetWorkCapabilitiesCacheForTests(): void {
-  cachedByEnvironment.clear();
-  inflightByEnvironment.clear();
-  notify();
-}
+export { resetWorkCapabilitiesCacheForTests };
 
 export function readLegacyWorkCapabilities(
   serverConfig: Pick<ServerConfig, "environment"> | null | undefined,
@@ -89,8 +81,8 @@ export function useAtumWorkCapabilities(
   serverConfig: Pick<ServerConfig, "environment"> | null | undefined,
 ): WorkEnvironmentCapabilities {
   const cached = useSyncExternalStore(
-    subscribe,
-    () => (environmentId === null ? undefined : cachedByEnvironment.get(environmentId)),
+    subscribeWorkCapabilities,
+    () => (environmentId === null ? undefined : cachedWorkCapabilitiesByEnvironment.get(environmentId)),
     () => undefined,
   );
   const legacy = readLegacyWorkCapabilities(serverConfig);

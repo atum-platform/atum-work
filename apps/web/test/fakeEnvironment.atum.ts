@@ -45,7 +45,7 @@ import type {
 import type { WsRpcProtocolClient } from "@t3tools/client-runtime/rpc";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { AtumWsRpcGroup, WORK_WS_METHODS } from "@t3tools/shared/workRpc";
-import { resetWorkCapabilitiesCacheForTests } from "~/atum/workCapabilities";
+import { resetWorkCapabilitiesCacheForTests } from "~/atum/workCapabilitiesCache";
 import { APP_VERSION } from "~/branding";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -745,6 +745,8 @@ export function installFakeEnvironment(
     [Symbol.dispose]: () => {
       globalThis.fetch = realFetch;
       threads = [];
+      workStartersEnabled = false;
+      resetWorkCapabilitiesCacheForTests();
       baseServerConfig = makeServerConfig([CODEX_PROVIDER]);
       dispatched = [];
       acceptCommands = false;
