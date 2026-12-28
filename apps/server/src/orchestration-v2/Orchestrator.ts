@@ -125,6 +125,12 @@ import {
   AtumPendingCompanyActor,
   AtumPendingLaunchContext,
 } from "../atum/workOrchestrationContext.ts";
+import {
+  AtumWorkSettingsService,
+  getAtumWorkSettingsOrDefault,
+} from "../atum/atumWorkSettingsService.ts";
+import { planAtumProviderFallback } from "../atum/orchestratorHelpers.ts";
+import * as SqlClient from "effect/sql/SqlClient";
 import { isCompanyAllowedInstance } from "../atum/company/companyLaunchGuard.ts";
 import { getActiveCompanyMode } from "../atum/company/companyMode.ts";
 import {
@@ -1989,6 +1995,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const backgroundCompactions = yield* BackgroundCompactions;
   const providerSwitchService = yield* ProviderSwitchServiceV2;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const sqlOpt = yield* Effect.serviceOption(SqlClient.SqlClient);
+  const workSettingsService = yield* Effect.serviceOption(AtumWorkSettingsService);
+  const readWorkSettings = getAtumWorkSettingsOrDefault.pipe(
+    Option.isSome(workSettingsService)
+      ? Effect.provideService(AtumWorkSettingsService, workSettingsService.value)
+      : (eff) => eff,
+  );
   const runtimePolicy = yield* RuntimePolicyV2;
   // Dispatch records the checkpoint root. ProviderTurnStartService discovers the live folders after commit.
   const resolveCheckpointCwd = (thread: OrchestrationV2AppThread, modelSelection: ModelSelection) =>
@@ -2020,34 +2033,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     message: Parameters<typeof isInteractiveFallbackMessage>[0],
     requested: ModelSelection,
   ) {
-    if (Option.isNone(providerInstancesOpt) || !isInteractiveFallbackMessage(message)) {
+    if (
+      Option.isNone(providerInstancesOpt) ||
+      Option.isNone(sqlOpt) ||
+      !isInteractiveFallbackMessage(message)
+    ) {
       return undefined;
     }
-    const instances = providerInstancesOpt.value;
-    const snapshot = (instanceId: ProviderInstanceId) => {
-      if (companyModeActive !== null && !isCompanyAllowedInstance(companyModeActive, instanceId)) {
-        return Effect.undefined;
-      }
-      return instances
-        .getInstance(instanceId)
-        .pipe(
-          Effect.flatMap((instance) =>
-            instance === undefined ? Effect.undefined : instance.snapshot.getSnapshot,
-          ),
-        );
-    };
     const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
-    const order = workFallbackOrder(settings, thread);
-    if (order.length === 0) return undefined;
-    const now = yield* DateTime.now;
-    return yield* selectProviderFallback({
+    const workSettings = yield* readWorkSettings;
+    return yield* planAtumProviderFallback({
+      providerInstancesOpt,
+      companyModeActive,
       settings,
+      workSettings,
       thread,
       requested,
-      order,
-      nowMs: DateTime.toEpochMillis(now),
-      snapshot,
-      latestFailure: projectionStore.getProviderQuotaFailure,
+      sql: sqlOpt.value,
     }).pipe(
       Effect.mapError((cause) => new OrchestratorProjectionError({ threadId: thread.id, cause })),
     );
@@ -8681,8 +8683,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const recovery = projection.thread.limitRecovery;
       const now = yield* DateTime.now;
       if (
-        workFallbackOrder(yield* serverSettings.getSettings.pipe(Effect.orDie), projection.thread)
-          .length > 0 ||
+        workFallbackOrder(yield* readWorkSettings, projection.thread).length > 0 ||
         run?.id !== command.usageLimitContinuationOfRunId ||
         failure?.class !== "usage_limit" ||
         threadShellFromProjection(projection).lastErrorClass !== "usage_limit" ||
@@ -20720,11 +20721,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 (cause) => new OrchestratorProjectionError({ threadId: input.threadId, cause }),
               ),
             );
-          if (
-            workFallbackOrder(yield* serverSettings.getSettings.pipe(Effect.orDie), thread).length >
-            0
-          )
-            return;
+          if (workFallbackOrder(yield* readWorkSettings, thread).length > 0) return;
           // Stop or an explicit recovery choice can commit after the sweep reads its candidate.
           if (
             thread.limitRecovery?.runId === input.limitRecovery.runId &&

@@ -226,7 +226,7 @@ try {
               _tag: "Request",
               // Effect 4.2 RPC request ids are numeric strings; a non-numeric id is never answered.
               id: "1",
-              tag: "server.getSettings",
+              tag: "work.settings.get",
               payload: {},
               headers: [],
             }),

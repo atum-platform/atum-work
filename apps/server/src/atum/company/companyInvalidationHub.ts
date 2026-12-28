@@ -66,7 +66,7 @@ export const makeCompanyInvalidationHub = Effect.fn("companyDoor.makeCompanyInva
     } = {},
   ): Effect.fn.Return<CompanyInvalidationHub, never, Scope.Scope> {
     const hubScope = yield* Effect.scope;
-    const pubSub = yield* PubSub.unbounded<CompanyInvalidationEvent>();
+    const pubSub = yield* PubSub.sliding<CompanyInvalidationEvent>(64);
     let activeWaiters = 0;
     let scopePollFiber: Fiber.Fiber<void, never> | null = null;
 

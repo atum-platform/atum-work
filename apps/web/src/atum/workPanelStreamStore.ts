@@ -31,7 +31,7 @@ interface DurableWorkPanelState {
 interface ThreadEntry {
   state: DurableWorkPanelState;
   readonly listeners: Set<(state: WorkPanelThreadStreamState) => void>;
-  readonly unmount: () => void;
+  unmount: () => void;
 }
 
 const entries = new Map<string, ThreadEntry>();
@@ -139,18 +139,8 @@ function getOrCreateEntry(
       input: { threadId: ref.threadId },
     }),
   );
-  const nextEntry: ThreadEntry = {
-    get state() {
-      return entry.state;
-    },
-    set state(value) {
-      entry.state = value;
-    },
-    listeners,
-    unmount,
-  };
-  entries.set(key, nextEntry);
-  return nextEntry;
+  entry.unmount = unmount;
+  return entry;
 }
 
 /**

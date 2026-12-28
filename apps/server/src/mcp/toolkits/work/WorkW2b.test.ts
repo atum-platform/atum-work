@@ -39,7 +39,7 @@ import {
 } from "../../../project/workDeliverable.ts";
 import { sha256Hex } from "../../../project/workFilePaths.ts";
 import { evaluateDeliverableNamingGate } from "../../../project/workNamingGate.ts";
-import * as McpHttpServer from "../../McpHttpServer.ts";
+import * as McpHttpServer from "../../../atum/atumMcpHttpServer.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
 import { WorkToolView } from "../../WorkToolView.ts";

@@ -1,4 +1,5 @@
-import { assert, describe, it, vi } from "@effect/vitest";
+import { assert, describe, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import {
   CommandId,
   type ChatAttachment,
@@ -26,12 +27,16 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
+import * as AtumWorkSettingsService from "../atum/atumWorkSettingsService.ts";
 import { AtumPreferredTextGenModel } from "../atum/textGenerationWrapper.ts";
 import { retitleForFirstArtifact } from "../atum/workThreadTitleWrapper.ts";
 import * as ThreadTitleRegeneration from "./ThreadTitleRegenerationService.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
+
+// Use the production Work composition inside the upstream replay harness.
+vi.mock("./runtimeLayer.ts", () => import("../atum/atumRuntimeLayer.ts"));
 
 const projectId = ProjectId.make("project:title-regeneration");
 const modelSelection = {
@@ -68,12 +73,15 @@ function makeHarness(
     ProviderAdapterRegistry.layerFromAdapters([adapter]),
     {
       databaseLayer: layerDatabase,
-      settings: {
-        projectSettingsOverrides: { [projectId]: { atumSurfaceMode: options.mode ?? "work" } },
-      },
       runEffectWorker: false,
       textGeneration: { generateThreadTitle },
     },
+  ).pipe(
+    Layer.provideMerge(
+      AtumWorkSettingsService.layerTest({
+        projectSettingsOverrides: { [projectId]: { atumSurfaceMode: options.mode ?? "work" } },
+      }),
+    ),
   );
   const createdAt = "2026-06-20T00:00:00.000Z";
   const layerProject = Layer.effectDiscard(

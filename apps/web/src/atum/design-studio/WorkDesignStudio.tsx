@@ -29,8 +29,9 @@ import {
 } from "~/components/files/artifactFileSync";
 import { BrowserDocumentFrame } from "~/atum/overrides/patchedBrowserFrame";
 import { isMacPlatform } from "~/lib/utils";
-import { projectEnvironment } from "~/state/projects";
 import { useAtomCommand } from "~/state/use-atom-command";
+
+import { workFilesWriteCommand } from "../workFilesWrite";
 
 import { WorkConflictResolver } from "../WorkConflictResolver";
 import { shortcutChord, useWorkCoworkW3Copy } from "../workCoworkW3Copy";
@@ -175,7 +176,7 @@ function readSelectedTarget(value: unknown, source: string): DesignSelectedTarge
 export default function WorkDesignStudio(props: WorkDesignStudioProps) {
   const copy = useWorkCoworkW3Copy();
   const transport = useWorkDesignTransport();
-  const writeFile = useAtomCommand(projectEnvironment.writeFile, { reportFailure: false });
+  const writeFile = useAtomCommand(workFilesWriteCommand, { reportFailure: false });
   const latest = useRef({ props, transport, writeFile });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Publishes this render's props and commands to the long-lived file sync ports.
   useEffect(() => {

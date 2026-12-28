@@ -2,25 +2,25 @@
 import * as NodeFS from "node:fs";
 import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
+import { ProjectId } from "@t3tools/contracts";
 import {
   AgentInstructions,
-  ProjectId,
-  DEFAULT_SERVER_SETTINGS,
-  ServerSettingsPatch,
-} from "@t3tools/contracts";
-import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+  AtumWorkSettingsPatch,
+  DEFAULT_ATUM_WORK_SETTINGS,
+  resolveAtumWorkProjectSettings,
+} from "@t3tools/shared/workSettings";
 import { buildAtumRuntimeInstructions as buildRuntimeInstructions } from "@t3tools/shared/workInstructions";
 import { buildAtumCodexAdditionalContext as buildCodexAdditionalContext } from "./WorkCodexDeveloperInstructions.ts";
-import { makeClaudeQueryOptions } from "../orchestration-v2/Adapters/ClaudeAdapter.ts";
+import { makeAtumClaudeQueryOptions as makeClaudeQueryOptions } from "./Drivers/AtumClaudeDriver.ts";
 
-const decodeSettingsPatch = Schema.decodeSync(ServerSettingsPatch);
+const decodeSettingsPatch = Schema.decodeSync(AtumWorkSettingsPatch);
 const decodeAgentInstructions = Schema.decodeUnknownSync(AgentInstructions);
 
 describe("agent instructions", () => {
   it("ships a short Atum orientation without personal paths or legacy product names", () => {
     const orientation =
       process.env.VITE_ATUM_WORK_BUILD === "1"
-        ? DEFAULT_SERVER_SETTINGS.agentInstructions
+        ? DEFAULT_ATUM_WORK_SETTINGS.agentInstructions
         : NodeFS.readFileSync(
             new URL("../../../../docs/user/agent-instructions.txt", import.meta.url),
             "utf8",
@@ -34,18 +34,18 @@ describe("agent instructions", () => {
   it("uses the build default, inherits environment and lets a project clear it", () => {
     const project = ProjectId.make("instructions-project");
     if (process.env.VITE_ATUM_WORK_BUILD !== "1") {
-      expect(DEFAULT_SERVER_SETTINGS.agentInstructions).toBe("");
+      expect(DEFAULT_ATUM_WORK_SETTINGS.agentInstructions).toBe("");
     }
     expect(decodeSettingsPatch({ agentInstructions: "" }).agentInstructions).toBe("");
-    const settings = { ...DEFAULT_SERVER_SETTINGS, agentInstructions: "environment" };
-    expect(resolveProjectSettings(settings, project).settings.agentInstructions).toBe(
+    const settings = { ...DEFAULT_ATUM_WORK_SETTINGS, agentInstructions: "environment" };
+    expect(resolveAtumWorkProjectSettings(settings, project).agentInstructions).toBe(
       "environment",
     );
     expect(
-      resolveProjectSettings(
+      resolveAtumWorkProjectSettings(
         { ...settings, projectSettingsOverrides: { [project]: { agentInstructions: "" } } },
         project,
-      ).settings.agentInstructions,
+      ).agentInstructions,
     ).toBe("");
     expect(decodeSettingsPatch({ agentInstructions: "owner text" }).agentInstructions).toBe(
       "owner text",

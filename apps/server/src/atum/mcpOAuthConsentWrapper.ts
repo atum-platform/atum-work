@@ -14,6 +14,7 @@ import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import {
   consentFingerprint,
   DESKTOP_CONNECTOR_UNRESPONSIVE_CODE,
+  desktopConnectorUnresponsiveResponse,
   ForwardAdmissionError,
   forwardGrant,
   forwardGrantsFile,
@@ -23,6 +24,26 @@ import {
 } from "../mcp/toolkits/atum/forwardAdmission.ts";
 
 const AUTHORIZATION_CODE_TTL_MS = 10 * 60_000;
+export const MAX_PENDING_OAUTH_CONSENTS = 1_024;
+
+export function pruneAndCapPendingConsents<T extends { readonly expiresAtMs: number }>(
+  current: ReadonlyMap<string, T>,
+  nowMs: number,
+  maxEntries = MAX_PENDING_OAUTH_CONSENTS,
+): Map<string, T> {
+  const next = new Map<string, T>();
+  for (const [key, entry] of current) {
+    if (entry.expiresAtMs > nowMs) {
+      next.set(key, entry);
+    }
+  }
+  while (next.size > maxEntries) {
+    const oldestKey = next.keys().next().value;
+    if (oldestKey === undefined) break;
+    next.delete(oldestKey);
+  }
+  return next;
+}
 
 /**
  * Hook invoked by `EnvironmentAuth.issueMcpClientSession` during OAuth code exchange so
@@ -60,7 +81,7 @@ const checkConsent = <A, E>(
         yield* HttpEffect.appendPreResponseHandler((_request, response) =>
           Effect.succeed(
             unavailable
-              ? McpHttpServer.desktopConnectorUnresponsiveResponse
+              ? desktopConnectorUnresponsiveResponse
               : HttpServerResponse.setStatus(response, 403),
           ),
         ).pipe(Effect.provideService(HttpServerRequest.HttpServerRequest, request));
@@ -133,9 +154,7 @@ export const wrapMcpOAuthForAtum = <E, R>(baseLayer: Layer.Layer<McpOAuth.McpOAu
           if (code !== null && forwardConsent !== undefined) {
             const now = yield* Clock.currentTimeMillis;
             yield* Ref.update(pendingConsents, (current) => {
-              const next = new Map(
-                Array.from(current).filter(([, pending]) => pending.expiresAtMs > now),
-              );
+              const next = pruneAndCapPendingConsents(current, now, MAX_PENDING_OAUTH_CONSENTS - 1);
               next.set(code, { forwardConsent, expiresAtMs: now + AUTHORIZATION_CODE_TTL_MS });
               return next;
             });
@@ -148,6 +167,7 @@ export const wrapMcpOAuthForAtum = <E, R>(baseLayer: Layer.Layer<McpOAuth.McpOAu
           // Only read the binding here. Upstream rejects a malformed request without spending the
           // code, so dropping the binding now would let a valid retry mint a session that lost its
           // native consent. The hook below runs once upstream has spent the code.
+          const nowForExchange = yield* Clock.currentTimeMillis;
           const pending = code ? (yield* Ref.get(pendingConsents)).get(code) : undefined;
 
           const path = forwardGrantsFile;
@@ -156,9 +176,8 @@ export const wrapMcpOAuthForAtum = <E, R>(baseLayer: Layer.Layer<McpOAuth.McpOAu
             path && pending?.forwardConsent && clientId
               ? () =>
                   Ref.update(pendingConsents, (current) => {
-                    if (!code || !current.has(code)) return current;
-                    const next = new Map(current);
-                    next.delete(code);
+                    const next = pruneAndCapPendingConsents(current, nowForExchange);
+                    if (code) next.delete(code);
                     return next;
                   }).pipe(
                     Effect.andThen(

@@ -1,5 +1,5 @@
 import type { ServerProviderModel } from "@t3tools/contracts";
-import * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
+import * as AcpSessionRuntime from "@t3tools/shared/atumAcpSessionRuntime";
 import { unknownRecord } from "@t3tools/provider-acp/server/clientPolicy";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as SecureRandom from "effect/crypto/SecureRandom";

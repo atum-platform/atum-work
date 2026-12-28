@@ -1259,23 +1259,7 @@ export const WorktreeCleanup = Schema.NullOr(
 );
 export type WorktreeCleanup = typeof WorktreeCleanup.Type;
 
-export const AtumSurfaceMode = Schema.Literals(["work", "code"]);
-export type AtumSurfaceMode = typeof AtumSurfaceMode.Type;
-
-/** One Codex context entry; count UTF-8 bytes, including non-ASCII text. */
-export const AgentInstructions = Schema.String.pipe(
-  Schema.check(
-    Schema.makeFilter(
-      (text) =>
-        new TextEncoder().encode(text).length < 4_000 ||
-        "Agent instructions must be under 4,000 UTF-8 bytes",
-    ),
-  ),
-);
-
 export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
-  "agentInstructions",
-  "atumSurfaceMode",
   "worktreeCleanup",
   "defaultModelSelection",
   "defaultRuntimeMode",
@@ -1316,8 +1300,6 @@ export type ProjectProviderInstanceOverride = typeof ProjectProviderInstanceOver
 /** Absent keys inherit; null is a value for nullable settings.
  * providerInstances overrides fields per instance; other keys replace the whole setting. */
 export const ProjectSettingsOverrides = Schema.Struct({
-  agentInstructions: Schema.optionalKey(AgentInstructions),
-  atumSurfaceMode: Schema.optionalKey(AtumSurfaceMode),
   worktreeCleanup: Schema.optionalKey(WorktreeCleanup),
   defaultModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   defaultRuntimeMode: Schema.optionalKey(RuntimeMode),
@@ -1495,7 +1477,6 @@ export function codexMcpToolApprovalKey(approval: CodexMcpToolApproval): string 
 }
 
 export const ServerSettings = Schema.Struct({
-  agentInstructions: AgentInstructions.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
   favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   providerModelPreferences: Schema.NullOr(ProviderModelPreferences).pipe(
@@ -1571,10 +1552,6 @@ export const ServerSettings = Schema.Struct({
   fallbackModelSelection: Schema.NullOr(ModelSelection).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
-  providerFallbackOrder: Schema.Array(ProviderInstanceId).pipe(
-    Schema.withDecodingDefault(Effect.succeed([])),
-  ),
-  atumSurfaceMode: AtumSurfaceMode.pipe(Schema.withDecodingDefault(Effect.succeed("work"))),
   defaultRuntimeMode: RuntimeMode.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_RUNTIME_MODE)),
   ),
@@ -2288,7 +2265,6 @@ const ModelSelectionPatch = Schema.Struct({
 });
 
 export const ServerSettingsPatch = Schema.Struct({
-  agentInstructions: Schema.optionalKey(AgentInstructions),
   rememberCodexMcpToolApproval: Schema.optionalKey(CodexMcpToolApproval),
   revokeCodexMcpToolApprovals: Schema.optionalKey(Schema.Array(CodexMcpToolApproval)),
   setModelFavorites: Schema.optionalKey(
@@ -2375,8 +2351,6 @@ export const ServerSettingsPatch = Schema.Struct({
     Schema.Record(ProjectId, Schema.NullOr(Schema.Boolean)),
   ),
   defaultModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
-  providerFallbackOrder: Schema.optionalKey(Schema.Array(ProviderInstanceId)),
-  atumSurfaceMode: Schema.optionalKey(AtumSurfaceMode),
   defaultRuntimeMode: Schema.optionalKey(RuntimeMode),
   fallbackModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   /** Replaces each project's override set; null removes it. Omitted providerInstances retains its stored value. */

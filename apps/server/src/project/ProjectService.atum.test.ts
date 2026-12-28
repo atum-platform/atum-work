@@ -3,16 +3,18 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { CommandId, ProjectId } from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { resolveAtumWorkProjectSettings } from "@t3tools/shared/workSettings";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+
+import * as AtumWorkSettingsService from "../atum/atumWorkSettingsService.ts";
 
 import * as ServerConfig from "../config.ts";
 import * as LegacyV1ThreadImporter from "../orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
-import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
+import * as RuntimeLayer from "../atum/atumRuntimeLayer.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProcessRunner from "../processRunner.ts";
@@ -61,6 +63,7 @@ const layerProjectServiceDependencies = Layer.mergeAll(
   Layer.provideMerge(layerMetadata),
   Layer.provideMerge(SqlitePersistence.layerMemory),
   Layer.provideMerge(ServerSettings.layerTest()),
+  Layer.provideMerge(AtumWorkSettingsService.layerTest()),
   Layer.provideMerge(
     ServerConfig.layerTest(process.cwd(), { prefix: "project-service-atum-test-" }),
   ),
@@ -72,7 +75,7 @@ it.effect("defaults projects to Work and keeps the owner's later Code choice", (
     const fs = yield* FileSystem.FileSystem;
     const runner = yield* ProcessRunner.ProcessRunner.pipe(Effect.provide(ProcessRunner.layer));
     const service = yield* ProjectService.make;
-    const settings = yield* ServerSettings.ServerSettingsService;
+    const workSettings = yield* AtumWorkSettingsService.AtumWorkSettingsService;
     const root = yield* fs.makeTempDirectoryScoped({ prefix: "atum-mode-" });
     yield* runner.run({ command: "git", args: ["init", root] });
     const projectId = ProjectId.make("atum-mode-repo");
@@ -84,15 +87,15 @@ it.effect("defaults projects to Work and keeps the owner's later Code choice", (
     };
     yield* service.create(input);
     assert.equal(
-      resolveProjectSettings(yield* settings.getSettings, projectId).settings.atumSurfaceMode,
+      resolveAtumWorkProjectSettings(yield* workSettings.getSettings, projectId).atumSurfaceMode,
       "work",
     );
-    yield* settings.updateSettings({
+    yield* workSettings.updateSettings({
       projectSettingsOverrides: { [projectId]: { atumSurfaceMode: "code" } },
     });
     yield* service.create(input);
     assert.equal(
-      resolveProjectSettings(yield* settings.getSettings, projectId).settings.atumSurfaceMode,
+      resolveAtumWorkProjectSettings(yield* workSettings.getSettings, projectId).atumSurfaceMode,
       "code",
     );
     const docs = `${root}/documents`;
@@ -105,7 +108,7 @@ it.effect("defaults projects to Work and keeps the owner's later Code choice", (
       title: "Nested",
     });
     assert.equal(
-      resolveProjectSettings(yield* settings.getSettings, nested).settings.atumSurfaceMode,
+      resolveAtumWorkProjectSettings(yield* workSettings.getSettings, nested).atumSurfaceMode,
       "work",
     );
     const scratchRoot = yield* fs.makeTempDirectoryScoped({ prefix: "atum-mode-scratch-" });
@@ -116,7 +119,7 @@ it.effect("defaults projects to Work and keeps the owner's later Code choice", (
       title: "No project",
     });
     assert.equal(
-      resolveProjectSettings(yield* settings.getSettings, scratch.id).settings.atumSurfaceMode,
+      resolveAtumWorkProjectSettings(yield* workSettings.getSettings, scratch.id).atumSurfaceMode,
       "work",
     );
   }).pipe(Effect.scoped, Effect.provide(layerProjectServiceDependencies)),

@@ -2,6 +2,7 @@
 // oxlint-disable effecttsgo/global-date -- Local grant expiry checks and timeout accounting.
 // oxlint-disable effecttsgo/node-builtin-import -- Private consent adapter state, never model arguments.
 import { toolsEndpoint, token as connectorToken } from "./config.ts";
+import { HttpServerResponse } from "effect/http";
 import * as Schema from "effect/Schema";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
@@ -29,6 +30,17 @@ export const FORWARD_GRANT_CACHE_TTL_MS = 20_000;
 export const FORWARD_GRANT_CACHE_MAX_ENTRIES = 64;
 export const NATIVE_CONSENT_TIMEOUT_MS = 2_500;
 export const DESKTOP_CONNECTOR_UNRESPONSIVE_CODE = "desktop_connector_unresponsive" as const;
+
+export const desktopConnectorUnresponsiveResponse = HttpServerResponse.jsonUnsafe(
+  { error: DESKTOP_CONNECTOR_UNRESPONSIVE_CODE },
+  {
+    status: 503,
+    headers: {
+      "cache-control": "no-store",
+      "x-atum-admission-error": DESKTOP_CONNECTOR_UNRESPONSIVE_CODE,
+    },
+  },
+);
 
 interface NativeConsentOptions {
   readonly endpoint: string;

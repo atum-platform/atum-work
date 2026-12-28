@@ -2,6 +2,8 @@ import {
   AuthFilesystemReadScope,
   AuthFilesystemWriteScope,
   AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  AuthSettingsWriteScope,
   ORCHESTRATION_V2_WS_METHODS,
   type AuthEnvironmentScope,
   type OrchestrationV2ThreadLaunchInput,
@@ -22,9 +24,13 @@ export const WORK_CLIENT_GUARDED_RPC_SCOPES: Readonly<Record<string, AuthEnviron
   [WORK_WS_METHODS.workPanelBrokerConnect]: AuthOrchestrationOperateScope,
   [WORK_WS_METHODS.workPanelBrokerUpdateOpenFiles]: AuthOrchestrationOperateScope,
   [WORK_WS_METHODS.workPanelBrokerRespond]: AuthOrchestrationOperateScope,
+  [WORK_WS_METHODS.workFilesWrite]: AuthFilesystemWriteScope,
   [WORK_WS_METHODS.workFilesListHistory]: AuthFilesystemReadScope,
   [WORK_WS_METHODS.workFilesRestoreHistory]: AuthFilesystemWriteScope,
   [WORK_WS_METHODS.workDesignEditGrant]: AuthFilesystemReadScope,
+  [WORK_WS_METHODS.workSettingsGet]: AuthOrchestrationReadScope,
+  [WORK_WS_METHODS.workSettingsUpdate]: AuthSettingsWriteScope,
+  [WORK_WS_METHODS.workSettingsSubscribe]: AuthOrchestrationReadScope,
 };
 
 export function clientRpcRequiredScopes(

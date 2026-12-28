@@ -5,10 +5,20 @@ import {
   WorkPanelBrokerRpcError,
   WorkPanelReportError,
 } from "@t3tools/contracts";
-import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { WORK_WS_METHODS, WorkWsRpcGroup } from "@t3tools/shared/workRpc";
+import {
+  WORK_WS_METHODS,
+  WorkFilesWriteError,
+  WorkWsRpcGroup,
+} from "@t3tools/shared/workRpc";
+import {
+  AtumWorkSettingsError,
+  DEFAULT_ATUM_WORK_SETTINGS,
+  resolveAtumWorkProjectSettings,
+} from "@t3tools/shared/workSettings";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 
@@ -20,13 +30,26 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as WorkFileWriter from "../project/WorkFileWriter.ts";
 import * as WorkPanelBroker from "../project/WorkPanelBroker.ts";
 import * as WorkPanelService from "../project/WorkPanelService.ts";
-import { mapWorkFileWriteErrorToHistoryError } from "../project/workRpcHelpers.ts";
+import {
+  mapWorkFileWriteErrorToHistoryError,
+  writeWorkFileViaRpc,
+} from "../project/workRpcHelpers.ts";
 import { renameWorkStarterForTitle } from "../project/workStarterRename.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
-import * as ServerSettings from "../serverSettings.ts";
 import * as KnownWorkspaces from "../workspace/KnownWorkspaces.ts";
+import * as WorkspaceEntries from "../workspace/WorkspaceEntries.ts";
+import * as WorkspaceFileSystem from "../workspace/WorkspaceFileSystem.ts";
+import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
+import {
+  AtumWorkSettingsService,
+  getAtumWorkSettingsOrDefault,
+} from "./atumWorkSettingsService.ts";
 import { readProviderFreshnessMap } from "./providerRegistryFreshnessWrapper.ts";
 import { ATUM_SERVER_CAPABILITIES } from "./serverEnvironmentWrapper.ts";
+import {
+  mapStandaloneWorkWriteError,
+  writeWorkFileStandalone,
+} from "./workspaceFileSystemWrapper.ts";
 
 export const WORK_WS_RPC_TAGS = [
   WORK_WS_METHODS.workPanelReport,
@@ -34,11 +57,15 @@ export const WORK_WS_RPC_TAGS = [
   WORK_WS_METHODS.workPanelBrokerConnect,
   WORK_WS_METHODS.workPanelBrokerUpdateOpenFiles,
   WORK_WS_METHODS.workPanelBrokerRespond,
+  WORK_WS_METHODS.workFilesWrite,
   WORK_WS_METHODS.workFilesListHistory,
   WORK_WS_METHODS.workFilesRestoreHistory,
   WORK_WS_METHODS.workDesignEditGrant,
   WORK_WS_METHODS.workEnvironmentCapabilities,
   WORK_WS_METHODS.workProvidersFreshness,
+  WORK_WS_METHODS.workSettingsGet,
+  WORK_WS_METHODS.workSettingsUpdate,
+  WORK_WS_METHODS.workSettingsSubscribe,
 ] as const;
 
 export type WorkWsRpcTag = (typeof WORK_WS_RPC_TAGS)[number];
@@ -51,9 +78,8 @@ const checkedWorkStarterRenameThreadsByWriter = new WeakMap<
 >();
 
 /**
- * Isolated Atum Work WS RPC layer for panel sync, file history, design edit grants,
- * Work capabilities, and provider freshness. Extracted from `ws.ts` to keep upstream
- * WS RPC wiring minimal.
+ * Isolated Atum Work WS RPC layer for panel sync, Work file writes/history, Work settings,
+ * design edit grants, Work capabilities, and provider freshness.
  */
 export const layerWorkWsRpc = (options: { readonly workPanelConnectionPrefix: string }) =>
   ServerWorkWsRpcGroup.toLayer(
@@ -62,9 +88,16 @@ export const layerWorkWsRpc = (options: { readonly workPanelConnectionPrefix: st
       const workPanelBroker = yield* Effect.serviceOption(WorkPanelBroker.WorkPanelBroker);
       const workFileWriter = yield* Effect.serviceOption(WorkFileWriter.WorkFileWriter);
       const knownWorkspaces = yield* Effect.serviceOption(KnownWorkspaces.KnownWorkspaces);
+      const workspaceFileSystem = yield* Effect.serviceOption(
+        WorkspaceFileSystem.WorkspaceFileSystem,
+      );
+      const workspacePaths = yield* Effect.serviceOption(WorkspacePaths.WorkspacePaths);
+      const workspaceEntries = yield* Effect.serviceOption(WorkspaceEntries.WorkspaceEntries);
+      const fileSystem = yield* Effect.serviceOption(FileSystem.FileSystem);
+      const pathService = yield* Effect.serviceOption(Path.Path);
       const threadManagement = yield* ThreadManagementService.ThreadManagementService;
       const projectService = yield* ProjectService.ProjectService;
-      const serverSettings = yield* ServerSettings.ServerSettingsService;
+      const workSettingsService = yield* Effect.serviceOption(AtumWorkSettingsService);
       const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
 
       const workPanelConnectionId = (metadata: { readonly client: { readonly id: number } }) =>
@@ -78,25 +111,33 @@ export const layerWorkWsRpc = (options: { readonly workPanelConnectionPrefix: st
           return next;
         });
 
+      const disconnectWorkPanelConnection = (connectionId: string) =>
+        Ref.update(workPanelConnectionIds, (ids) => {
+          if (!ids.has(connectionId)) return ids;
+          const next = new Set(ids);
+          next.delete(connectionId);
+          return next;
+        }).pipe(
+          Effect.andThen(
+            Effect.all(
+              [
+                Option.isSome(workPanelService)
+                  ? workPanelService.value.disconnectConnection(connectionId)
+                  : Effect.void,
+                Option.isSome(workPanelBroker)
+                  ? workPanelBroker.value.disconnectConnection(connectionId)
+                  : Effect.void,
+              ],
+              { discard: true },
+            ),
+          ),
+          Effect.ignore,
+        );
+
       yield* Effect.addFinalizer(() =>
         Ref.get(workPanelConnectionIds).pipe(
           Effect.flatMap((connectionIds) =>
-            Effect.forEach(
-              connectionIds,
-              (connectionId) =>
-                Effect.all(
-                  [
-                    Option.isSome(workPanelService)
-                      ? workPanelService.value.disconnectConnection(connectionId)
-                      : Effect.void,
-                    Option.isSome(workPanelBroker)
-                      ? workPanelBroker.value.disconnectConnection(connectionId)
-                      : Effect.void,
-                  ],
-                  { discard: true },
-                ),
-              { discard: true },
-            ),
+            Effect.forEach(connectionIds, disconnectWorkPanelConnection, { discard: true }),
           ),
           Effect.ignore,
         ),
@@ -149,11 +190,14 @@ export const layerWorkWsRpc = (options: { readonly workPanelConnectionPrefix: st
               ) {
                 return;
               }
-              const settings = resolveProjectSettings(
-                yield* serverSettings.getSettings,
-                shell.projectId,
-              ).settings;
-              if (settings.atumSurfaceMode !== "work") return;
+              const workSettings = yield* getAtumWorkSettingsOrDefault.pipe(
+                Option.isSome(workSettingsService)
+                  ? Effect.provideService(AtumWorkSettingsService, workSettingsService.value)
+                  : (eff) => eff,
+              );
+              if (resolveAtumWorkProjectSettings(workSettings, shell.projectId).atumSurfaceMode !== "work") {
+                return;
+              }
               let workspaceRoot = shell.worktreePath;
               if (workspaceRoot === null) {
                 const project = yield* projectService.getById(shell.projectId);
@@ -181,6 +225,8 @@ export const layerWorkWsRpc = (options: { readonly workPanelConnectionPrefix: st
 
           return Stream.unwrap(
             trackWorkPanelConnection(connectionId).pipe(
+              // The socket owns the broker and all thread subscriptions. A tab switch only
+              // ends one stream and must not detach the other editors on this connection.
               Effect.as(panel.subscribeStream(input.threadId, startRename)),
             ),
           );
@@ -235,6 +281,58 @@ export const layerWorkWsRpc = (options: { readonly workPanelConnectionPrefix: st
                   message: cause.message,
                 }),
             ),
+          );
+        },
+        [WORK_WS_METHODS.workFilesWrite]: (input) => {
+          if (input.threadId !== undefined) {
+            if (Option.isNone(workFileWriter)) {
+              return Effect.fail(
+                new WorkFilesWriteError({
+                  cwd: input.cwd,
+                  relativePath: input.relativePath,
+                  failure: "operation_failed",
+                  message: "Work file writer is unavailable.",
+                }),
+              );
+            }
+            return writeWorkFileViaRpc(
+              Option.getOrUndefined(knownWorkspaces),
+              workFileWriter.value,
+              {
+                ...input,
+                threadId: input.threadId,
+              },
+              Option.getOrUndefined(workPanelService),
+            );
+          }
+          if (
+            Option.isNone(workspaceFileSystem) ||
+            Option.isNone(workspacePaths) ||
+            Option.isNone(knownWorkspaces) ||
+            Option.isNone(workspaceEntries) ||
+            Option.isNone(fileSystem) ||
+            Option.isNone(pathService)
+          ) {
+            return Effect.fail(
+              new WorkFilesWriteError({
+                cwd: input.cwd,
+                relativePath: input.relativePath,
+                failure: "operation_failed",
+                message: "Workspace filesystem is unavailable.",
+              }),
+            );
+          }
+          return writeWorkFileStandalone(input).pipe(
+            Effect.provideService(
+              WorkspaceFileSystem.WorkspaceFileSystem,
+              workspaceFileSystem.value,
+            ),
+            Effect.provideService(WorkspacePaths.WorkspacePaths, workspacePaths.value),
+            Effect.provideService(KnownWorkspaces.KnownWorkspaces, knownWorkspaces.value),
+            Effect.provideService(WorkspaceEntries.WorkspaceEntries, workspaceEntries.value),
+            Effect.provideService(FileSystem.FileSystem, fileSystem.value),
+            Effect.provideService(Path.Path, pathService.value),
+            Effect.mapError((cause) => mapStandaloneWorkWriteError(input, cause)),
           );
         },
         [WORK_WS_METHODS.workFilesListHistory]: (input) => {
@@ -369,6 +467,24 @@ export const layerWorkWsRpc = (options: { readonly workPanelConnectionPrefix: st
           Effect.map(providerRegistry.getProviders, (providers) => ({
             freshnessByInstanceId: readProviderFreshnessMap(providers),
           })),
+        [WORK_WS_METHODS.workSettingsGet]: () =>
+          Option.isSome(workSettingsService)
+            ? workSettingsService.value.getSettings
+            : Effect.succeed(DEFAULT_ATUM_WORK_SETTINGS),
+        [WORK_WS_METHODS.workSettingsUpdate]: (input) =>
+          Option.isSome(workSettingsService)
+            ? workSettingsService.value.updateSettings(input.patch)
+            : Effect.fail(
+                new AtumWorkSettingsError({
+                  settingsPath: "<unavailable>",
+                  operation: "update",
+                  message: "Atum Work settings service is unavailable.",
+                }),
+              ),
+        [WORK_WS_METHODS.workSettingsSubscribe]: () =>
+          Option.isSome(workSettingsService)
+            ? workSettingsService.value.streamChanges
+            : Stream.make(DEFAULT_ATUM_WORK_SETTINGS),
       });
     }),
   );

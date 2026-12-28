@@ -15,9 +15,28 @@ const NON_RUNTIME_NODE_MODULES_SUFFIXES = [
   ".hh",
   ".gyp",
   ".gypi",
+  ".o",
+  ".a",
+  ".pdb",
+  ".lib",
+  ".exp",
+  ".tsbuildinfo",
+  ".asm",
+  ".s",
+  ".flow",
 ] as const;
 // Safe top-level package directories that never contain runtime code.
-const PRUNABLE_PACKAGE_TOP_DIRS = new Set(["test", "tests", "__tests__", "docs", "examples"]);
+const PRUNABLE_PACKAGE_TOP_DIRS = new Set([
+  "test",
+  "tests",
+  "__tests__",
+  "docs",
+  "examples",
+  "benchmark",
+  "benchmarks",
+  "coverage",
+  ".github",
+]);
 // Playwright installs Markdown skills and references at runtime. Prune only known package docs.
 const NON_RUNTIME_DOC = /^(?:readme|changelog|history|contributing)\.(?:md|markdown)$/iu;
 
@@ -113,9 +132,10 @@ const PRUNABLE_SUBTREES: ReadonlyArray<string> = [
   "zod/src",
   // Pure C++ compile-time headers (never required at runtime).
   "node-addon-api",
-  // Koffi C/C++ build headers & docs. Runtime JS lives in koffi/index.* -> koffi/src/koffi/index.* -> src/static.*.
+  // Koffi C/C++ build headers, build tooling & docs. Runtime JS lives in koffi/index.* -> koffi/src/koffi/index.* -> src/static.*.
   "koffi/vendor",
   "koffi/doc",
+  "koffi/src/cnoke",
 ];
 
 /** Non-runtime individual build/codegen files pruned from every staged CLI runtime archive. */
@@ -140,6 +160,7 @@ async function isDirectory(path: string) {
 
 function isPrunableNonRuntimeFile(name: string, insideBetterOffice: boolean): boolean {
   const lower = name.toLowerCase();
+  if (lower.startsWith("license")) return false;
   if (NON_RUNTIME_NODE_MODULES_SUFFIXES.some((suffix) => lower.endsWith(suffix))) {
     return true;
   }
@@ -188,9 +209,19 @@ export async function pruneBetterOfficeServerDuplicates(
     removedFiles += 1;
   }
 
-  async function removeTree(relPath: string): Promise<void> {
+  // Generic directory names can also contain bundled addon binaries or third-party notices.
+  async function hasRuntimeAssets(dir: string): Promise<boolean> {
+    for (const entry of await NodeFSP.readdir(dir, { withFileTypes: true })) {
+      if (/^(?:license|skills$)|\.(?:node|dylib|wasm|zst)$/iu.test(entry.name)) return true;
+      if (entry.isDirectory() && (await hasRuntimeAssets(NodePath.join(dir, entry.name)))) return true;
+    }
+    return false;
+  }
+
+  async function removeTree(relPath: string, preserveRuntimeAssets = false): Promise<void> {
     const full = NodePath.join(nodeModulesDir, relPath);
     if (!(await isDirectory(full))) return;
+    if (preserveRuntimeAssets && (await hasRuntimeAssets(full))) return;
     async function countTree(dir: string): Promise<void> {
       for (const entry of await NodeFSP.readdir(dir, { withFileTypes: true })) {
         const child = NodePath.join(dir, entry.name);
@@ -355,7 +386,7 @@ export async function pruneBetterOfficeServerDuplicates(
           !sub.isSymbolicLink() &&
           PRUNABLE_PACKAGE_TOP_DIRS.has(sub.name.toLowerCase())
         ) {
-          await removeTree(NodePath.posix.join(pkgRel, sub.name));
+          await removeTree(NodePath.posix.join(pkgRel, sub.name), true);
         }
       }
     }
@@ -366,6 +397,11 @@ export async function pruneBetterOfficeServerDuplicates(
       if (entry.isSymbolicLink()) continue;
       const child = NodePath.join(dir, entry.name);
       if (entry.isDirectory()) {
+        if (entry.name.endsWith(".dSYM")) {
+          await removeTree(NodePath.relative(nodeModulesDir, child).split(NodePath.sep).join("/"), true);
+          continue;
+        }
+        if (entry.name === "skills") continue;
         await walkAndPrune(child, insideBetterOffice || child === scopeDir);
       } else if (entry.isFile() && isPrunableNonRuntimeFile(entry.name, insideBetterOffice)) {
         await removeFile(child);

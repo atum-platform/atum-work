@@ -11,9 +11,11 @@ import * as OpenCodeRuntime from "@t3tools/provider-opencode/server/OpenCodeRunt
 import * as OpenCode2Server from "@t3tools/provider-opencode/server/v2/OpenCode2Server";
 import { runBrowserLoginCommand } from "@t3tools/shared/browserLoginCommand";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { prependWorkAppContext } from "./workProviderContext.ts";
+import {
+  prependWorkAppContext,
+  rewriteInstructionTextForMeta,
+} from "./workProviderContext.ts";
 import { readAtumMcpSessionMeta, workMcpServerName } from "@t3tools/shared/workMcpSession";
-import { workInstructionText } from "@t3tools/shared/workToolNames";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -50,18 +52,6 @@ const DRIVER_KIND = ProviderDriverKind.make("opencode");
 const parseVersionFromStdout = (stdout: string): string | null => {
   const match = stdout.match(/(?:^|[^0-9.])v?(\d+\.\d+\.\d+(?:[-+][^\s]+)?)/iu);
   return match?.[1] ?? null;
-};
-
-const rewriteInstructionTextForMeta = (
-  text: string,
-  meta: ReturnType<typeof readAtumMcpSessionMeta>,
-): string => {
-  let next = meta.workPresentation ? workInstructionText(text) : text;
-  const custom = meta.agentInstructions?.trim();
-  if (custom && !next.includes(custom)) {
-    next = `${next}\n\n<user_agent_instructions>\n${custom}\n</user_agent_instructions>`;
-  }
-  return next;
 };
 
 // Each 1.x SDK client belongs to one session. Never share instruction metadata across threads.

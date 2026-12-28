@@ -1,8 +1,5 @@
-import {
-  ServerSettings,
-  type ProviderInstanceId,
-  type ServerSettingsPatch,
-} from "@t3tools/contracts";
+import type { ProviderInstanceId } from "@t3tools/contracts";
+import { AtumWorkSettings, type AtumWorkSettingsPatch } from "@t3tools/shared/workSettings";
 import type { ProviderInstanceEntry } from "../providerInstances";
 import {
   isAutoswitchConnected,
@@ -15,7 +12,7 @@ import {
  * thread `providerFallbackOrder` ([] off, null inherits) and the shell's `providerFallbackState`.
  * Reads are structural and every surface checks `providerAutoswitchAvailable`.
  */
-export const providerAutoswitchAvailable = "providerFallbackOrder" in ServerSettings.fields;
+export const providerAutoswitchAvailable = "providerFallbackOrder" in AtumWorkSettings.fields;
 
 function idList(value: unknown): ReadonlyArray<ProviderInstanceId> | null {
   return Array.isArray(value) && value.every((id) => typeof id === "string")
@@ -33,8 +30,8 @@ export function accountFallbackOrder(settings: object): ReadonlyArray<ProviderIn
 
 export function accountFallbackOrderPatch(
   order: ReadonlyArray<ProviderInstanceId>,
-): ServerSettingsPatch {
-  return { providerFallbackOrder: order } as ServerSettingsPatch;
+): AtumWorkSettingsPatch {
+  return { providerFallbackOrder: order };
 }
 
 /** The thread's override. Undefined or null follows the account. */

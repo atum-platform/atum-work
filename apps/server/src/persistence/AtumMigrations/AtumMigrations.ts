@@ -16,6 +16,7 @@ import AtumMigration0007 from "./007_CompanyDoor.ts";
 import AtumMigration0008 from "./008_DesktopPeerBindings.ts";
 import AtumMigration0009 from "./009_WorkThreadHiddenIndex.ts";
 import AtumMigration0010 from "./010_DesktopPeerBindingIndexes.ts";
+import AtumMigration0011 from "./011_WorkWriteTempsAndIndexes.ts";
 
 export const ATUM_MIGRATIONS_TABLE = "atum_sql_migrations";
 
@@ -60,6 +61,7 @@ const atumMigrationEntries = [
   [8, "DesktopPeerBindings", AtumMigration0008],
   [9, "WorkThreadHiddenIndex", AtumMigration0009],
   [10, "DesktopPeerBindingIndexes", AtumMigration0010],
+  [11, "WorkWriteTempsAndIndexes", AtumMigration0011],
 ] as const;
 
 export const atumMigrationManifest = atumMigrationEntries.map(([id, name]) => [id, name] as const);

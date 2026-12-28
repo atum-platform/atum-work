@@ -526,7 +526,7 @@ export const TRANSFORM_PATCHES_WAVE4 = {
   "components/RightPanelTabs.tsx": [
     [
       "import type {\n  ContextMenuItem,\n",
-      "import type {\n  AtumSurfaceMode,\n  ContextMenuItem,\n",
+      'import type { AtumSurfaceMode } from "@t3tools/shared/workSettings";\nimport type {\n  ContextMenuItem,\n',
     ],
     [
       "  ResolvedKeybindingsConfig,\n  ThreadId,\n",
@@ -1025,7 +1025,7 @@ export const TRANSFORM_PATCHES_WAVE4 = {
   "components/settings/ProviderSettingsPanel.tsx": [
     [
       'import { SettingsGroup } from "./SettingsGroup";\n',
-      'import { atumProviderName } from "@t3tools/shared/atumModels";\nimport { isProviderSettingsVisible } from "./providerSettingsVisibility";\nimport {\n  accountFallbackOrder,\n  accountFallbackOrderPatch,\n  autoswitchProviders,\n  providerAutoswitchAvailable,\n} from "../../atum/providerAutoswitch";\nimport { useAtumSurfaceMode } from "../../atum/surfaceMode";\nimport { canOpenHostSettings, openHostSettings } from "../../atum/hostSettings";\nimport { providerInstanceEntriesFor } from "../../providerInstances";\nimport { ProviderFallbackSettings } from "./ProviderFallbackSettings";\nimport { SettingsGroup } from "./SettingsGroup";\n',
+      'import { atumProviderName } from "@t3tools/shared/atumModels";\nimport { isProviderSettingsVisible } from "./providerSettingsVisibility";\nimport {\n  accountFallbackOrder,\n  accountFallbackOrderPatch,\n  autoswitchProviders,\n  providerAutoswitchAvailable,\n} from "../../atum/providerAutoswitch";\nimport { useAtumSurfaceMode } from "../../atum/surfaceMode";\nimport { useAtumWorkSettings, useUpdateAtumWorkSettings } from "../../atum/workSettings";\nimport { canOpenHostSettings, openHostSettings } from "../../atum/hostSettings";\nimport { providerInstanceEntriesFor } from "../../providerInstances";\nimport { ProviderFallbackSettings } from "./ProviderFallbackSettings";\nimport { SettingsGroup } from "./SettingsGroup";\n',
     ],
     [
       'import { ProviderUpdatesAction } from "../ProviderUpdatesAction";\nimport { Button } from "../ui/button";\nimport {\n',
@@ -1086,7 +1086,7 @@ export const TRANSFORM_PATCHES_WAVE4 = {
     ],
     [
       "  const updateSettings = useUpdateEnvironmentSettings(environmentId);\n  const updateModelPreferences = useUpdateEnvironmentModelPreferences(environmentId);\n",
-      '  const updateSettings = useUpdateEnvironmentSettings(environmentId);\n  const workSurface = useAtumSurfaceMode(null, environmentId) === "work";\n  const updateModelPreferences = useUpdateEnvironmentModelPreferences(environmentId);\n',
+      '  const updateSettings = useUpdateEnvironmentSettings(environmentId);\n  const workSettings = useAtumWorkSettings(environmentId);\n  const updateWorkSettings = useUpdateAtumWorkSettings(environmentId);\n  const workSurface = useAtumSurfaceMode(null, environmentId) === "work";\n  const updateModelPreferences = useUpdateEnvironmentModelPreferences(environmentId);\n',
     ],
     [
       "  for (const [rawId, instance] of Object.entries(settings.providerInstances ?? {})) {\n    const driver = instance.driver;\n",
@@ -1122,7 +1122,7 @@ export const TRANSFORM_PATCHES_WAVE4 = {
     ],
     [
       "        </SettingsGroup>\n      </SettingsSection>\n\n      <UsageProviderSettings\n",
-      "        </SettingsGroup>\n      </SettingsSection>\n\n      {providerAutoswitchAvailable && workSurface ? (\n        <ProviderFallbackSettings\n          order={accountFallbackOrder(settings)}\n          providers={autoswitchProviders(\n            providerInstanceEntriesFor(serverProviders, settings, null).filter(\n              isProviderSettingsVisible,\n            ),\n          )}\n          disabled={readOnly || !canWriteSettings}\n          onChange={(order) => updateSettings(accountFallbackOrderPatch(order))}\n          onSignIn={setSelectedInstanceId}\n        />\n      ) : null}\n\n      <UsageProviderSettings\n",
+      "        </SettingsGroup>\n      </SettingsSection>\n\n      {providerAutoswitchAvailable && workSurface ? (\n        <ProviderFallbackSettings\n          order={accountFallbackOrder(workSettings)}\n          providers={autoswitchProviders(\n            providerInstanceEntriesFor(serverProviders, settings, null).filter(\n              isProviderSettingsVisible,\n            ),\n          )}\n          disabled={readOnly || !canWriteSettings}\n          onChange={(order) => void updateWorkSettings(accountFallbackOrderPatch(order))}\n          onSignIn={setSelectedInstanceId}\n        />\n      ) : null}\n\n      <UsageProviderSettings\n",
     ],
     [
       "          !readOnly &&\n          liveProvider &&\n",

@@ -68,7 +68,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as Repositories from "../sourceControl/SourceControlRepositoryService.ts";
-import * as McpHttpServer from "./McpHttpServer.ts";
+import * as McpHttpServer from "../atum/atumMcpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";

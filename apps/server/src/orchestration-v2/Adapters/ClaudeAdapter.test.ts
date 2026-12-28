@@ -10723,7 +10723,6 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
             "Stop hook asked Claude to continue: [./check.sh]: Run the linter.",
             "final answer: The linter has run.",
             "Stop hook asked Claude to continue: [./check.sh]: Run the tests.",
-            "final answer: The tests pass.",
           ]);
         }).pipe(Effect.provide(layerAdapterTest)),
     );
@@ -10745,9 +10744,7 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
                 F.result({ result: "All tests pass now." }),
               ]);
               assert.equal((yield* h.awaitTerminal(1)).status, "completed");
-              assert.deepEqual(stopHookEffects(h.harness.events()), [
-                "final answer: All tests pass now.",
-              ]);
+              assert.deepEqual(stopHookEffects(h.harness.events()), []);
               assert.deepEqual(
                 h.harness
                   .eventsOf("provider_thread.updated")

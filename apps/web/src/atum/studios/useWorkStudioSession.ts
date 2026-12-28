@@ -20,8 +20,9 @@ import {
   type ArtifactWriteRequest,
 } from "~/components/files/artifactFileSync";
 import { OFFICE_PREVIEW_MAX_BYTES } from "~/components/files/officePreviewProtocol";
-import { projectEnvironment } from "~/state/projects";
 import { useAtomCommand } from "~/state/use-atom-command";
+
+import { workFilesWriteCommand } from "../workFilesWrite";
 
 import { getWorkEditorMountKey, queueWorkUserEdits, useWorkFileViewStore } from "../workPanel";
 import { attachWorkEditor } from "../workPanelTransport";
@@ -152,7 +153,7 @@ export function useWorkStudioSession<TEditor, TJournalEntry = WorkStudioQueuedJo
 ) {
   const { kind, props } = options;
   const refreshUrl = useAssetUrlRefresh(props.environmentId, props.resource);
-  const writeFile = useAtomCommand(projectEnvironment.writeFile, { reportFailure: false });
+  const writeFile = useAtomCommand(workFilesWriteCommand, { reportFailure: false });
   const historyTransport = useWorkHistoryTransport();
   const latest = useRef({ refreshUrl, writeFile, historyTransport, props });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Publishes this render's callbacks to the long-lived file sync ports.

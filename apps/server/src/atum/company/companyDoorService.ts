@@ -32,6 +32,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { selectShellItemCounts } from "./companyShellItemCounts.ts";
 import type { CompanySigningKey } from "./companySigningKey.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as CommandReceiptStore from "../../orchestration-v2/CommandReceiptStore.ts";
@@ -604,7 +605,7 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
           AND status <> 'rolled_back'
         ORDER BY thread_id ASC, ordinal DESC
       `,
-      ProjectionStore.selectShellItemCounts(deps.sql, eligibleIds),
+      selectShellItemCounts(deps.sql, eligibleIds),
       deps.sql<{
         readonly runtime_request_id: string;
         readonly thread_id: string;

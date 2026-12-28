@@ -13,7 +13,7 @@ import { layer as admissionRoutes } from "./admission.ts";
 import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
-import * as McpHttpServer from "../../McpHttpServer.ts";
+import * as McpHttpServer from "../../../atum/atumMcpHttpServer.ts";
 import * as McpSessionRegistry from "../../McpSessionRegistry.ts";
 import { liveThreadShell } from "../../McpToolAccess.testkit.ts";
 

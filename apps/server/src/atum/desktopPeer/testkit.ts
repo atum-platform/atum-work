@@ -6,7 +6,7 @@ import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../../config.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
-import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import * as SqlitePersistence from "../atumSqlitePersistence.ts";
 import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
 import { CurrentDesktopPeerConnector, type DesktopPeerConnector } from "./connector.ts";
 import type { DesktopPeerAction, DesktopPeerAdmission, DesktopPeerBinding } from "./protocol.ts";

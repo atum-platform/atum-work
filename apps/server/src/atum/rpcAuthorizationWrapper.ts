@@ -3,6 +3,8 @@ import {
   AuthFilesystemReadScope,
   AuthFilesystemWriteScope,
   AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  AuthSettingsWriteScope,
   ORCHESTRATION_V2_WS_METHODS,
   RpcScopeAuthorization,
   WS_METHODS,
@@ -71,9 +73,13 @@ export const WORK_RPC_REQUIRED_SCOPES: Readonly<Record<string, AuthEnvironmentSc
   [WORK_WS_METHODS.workPanelBrokerConnect]: AuthOrchestrationOperateScope,
   [WORK_WS_METHODS.workPanelBrokerUpdateOpenFiles]: AuthOrchestrationOperateScope,
   [WORK_WS_METHODS.workPanelBrokerRespond]: AuthOrchestrationOperateScope,
+  [WORK_WS_METHODS.workFilesWrite]: AuthFilesystemWriteScope,
   [WORK_WS_METHODS.workFilesListHistory]: AuthFilesystemReadScope,
   [WORK_WS_METHODS.workFilesRestoreHistory]: AuthFilesystemWriteScope,
   [WORK_WS_METHODS.workDesignEditGrant]: AuthFilesystemReadScope,
+  [WORK_WS_METHODS.workSettingsGet]: AuthOrchestrationReadScope,
+  [WORK_WS_METHODS.workSettingsUpdate]: AuthSettingsWriteScope,
+  [WORK_WS_METHODS.workSettingsSubscribe]: AuthOrchestrationReadScope,
 };
 
 /** Threads whose agents a call gives something to act on, or undefined when it may not run. */

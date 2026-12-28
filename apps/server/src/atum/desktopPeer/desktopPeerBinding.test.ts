@@ -776,6 +776,7 @@ it.layer(layerPlatform)("desktop peers across restarts", (it) => {
               [8, "DesktopPeerBindings"],
               [9, "WorkThreadHiddenIndex"],
               [10, "DesktopPeerBindingIndexes"],
+              [11, "WorkWriteTempsAndIndexes"],
             ]);
             expect(yield* hasDesktopPeerBindingsTable).toBe(true);
           }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: databasePath })));
@@ -911,7 +912,7 @@ it.layer(layerPlatform)("desktop peers across restarts", (it) => {
           const start = Effect.provide(
             Layer.fresh(layerAuth(connector, { baseDir, databasePath })),
           );
-          const upgraded = { upstream: 164, atum: 10, peerTables: 2 };
+          const upgraded = { upstream: 164, atum: 11, peerTables: 2 };
           const peer = yield* Effect.gen(function* () {
             expect(yield* schemaState).toEqual(upgraded);
             const authority = yield* DesktopPeerAuthority.DesktopPeerAuthority;

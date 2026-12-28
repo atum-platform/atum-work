@@ -55,7 +55,7 @@ import * as ProjectionReplay from "../../testkit/ProjectionReplay.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import { layerNoTaskFolders } from "../../testkit/ProviderTurnStartFixtures.ts";
-import * as RuntimeLayer from "./runtimeLayer.ts";
+import * as RuntimeLayer from "../atum/atumRuntimeLayer.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
@@ -334,7 +334,7 @@ const layerProjectionReplayTest = ProjectionReplay.layer.pipe(
       EventStore.layerFromOrchestrationEventStore.pipe(
         Layer.provide(RuntimeLayer.layerEventInfrastructure),
       ),
-      ProjectionStore.layer,
+      RuntimeLayer.layerProjectionStore,
     ),
   ),
 );
@@ -344,7 +344,7 @@ const layerTest = Layer.mergeAll(
   layerProjectionReplayTest,
   RuntimeLayer.layerEventSink,
   ProjectStore.layer,
-  ProjectionStore.layer,
+  RuntimeLayer.layerProjectionStore,
   EffectOutbox.layer,
   ThreadCommandExecutor.layer,
 ).pipe(
@@ -803,7 +803,7 @@ const layerQueueResumeDisabledInstanceTest = Layer.mergeAll(
   RuntimeLayer.layer,
   RuntimeLayer.layerEventSink,
   ProjectStore.layer,
-  ProjectionStore.layer,
+  RuntimeLayer.layerProjectionStore,
   EffectOutbox.layer,
   ThreadCommandExecutor.layer,
 ).pipe(

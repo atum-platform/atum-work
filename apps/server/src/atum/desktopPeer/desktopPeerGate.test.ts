@@ -42,7 +42,7 @@ import { layerAtumRpcAuthorization } from "../rpcAuthorizationWrapper.ts";
 import * as SessionStore from "../../auth/SessionStore.ts";
 import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
 import * as AnalyticsService from "../../telemetry/AnalyticsService.ts";
-import * as Ws from "../../ws.ts";
+import * as Ws from "../atumWs.ts";
 import * as DesktopPeerAuthority from "./authority.ts";
 import { CurrentDesktopPeerSession } from "./gate.ts";
 import { mintDesktopPeerBootstrap } from "./http.ts";

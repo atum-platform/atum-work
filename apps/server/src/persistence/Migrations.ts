@@ -26,6 +26,11 @@ import {
   reconcileAtumForkHistory,
   runAtumMigrations,
 } from "./AtumMigrations/AtumMigrations.ts";
+import {
+  assertMigrationHistoryCompatible,
+  AtumSqliteReadOnlyCheck,
+  retireLegacyDesktopPeerRowsForCliIfPending,
+} from "../atum/atumMigrations.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", () => import("./Migrations/001_OrchestrationEvents.ts")],
@@ -608,7 +613,10 @@ export const checkMigrations = Effect.fn("checkMigrations")(function* (throughId
   const tables = yield* sql`
     SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
   `;
-  if (tables.length === 0) return { latest: 0, preview: false };
+  if (tables.length === 0) {
+    yield* assertMigrationHistoryCompatible(throughId);
+    return { latest: 0, preview: false };
+  }
   const recorded = yield* sql<MigrationRow>`
     SELECT migration_id AS id, name FROM effect_sql_migrations ORDER BY migration_id
   `;
@@ -626,32 +634,12 @@ export const checkMigrations = Effect.fn("checkMigrations")(function* (throughId
       "Database migration history diverges from this build; recorded migration ids are skipped, not reconciled by name.",
     ).pipe(Effect.annotateLogs({ divergent }));
   }
+  yield* retireLegacyDesktopPeerRowsForCliIfPending();
   return { latest: result.latest, preview: result.preview };
 });
 
 export const isDatabaseBusy = (cause: unknown) =>
   SqlError.isSqlError(cause) && cause.reason._tag === "LockTimeoutError";
-
-// Mirrors the Migrator, which runs only ids above the highest recorded, plus the V2-preview reconciliation.
-export const hasPendingMigrations = Effect.fn("hasPendingMigrations")(function* () {
-  const sql = yield* SqlClient.SqlClient;
-  const tables = yield* sql`
-    SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
-  `;
-  if (tables.length === 0) return true;
-  const rows = yield* sql<{ readonly latestId: number | null; readonly previewRows: number }>`
-    SELECT
-      MAX(migration_id) AS latestId,
-      SUM(name = 'OrchestrationV2' AND migration_id IN (53, 54)) AS previewRows
-    FROM effect_sql_migrations
-  `;
-  const row = rows[0];
-  return (
-    (row?.latestId ?? 0) < BUILD_MIGRATION_HEAD ||
-    (row?.previewRows ?? 0) > 0 ||
-    (yield* hasPendingAtumMigrations())
-  );
-});
 
 // Closing a writer can checkpoint a WAL left by a crashed server, even without a single write.
 export const checkDatabaseFile = Effect.fn("checkDatabaseFile")(function* (
@@ -663,6 +651,7 @@ export const checkDatabaseFile = Effect.fn("checkDatabaseFile")(function* (
 ) {
   const clientLayer = options?.sqliteClientLayer ?? NodeSqliteClient.layer;
   yield* checkMigrations().pipe(
+    Effect.provideService(AtumSqliteReadOnlyCheck, true),
     Effect.provide(
       clientLayer({
         ...(options?.writerWorker === undefined ? {} : { writerWorker: options.writerWorker }),
@@ -679,63 +668,15 @@ export interface RunMigrationsOptions {
   readonly toMigrationInclusive?: number | undefined;
 }
 
-/**
- * Pure read-only validation of recorded migration history (including projected V2-preview and
- * Atum fork reconciliations). Runs before persistent SQLite WAL setup and before any ledger
- * write so incompatible databases fail with BadState while remaining byte-identical on disk.
- */
-export const assertMigrationHistoryCompatible = Effect.fn("assertMigrationHistoryCompatible")(
-  function* (throughId?: number) {
-    const sql = yield* SqlClient.SqlClient;
-    const tables = yield* sql`
-      SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
-    `;
-    if (tables.length === 0) {
-      if (throughId === undefined || throughId >= ATUM_FORK_COLLISION_START_ID) {
-        yield* assertAtumLedgerCompatible();
-      }
-      return;
-    }
-    const recorded = yield* sql<{
-      readonly migration_id: number;
-      readonly name: string;
-    }>`SELECT migration_id, name FROM effect_sql_migrations`;
-    const includesV2 = throughId === undefined || throughId >= FIRST_V2_MIGRATION_ID;
-    let projected: ReadonlyArray<{ readonly id: number; readonly name: string }> = recorded.map(
-      (row) => ({ id: row.migration_id, name: row.name }),
-    );
-    if (includesV2) {
-      const afterPreview = reconciledV2PreviewHistory(projected);
-      if (afterPreview === null) {
-        return yield* new Migrator.MigrationError({
-          kind: "BadState",
-          message: "Cannot upgrade V2 preview with unexpected later migrations.",
-        });
-      }
-      projected = afterPreview;
-    }
-    if (throughId === undefined || throughId >= ATUM_FORK_COLLISION_START_ID) {
-      projected = yield* projectValidatedAtumForkHistory(projected);
-    }
-    if (includesV2) {
-      const checked = checkMigrationHistory(projected, throughId);
-      if (checked.reason !== undefined) {
-        return yield* new Migrator.MigrationError({
-          kind: "BadState",
-          message: checked.reason,
-        });
-      }
-    }
-  },
-);
-
 export const runMigrations = Effect.fn("runMigrations")(function* ({
   toMigrationInclusive,
 }: RunMigrationsOptions = {}) {
   // Validate projected compatibility read-only before any reconciliation write can mutate the DB.
   yield* assertAtumLedgerCompatible();
   const progress = yield* Effect.serviceOption(DatabaseMigrationProgress.DatabaseMigrationProgress);
-  const { latest: latestRecordedId, preview } = yield* checkMigrations(toMigrationInclusive);
+  const { latest: latestRecordedId, preview } = yield* checkMigrations(toMigrationInclusive).pipe(
+    Effect.provideService(AtumSqliteReadOnlyCheck, true),
+  );
   // The desktop waits past its readiness budget until the finished line follows this one.
   const hasPendingAtum = yield* hasPendingAtumMigrations();
   const hasPending =

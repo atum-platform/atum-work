@@ -71,7 +71,15 @@ import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.
 import * as PortScanner from "../preview/PortScanner.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import { layerRealGit } from "../../testkit/ProviderTurnStartFixtures.ts";
-import * as RuntimeLayer from "./runtimeLayer.ts";
+import * as RuntimeLayer from "../atum/atumRuntimeLayer.ts";
+import { wrapMcpProviderSessionsForAtum } from "../atum/mcpProviderSessionsWrapper.ts";
+import {
+  wrapProviderAdapterRegistryForAtum,
+  wrapProviderSessionManagerForAtum,
+  type AtumProviderSessionOpenInput,
+} from "../atum/providerSessionManagerWrapper.ts";
+import { snapshotWorkPresentation } from "../atum/workPresentationStore.ts";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
 import { layerWithManagedServers } from "../atum/managedMcpServers.ts";
@@ -873,7 +881,17 @@ function layerTest(input: {
     CommandOutputHub.layer.pipe(
       Layer.provide(Layer.merge(layerConfiguredEventSink, layerTestStores)),
     );
+  const layerWrappedMcp = wrapMcpProviderSessionsForAtum(
+    layerConfiguredMcpRegistry,
+    mcpLayer,
+  ).pipe(Layer.provide(Layer.mergeAll(layerManagerStores, layerTestDatabase)));
+  const layerWrappedRegistry = wrapProviderAdapterRegistryForAtum(
+    layerRegistry.pipe(Layer.provideMerge(mcpLayer)),
+  ).pipe(
+    Layer.provide(input.installationGateLayer ?? layerAtumInstallationGate),
+  );
   return Layer.mergeAll(
+    layerTestDatabase,
     layerTestStores,
     layerConfiguredEventSink,
     layerTestProjectService,
@@ -882,30 +900,32 @@ function layerTest(input: {
     layerConfiguredMcpRegistry,
     mcpLayer,
     ThreadCommandExecutor.layer,
-    ProviderSessionManager.layerWithOptions({
-      ...(input.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: input.idleTimeoutMs }),
-      ...(input.maxIdlePinMs === undefined ? {} : { maxIdlePinMs: input.maxIdlePinMs }),
-    }).pipe(
-      Layer.provide(
-        Layer.mergeAll(
-          layerRegistry.pipe(Layer.provideMerge(mcpLayer)),
-          layerCommandOutputHub,
-          layerConfiguredEventSink,
-          IdAllocator.layer,
-          layerProviderEventIngestorTest,
-          layerConfiguredMcpRegistry,
-          layerManagerStores,
-          input.installationGateLayer ?? layerAtumInstallationGate,
-          ThreadCommandExecutor.layer,
-          ...(input.serverSettingsLayer === undefined ? [] : [input.serverSettingsLayer]),
-          layerTestProjectService,
-          ...(input.portDiscoveryLayer === undefined ? [] : [input.portDiscoveryLayer]),
-          ...(input.toolCallSweepGate === undefined
-            ? []
-            : [layerGatedToolCallSweepProjectionStore(input.toolCallSweepGate)]),
+    wrapProviderSessionManagerForAtum(
+      ProviderSessionManager.layerWithOptions({
+        ...(input.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: input.idleTimeoutMs }),
+        ...(input.maxIdlePinMs === undefined ? {} : { maxIdlePinMs: input.maxIdlePinMs }),
+      }).pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            layerWrappedRegistry,
+            layerCommandOutputHub,
+            layerConfiguredEventSink,
+            IdAllocator.layer,
+            layerProviderEventIngestorTest,
+            layerWrappedMcp,
+            layerManagerStores,
+            input.installationGateLayer ?? layerAtumInstallationGate,
+            ThreadCommandExecutor.layer,
+            ...(input.serverSettingsLayer === undefined ? [] : [input.serverSettingsLayer]),
+            layerTestProjectService,
+            ...(input.portDiscoveryLayer === undefined ? [] : [input.portDiscoveryLayer]),
+            ...(input.toolCallSweepGate === undefined
+              ? []
+              : [layerGatedToolCallSweepProjectionStore(input.toolCallSweepGate)]),
+          ),
         ),
       ),
-    ),
+    ).pipe(Layer.provide(Layer.merge(layerWrappedRegistry, layerWrappedMcp))),
   ).pipe(
     Layer.provideMerge(ThreadViewers.layer),
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
@@ -1148,8 +1168,9 @@ it.effect(
             modelSelection,
             runtimePolicy,
           });
-          const reusedInteractive = yield* manager
-            .open({
+          const openAtum = (input: AtumProviderSessionOpenInput) =>
+            manager.open(input as Parameters<typeof manager.open>[0]);
+          const reusedInteractive = yield* openAtum({
               threadId,
               providerSessionId: interactiveSessionId,
               modelSelection,
@@ -1169,7 +1190,7 @@ it.effect(
             interactive,
           );
 
-          const dedicated = yield* manager.open({
+          const dedicated = yield* openAtum({
             threadId: unattendedThreadId,
             providerSessionId: unattendedSessionId,
             modelSelection,
@@ -1177,7 +1198,7 @@ it.effect(
             unattended: true,
           });
           assert.strictEqual(
-            yield* manager.open({
+            yield* openAtum({
               threadId: unattendedThreadId,
               providerSessionId: unattendedSessionId,
               modelSelection,
@@ -1186,8 +1207,7 @@ it.effect(
             }),
             dedicated,
           );
-          const sharedWithOther = yield* manager
-            .open({
+          const sharedWithOther = yield* openAtum({
               threadId: otherThreadId,
               providerSessionId: unattendedSessionId,
               modelSelection,
@@ -1231,7 +1251,9 @@ it.effect(
             }),
           ],
         });
-        const unattended = manager.open({ ...input, unattended: true }).pipe(Effect.flip);
+        const unattended = manager
+          .open({ ...input, unattended: true } as Parameters<typeof manager.open>[0])
+          .pipe(Effect.flip);
         const fresh = yield* unattended;
         assert.instanceOf(fresh, ProviderSessionManager.ProviderSessionOpenError);
         assert.include(String(fresh.cause), "verified isolation");
@@ -1756,7 +1778,9 @@ it.effect(
           ],
         });
         // Simulate a migrated pre-upgrade Work thread with non-zero epoch = 2.
-        yield* projectionStore.snapshotWorkPresentation(
+        const sql = yield* SqlClient.SqlClient;
+        yield* snapshotWorkPresentation(
+          sql,
           threadId,
           "migrated-work-instructions",
           "migrated-work-instructions",

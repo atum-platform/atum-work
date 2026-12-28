@@ -53,7 +53,7 @@ import {
 import { pointServicePathAtRuntime, resolveLauncherPath } from "./cloud/pinnedRuntime.ts";
 import { claimLoopback, needsLoopbackClaim } from "./loopbackClaim.ts";
 import { fixPath } from "./os-jank.ts";
-import * as Ws from "./ws.ts";
+import * as Ws from "./atum/atumWs.ts";
 import * as AgentScopeLive from "./process/agentScope.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as AsarSafeFileSystem from "./AsarSafeFileSystem.ts";
@@ -80,7 +80,7 @@ import * as IssueService from "./issue/IssueService.ts";
 import * as IssueTrackerConnections from "./issue/IssueTrackerConnections.ts";
 import * as IssueTrackerBindings from "./persistence/IssueTrackerBindings.ts";
 import * as IssueTrackerRegistry from "./issue/IssueTrackerRegistry.ts";
-import * as SqlitePersistence from "./persistence/Sqlite.ts";
+import * as SqlitePersistence from "./atum/atumSqlitePersistence.ts";
 import * as PullRequestFilesViewed from "./persistence/PullRequestFilesViewed.ts";
 import * as PullRequestReviewGuides from "./persistence/PullRequestReviewGuides.ts";
 import * as McpLaunchReceipts from "./persistence/McpLaunchReceipts.ts";
@@ -103,8 +103,10 @@ import {
 } from "./atum/mcpOAuthConsentWrapper.ts";
 import { layerAtumInstallationGate } from "./atum/providerInstallationGateWrapper.ts";
 import { wrapServerEnvironmentForAtum } from "./atum/serverEnvironmentWrapper.ts";
+import * as AtumWorkSettingsService from "./atum/atumWorkSettingsService.ts";
 import { wrapServerSettingsForAtum } from "./atum/serverSettingsWrapper.ts";
 import { wrapTextGenerationForAtum } from "./atum/textGenerationWrapper.ts";
+import * as HiddenThreadCache from "./atum/hiddenThreadCache.ts";
 import { wrapThreadSearchForAtum } from "./atum/threadSearchWrapper.ts";
 import {
   layerWorkBrowserApiCors,
@@ -132,17 +134,11 @@ import * as SecretCheck from "./secrets/SecretCheck.ts";
 import * as SecretResolver from "./secrets/SecretResolver.ts";
 import * as ProviderInstanceRegistryHydration from "./provider/ProviderInstanceRegistryHydration.ts";
 import { BUILT_IN_DRIVERS } from "./provider/builtInDrivers.ts";
-import { installAtumAcpRegistryDriver } from "./provider/Drivers/AtumAcpRegistryDriver.ts";
-import { installAtumAntigravityDriver } from "./provider/Drivers/AtumAntigravityDriver.ts";
-import { installAtumCursorDriver } from "./provider/Drivers/AtumCursorDriver.ts";
-import { installAtumKiroDriver } from "./provider/Drivers/AtumKiroDriver.ts";
-import { installAtumMuseDriver } from "./provider/Drivers/AtumMuseDriver.ts";
-import { installAtumOpenCodeDriver } from "./provider/Drivers/AtumOpenCodeDriver.ts";
-import { installAtumPiDriver } from "./provider/Drivers/AtumPiDriver.ts";
+import { installAllAtumDrivers } from "./atum/serverComposition.ts";
 import * as ProviderHostPathWatcher from "./provider/ProviderHostPathWatcher.ts";
 import * as ProjectSettingsOverrideSweep from "./provider/ProjectSettingsOverrideSweep.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
-import * as McpHttpServer from "./mcp/McpHttpServer.ts";
+import * as McpHttpServer from "./atum/atumMcpHttpServer.ts";
 import * as AtumAdmission from "./mcp/toolkits/atum/admission.ts";
 import * as DesktopPeerHttp from "./atum/desktopPeer/http.ts";
 import * as CompanyMode from "./atum/company/companyMode.ts";
@@ -320,7 +316,7 @@ import * as CursorAccountReader from "@t3tools/provider-cursor/server/CursorAcco
 import * as CursorUsageAccounts from "@t3tools/provider-cursor/server/CursorUsageAccounts";
 import * as UsageService from "./usage/UsageService.ts";
 import * as CodexUsageHistory from "./usage/CodexUsageHistory.ts";
-import * as RuntimeLayer from "./orchestration-v2/runtimeLayer.ts";
+import * as RuntimeLayer from "./atum/atumRuntimeLayer.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
 import * as WorkflowForge from "./workflows/WorkflowForge.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
@@ -334,7 +330,6 @@ import * as ThreadPullRequestService from "./orchestration-v2/ThreadPullRequestS
 import * as ThreadIssueService from "./orchestration-v2/ThreadIssueService.ts";
 import * as RunFinalizationService from "./orchestration-v2/RunFinalizationService.ts";
 import * as ProjectionMaintenance from "./orchestration-v2/ProjectionMaintenance.ts";
-import * as ProjectionStoreV2 from "./orchestration-v2/ProjectionStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { makePersistedServerRuntimeState } from "./serverRuntimeState.ts";
 import { closeNonPrivateNetworkConnections, loopbackUrlHostForAddress } from "./startupAccess.ts";
@@ -390,6 +385,7 @@ const layerSharedCompanyDoorTunnelRegistry = layerCompanyDoorTunnelHandlerRegist
 const layerServerSettings = wrapServerSettingsForCompanyMode(
   wrapServerSettingsForAtum(ServerSettings.layer.pipe(Layer.provide(ServerSecretStore.layer))),
 ).pipe(
+  Layer.provideMerge(AtumWorkSettingsService.layer),
   Layer.provideMerge(layerManagedPolicyAndCompanyMode),
   Layer.provideMerge(SqlitePersistence.layerConfig),
 );
@@ -590,7 +586,7 @@ const layerIssueService = Layer.merge(IssueService.layer, IssueTrackerConnection
 const layerThreadIssueService = ThreadIssueService.layer;
 
 const layerGitManager = GitManager.layer.pipe(
-  Layer.provide(Layer.merge(ProjectionStoreV2.layer, ProjectStore.layer)),
+  Layer.provide(Layer.merge(RuntimeLayer.layerProjectionStore, ProjectStore.layer)),
   Layer.provide(layerPullRequestService.pipe(Layer.provide(RuntimeLayer.layerProjectService))),
   Layer.provideMerge(RuntimeLayer.layerProjectSetupScriptRunner),
   Layer.provideMerge(WorktreeSetupTracker.layer),
@@ -763,7 +759,7 @@ const layerTaskFolders = TaskFolders.layer.pipe(
       LayoutCommandApprovals.layer,
       layerManagedPolicyAndCompanyMode,
       ProjectStore.layer,
-      ProjectionStoreV2.layer,
+      RuntimeLayer.layerProjectionStore,
       VcsProcess.layer,
     ),
   ),
@@ -786,7 +782,7 @@ const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
   Layer.provide(layerGitWorkflow),
   Layer.provide(
     RunFinalizationService.layerObserver.pipe(
-      Layer.provide(ProjectionStoreV2.layer),
+      Layer.provide(RuntimeLayer.layerProjectionStore),
       Layer.provide(layerPullRequestService),
       Layer.provide(RuntimeLayer.layerProjectService),
     ),
@@ -800,11 +796,11 @@ const layerOrchestrationApplication = Layer.merge(
 
 const layerThreadSettlementWorker = Layer.effectDiscard(
   ThreadSettlementService.make.pipe(Effect.flatMap((service) => service.start())),
-).pipe(Layer.provide(layerPullRequestService), Layer.provide(ProjectionStoreV2.layer));
+).pipe(Layer.provide(layerPullRequestService), Layer.provide(RuntimeLayer.layerProjectionStore));
 
 const layerIdleCompactionWorker = Layer.effectDiscard(
   IdleCompactionService.make.pipe(Effect.flatMap((service) => service.start())),
-).pipe(Layer.provide(ProjectionStoreV2.layer));
+).pipe(Layer.provide(RuntimeLayer.layerProjectionStore));
 
 const layerBackgroundCompactionWorker = Layer.effectDiscard(
   Effect.gen(function* () {
@@ -812,7 +808,7 @@ const layerBackgroundCompactionWorker = Layer.effectDiscard(
     const service = yield* BackgroundCompactionService.make;
     yield* service.start(orchestrator.streamDomainEvents);
   }),
-).pipe(Layer.provide(ProjectionStoreV2.layer));
+).pipe(Layer.provide(RuntimeLayer.layerProjectionStore));
 
 const layerThreadPullRequestWorker = Layer.effectDiscard(
   ThreadPullRequestService.make.pipe(Effect.flatMap((service) => service.start())),
@@ -870,7 +866,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   HeldHooksWaker.layer,
   layerThreadSettlementWorker,
   layerIdleCompactionWorker,
-  StorageCleanup.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
+  StorageCleanup.layer.pipe(Layer.provide(RuntimeLayer.layerProjectionStore)),
   DatabaseStorage.layer.pipe(
     Layer.provide(ProjectionMaintenance.layer),
     Layer.provide(layerServerRestart),
@@ -886,7 +882,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ).pipe(
     Layer.provideMerge(PullRequestSyncReactor.layer),
     Layer.provide(layerPullRequestService),
-    Layer.provide(ProjectionStoreV2.layer),
+    Layer.provide(RuntimeLayer.layerProjectionStore),
   ),
   Layer.effectDiscard(
     Effect.gen(function* () {
@@ -896,19 +892,19 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ).pipe(
     Layer.provide(PullRequestWatchReactor.layer),
     Layer.provide(layerPullRequestService),
-    Layer.provide(ProjectionStoreV2.layer),
+    Layer.provide(RuntimeLayer.layerProjectionStore),
   ),
   Layer.effectDiscard(
     Effect.gen(function* () {
       const service = yield* DelegatedTaskQuestionReactor.DelegatedTaskQuestionReactor;
       yield* service.start();
     }),
-  ).pipe(Layer.provide(DelegatedTaskQuestionReactor.layer), Layer.provide(ProjectionStoreV2.layer)),
+  ).pipe(Layer.provide(DelegatedTaskQuestionReactor.layer), Layer.provide(RuntimeLayer.layerProjectionStore)),
   Layer.effectDiscard(
     Effect.gen(function* () {
       yield* (yield* OrchestrationMilestones.OrchestrationMilestones).start();
     }),
-  ).pipe(Layer.provide(OrchestrationMilestones.layer), Layer.provide(ProjectionStoreV2.layer)),
+  ).pipe(Layer.provide(OrchestrationMilestones.layer), Layer.provide(RuntimeLayer.layerProjectionStore)),
   ProviderUsageLimitsIngestion.layer,
   layerProviderInstallationRefresh,
   ProviderInstallation.layer,
@@ -949,7 +945,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   Layer.provideMerge(
     Layer.mergeAll(
       ProjectStore.layer,
-      wrapThreadSearchForAtum(ThreadSearch.layer),
+      wrapThreadSearchForAtum(ThreadSearch.layer).pipe(Layer.provide(HiddenThreadCache.layer)),
       PendingSettleScripts.layer,
     ),
   ),
@@ -972,13 +968,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       provideCompanyAcpLaunchGuardIfActive(
         Layer.unwrap(
           Effect.gen(function* () {
-            installAtumKiroDriver(BUILT_IN_DRIVERS);
-            installAtumAntigravityDriver(BUILT_IN_DRIVERS);
-            installAtumAcpRegistryDriver(BUILT_IN_DRIVERS);
-            installAtumCursorDriver(BUILT_IN_DRIVERS);
-            installAtumMuseDriver(BUILT_IN_DRIVERS);
-            installAtumOpenCodeDriver(BUILT_IN_DRIVERS);
-            installAtumPiDriver(BUILT_IN_DRIVERS);
+            installAllAtumDrivers(BUILT_IN_DRIVERS);
             const companyMode = yield* CompanyMode.CompanyMode;
             const base = ProviderInstanceRegistryHydration.layer.pipe(
               Layer.provide(SqlitePersistence.layerConfig),
@@ -1129,10 +1119,10 @@ const layerMakeRoutes = Layer.mergeAll(
   McpGatewayHttp.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
-        ProjectionStoreV2.layer,
+        RuntimeLayer.layerProjectionStore,
         McpSignInNotices.layer.pipe(
           Layer.provide(
-            Layer.mergeAll(ProjectionStoreV2.layer, RuntimeLayer.layerEventSink, IdAllocator.layer),
+            Layer.mergeAll(RuntimeLayer.layerProjectionStore, RuntimeLayer.layerEventSink, IdAllocator.layer),
           ),
         ),
       ),
@@ -1145,7 +1135,7 @@ const layerMakeRoutes = Layer.mergeAll(
     Layer.provide(
       Layer.mergeAll(
         CompanyDoorStore.layer,
-        ProjectionStoreV2.layer,
+        RuntimeLayer.layerProjectionStore,
         ProjectStore.layer,
         RuntimeLayer.layerEventSink,
         CommandReceiptStore.layerFromApplicationReceipts.pipe(
@@ -1165,7 +1155,7 @@ const layerMakeRoutes = Layer.mergeAll(
           ),
         ),
         Layer.provide(layerAtumMcpClientAuthenticator),
-        Layer.provide(ProjectionStoreV2.layer),
+        Layer.provide(RuntimeLayer.layerProjectionStore),
         Layer.provide(McpLaunchReceipts.layer),
       );
     }),
@@ -1185,14 +1175,14 @@ const layerMakeRoutes = Layer.mergeAll(
     PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),
   ),
   // delegate_task to a linked environment, from /mcp and the follower above.
-  Layer.provide(RemoteDelegation.layer.pipe(Layer.provide(ProjectionStoreV2.layer))),
+  Layer.provide(RemoteDelegation.layer.pipe(Layer.provide(RuntimeLayer.layerProjectionStore))),
   // Links agents ask for: shown in a thread from /mcp, answered over WebSocket.
   Layer.provide(PeerLinkRequests.layer),
   // Moving a thread to a linked environment, from Settings, menus and agents,
   // and applying one moved here (t3_thread_import).
   Layer.provide(
     Layer.merge(
-      ThreadHandoff.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
+      ThreadHandoff.layer.pipe(Layer.provide(RuntimeLayer.layerProjectionStore)),
       HandoffImport.layer,
     ).pipe(Layer.provideMerge(HandoffGit.layer)),
   ),

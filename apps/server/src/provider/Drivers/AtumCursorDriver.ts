@@ -3,8 +3,8 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as CursorAgentSdk from "@t3tools/provider-cursor/server/CursorAgentSdk";
 import { CursorDriver } from "@t3tools/provider-cursor/server";
-import { prependWorkAppContext } from "./workProviderContext.ts";
-import { readAtumMcpSessionMeta, workMcpServerName } from "@t3tools/shared/workMcpSession";
+import { prependWorkAppContext, renameT3McpServerMap } from "./workProviderContext.ts";
+import { readAtumMcpSessionMeta } from "@t3tools/shared/workMcpSession";
 import { workInstructionText } from "@t3tools/shared/workToolNames";
 import * as Effect from "effect/Effect";
 
@@ -41,22 +41,11 @@ export const wrapCursorSdkRunnerForAtum = (
   open: Effect.fn("AtumCursorDriver.runner.open")(function* (input) {
     const mcpSession = yield* mcpSessions.read(input.threadId);
     const meta = readAtumMcpSessionMeta(mcpSession);
-    const serverName = workMcpServerName(mcpSession);
-    let options = input.options;
-    if (
-      serverName !== "t3-code" &&
-      options.mcpServers !== undefined &&
-      "t3-code" in options.mcpServers
-    ) {
-      const { "t3-code": t3Server, ...restServers } = options.mcpServers;
-      options = {
-        ...options,
-        mcpServers: {
-          ...restServers,
-          [serverName]: t3Server,
-        },
-      };
-    }
+    const renamedMcpServers = renameT3McpServerMap(input.options.mcpServers, meta);
+    const options =
+      renamedMcpServers === undefined
+        ? input.options
+        : { ...input.options, mcpServers: renamedMcpServers };
     const session = yield* runner.open({ ...input, options });
     if (!meta.workPresentation && !meta.agentInstructions?.trim()) {
       return session;
@@ -69,13 +58,12 @@ export const wrapCursorSdkRunnerForAtum = (
           typeof original === "string"
             ? rewriteCursorRuntimePrompt(original, meta)
             : { ...original, text: rewriteCursorRuntimePrompt(original.text, meta) };
-        const servers = sendInput.options?.mcpServers;
-        if (serverName !== "t3-code" && servers && "t3-code" in servers) {
-          const { "t3-code": builtin, ...others } = servers;
+        const servers = renameT3McpServerMap(sendInput.options?.mcpServers, meta);
+        if (servers !== undefined && sendInput.options?.mcpServers !== undefined) {
           return session.send({
             ...sendInput,
             message,
-            options: { ...sendInput.options, mcpServers: { ...others, [serverName]: builtin } },
+            options: { ...sendInput.options, mcpServers: servers },
           });
         }
         return session.send({ ...sendInput, message });

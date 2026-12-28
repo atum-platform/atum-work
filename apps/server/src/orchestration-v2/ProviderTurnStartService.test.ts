@@ -50,6 +50,8 @@ import * as ProjectStore from "./ProjectStore.ts";
 import * as DelegateLaunches from "./DelegateLaunches.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import { withPortableResumeSessions, wrapProviderTurnStartForAtum } from "../atum/workTurnStartWrapper.ts";
+import { wrapRunExecutionServiceForAtum } from "../atum/workRunExecutionWrapper.ts";
 import * as ProviderTurnStart from "./ProviderTurnStartService.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import * as ProviderUsageAnalytics from "../telemetry/ProviderUsageAnalytics.ts";
@@ -966,7 +968,7 @@ function makeLocalCommandHarness(input: {
   const recreatedBeforeDispatch = { pending: input.recreatedBeforeDispatch === true };
   const markSetupPending = vi.fn(() => Effect.void);
   const setupDone = vi.fn<ThreadWorktreeRestore["Service"]["setupDone"]>(() => Effect.void);
-  const layer = ProviderTurnStart.layer.pipe(
+  const layer = wrapProviderTurnStartForAtum(ProviderTurnStart.layer).pipe(
     Layer.provide(
       Layer.mergeAll(
         Layer.mock(ContextHandoffService.ContextHandoffServiceV2)({
@@ -1042,8 +1044,9 @@ function makeLocalCommandHarness(input: {
                   }),
                 ),
         }),
-        Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
+        withPortableResumeSessions(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
           open,
+          holdForTurnStart: (_, effect) => effect,
           get: () =>
             Effect.succeed(
               input.previousTurn?.liveSession === false
@@ -1054,15 +1057,17 @@ function makeLocalCommandHarness(input: {
                     interruptTurn,
                   } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime),
             ),
-        }),
+        })),
         Layer.mock(ProviderRegistry.ProviderRegistry)({
           getProviders: input.getProviders ?? Effect.succeed([]),
         }),
         Layer.mock(ProviderAuthService.ProviderAuthService)({ tryHandlePromptCommand }),
-        Layer.mock(RunExecutionService.RunExecutionServiceV2)({
-          startRootRun,
-          forkBaseline: () => Effect.succeed(Effect.void),
-        }),
+        wrapRunExecutionServiceForAtum(
+          Layer.mock(RunExecutionService.RunExecutionServiceV2)({
+            startRootRun,
+            forkBaseline: () => Effect.succeed(Effect.void),
+          }),
+        ).pipe(Layer.provide(Path.layer)),
         Layer.succeed(ProviderUsageAnalytics.ProviderTurnAnalytics, {
           runStarted: () => Effect.void,
           turnCompleted: () => Effect.void,
@@ -1072,7 +1077,11 @@ function makeLocalCommandHarness(input: {
           resolve: resolveRuntimePolicy,
         }),
         DelegateLaunches.layer.pipe(Layer.provide(ProviderInstanceRegistry.layerEmpty)),
-        Layer.mock(ProjectStore.ProjectStoreV2)({}),
+        Layer.mock(ProjectStore.ProjectStoreV2)({
+          get: () => Effect.succeedSome({
+            workspaceRoot: input.workspaceRoot ?? "/tmp/native-account-project",
+          } as never),
+        }),
       ),
     ),
   );

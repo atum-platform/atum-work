@@ -19,7 +19,8 @@ import {
   sessionSwitches,
 } from "../../atum/providerAutoswitch.logic";
 import { useActiveAtumSurfaceMode } from "../../atum/surfaceMode";
-import { useClientSettings, useEnvironmentSettings } from "../../hooks/useSettings";
+import { useAtumWorkSettings } from "../../atum/workSettings";
+import { useClientSettings } from "../../hooks/useSettings";
 import type { ProviderInstanceEntry } from "../../providerInstances";
 import { useThreadShell } from "../../state/entities";
 import { threadEnvironment } from "../../state/threads";
@@ -43,7 +44,7 @@ interface AutoswitchScope {
 function useAutoswitchScope({ environmentId, threadRef, instanceEntries }: AutoswitchScope) {
   const work = useActiveAtumSurfaceMode() === "work";
   const shell = useThreadShell(providerAutoswitchAvailable && work ? threadRef : null);
-  const accountOrder = useEnvironmentSettings(environmentId, accountFallbackOrder);
+  const accountOrder = accountFallbackOrder(useAtumWorkSettings(environmentId));
   if (!providerAutoswitchAvailable || !work) return null;
   const threadOrder = threadFallbackOrder(shell);
   return {

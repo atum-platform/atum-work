@@ -23,6 +23,6 @@ export async function writeRuntimeNotices(contentDir: string, repoRoot: string):
   if (manifest.entries.length === 0) throw new Error("The archive contains no runtime notices");
   await NodeFSP.writeFile(
     NodePath.join(contentDir, "licenses", "runtime-npm.json"),
-    JSON.stringify(manifest, null, 2) + "\n",
+    JSON.stringify(manifest),
   );
 }

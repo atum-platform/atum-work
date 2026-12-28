@@ -9,6 +9,8 @@
 import * as NodeCrypto from "node:crypto";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Fail-closed startup validation reads explicit profile path when provided.
 import * as NodeFS from "node:fs";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Non-blocking async canonical path resolution for request handlers.
+import * as NodeFSP from "node:fs/promises";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Canonical workspace root containment.
 import * as NodePath from "node:path";
 
@@ -263,17 +265,114 @@ function parseLaunchEnvJson(
   }
 }
 
+const CANONICAL_PATH_CACHE_MAX = 256;
+const CANONICAL_PATH_CACHE_TTL_MS = 2_000;
+
+interface CanonicalPathCacheEntry {
+  readonly real: string;
+  readonly expiresAt: number;
+  readonly dev: number;
+  readonly ino: number;
+  readonly parentDev: number | null;
+  readonly parentIno: number | null;
+}
+
+const canonicalPathCache = new Map<string, CanonicalPathCacheEntry>();
+let canonicalPathNow: () => number = () => Date.now();
+
+export function clearCompanyPathCacheForTests(): void {
+  canonicalPathCache.clear();
+  canonicalPathNow = () => Date.now();
+}
+
+export function setCompanyPathClockForTests(clock: () => number): void {
+  canonicalPathNow = clock;
+}
+
+function readCachedCanonicalPathSync(cursor: string): string | undefined {
+  const entry = canonicalPathCache.get(cursor);
+  if (entry === undefined) return undefined;
+  const now = canonicalPathNow();
+  if (now >= entry.expiresAt) {
+    canonicalPathCache.delete(cursor);
+    return undefined;
+  }
+  const stat = NodeFS.lstatSync(cursor, { throwIfNoEntry: false });
+  if (stat === undefined || stat.isSymbolicLink() || stat.dev !== entry.dev || stat.ino !== entry.ino) {
+    canonicalPathCache.delete(cursor);
+    return undefined;
+  }
+  const parent = NodePath.dirname(cursor);
+  if (parent !== cursor) {
+    const parentStat = NodeFS.lstatSync(parent, { throwIfNoEntry: false });
+    const grandparent = NodePath.dirname(parent);
+    if (
+      parentStat === undefined ||
+      parentStat.isSymbolicLink() ||
+      parentStat.dev !== entry.parentDev ||
+      parentStat.ino !== entry.parentIno ||
+      // A moved subtree can preserve both inodes behind a newly inserted ancestor symlink.
+      NodeFS.realpathSync.native(grandparent) !== grandparent
+    ) {
+      canonicalPathCache.delete(cursor);
+      return undefined;
+    }
+  }
+  // Refresh LRU order on hit.
+  canonicalPathCache.delete(cursor);
+  canonicalPathCache.set(cursor, entry);
+  return entry.real;
+}
+
+function storeCachedCanonicalPath(
+  cursor: string,
+  real: string,
+  stat: NodeFS.Stats | undefined,
+  parentStat: NodeFS.Stats | undefined,
+): void {
+  // A resolved alias can be retargeted above the checked parent while preserving both
+  // leaf inodes. Only cache paths whose lexical and physical locations already agree.
+  if (cursor !== real || stat === undefined || stat.isSymbolicLink()) return;
+  if (parentStat !== undefined && parentStat.isSymbolicLink()) return;
+  canonicalPathCache.delete(cursor);
+  canonicalPathCache.set(cursor, {
+    real,
+    expiresAt: canonicalPathNow() + CANONICAL_PATH_CACHE_TTL_MS,
+    dev: stat.dev,
+    ino: stat.ino,
+    parentDev: parentStat?.dev ?? null,
+    parentIno: parentStat?.ino ?? null,
+  });
+  while (canonicalPathCache.size > CANONICAL_PATH_CACHE_MAX) {
+    const oldest = canonicalPathCache.keys().next().value;
+    if (oldest === undefined) break;
+    canonicalPathCache.delete(oldest);
+  }
+}
+
 /**
  * Canonicalizes a filesystem path resolving symlinks on the deepest existing ancestor so
  * company-root containment checks cannot be bypassed via symlinks or `..` segments.
+ * Uses a bounded inode-validated TTL cache to avoid repeated full realpath walks on hot paths.
  */
 export function canonicalizeCompanyPath(candidatePath: string): string {
   const resolved = NodePath.resolve(candidatePath);
   const trailingSegments: Array<string> = [];
   let cursor = resolved;
   while (true) {
+    const cached = readCachedCanonicalPathSync(cursor);
+    if (cached !== undefined) {
+      return trailingSegments.length === 0
+        ? cached
+        : NodePath.join(cached, ...trailingSegments.reverse());
+    }
     try {
       const real = NodeFS.realpathSync(cursor);
+      const stat = NodeFS.lstatSync(cursor, { throwIfNoEntry: false });
+      const parent = NodePath.dirname(cursor);
+      const parentStat =
+        parent !== cursor ? NodeFS.lstatSync(parent, { throwIfNoEntry: false }) : undefined;
+      storeCachedCanonicalPath(cursor, real, stat, parentStat);
       return trailingSegments.length === 0
         ? real
         : NodePath.join(real, ...trailingSegments.reverse());
@@ -284,6 +383,78 @@ export function canonicalizeCompanyPath(candidatePath: string): string {
         NodeFS.lstatSync(cursor, { throwIfNoEntry: false }) !== undefined
       )
         throw error;
+      const parent = NodePath.dirname(cursor);
+      if (parent === cursor) throw error;
+      trailingSegments.push(NodePath.basename(cursor));
+      cursor = parent;
+    }
+  }
+}
+
+async function readCachedCanonicalPathAsync(cursor: string): Promise<string | undefined> {
+  const entry = canonicalPathCache.get(cursor);
+  if (entry === undefined) return undefined;
+  const now = canonicalPathNow();
+  if (now >= entry.expiresAt) {
+    canonicalPathCache.delete(cursor);
+    return undefined;
+  }
+  const stat = await NodeFSP.lstat(cursor).catch(() => undefined);
+  if (stat === undefined || stat.isSymbolicLink() || stat.dev !== entry.dev || stat.ino !== entry.ino) {
+    canonicalPathCache.delete(cursor);
+    return undefined;
+  }
+  const parent = NodePath.dirname(cursor);
+  if (parent !== cursor) {
+    const parentStat = await NodeFSP.lstat(parent).catch(() => undefined);
+    const grandparent = NodePath.dirname(parent);
+    if (
+      parentStat === undefined ||
+      parentStat.isSymbolicLink() ||
+      parentStat.dev !== entry.parentDev ||
+      parentStat.ino !== entry.parentIno ||
+      // A moved subtree can preserve both inodes behind a newly inserted ancestor symlink.
+      (await NodeFSP.realpath(grandparent).catch(() => undefined)) !== grandparent
+    ) {
+      canonicalPathCache.delete(cursor);
+      return undefined;
+    }
+  }
+  canonicalPathCache.delete(cursor);
+  canonicalPathCache.set(cursor, entry);
+  return entry.real;
+}
+
+/**
+ * Non-blocking async variant of `canonicalizeCompanyPath` sharing the same bounded inode-validated
+ * TTL cache so request handlers do not stall the Node event loop.
+ */
+export async function canonicalizeCompanyPathAsync(candidatePath: string): Promise<string> {
+  const resolved = NodePath.resolve(candidatePath);
+  const trailingSegments: Array<string> = [];
+  let cursor = resolved;
+  while (true) {
+    const cached = await readCachedCanonicalPathAsync(cursor);
+    if (cached !== undefined) {
+      return trailingSegments.length === 0
+        ? cached
+        : NodePath.join(cached, ...trailingSegments.reverse());
+    }
+    try {
+      const real = await NodeFSP.realpath(cursor);
+      const stat = await NodeFSP.lstat(cursor).catch(() => undefined);
+      const parent = NodePath.dirname(cursor);
+      const parentStat =
+        parent !== cursor ? await NodeFSP.lstat(parent).catch(() => undefined) : undefined;
+      storeCachedCanonicalPath(cursor, real, stat, parentStat);
+      return trailingSegments.length === 0
+        ? real
+        : NodePath.join(real, ...trailingSegments.reverse());
+    } catch (error) {
+      const existingStat = await NodeFSP.lstat(cursor).catch(() => undefined);
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT" || existingStat !== undefined) {
+        throw error;
+      }
       const parent = NodePath.dirname(cursor);
       if (parent === cursor) throw error;
       trailingSegments.push(NodePath.basename(cursor));

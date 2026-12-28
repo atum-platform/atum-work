@@ -121,12 +121,7 @@ export function applyServerSettingsPatch(
   current: ServerSettings,
   patch: ServerSettingsPatch,
 ): ServerSettings {
-  const next = UpstreamServerSettings.applyServerSettingsPatch(current, patch);
-  if (patch.providerFallbackOrder === undefined) return next;
-  return {
-    ...next,
-    providerFallbackOrder: patch.providerFallbackOrder,
-  };
+  return UpstreamServerSettings.applyServerSettingsPatch(current, patch);
 }
 
 type ModelFavorite = ModelPreferences["favorites"][number];

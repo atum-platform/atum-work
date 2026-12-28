@@ -30,7 +30,7 @@ import * as ThreadManagementService from "../../../orchestration-v2/ThreadManage
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as WorkPanelService from "../../../project/WorkPanelService.ts";
 import { consumeRunWorkDeliverable } from "../../../project/workDeliverable.ts";
-import * as McpHttpServer from "../../McpHttpServer.ts";
+import * as McpHttpServer from "../../../atum/atumMcpHttpServer.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
 import { WorkToolView } from "../../WorkToolView.ts";
