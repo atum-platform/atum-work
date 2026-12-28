@@ -113,12 +113,19 @@ const workPanelStreamAtomFamily = createEnvironmentSubscriptionAtomFamily(connec
   },
 });
 
-function getOrCreateEntry(ref: ScopedThreadRef): ThreadEntry {
+function getOrCreateEntry(
+  ref: ScopedThreadRef,
+  listener: (state: WorkPanelThreadStreamState) => void,
+): ThreadEntry {
   const key = scopedThreadKey(ref);
   const existing = entries.get(key);
-  if (existing !== undefined) return existing;
+  if (existing !== undefined) {
+    existing.listeners.add(listener);
+    return existing;
+  }
 
-  const listeners = new Set<(state: WorkPanelThreadStreamState) => void>();
+  // Mount may synchronously deliver a command. Install its listener first.
+  const listeners = new Set([listener]);
   const entry: ThreadEntry = {
     state: { streamLive: false },
     listeners,
@@ -155,8 +162,7 @@ export function subscribeWorkPanelStream(
   listener: (state: WorkPanelThreadStreamState) => void,
 ): () => void {
   const key = scopedThreadKey(ref);
-  const entry = getOrCreateEntry(ref);
-  entry.listeners.add(listener);
+  const entry = getOrCreateEntry(ref, listener);
   listener(entry.state);
   return () => {
     entry.listeners.delete(listener);

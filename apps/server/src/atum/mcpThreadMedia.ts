@@ -515,8 +515,8 @@ export const extractMcpThreadMessageMedia = Effect.fn("McpThreadMedia.extract")(
     input.shared !== undefined
       ? input.shared.cachedCompanyRoot
       : companyMode?.isCompanyMode && companyMode.active !== null
-        ? companyMode.active.canonicalWorkspaceRoot ??
-          (yield* resolveStaticRoot(companyMode.active.workspaceRoot))
+        ? (companyMode.active.canonicalWorkspaceRoot ??
+          (yield* resolveStaticRoot(companyMode.active.workspaceRoot)))
         : null;
 
   interface CandidateImage {
@@ -690,7 +690,7 @@ const resolveFullAssistantTexts = Effect.fn("McpThreadMedia.resolveFullAssistant
       return threadManagement
         .getTurnItem({ threadId: target.sourceThreadId, itemId: target.itemId })
         .pipe(
-          Effect.catchCause(() => Effect.succeed(null)),
+          Effect.catch(() => Effect.succeed(undefined)),
           Effect.tap((turnItem) =>
             Effect.sync(() => {
               const itemText =
@@ -699,10 +699,8 @@ const resolveFullAssistantTexts = Effect.fn("McpThreadMedia.resolveFullAssistant
                   ? turnItem.item.text
                   : undefined;
               if (itemText !== undefined) {
-                if (itemText.length > target.fallbackText.length || target.fallbackText.length === 0) {
-                  fullTexts[index] = itemText;
-                }
-              } else {
+                fullTexts[index] = itemText;
+              } else if (turnItem === null) {
                 unresolvedForMessages.push(index);
               }
             }),
@@ -754,38 +752,38 @@ const resolveFullAssistantTexts = Effect.fn("McpThreadMedia.resolveFullAssistant
   return fullTexts;
 });
 
-const prepareSharedMediaContext = Effect.fn("McpThreadMedia.prepareSharedMediaContext")(
-  function* (rootRealPathCache: Map<string, string | null>) {
-    const [fileSystemOpt, pathOpt, serverConfigOpt, companyModeOpt] = yield* Effect.all([
-      Effect.serviceOption(FileSystem.FileSystem),
-      Effect.serviceOption(Path.Path),
-      Effect.serviceOption(ServerConfig.ServerConfig),
-      Effect.serviceOption(CompanyMode.CompanyMode),
-    ]);
-    if (Option.isNone(fileSystemOpt) || Option.isNone(pathOpt) || Option.isNone(serverConfigOpt)) {
-      return undefined;
+const prepareSharedMediaContext = Effect.fn("McpThreadMedia.prepareSharedMediaContext")(function* (
+  rootRealPathCache: Map<string, string | null>,
+) {
+  const [fileSystemOpt, pathOpt, serverConfigOpt, companyModeOpt] = yield* Effect.all([
+    Effect.serviceOption(FileSystem.FileSystem),
+    Effect.serviceOption(Path.Path),
+    Effect.serviceOption(ServerConfig.ServerConfig),
+    Effect.serviceOption(CompanyMode.CompanyMode),
+  ]);
+  if (Option.isNone(fileSystemOpt) || Option.isNone(pathOpt) || Option.isNone(serverConfigOpt)) {
+    return undefined;
+  }
+  const isServerInternalPath = yield* makeIsServerInternalPath.pipe(
+    Effect.provideService(ServerConfig.ServerConfig, serverConfigOpt.value),
+    Effect.provideService(Path.Path, pathOpt.value),
+  );
+  const companyMode = Option.getOrUndefined(companyModeOpt);
+  let cachedCompanyRoot: string | null = null;
+  if (companyMode?.isCompanyMode && companyMode.active !== null) {
+    if (companyMode.active.canonicalWorkspaceRoot !== undefined) {
+      cachedCompanyRoot = companyMode.active.canonicalWorkspaceRoot;
+    } else {
+      const rawRoot = companyMode.active.workspaceRoot;
+      const resolved = yield* fileSystemOpt.value
+        .realPath(rawRoot)
+        .pipe(Effect.catchCause(() => Effect.succeed(null)));
+      rootRealPathCache.set(rawRoot, resolved);
+      cachedCompanyRoot = resolved ?? rawRoot;
     }
-    const isServerInternalPath = yield* makeIsServerInternalPath.pipe(
-      Effect.provideService(ServerConfig.ServerConfig, serverConfigOpt.value),
-      Effect.provideService(Path.Path, pathOpt.value),
-    );
-    const companyMode = Option.getOrUndefined(companyModeOpt);
-    let cachedCompanyRoot: string | null = null;
-    if (companyMode?.isCompanyMode && companyMode.active !== null) {
-      if (companyMode.active.canonicalWorkspaceRoot !== undefined) {
-        cachedCompanyRoot = companyMode.active.canonicalWorkspaceRoot;
-      } else {
-        const rawRoot = companyMode.active.workspaceRoot;
-        const resolved = yield* fileSystemOpt.value
-          .realPath(rawRoot)
-          .pipe(Effect.catchCause(() => Effect.succeed(null)));
-        rootRealPathCache.set(rawRoot, resolved);
-        cachedCompanyRoot = resolved ?? rawRoot;
-      }
-    }
-    return { isServerInternalPath, cachedCompanyRoot } satisfies MediaInspectionSharedContext;
-  },
-);
+  }
+  return { isServerInternalPath, cachedCompanyRoot } satisfies MediaInspectionSharedContext;
+});
 
 const resolveWorkspaceRootForThread = Effect.fn("McpThreadMedia.resolveWorkspaceRoot")(
   function* (input: {

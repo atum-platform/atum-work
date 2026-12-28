@@ -105,7 +105,6 @@ const PRUNABLE_SUBTREES: ReadonlyArray<string> = [
   // Playwright UI/dev/type bundles; coreBundle.js, utilsBundle.js, browsers.json, and skills/** stay intact.
   "playwright-core/bin",
   "playwright-core/types",
-  "playwright-core/lib/third_party",
   "playwright-core/lib/vite/traceViewer",
   "playwright-core/lib/vite/dashboard",
   "playwright-core/lib/vite/recorder",
@@ -286,7 +285,15 @@ export async function pruneBetterOfficeServerDuplicates(
       for (const entry of await NodeFSP.readdir(nodePtyPrebuilds)) {
         const keep = options.arch ? entry === keepEntry : entry.startsWith(keepEntry);
         if (keep) {
-          hasMatchingDarwinPrebuild = true;
+          if (options.arch) {
+            const hasFile = (name: string) =>
+              NodeFSP.stat(NodePath.join(nodePtyPrebuilds, entry, name)).then(
+                (stat) => stat.isFile() && stat.size > 0,
+                () => false,
+              );
+            hasMatchingDarwinPrebuild =
+              (await hasFile("pty.node")) && (await hasFile("spawn-helper"));
+          }
         } else {
           await removeTree(NodePath.posix.join("node-pty/prebuilds", entry));
         }

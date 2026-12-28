@@ -33,6 +33,12 @@ export type AtumThreadManagementWaitResult = ThreadManagementService.ThreadManag
   readonly wokeOnInterim?: boolean;
 };
 
+// The upstream MCP result omits the wake reason. Keep it local to this wait, including
+// for a question or submitted output that settles the wait while its run is still active.
+export const AtumWaitCapture = Context.Reference<
+  { result?: AtumThreadManagementWaitResult } | undefined
+>("t3/atum/WaitCapture", { defaultValue: () => undefined });
+
 export const didWakeOnInterim = (
   result: ThreadManagementService.ThreadManagementWaitResult,
 ): boolean => (result as AtumThreadManagementWaitResult).wokeOnInterim === true;
@@ -274,8 +280,7 @@ export const wrapThreadManagementServiceForAtum = <E, R>(
               (stored) =>
                 stored.event.type !== "run.updated" ||
                 stored.event.payload.id === targetRunId ||
-                (input.runId === undefined &&
-                  stored.event.payload.ordinal < selectedRun.ordinal) ||
+                (input.runId === undefined && stored.event.payload.ordinal < selectedRun.ordinal) ||
                 stored.event.payload.restartContinuationOfRunId !== undefined,
             ),
           ),
@@ -300,7 +305,13 @@ export const wrapThreadManagementServiceForAtum = <E, R>(
           Effect.flatMap(AtumWakeOnInterimAfterPosition, (wakeAfterPosition) =>
             wakeAfterPosition === undefined || input.untilDelegatedWorkSettled === true
               ? base.waitForThread(input)
-              : waitWithInterim(input, wakeAfterPosition),
+              : waitWithInterim(input, wakeAfterPosition).pipe(
+                  Effect.tap((result) =>
+                    Effect.map(AtumWaitCapture, (capture) => {
+                      if (capture) capture.result = result;
+                    }),
+                  ),
+                ),
           ),
       });
     }),

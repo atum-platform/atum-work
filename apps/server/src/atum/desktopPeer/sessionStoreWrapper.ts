@@ -43,7 +43,7 @@ export const AtumPendingNativeForwardConsent = Context.Reference<string | undefi
  * Forces a renewable sliding TTL window on `SessionStore.issue` for Desktop Peer DPoP exchanges
  * while keeping upstream `EnvironmentAuth.ts` untouched.
  */
-export const AtumForceRenewableSession = Context.Reference<Duration.Input | undefined>(
+export const AtumForceRenewableSession = Context.Reference<Duration.Duration | undefined>(
   "t3/atum/desktopPeer/ForceRenewableSession",
   { defaultValue: () => undefined },
 );
@@ -74,64 +74,12 @@ const readNativeForwardConsentFromClient = (client: unknown): string | undefined
   return typeof value === "string" ? value : undefined;
 };
 
-const withNativeForwardConsentRepository = <E, R>(
-  baseLayer: Layer.Layer<AuthSessions.AuthSessionRepository, E, R>,
-) =>
-  Layer.effect(
-    AuthSessions.AuthSessionRepository,
-    Effect.gen(function* () {
-      const repo = yield* AuthSessions.AuthSessionRepository;
-      const sql = yield* SqlClient.SqlClient;
-      const persistConsent = (sessionId: AuthSessionId, consent: string | undefined) =>
-        consent === undefined
-          ? Effect.void
-          : sql`
-              UPDATE auth_sessions
-              SET native_forward_consent = ${consent}
-              WHERE session_id = ${sessionId}
-            `.pipe(Effect.asVoid, Effect.orDie);
-      const readConsent = (sessionId: AuthSessionId) =>
-        sql<{ readonly nativeForwardConsent: string | null }>`
-          SELECT native_forward_consent AS nativeForwardConsent
-          FROM auth_sessions
-          WHERE session_id = ${sessionId}
-          LIMIT 1
-        `.pipe(
-          Effect.map((rows) => rows[0]?.nativeForwardConsent ?? undefined),
-          Effect.orElseSucceed(() => undefined),
-        );
-      return AuthSessions.AuthSessionRepository.of({
-        ...repo,
-        create: (input) =>
-          Effect.gen(function* () {
-            const pending = yield* AtumPendingNativeForwardConsent;
-            const consent = readNativeForwardConsentFromClient(input.client) ?? pending;
-            const result = yield* repo.create(input);
-            yield* persistConsent(input.sessionId, consent);
-            return result;
-          }),
-        createReplacingActive: (input) =>
-          Effect.gen(function* () {
-            const pending = yield* AtumPendingNativeForwardConsent;
-            const consent = readNativeForwardConsentFromClient(input.session.client) ?? pending;
-            const result = yield* repo.createReplacingActive(input);
-            yield* persistConsent(input.session.sessionId, consent);
-            return result;
-          }),
-        getById: (input) =>
-          Effect.gen(function* () {
-            const row = yield* repo.getById(input);
-            if (Option.isNone(row)) return row;
-            const consent = yield* readConsent(input.sessionId);
-            if (consent === undefined) return row;
-            return Option.some({
-              ...row.value,
-              client: { ...row.value.client, nativeForwardConsent: consent },
-            });
-          }),
-      });
-    }),
-  ).pipe(Layer.provide(baseLayer));
+// SessionStore.layer closes over its own repository and strips non-contract client metadata.
+// Capture consent on the same verification that authenticates the MCP request.
+export const AtumVerifiedConsent = Context.Reference<{ value?: string } | undefined>(
+  "t3/atum/desktopPeer/VerifiedConsent",
+  { defaultValue: () => undefined },
+);
 
 /**
  * Wraps upstream `SessionStore.layer` with Atum desktop-peer lifecycle admission/binding/revocation
@@ -139,15 +87,8 @@ const withNativeForwardConsentRepository = <E, R>(
  * byte-identical to `v0.1.17`.
  */
 export const wrapSessionStoreForAtum = <E, R>(
-  baseLayer: Layer.Layer<
-    SessionStore.SessionStore | AuthSessions.AuthSessionRepository,
-    E,
-    R
-  >,
+  baseLayer: Layer.Layer<SessionStore.SessionStore | AuthSessions.AuthSessionRepository, E, R>,
 ) => {
-  const authSessionsWrapped = withNativeForwardConsentRepository(AuthSessions.layer);
-  const baseWithConsentRepo = baseLayer.pipe(Layer.provideMerge(authSessionsWrapped));
-
   return Layer.effectContext(
     Effect.gen(function* () {
       const base = yield* SessionStore.SessionStore;
@@ -212,29 +153,27 @@ export const wrapSessionStoreForAtum = <E, R>(
           Effect.withSpan("DesktopPeerSessionManager.reconcileDesktopPeers"),
         );
 
-      const hydrateNativeForwardConsent = <
-        T extends { readonly sessionId: AuthSessionId; readonly client: object },
-      >(
-        verified: T,
-      ): Effect.Effect<T> =>
-        readNativeForwardConsentFromClient(verified.client) !== undefined
-          ? Effect.succeed(verified)
-          : authSessions.getById({ sessionId: verified.sessionId }).pipe(
-              Effect.map((row) => {
-                const consent = Option.isSome(row)
-                  ? readNativeForwardConsentFromClient(row.value.client)
-                  : undefined;
-                if (!consent) return verified;
-                return {
-                  ...verified,
-                  client: {
-                    ...verified.client,
-                    nativeForwardConsent: consent,
-                  },
-                };
-              }),
-              Effect.orElseSucceed(() => verified),
-            );
+      const hydrateNativeForwardConsent = Effect.fnUntraced(function* (
+        verified: Effect.Success<ReturnType<typeof base.verify>>,
+      ) {
+        if (verified.subject !== "mcp-client") return verified;
+        const { sessionId } = verified;
+        const [row] = yield* sql<{ readonly native_forward_consent: string | null }>`
+          SELECT native_forward_consent FROM auth_sessions WHERE session_id = ${sessionId}
+        `.pipe(
+          Effect.mapError(
+            (cause) => new SessionStore.SessionCredentialVerificationError({ sessionId, cause }),
+          ),
+        );
+        const consent = row?.native_forward_consent;
+        if (!consent) return verified;
+        const capture = yield* AtumVerifiedConsent;
+        if (capture) capture.value = consent;
+        return {
+          ...verified,
+          client: { ...verified.client, nativeForwardConsent: consent },
+        };
+      });
 
       const wrappedSessions = SessionStore.SessionStore.of({
         ...base,
@@ -246,7 +185,7 @@ export const wrapSessionStoreForAtum = <E, R>(
             const consent = readNativeForwardConsentFromClient(input?.client) ?? pendingConsent;
             const effectiveInput =
               forcedRenewableTtl !== undefined && input !== undefined
-                ? { ...input, renewable: true, ttl: forcedRenewableTtl }
+                ? { ...input, renewalWindow: forcedRenewableTtl }
                 : input;
             const persistConsent = (sessionId: AuthSessionId) =>
               consent === undefined
@@ -258,43 +197,42 @@ export const wrapSessionStoreForAtum = <E, R>(
                   `.pipe(
                     Effect.asVoid,
                     Effect.mapError(
-                      (cause) =>
-                        new SessionStore.SessionCredentialIssueError({ sessionId, cause }),
+                      (cause) => new SessionStore.SessionCredentialIssueError({ sessionId, cause }),
                     ),
                   );
             const runIssue = base
-              .issue(effectiveInput as Parameters<typeof base.issue>[0])
+              .issue(effectiveInput)
               .pipe(Effect.tap((issued) => persistConsent(issued.sessionId)));
-            if (grantId === undefined) {
+            if (grantId === undefined && consent === undefined) {
               return yield* runIssue;
             }
             // Atomic bind: session creation and desktop-peer grant binding share one SQLite
             // transaction so an unbindable/unknown grant never leaves an active session row.
             return yield* runIssue.pipe(
               Effect.tap((issued) =>
-                desktopPeers.bindSession(grantId, issued.sessionId).pipe(
-                  Effect.mapError(
-                    (cause) =>
-                      new SessionStore.SessionCredentialIssueError({
-                        sessionId: issued.sessionId,
-                        cause,
-                      }),
-                  ),
-                ),
+                grantId === undefined
+                  ? Effect.void
+                  : desktopPeers.bindSession(grantId, issued.sessionId).pipe(
+                      Effect.mapError(
+                        (cause) =>
+                          new SessionStore.SessionCredentialIssueError({
+                            sessionId: issued.sessionId,
+                            cause,
+                          }),
+                      ),
+                    ),
               ),
               sql.withTransaction,
               Effect.mapError((cause) =>
                 cause instanceof SessionStore.SessionCredentialIssueError
                   ? cause
                   : new SessionStore.SessionCredentialIssueError({
-                      sessionId: ("pending" as unknown) as AuthSessionId,
                       cause,
                     }),
               ),
             );
           }),
-        verify: (token) =>
-          base.verify(token).pipe(Effect.flatMap(hydrateNativeForwardConsent)),
+        verify: (token) => base.verify(token).pipe(Effect.flatMap(hydrateNativeForwardConsent)),
         streamChanges: Stream.merge(
           base.streamChanges,
           Stream.fromPubSub(forcedInvalidations).pipe(
@@ -313,37 +251,22 @@ export const wrapSessionStoreForAtum = <E, R>(
                 Stream.runHead,
                 Effect.asVoid,
               );
-              return yield* Effect.raceFirst(
-                base.awaitInvalidation(sessionId, options),
-                forced,
-              );
+              return yield* Effect.raceFirst(base.awaitInvalidation(sessionId, options), forced);
             }),
           ),
         renew: (token, input) =>
           Effect.gen(function* () {
             const verifiedSession = yield* base.verify(token).pipe(
               Effect.map((s) => ({ sessionId: s.sessionId, subject: s.subject })),
-              Effect.catchTag("SessionTokenExpiredError", () =>
-                Effect.sync(() => {
-                  const parts = token.split(".");
-                  if (parts.length < 2) return undefined;
-                  try {
-                    const parsed = JSON.parse(
-                      Buffer.from(parts[0]!, "base64url").toString("utf8"),
-                    ) as { readonly sid?: string; readonly sub?: string };
-                    if (typeof parsed.sid === "string" && typeof parsed.sub === "string") {
-                      return {
-                        sessionId: parsed.sid as AuthSessionId,
-                        subject: parsed.sub,
-                      };
-                    }
-                  } catch {
-                    return undefined;
-                  }
-                  return undefined;
-                }),
+              Effect.catchTag("SessionTokenExpiredError", ({ sessionId }) =>
+                authSessions.getById({ sessionId }).pipe(
+                  Effect.map((row) => Option.getOrUndefined(row)),
+                  Effect.mapError(
+                    (cause) =>
+                      new SessionStore.SessionCredentialVerificationError({ sessionId, cause }),
+                  ),
+                ),
               ),
-              Effect.orElseSucceed(() => undefined),
             );
             const peerRef =
               verifiedSession !== undefined &&
@@ -397,9 +320,7 @@ export const wrapSessionStoreForAtum = <E, R>(
               .renew(token, { ...input, consumeProof: guardedConsumeProof })
               .pipe(
                 Effect.catchCause((cause) =>
-                  peerFailure !== undefined
-                    ? Effect.fail(peerFailure)
-                    : Effect.failCause(cause),
+                  peerFailure !== undefined ? Effect.fail(peerFailure) : Effect.failCause(cause),
                 ),
               );
           }),
@@ -419,8 +340,5 @@ export const wrapSessionStoreForAtum = <E, R>(
         Context.add(DesktopPeerAuthority.DesktopPeerAuthority, desktopPeers),
       );
     }),
-  ).pipe(
-    Layer.provide(baseWithConsentRepo),
-    Layer.provide(DesktopPeerAuthority.layer),
-  );
+  ).pipe(Layer.provide(baseLayer), Layer.provide(DesktopPeerAuthority.layer));
 };

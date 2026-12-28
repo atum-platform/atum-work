@@ -256,6 +256,7 @@ const make = Effect.gen(function* () {
       return Effect.forkIn(drain, scope).pipe(Effect.andThen(Deferred.await(first)));
     });
 
+  const grantRevoked = Symbol("grantRevoked");
   const bindGrant = Effect.fn("DesktopPeerAuthority.bindGrant")(function* <
     A extends { readonly id: string },
     E,
@@ -274,7 +275,8 @@ const make = Effect.gen(function* () {
       const grant = yield* issueGrant;
       // Re-check after issueGrant (which yields before INSERT) to close the revokeMatching TOCTOU window.
       if (removed.has(binding.assertionId) || noticeEndsBinding(binding)) {
-        return Option.none();
+        // A successful None here would commit the unbound pairing link.
+        return yield* Effect.fail(grantRevoked);
       }
       yield* sql`
         INSERT INTO atum_desktop_peer_bindings ${sql.insert({
@@ -299,6 +301,10 @@ const make = Effect.gen(function* () {
       return Option.some(grant);
     }).pipe(
       sql.withTransaction,
+      Effect.catchIf(
+        (error): error is typeof grantRevoked => error === grantRevoked,
+        () => Effect.succeedNone,
+      ),
       Effect.tap((issued) =>
         Effect.sync(() => {
           if (Option.isSome(issued)) {
@@ -387,10 +393,7 @@ const make = Effect.gen(function* () {
     const key = noticeKey(notice);
     const prev = notices.get(key);
     notices.delete(key);
-    notices.set(
-      key,
-      prev !== undefined && prev.issuedBefore > notice.issuedBefore ? prev : notice,
-    );
+    notices.set(key, prev !== undefined && prev.issuedBefore > notice.issuedBefore ? prev : notice);
     while (notices.size > MAX_RETAINED_NOTICES) {
       const oldest = notices.keys().next().value;
       if (oldest === undefined) break;

@@ -46,8 +46,10 @@ export interface AtumThreadLaunchInitialMessage
   readonly activePanelContext?: ActivePanelContext | undefined;
 }
 
-export interface AtumThreadLaunchInput
-  extends Omit<ThreadLaunchService.ThreadLaunchInput, "initialMessage"> {
+export interface AtumThreadLaunchInput extends Omit<
+  ThreadLaunchService.ThreadLaunchInput,
+  "initialMessage"
+> {
   readonly hidden?: boolean;
   readonly unattended?: true;
   readonly cloudBrowserRelay?: true;
@@ -242,7 +244,10 @@ export const wrapThreadLaunchServiceForAtum = <E, R>(
             );
           }
           // Fresh realpath check on every candidate worktree path (Wave 5 safety invariant).
-          if (request.workspaceStrategy.type === "worktree" && "path" in request.workspaceStrategy) {
+          if (
+            request.workspaceStrategy.type === "worktree" &&
+            "path" in request.workspaceStrategy
+          ) {
             const candidate = (request.workspaceStrategy as { readonly path?: unknown }).path;
             if (typeof candidate === "string") {
               yield* assertPathInsideCompanyRoot(
@@ -314,6 +319,16 @@ export const wrapThreadLaunchServiceForAtum = <E, R>(
               ),
               Effect.mapError(mapError(request, "provision-worktree", result.threadId)),
             );
+          }
+          if (result.resumed) {
+            const folder = committedThread.worktreePath;
+            if (folder === null) return result;
+            const fs = Context.get(workStarterServices, FileSystem.FileSystem);
+            const path = Context.get(workStarterServices, Path.Path);
+            const exists = yield* fs
+              .exists(path.join(folder, workStarter.relativePath))
+              .pipe(Effect.mapError(mapError(request, "provision-worktree", result.threadId)));
+            if (!exists) return result;
           }
           // Capture starter metadata strictly after atomic starter creation succeeds so failed
           // launches never emit dangling panel open requests.

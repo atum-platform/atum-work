@@ -744,7 +744,10 @@ export class WorkPanelService extends Context.Service<
 
 const make = Effect.fn("WorkPanelService.make")(function* (sql: SqlClient.SqlClient | undefined) {
   const legacyPanelByThreadId = new Map<ThreadId, ActivePanelContext>();
-  const memoryStateByThreadId = new Map<ThreadId, ThreadWorkspaceState>();
+  const memoryStateByThreadId = new Map<
+    ThreadId,
+    { state: ThreadWorkspaceState; json?: string | undefined }
+  >();
   const presenceByThreadId = new Map<ThreadId, Map<string, WorkPanelPresence>>();
   const activeTurnConnectionByThreadId = new Map<ThreadId, string>();
   const disconnectedTurnConnections = new Set<string>();
@@ -797,9 +800,9 @@ const make = Effect.fn("WorkPanelService.make")(function* (sql: SqlClient.SqlCli
     }
   };
 
-  const setMemoryState = (threadId: ThreadId, state: ThreadWorkspaceState) => {
+  const setMemoryState = (threadId: ThreadId, state: ThreadWorkspaceState, json?: string) => {
     memoryStateByThreadId.delete(threadId);
-    memoryStateByThreadId.set(threadId, state);
+    memoryStateByThreadId.set(threadId, { state, json });
     if (memoryStateByThreadId.size > MAX_TRACKED_THREADS) {
       for (const oldest of memoryStateByThreadId.keys()) {
         memoryStateByThreadId.delete(oldest);
@@ -812,14 +815,13 @@ const make = Effect.fn("WorkPanelService.make")(function* (sql: SqlClient.SqlCli
     threadId: ThreadId,
   ): Effect.Effect<ThreadWorkspaceState | undefined> => {
     if (sql === undefined) {
-      return Effect.sync(() => memoryStateByThreadId.get(threadId));
+      return Effect.sync(() => memoryStateByThreadId.get(threadId)?.state);
     }
     const cached = memoryStateByThreadId.get(threadId);
-    // Validate revision in SQLite while skipping 64 KiB JSON transfer/parse on cache hit.
-    // Preserves SQLite soft-delete trigger consistency and cross-instance CAS correctness.
-    const cachedRevision = cached?.revision ?? -1;
-    return sql<{ readonly revision: number; readonly state_json: string | null }>`
-        SELECT revision, CASE WHEN revision = ${cachedRevision} THEN NULL ELSE state_json END AS state_json
+    // A deleted and restored thread can reuse a revision. Only reuse parsed state
+    // when the persisted bytes still match, including after a rolled-back rename.
+    return sql<{ readonly revision: number; readonly state_json: string }>`
+        SELECT revision, state_json
         FROM work_thread_view_state
         WHERE thread_id = ${threadId}
       `.pipe(
@@ -829,13 +831,9 @@ const make = Effect.fn("WorkPanelService.make")(function* (sql: SqlClient.SqlCli
           memoryStateByThreadId.delete(threadId);
           return undefined;
         }
-        if (cached !== undefined && row.revision === cached.revision && row.state_json === null) {
-          setMemoryState(threadId, cached);
-          return cached;
-        }
-        if (row.state_json === null) {
-          memoryStateByThreadId.delete(threadId);
-          return undefined;
+        if (cached && row.revision === cached.state.revision && row.state_json === cached.json) {
+          setMemoryState(threadId, cached.state, cached.json);
+          return cached.state;
         }
         let parsed: unknown;
         try {
@@ -853,10 +851,15 @@ const make = Effect.fn("WorkPanelService.make")(function* (sql: SqlClient.SqlCli
           ...decoded.value,
           revision: row.revision,
         };
-        setMemoryState(threadId, hydrated);
+        setMemoryState(threadId, hydrated, row.state_json);
         return hydrated;
       }),
-      Effect.catch(() => Effect.sync(() => memoryStateByThreadId.get(threadId))),
+      Effect.catch(() =>
+        Effect.sync(() => {
+          memoryStateByThreadId.delete(threadId);
+          return undefined;
+        }),
+      ),
     );
   };
 
@@ -897,7 +900,7 @@ const make = Effect.fn("WorkPanelService.make")(function* (sql: SqlClient.SqlCli
       Effect.map((rows) => {
         const saved = rows.length === 1;
         if (saved) {
-          setMemoryState(threadId, state);
+          setMemoryState(threadId, state, json);
         } else {
           memoryStateByThreadId.delete(threadId);
         }

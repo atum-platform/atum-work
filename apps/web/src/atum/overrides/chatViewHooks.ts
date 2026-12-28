@@ -51,7 +51,7 @@ export function useAtumWorkPanelSubscription(routeThreadDetailRef: ScopedThreadR
   const workPanelEnvironmentId = routeThreadDetailRef?.environmentId ?? null;
   const workPanelThreadId = routeThreadDetailRef?.threadId ?? null;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribes to the dedicated Work panel stream to forward Work panel open/rename events into the right panel store.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (workPanelEnvironmentId === null || workPanelThreadId === null) return;
     const targetRef = scopeThreadRef(workPanelEnvironmentId, workPanelThreadId);
     return subscribeWorkPanelStream(targetRef, (state) => {

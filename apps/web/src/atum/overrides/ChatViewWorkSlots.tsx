@@ -8,7 +8,9 @@ import { PeerMachineStatus, WorkMachinePicker } from "../WorkMachinePicker";
 import { WorkSessionChips } from "../WorkSessionChips";
 import { WorkThreadDetailsPanel } from "../WorkThreadDetailsPanel";
 
-const LazyWorkPet = lazy(() => import("../WorkPet").then((module) => ({ default: module.WorkPet })));
+const LazyWorkPet = lazy(() =>
+  import("../WorkPet").then((module) => ({ default: module.WorkPet })),
+);
 
 export { PeerMachineStatus, WorkSessionChips, WorkThreadDetailsPanel };
 
@@ -53,9 +55,7 @@ export function AtumWorkProjectSlot({
 }) {
   return (
     <div
-      ref={(el) => {
-        setSlot(el);
-      }}
+      ref={setSlot}
       className="flex min-w-20 shrink-[999] items-center @max-[26rem]/composer-surface:flex-1"
       data-atum-work-project-row=""
     />
@@ -73,9 +73,7 @@ export function AtumWorkMachinePickerStrip(props: {
         <WorkMachinePicker
           environments={props.environments}
           activeEnvironmentId={props.activeEnvironmentId}
-          {...(props.onEnvironmentChange
-            ? { onEnvironmentChange: props.onEnvironmentChange }
-            : {})}
+          {...(props.onEnvironmentChange ? { onEnvironmentChange: props.onEnvironmentChange } : {})}
         />
       </ComposerSurface.ContextStrip>
     </div>

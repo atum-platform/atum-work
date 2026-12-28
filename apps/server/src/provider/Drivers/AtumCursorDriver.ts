@@ -3,51 +3,34 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as CursorAgentSdk from "@t3tools/provider-cursor/server/CursorAgentSdk";
 import { CursorDriver } from "@t3tools/provider-cursor/server";
-import {
-  prependAppContext,
-  type ProviderAdapterAppContextEntry,
-} from "@t3tools/shared/workInstructions";
+import { prependWorkAppContext } from "./workProviderContext.ts";
 import { readAtumMcpSessionMeta, workMcpServerName } from "@t3tools/shared/workMcpSession";
 import { workInstructionText } from "@t3tools/shared/workToolNames";
 import * as Effect from "effect/Effect";
 
-const prependWorkAppContext = <
-  T extends {
-    readonly message: ProviderAdapter.ProviderAdapterTurnMessage;
-    readonly appContext?: ReadonlyArray<ProviderAdapterAppContextEntry> | undefined;
-  },
->(
-  input: T,
-): T => {
-  if (
-    input.appContext === undefined ||
-    input.appContext.length === 0 ||
-    input.message.text.trimStart().startsWith("/")
-  ) {
-    return input;
-  }
-  return {
-    ...input,
-    message: {
-      ...input.message,
-      text: prependAppContext(input.message.text, input.appContext, {
-        rawText: input.message.text,
-      }),
-    },
-    appContext: undefined,
-  };
-};
-
-const rewriteCursorRuntimePrompt = (
+// User text, paths and attachment names can contain literal T3 tool names.
+// The Cursor adapter only sends first-party instructions on a fresh/changed turn.
+export const rewriteCursorRuntimePrompt = (
   text: string,
   meta: ReturnType<typeof readAtumMcpSessionMeta>,
 ): string => {
-  let next = meta.workPresentation ? workInstructionText(text) : text;
-  const custom = meta.agentInstructions?.trim();
-  if (custom && !next.includes(custom)) {
-    next = `${next}\n\n<user_agent_instructions>\n${custom}\n</user_agent_instructions>`;
-  }
-  return next;
+  const rewrite = (block: string) => (meta.workPresentation ? workInstructionText(block) : block);
+  const prompt = text.replace(
+    /^<t3_code(?:_orchestration)?_instructions>[\s\S]*?<\/t3_code(?:_orchestration)?_instructions>(?=\s*<user_request>)/u,
+    rewrite,
+  );
+  return prompt.replace(
+    /<runtime_info>In case you're asked: you are running in T3 Code through the Cursor harness[^\n]*?<\/runtime_info>/u,
+    (block) => {
+      const custom = meta.agentInstructions?.trim();
+      return custom
+        ? rewrite(block) +
+            "\n\n<user_agent_instructions>\n" +
+            custom +
+            "\n</user_agent_instructions>"
+        : rewrite(block);
+    },
+  );
 };
 
 export const wrapCursorSdkRunnerForAtum = (
@@ -81,14 +64,21 @@ export const wrapCursorSdkRunnerForAtum = (
     return {
       ...session,
       send: (sendInput) => {
-        const nextSendInput =
-          typeof sendInput.message === "string"
-            ? {
-                ...sendInput,
-                message: rewriteCursorRuntimePrompt(sendInput.message, meta),
-              }
-            : sendInput;
-        return session.send(nextSendInput);
+        const original = sendInput.message;
+        const message =
+          typeof original === "string"
+            ? rewriteCursorRuntimePrompt(original, meta)
+            : { ...original, text: rewriteCursorRuntimePrompt(original.text, meta) };
+        const servers = sendInput.options?.mcpServers;
+        if (serverName !== "t3-code" && servers && "t3-code" in servers) {
+          const { "t3-code": builtin, ...others } = servers;
+          return session.send({
+            ...sendInput,
+            message,
+            options: { ...sendInput.options, mcpServers: { ...others, [serverName]: builtin } },
+          });
+        }
+        return session.send({ ...sendInput, message });
       },
     };
   }),

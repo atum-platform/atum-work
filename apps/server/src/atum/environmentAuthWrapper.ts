@@ -26,9 +26,7 @@ import * as SessionStore from "../auth/SessionStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ManagedLimits from "../policy/managedLimits.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
-import {
-  MCP_APPROVAL_SUBJECT_PREFIX,
-} from "../persistence/AuthPairingLinks.ts";
+import { MCP_APPROVAL_SUBJECT_PREFIX } from "../persistence/AuthPairingLinks.ts";
 import { requestUrl } from "../requestUrl.ts";
 import { getActiveCompanyMode } from "./company/companyMode.ts";
 import {
@@ -46,6 +44,7 @@ import {
   AtumForceRenewableSession,
   AtumPendingDesktopPeerGrantId,
   AtumPendingNativeForwardConsent,
+  AtumVerifiedConsent,
   DesktopPeerSessionManager,
   wrapSessionStoreForAtum,
   type AuthClientMetadataWithConsent,
@@ -84,8 +83,7 @@ const isLoopbackDesktopBootstrapAllowedHttpRoute = (
   const url = requestUrl(request);
   if (Option.isNone(url)) return false;
   return (
-    url.value.pathname === "/api/connect/link-state" ||
-    url.value.pathname === "/api/auth/sessions"
+    url.value.pathname === "/api/connect/link-state" || url.value.pathname === "/api/auth/sessions"
   );
 };
 
@@ -106,7 +104,28 @@ export const wrapEnvironmentAuthForAtum = <E, R>(
   _baseLayer?: Layer.Layer<EnvironmentAuth.EnvironmentAuth, E, R>,
 ) => {
   const sessionStoreWrapped = wrapSessionStoreForAtum(SessionStore.layer);
-  const authBaseLayer = Layer.effect(EnvironmentAuth.EnvironmentAuth, EnvironmentAuth.make).pipe(
+  const makeAuth = Effect.gen(function* () {
+    if ((yield* getActiveCompanyMode) === null) return yield* EnvironmentAuth.make;
+    const grants = yield* PairingGrantStore.PairingGrantStore;
+    // Check the actual consumed subject, including grants issued after startup cleanup.
+    // A loopback address alone does not authorize a remote pairing grant.
+    return yield* EnvironmentAuth.make.pipe(
+      Effect.provideService(PairingGrantStore.PairingGrantStore, {
+        ...grants,
+        consume: (credential, input) =>
+          grants
+            .consume(credential, input)
+            .pipe(
+              Effect.flatMap((grant) =>
+                isCompanyDisallowedRemoteSubject(grant.subject)
+                  ? Effect.fail(new PairingGrantStore.UnavailableBootstrapCredentialError({}))
+                  : Effect.succeed(grant),
+              ),
+            ),
+      }),
+    );
+  });
+  const authBaseLayer = Layer.effect(EnvironmentAuth.EnvironmentAuth, makeAuth).pipe(
     Layer.provideMerge(PairingGrantStore.layer),
     Layer.provideMerge(sessionStoreWrapped),
     Layer.provideMerge(EnvironmentAuthPolicy.layer),
@@ -214,7 +233,8 @@ export const wrapEnvironmentAuthForAtum = <E, R>(
           .grantOfCredential(credential)
           .pipe(
             Effect.mapError(
-              (cause) => new EnvironmentAuth.ServerAuthBootstrapCredentialValidationError({ cause }),
+              (cause) =>
+                new EnvironmentAuth.ServerAuthBootstrapCredentialValidationError({ cause }),
             ),
           );
         if (grantId !== undefined) yield* requireDesktopPeer({ grantId }, "redeem");
@@ -340,30 +360,28 @@ export const wrapEnvironmentAuthForAtum = <E, R>(
           }
           return yield* gateDesktopPeer(session, request, "ws");
         }),
-        createBrowserSession: Effect.fn("EnvironmentAuth.atum.createBrowserSession")(function* (
-          credential,
-          requestMetadata,
-          previousSessionToken,
-        ) {
-          if (
-            companyModeActive !== null &&
-            requestMetadata.ipAddress !== undefined &&
-            !isLocalLoopbackHost(requestMetadata.ipAddress)
-          ) {
-            return yield* new EnvironmentAuth.ServerAuthInvalidCredentialError({
-              diagnostic: "Remote client sessions cannot be minted in company mode.",
-            });
-          }
-          const desktopPeerGrantId = yield* admitDesktopPeerGrant(credential);
-          if (companyModeActive !== null && desktopPeerGrantId !== undefined) {
-            return yield* new EnvironmentAuth.ServerAuthInvalidCredentialError({
-              diagnostic: "Remote client sessions cannot be minted in company mode.",
-            });
-          }
-          return yield* base
-            .createBrowserSession(credential, requestMetadata, previousSessionToken)
-            .pipe(Effect.provideService(AtumPendingDesktopPeerGrantId, desktopPeerGrantId));
-        }),
+        createBrowserSession: Effect.fn("EnvironmentAuth.atum.createBrowserSession")(
+          function* (credential, requestMetadata, previousSessionToken) {
+            if (
+              companyModeActive !== null &&
+              requestMetadata.ipAddress !== undefined &&
+              !isLocalLoopbackHost(requestMetadata.ipAddress)
+            ) {
+              return yield* new EnvironmentAuth.ServerAuthInvalidCredentialError({
+                diagnostic: "Remote client sessions cannot be minted in company mode.",
+              });
+            }
+            const desktopPeerGrantId = yield* admitDesktopPeerGrant(credential);
+            if (companyModeActive !== null && desktopPeerGrantId !== undefined) {
+              return yield* new EnvironmentAuth.ServerAuthInvalidCredentialError({
+                diagnostic: "Remote client sessions cannot be minted in company mode.",
+              });
+            }
+            return yield* base
+              .createBrowserSession(credential, requestMetadata, previousSessionToken)
+              .pipe(Effect.provideService(AtumPendingDesktopPeerGrantId, desktopPeerGrantId));
+          },
+        ),
         exchangeBootstrapCredentialForAccessToken: Effect.fn(
           "EnvironmentAuth.atum.exchangeBootstrapCredentialForAccessToken",
         )(function* (credential, requestedScopes, requestMetadata, input) {
@@ -416,47 +434,44 @@ export const wrapEnvironmentAuthForAtum = <E, R>(
                 "so this server cannot issue T3 Connect client credentials in company mode",
               )
             : base.issueConnectCredential(input),
-        approveConnectDevice: Effect.fn("EnvironmentAuth.atum.approveConnectDevice")(function* (
-          pairingLinkId,
-        ) {
-          return companyModeActive !== null
-            ? false
-            : yield* base.approveConnectDevice(pairingLinkId);
-        }),
-        authenticateMcpClient: Effect.fn("EnvironmentAuth.atum.authenticateMcpClient")(function* (
-          request,
-        ) {
-          if (companyModeActive !== null) {
-            return yield* new EnvironmentAuth.ServerAuthInvalidCredentialError({
-              diagnostic: "MCP client sessions are not served in company mode.",
-            });
-          }
-          const client = yield* base.authenticateMcpClient(request);
-          const token = parseBearerHeader(request);
-          if (token === null) return client;
-          const verified = yield* sessions
-            .verify(token)
-            .pipe(Effect.orElseSucceed(() => undefined));
-          const consent = (verified?.client as AuthClientMetadataWithConsent | undefined)
-            ?.nativeForwardConsent;
-          return consent
-            ? ({
-                ...client,
-                nativeForwardConsent: consent,
-              } as typeof client & { readonly nativeForwardConsent: string })
-            : client;
-        }),
-        issueMcpClientSession: Effect.fn("EnvironmentAuth.atum.issueMcpClientSession")(function* (
-          input,
-        ) {
-          const consentHook = yield* AtumMcpExchangeConsentHook;
-          const hookConsent = consentHook === undefined ? undefined : yield* consentHook();
-          const nativeForwardConsent =
-            (input.client as AuthClientMetadataWithConsent).nativeForwardConsent ?? hookConsent;
-          return yield* base
-            .issueMcpClientSession(input)
-            .pipe(Effect.provideService(AtumPendingNativeForwardConsent, nativeForwardConsent));
-        }),
+        approveConnectDevice: Effect.fn("EnvironmentAuth.atum.approveConnectDevice")(
+          function* (pairingLinkId) {
+            return companyModeActive !== null
+              ? false
+              : yield* base.approveConnectDevice(pairingLinkId);
+          },
+        ),
+        authenticateMcpClient: Effect.fn("EnvironmentAuth.atum.authenticateMcpClient")(
+          function* (request) {
+            if (companyModeActive !== null) {
+              return yield* new EnvironmentAuth.ServerAuthInvalidCredentialError({
+                diagnostic: "MCP client sessions are not served in company mode.",
+              });
+            }
+            const capture: { value?: string } = {};
+            const client = yield* base
+              .authenticateMcpClient(request)
+              .pipe(Effect.provideService(AtumVerifiedConsent, capture));
+            const consent = capture.value;
+            return consent
+              ? ({
+                  ...client,
+                  nativeForwardConsent: consent,
+                } as typeof client & { readonly nativeForwardConsent: string })
+              : client;
+          },
+        ),
+        issueMcpClientSession: Effect.fn("EnvironmentAuth.atum.issueMcpClientSession")(
+          function* (input) {
+            const consentHook = yield* AtumMcpExchangeConsentHook;
+            const hookConsent = consentHook === undefined ? undefined : yield* consentHook();
+            const nativeForwardConsent =
+              (input.client as AuthClientMetadataWithConsent).nativeForwardConsent ?? hookConsent;
+            return yield* base
+              .issueMcpClientSession(input)
+              .pipe(Effect.provideService(AtumPendingNativeForwardConsent, nativeForwardConsent));
+          },
+        ),
         consumeMcpApprovalCode: Effect.fn("EnvironmentAuth.atum.consumeMcpApprovalCode")(function* (
           code,
           access,
@@ -467,12 +482,14 @@ export const wrapEnvironmentAuthForAtum = <E, R>(
               reason: "unknown_or_used",
             });
           }
-          const peerGrantId = yield* desktopPeers.grantOfCredential(code.trim()).pipe(
-            Effect.mapError(
-              (cause) =>
-                new EnvironmentAuth.ServerAuthBootstrapCredentialValidationError({ cause }),
-            ),
-          );
+          const peerGrantId = yield* desktopPeers
+            .grantOfCredential(code.trim())
+            .pipe(
+              Effect.mapError(
+                (cause) =>
+                  new EnvironmentAuth.ServerAuthBootstrapCredentialValidationError({ cause }),
+              ),
+            );
           if (peerGrantId !== undefined) {
             return yield* new EnvironmentAuth.ServerAuthMcpApprovalCodeError({
               reason: "unknown_or_used",
@@ -482,13 +499,9 @@ export const wrapEnvironmentAuthForAtum = <E, R>(
         }),
       });
 
-      const baseContext = yield* Effect.context<
-        | SessionStore.SessionStore
-        | PairingGrantStore.PairingGrantStore
-        | DesktopPeerSessionManager
-        | DesktopPeerAuthority.DesktopPeerAuthority
-      >();
-      return baseContext.pipe(Context.add(EnvironmentAuth.EnvironmentAuth, wrapped));
+      // Only export the replacement. Re-exporting the entire ambient context also shadows
+      // unrelated services (including the HTTP client supplied by the transport).
+      return Context.make(EnvironmentAuth.EnvironmentAuth, wrapped);
     }),
   ).pipe(Layer.provideMerge(authBaseLayer));
 };

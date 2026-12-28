@@ -21,6 +21,7 @@ import { hasPendingAtumMigrations } from "./AtumMigrations/AtumMigrations.ts";
 import { missingDatabaseError } from "./databaseMigrationHead.ts";
 import { initializeV2Database } from "./initializeV2Database.ts";
 import * as ServerConfig from "../config.ts";
+import * as DesktopPeerAuthority from "../atum/desktopPeer/authority.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
 
 const WAL_SIZE_LIMIT_BYTES = 128 * 1024 * 1024;
@@ -112,6 +113,14 @@ const makeLayerSetup = <E, R>(mode: "server" | "cli", migrate: Effect.Effect<unk
         // Index builds sort the entire history. Let SQLite spill to disk on the writer worker.
         yield* sql`PRAGMA temp_store = FILE;`;
         yield* migrate;
+      }
+      // CLI auth uses upstream EnvironmentAuth.layerRuntime. Retire legacy peer rows before
+      // it lists them, without applying pending Atum migrations ahead of Desktop's snapshot.
+      if (mode === "cli" && (yield* hasPendingAtumMigrations())) {
+        yield* DesktopPeerAuthority.DesktopPeerAuthority.pipe(
+          Effect.flatMap((authority) => authority.revokeUnbound({ all: false })),
+          Effect.provide(DesktopPeerAuthority.layer),
+        );
       }
       yield* sql`PRAGMA temp_store = MEMORY;`;
       yield* sql`PRAGMA cache_size = -16000;`;

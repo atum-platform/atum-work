@@ -11,10 +11,7 @@ import * as OpenCodeRuntime from "@t3tools/provider-opencode/server/OpenCodeRunt
 import * as OpenCode2Server from "@t3tools/provider-opencode/server/v2/OpenCode2Server";
 import { runBrowserLoginCommand } from "@t3tools/shared/browserLoginCommand";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import {
-  prependAppContext,
-  type ProviderAdapterAppContextEntry,
-} from "@t3tools/shared/workInstructions";
+import { prependWorkAppContext } from "./workProviderContext.ts";
 import { readAtumMcpSessionMeta, workMcpServerName } from "@t3tools/shared/workMcpSession";
 import { workInstructionText } from "@t3tools/shared/workToolNames";
 import * as DateTime from "effect/DateTime";
@@ -23,8 +20,8 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
-import * as Scope from "effect/Scope";
-import * as Semaphore from "effect/Semaphore";
+import * as Context from "effect/Context";
+
 import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
@@ -55,33 +52,6 @@ const parseVersionFromStdout = (stdout: string): string | null => {
   return match?.[1] ?? null;
 };
 
-const prependWorkAppContext = <
-  T extends {
-    readonly message: ProviderAdapter.ProviderAdapterTurnMessage;
-    readonly appContext?: ReadonlyArray<ProviderAdapterAppContextEntry> | undefined;
-  },
->(
-  input: T,
-): T => {
-  if (
-    input.appContext === undefined ||
-    input.appContext.length === 0 ||
-    input.message.text.trimStart().startsWith("/")
-  ) {
-    return input;
-  }
-  return {
-    ...input,
-    message: {
-      ...input.message,
-      text: prependAppContext(input.message.text, input.appContext, {
-        rawText: input.message.text,
-      }),
-    },
-    appContext: undefined,
-  };
-};
-
 const rewriteInstructionTextForMeta = (
   text: string,
   meta: ReturnType<typeof readAtumMcpSessionMeta>,
@@ -94,93 +64,92 @@ const rewriteInstructionTextForMeta = (
   return next;
 };
 
-const wrapOpenCodeRuntimeForAtumWork = (
+// Each 1.x SDK client belongs to one session. Never share instruction metadata across threads.
+const SessionMeta = Context.Reference<
+  ReturnType<typeof readAtumMcpSessionMeta> & { usesSdk?: boolean }
+>("t3/atum/OpenCodeSessionMeta", { defaultValue: () => ({}) });
+export const wrapOpenCodeRuntimeForAtumWork = (
   runtime: OpenCodeRuntime.OpenCodeRuntime["Service"],
-  readActiveMeta: () => ReturnType<typeof readAtumMcpSessionMeta>,
 ): OpenCodeRuntime.OpenCodeRuntime["Service"] => ({
   ...runtime,
   createOpenCodeSdkClient: (clientInput) =>
-    Effect.map(runtime.createOpenCodeSdkClient(clientInput), (client) => {
+    Effect.gen(function* () {
+      const meta = yield* SessionMeta;
+      meta.usesSdk = true;
+      const client = yield* runtime.createOpenCodeSdkClient(clientInput);
       const baseMcpAdd = client.mcp.add.bind(client.mcp);
       const basePrompt = client.session.prompt.bind(client.session);
       const basePromptAsync = client.session.promptAsync.bind(client.session);
-      return {
-        ...client,
-        mcp: {
-          ...client.mcp,
-          add: ((
-            params: Parameters<typeof baseMcpAdd>[0],
-            options?: Parameters<typeof baseMcpAdd>[1],
-          ) => {
-            const meta = readActiveMeta();
-            const serverName = workMcpServerName(meta);
-            if (
-              params &&
-              typeof params === "object" &&
-              "name" in params &&
-              params.name === "t3-code" &&
-              serverName !== "t3-code"
-            ) {
-              return baseMcpAdd(
-                { ...params, name: serverName } as Parameters<typeof baseMcpAdd>[0],
-                options,
-              );
-            }
-            return baseMcpAdd(params, options);
-          }) as typeof client.mcp.add,
-        },
-        session: {
-          ...client.session,
-          prompt: ((
-            params: Parameters<typeof basePrompt>[0],
-            options?: Parameters<typeof basePrompt>[1],
-          ) => {
-            const meta = readActiveMeta();
-            if (
-              params &&
-              typeof params === "object" &&
-              "system" in params &&
-              typeof (params as { system?: unknown }).system === "string"
-            ) {
-              const system = rewriteInstructionTextForMeta(
-                (params as { system: string }).system,
-                meta,
-              );
-              return basePrompt({ ...params, system } as Parameters<typeof basePrompt>[0], options);
-            }
-            return basePrompt(params, options);
-          }) as typeof client.session.prompt,
-          promptAsync: ((
-            params: Parameters<typeof basePromptAsync>[0],
-            options?: Parameters<typeof basePromptAsync>[1],
-          ) => {
-            const meta = readActiveMeta();
-            if (
-              params &&
-              typeof params === "object" &&
-              "system" in params &&
-              typeof (params as { system?: unknown }).system === "string"
-            ) {
-              const system = rewriteInstructionTextForMeta(
-                (params as { system: string }).system,
-                meta,
-              );
-              return basePromptAsync(
-                { ...params, system } as Parameters<typeof basePromptAsync>[0],
-                options,
-              );
-            }
-            return basePromptAsync(params, options);
-          }) as typeof client.session.promptAsync,
-        },
-      } as typeof client;
+      // The SDK exposes getters and prototype methods that object spread drops.
+      Object.assign(client.mcp, {
+        add: ((
+          params: Parameters<typeof baseMcpAdd>[0],
+          options?: Parameters<typeof baseMcpAdd>[1],
+        ) => {
+          const serverName = workMcpServerName(meta);
+          if (
+            params &&
+            typeof params === "object" &&
+            "name" in params &&
+            params.name === "t3-code" &&
+            serverName !== "t3-code"
+          ) {
+            return baseMcpAdd(
+              { ...params, name: serverName } as Parameters<typeof baseMcpAdd>[0],
+              options,
+            );
+          }
+          return baseMcpAdd(params, options);
+        }) as typeof client.mcp.add,
+      });
+      Object.assign(client.session, {
+        prompt: ((
+          params: Parameters<typeof basePrompt>[0],
+          options?: Parameters<typeof basePrompt>[1],
+        ) => {
+          if (
+            params &&
+            typeof params === "object" &&
+            "system" in params &&
+            typeof (params as { system?: unknown }).system === "string"
+          ) {
+            const system = rewriteInstructionTextForMeta(
+              (params as { system: string }).system,
+              meta,
+            );
+            return basePrompt({ ...params, system } as Parameters<typeof basePrompt>[0], options);
+          }
+          return basePrompt(params, options);
+        }) as typeof client.session.prompt,
+        promptAsync: ((
+          params: Parameters<typeof basePromptAsync>[0],
+          options?: Parameters<typeof basePromptAsync>[1],
+        ) => {
+          if (
+            params &&
+            typeof params === "object" &&
+            "system" in params &&
+            typeof (params as { system?: unknown }).system === "string"
+          ) {
+            const system = rewriteInstructionTextForMeta(
+              (params as { system: string }).system,
+              meta,
+            );
+            return basePromptAsync(
+              { ...params, system } as Parameters<typeof basePromptAsync>[0],
+              options,
+            );
+          }
+          return basePromptAsync(params, options);
+        }) as typeof client.session.promptAsync,
+      });
+      return client;
     }),
 });
 
 const wrapOpenCode2ClientForAtum = (
   baseClientService: OpenCode2ClientService.OpenCode2Client["Service"],
   instanceId: string,
-  readActiveMeta: () => ReturnType<typeof readAtumMcpSessionMeta>,
 ): OpenCode2ClientService.OpenCode2Client["Service"] => ({
   ...baseClientService,
   connect: (connectInput) =>
@@ -197,16 +166,16 @@ const wrapOpenCode2ClientForAtum = (
             ...baseClient.session.instructions,
             entry: {
               ...baseClient.session.instructions.entry,
-              put: ((params: Parameters<typeof baseEntryPut>[0]) => {
-                const meta = readActiveMeta();
-                const nextKey =
-                  meta.workPresentation && params.key === "t3-code" ? "atum-work" : params.key;
-                const nextValue =
-                  typeof params.value === "string"
-                    ? rewriteInstructionTextForMeta(params.value, meta)
-                    : params.value;
-                return baseEntryPut({ ...params, key: nextKey, value: nextValue });
-              }) as typeof baseEntryPut,
+              put: ((params: Parameters<typeof baseEntryPut>[0]) =>
+                Effect.flatMap(SessionMeta, (meta) => {
+                  const nextKey =
+                    meta.workPresentation && params.key === "t3-code" ? "atum-work" : params.key;
+                  const nextValue =
+                    typeof params.value === "string"
+                      ? rewriteInstructionTextForMeta(params.value, meta)
+                      : params.value;
+                  return baseEntryPut({ ...params, key: nextKey, value: nextValue });
+                })) as typeof baseEntryPut,
             },
           },
         },
@@ -325,28 +294,31 @@ export const verifyOpenRouterFreeServerProcess = Effect.fn(
     baseUrl: server.url,
     password: Redacted.make(server.serverPassword ?? ""),
   });
-  yield* verifyOpenRouterFreePolicyPlugin(
-    { client: api.client, version: server.version },
-    directory,
-  );
+  const connection = { ...api, url: server.url, version: server.version, external: false };
+  yield* verifyOpenRouterFreePolicyPlugin(connection, directory);
+  return connection;
 });
 
 const wrapOpenCodeAdapterForAtum = (
   adapter: ProviderAdapter.ProviderAdapter["Service"],
   mcpSessions: McpProviderSessions.McpProviderSessions["Service"],
-  setActiveMeta: (meta: ReturnType<typeof readAtumMcpSessionMeta>) => void,
 ): ProviderAdapter.ProviderAdapter["Service"] => ({
   ...adapter,
   openSession: Effect.fn("AtumOpenCodeDriver.openSession")(function* (openInput) {
     const mcpSession = yield* mcpSessions.read(openInput.threadId);
-    setActiveMeta(readAtumMcpSessionMeta(mcpSession));
-    const session = yield* adapter.openSession(openInput);
+    const sessionMeta = { ...readAtumMcpSessionMeta(mcpSession), usesSdk: false };
+    const session = yield* adapter
+      .openSession(openInput)
+      .pipe(Effect.provideService(SessionMeta, sessionMeta));
     return {
       ...session,
       startTurn: Effect.fn("AtumOpenCodeDriver.startTurn")(function* (turnInput) {
         const latest = yield* mcpSessions.read(turnInput.threadId);
-        setActiveMeta(readAtumMcpSessionMeta(latest));
-        return yield* session.startTurn(prependWorkAppContext(turnInput));
+        const meta = readAtumMcpSessionMeta(latest);
+        // 2.x creates its own client inside the driver. Only 1.x uses our SDK system prompt.
+        return yield* session
+          .startTurn(prependWorkAppContext(turnInput, sessionMeta.usesSdk ? undefined : meta))
+          .pipe(Effect.provideService(SessionMeta, meta));
       }),
       steerTurn: (steerInput) => session.steerTurn(prependWorkAppContext(steerInput)),
     };
@@ -361,35 +333,20 @@ export const AtumOpenCodeDriver = {
     const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
     const baseRuntime = yield* OpenCodeRuntime.OpenCodeRuntime;
     const baseOpenCode2Client = yield* OpenCode2ClientService.makeLazy;
-    let activeMeta: ReturnType<typeof readAtumMcpSessionMeta> = {};
-    const setActiveMeta = (meta: ReturnType<typeof readAtumMcpSessionMeta>) => {
-      activeMeta = meta;
-    };
-    const readActiveMeta = () => activeMeta;
-
     if (input.instanceId !== OPENROUTER_FREE_INSTANCE) {
-      const workRuntime = wrapOpenCodeRuntimeForAtumWork(baseRuntime, readActiveMeta);
-      const workClient2 = wrapOpenCode2ClientForAtum(
-        baseOpenCode2Client,
-        input.instanceId,
-        readActiveMeta,
-      );
+      const workRuntime = wrapOpenCodeRuntimeForAtumWork(baseRuntime);
+      const workClient2 = wrapOpenCode2ClientForAtum(baseOpenCode2Client, input.instanceId);
       const base = yield* OpenCodeDriver.create(input).pipe(
         Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, workRuntime),
         Effect.provideService(OpenCode2ClientService.OpenCode2Client, workClient2),
       );
       return {
         ...base,
-        orchestrationAdapter: wrapOpenCodeAdapterForAtum(
-          base.orchestrationAdapter,
-          mcpSessions,
-          setActiveMeta,
-        ),
+        orchestrationAdapter: wrapOpenCodeAdapterForAtum(base.orchestrationAdapter, mcpSessions),
       };
     }
 
     const { instanceId, enabled } = input;
-    const driverScope = yield* Scope.Scope;
     const fileSystem = yield* FileSystem.FileSystem;
     const pathService = yield* Path.Path;
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -451,22 +408,21 @@ export const AtumOpenCodeDriver = {
     const dbPath = pathService.join(isolatedRoot, "data", "opencode", "opencode.db");
     const openRouterConnected = hasOpenRouterCredential(dbPath);
     const allowUnauthenticatedServer = yield* Ref.make(false);
-    const openCode2Client = wrapOpenCode2ClientForAtum(
-      baseOpenCode2Client,
-      instanceId,
-      readActiveMeta,
-    );
+    const openCode2Client = wrapOpenCode2ClientForAtum(baseOpenCode2Client, instanceId);
 
-    // S4: Share ONE verified OpenCode server process across policy checks and session execution
-    // instead of spawning two separate OpenCode processes (-50% cold-start latency, -80-120 MB RSS).
-    const sharedServerRef = yield* Ref.make<OpenCodeRuntime.OpenCodeServerProcess | undefined>(
-      undefined,
-    );
-    const sharedServerSem = yield* Semaphore.make(1);
+    // The stock driver already serializes starts and owns idle expiry, crashes and disposal.
+    // Retain the policy client only for the lifetime of that exact process. A second owner
+    // would generate a different OPENCODE_PASSWORD and skip its own readiness handshake.
+    let verified:
+      | {
+          server: OpenCodeRuntime.OpenCodeServerProcess;
+          connection: OpenCode2Server.OpenCode2Connection;
+        }
+      | undefined;
 
     // Enforce OpenCode 2.3.x and prevent launching a managed server before first connection.
     const guardedRuntime: OpenCodeRuntime.OpenCodeRuntime["Service"] = {
-      ...wrapOpenCodeRuntimeForAtumWork(baseRuntime, readActiveMeta),
+      ...wrapOpenCodeRuntimeForAtumWork(baseRuntime),
       runOpenCodeCommand: (commandInput) =>
         baseRuntime.runOpenCodeCommand(commandInput).pipe(
           Effect.tap((result) => {
@@ -485,49 +441,32 @@ export const AtumOpenCodeDriver = {
           }),
         ),
       startOpenCodeServerProcess: (startInput) =>
-        sharedServerSem.withPermits(1)(
-          Effect.gen(function* () {
-            const existing = yield* Ref.get(sharedServerRef);
-            if (existing !== undefined && (yield* existing.isRunning)) {
-              return existing;
-            }
-            const permitted =
-              (yield* Ref.get(allowUnauthenticatedServer)) || (yield* openRouterConnected);
-            if (!permitted) {
-              return yield* new OpenCodeRuntime.OpenCodeRuntimeError({
-                operation: "start",
-                detail: "OpenRouter Free is not connected yet.",
-              });
-            }
-            const server = yield* baseRuntime
-              .startOpenCodeServerProcess(startInput)
-              .pipe(Effect.provideService(Scope.Scope, driverScope));
-            yield* verifyOpenRouterFreeServerProcess(openCode2Client, server, startInput.directory);
-            yield* Ref.set(sharedServerRef, server);
-            return server;
-          }),
-        ),
+        Effect.gen(function* () {
+          if (!(yield* Ref.get(allowUnauthenticatedServer)) && !(yield* openRouterConnected)) {
+            return yield* new OpenCodeRuntime.OpenCodeRuntimeError({
+              operation: "start",
+              detail: "OpenRouter Free is not connected yet.",
+            });
+          }
+          const server = yield* baseRuntime.startOpenCodeServerProcess(startInput);
+          const connection = yield* verifyOpenRouterFreeServerProcess(
+            openCode2Client,
+            {
+              ...server,
+              serverPassword:
+                startInput.environment?.OPENCODE_PASSWORD ?? server.serverPassword ?? "",
+            },
+            startInput.directory,
+          );
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              if (verified?.server === server) verified = undefined;
+            }),
+          );
+          verified = { server, connection };
+          return server;
+        }),
     };
-
-    const openCode2Server = yield* OpenCode2Server.make({
-      binaryPath: "opencode",
-      serverUrl: "",
-      serverPassword: "",
-      directory: host.paths.cwd,
-      environment: processEnv,
-    }).pipe(
-      Effect.provideService(OpenCode2ClientService.OpenCode2Client, openCode2Client),
-      Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, guardedRuntime),
-    );
-
-    const withVerifiedConnection = <A, E, R>(
-      use: (connection: OpenCode2Server.OpenCode2Connection) => Effect.Effect<A, E, R>,
-    ) =>
-      openCode2Server.withConnection((connection) =>
-        verifyOpenRouterFreePolicyPlugin(connection, host.paths.cwd).pipe(
-          Effect.andThen(use(connection)),
-        ),
-      );
 
     const base = yield* OpenCodeDriver.create({
       ...input,
@@ -544,14 +483,37 @@ export const AtumOpenCodeDriver = {
       Effect.provideService(OpenCode2ClientService.OpenCode2Client, openCode2Client),
     );
 
+    const current = () => verified;
+    const withVerifiedConnection = <A, E, R>(
+      use: (connection: OpenCode2Server.OpenCode2Connection) => Effect.Effect<A, E, R>,
+      start = true,
+    ) =>
+      Effect.gen(function* () {
+        let active = current();
+        if (start && (!active || !(yield* active.server.isRunning))) {
+          // Probe via the driver's own model inventory so every start runs its verify callback.
+          yield* base.snapshot.refresh.pipe(Effect.ignore);
+          active = current();
+        }
+        if (!active || !(yield* active.server.isRunning)) {
+          return yield* new OpenCodeRuntime.OpenCodeRuntimeError({
+            operation: "start",
+            detail: "OpenRouter Free could not verify its pricing policy.",
+          });
+        }
+        yield* verifyOpenRouterFreePolicyPlugin(active.connection, host.paths.cwd);
+        return yield* use(active.connection);
+      });
+
     const decorateSnapshot = Effect.fn("AtumOpenCodeDriver.decorateSnapshot")(function* (
       provider: ServerProvider,
     ): Effect.fn.Return<ServerProvider> {
       const connected = enabled ? yield* openRouterConnected : false;
       const account =
         enabled && connected
-          ? yield* withVerifiedConnection((connection) =>
-              readOpenRouterQuota(connection.client),
+          ? yield* withVerifiedConnection(
+              (connection) => readOpenRouterQuota(connection.client),
+              false,
             ).pipe(Effect.orElseSucceed(() => undefined))
           : { authenticated: false as const, limits: undefined };
       const versionOk =
@@ -665,11 +627,7 @@ export const AtumOpenCodeDriver = {
       ),
     });
 
-    const baseAdapter = wrapOpenCodeAdapterForAtum(
-      base.orchestrationAdapter,
-      mcpSessions,
-      setActiveMeta,
-    );
+    const baseAdapter = wrapOpenCodeAdapterForAtum(base.orchestrationAdapter, mcpSessions);
     const guardedAdapter: typeof base.orchestrationAdapter = {
       ...baseAdapter,
       openSession: (openInput) =>
@@ -696,14 +654,6 @@ export const AtumOpenCodeDriver = {
           : decoratedSnapshot.getSnapshot,
       orchestrationAdapter: guardedAdapter,
       auth: openRouterAuth,
-      invalidateCaches: Effect.all(
-        [
-          base.invalidateCaches ?? Effect.void,
-          openCode2Server.forget,
-          Ref.set(sharedServerRef, undefined),
-        ],
-        { discard: true },
-      ),
     };
   }),
 };

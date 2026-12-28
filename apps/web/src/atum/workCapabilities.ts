@@ -19,7 +19,7 @@ type LegacyCapabilities = {
 };
 
 const cachedByEnvironment = new Map<EnvironmentId, WorkEnvironmentCapabilities>();
-const inflightByEnvironment = new Set<EnvironmentId>();
+const inflightByEnvironment = new Map<EnvironmentId, symbol>();
 const listeners = new Set<() => void>();
 
 let cachedCommand:
@@ -51,7 +51,8 @@ function requestCapabilities(environmentId: EnvironmentId) {
   if (cachedByEnvironment.has(environmentId) || inflightByEnvironment.has(environmentId)) {
     return;
   }
-  inflightByEnvironment.add(environmentId);
+  const request = Symbol();
+  inflightByEnvironment.set(environmentId, request);
   void runAtomCommand(
     appAtomRegistry,
     getCapabilitiesCommand(),
@@ -59,14 +60,15 @@ function requestCapabilities(environmentId: EnvironmentId) {
     { reportFailure: false, reportDefect: false },
   )
     .then((result) => {
-      if (result._tag === "Success") {
+      if (inflightByEnvironment.get(environmentId) === request && result._tag === "Success") {
         cachedByEnvironment.set(environmentId, result.value);
         notify();
       }
     })
     .catch(() => undefined)
     .finally(() => {
-      inflightByEnvironment.delete(environmentId);
+      if (inflightByEnvironment.get(environmentId) === request)
+        inflightByEnvironment.delete(environmentId);
     });
 }
 
@@ -96,9 +98,20 @@ export function useAtumWorkCapabilities(
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Queries Work-only capabilities once per connected environment when not already advertised on ServerConfig.
   useEffect(() => {
     if (environmentId === null || serverConfig == null) return;
-    if (legacy?.workStarters !== undefined && legacy?.binaryFileWrites !== undefined) return;
+    if (
+      legacy?.workStarters !== undefined &&
+      legacy?.binaryFileWrites !== undefined &&
+      legacy?.loopbackBootstrapAuth !== undefined
+    )
+      return;
     requestCapabilities(environmentId);
-  }, [environmentId, serverConfig, legacy?.workStarters, legacy?.binaryFileWrites]);
+  }, [
+    environmentId,
+    serverConfig,
+    legacy?.workStarters,
+    legacy?.binaryFileWrites,
+    legacy?.loopbackBootstrapAuth,
+  ]);
 
   return {
     workStarters:

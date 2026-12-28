@@ -487,6 +487,10 @@ test("Wave 7 pruning removes foreign koffi/build/koffi/*, playwright-core non-ru
     await write("@napi-rs/keyring-darwin-arm64/keyring.node", "keep-keyring");
     await write("@napi-rs/keyring-darwin-x64/keyring.node", "drop-keyring");
 
+    // An incomplete target prebuild must not displace the usable native build.
+    await write("node-pty/prebuilds/darwin-arm64/pty.node", "target");
+    await write("node-pty/build/Release/spawn-helper", "only-helper");
+    await write("playwright-core/lib/third_party/runtime.js", "keep-js");
     // Playwright-core prunable vs protected paths
     await write("playwright-core/bin/reinstall_chrome_beta_mac.sh", "#!/bin/sh");
     await write("playwright-core/types/types.d.ts", "export {};");
@@ -521,6 +525,8 @@ test("Wave 7 pruning removes foreign koffi/build/koffi/*, playwright-core non-ru
       );
 
     for (const keep of [
+      "node-pty/build/Release/spawn-helper",
+      "playwright-core/lib/third_party/runtime.js",
       "koffi/build/koffi/darwin_arm64/koffi.node",
       "koffi/src/koffi/index.js",
       "@cursor/sdk-darwin-arm64/cursor.node",
@@ -547,7 +553,6 @@ test("Wave 7 pruning removes foreign koffi/build/koffi/*, playwright-core non-ru
       "@napi-rs/keyring-darwin-x64",
       "playwright-core/bin",
       "playwright-core/types",
-      "playwright-core/lib/third_party",
       "node-addon-api",
       "@bufbuild/protobuf/src/message.ts",
       "some-pkg/test",

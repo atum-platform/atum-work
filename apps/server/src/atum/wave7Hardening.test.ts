@@ -22,6 +22,7 @@ import {
 } from "./piMcpExtensionSource.ts";
 import { runMigrations } from "../persistence/Migrations.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
+import { prepareWorkStarter } from "../project/workStarter.ts";
 import * as WorkPanelService from "../project/WorkPanelService.ts";
 import { wrapFileSystemForAtumPiExtension } from "../provider/Drivers/AtumPiDriver.ts";
 import * as DesktopPeerAuthority from "./desktopPeer/authority.ts";
@@ -43,6 +44,23 @@ const makeBinding = (overrides: Partial<DesktopPeerBinding> = {}): DesktopPeerBi
 });
 
 describe("Wave 7 hardening invariants (S1-S7, P1-WP-1..2, P1-DP-1..3)", () => {
+  it.effect("publishes a complete starter without replacing an existing file", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const folder = yield* fs.makeTempDirectoryScoped();
+      const file = NodePath.join(folder, "Untitled.docx");
+      yield* fs.writeFileString(file, "existing");
+      yield* prepareWorkStarter(folder, "docx").pipe(Effect.flip);
+      assert.equal(yield* fs.readFileString(file), "existing");
+      assert.isFalse(
+        (yield* fs.readDirectory(folder)).some((name) => name.startsWith(".atum-starter-")),
+      );
+      const fresh = yield* fs.makeTempDirectoryScoped();
+      yield* prepareWorkStarter(fresh, "docx");
+      assert.isTrue((yield* fs.readFile(NodePath.join(fresh, "Untitled.docx"))).length > 100);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect(
     "Migration 010 installs hidden-thread and desktop-peer secondary indexes used by SQLite query planner (S1, S2)",
     () =>
@@ -110,18 +128,35 @@ describe("Wave 7 hardening invariants (S1-S7, P1-WP-1..2, P1-DP-1..3)", () => {
         const events = yield* service
           .subscribeStream(
             threadId,
-            service.publishOpenFile({
-              requestId: "req-w7-race-1",
-              threadId,
-              relativePath: "Report.docx",
-            }),
+            service
+              .publishOpenFile({
+                requestId: "req-w7-race-1",
+                threadId,
+                relativePath: "Report.docx",
+              })
+              .pipe(
+                Effect.andThen(
+                  service.applyFileRename({
+                    threadId,
+                    from: "Report.docx",
+                    to: "Revised.docx",
+                    commit: (save) => save,
+                  }),
+                ),
+                Effect.orDie,
+                Effect.asVoid,
+              ),
           )
-          .pipe(Stream.take(3), Stream.runCollect);
+          .pipe(Stream.take(5), Stream.runCollect);
 
         const kinds = events.map((event) => event.kind);
         assert.strictEqual(kinds[0], "synchronized");
         assert.include(kinds, "work-panel-open");
         assert.include(kinds, "work-panel-state");
+
+        assert.include(kinds, "work-panel-renamed");
+        yield* sql`UPDATE work_thread_view_state SET state_json = replace(state_json, 'Revised.docx', 'Restored.docx') WHERE thread_id = ${threadId}`;
+        assert.include(JSON.stringify(yield* service.getState(threadId)), "Restored.docx");
 
         // Soft-deleting the thread invalidates the write-through LRU cache cleanly (S7).
         yield* sql`
@@ -132,9 +167,10 @@ describe("Wave 7 hardening invariants (S1-S7, P1-WP-1..2, P1-DP-1..3)", () => {
         assert.isUndefined(yield* service.getState(threadId));
       }).pipe(
         Effect.provide(
-          Layer.mergeAll(Sqlite.layerMemory, WorkPanelService.layerSql.pipe(Layer.provide(Sqlite.layerMemory))).pipe(
-            Layer.provide(NodeServices.layer),
-          ),
+          Layer.mergeAll(
+            Sqlite.layerMemory,
+            WorkPanelService.layerSql.pipe(Layer.provide(Sqlite.layerMemory)),
+          ).pipe(Layer.provide(NodeServices.layer)),
         ),
       ),
   );
@@ -145,6 +181,8 @@ describe("Wave 7 hardening invariants (S1-S7, P1-WP-1..2, P1-DP-1..3)", () => {
       Effect.gen(function* () {
         yield* runMigrations();
         const authority = yield* DesktopPeerAuthority.DesktopPeerAuthority;
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`CREATE TEMP TABLE issued_grants (id TEXT PRIMARY KEY)`;
 
         // S3: drivesThread returns false with empty table and flips cleanly after markThreads.
         const t1 = ThreadId.make("thread-w7-peer-1");
@@ -165,6 +203,7 @@ describe("Wave 7 hardening invariants (S1-S7, P1-WP-1..2, P1-DP-1..3)", () => {
           .bindGrant(
             bindingToctou,
             Effect.gen(function* () {
+              yield* sql`INSERT INTO issued_grants VALUES ('grant-toctou-1')`;
               yield* Deferred.succeed(issueStarted, undefined);
               yield* Deferred.await(releaseIssue);
               return { id: "grant-toctou-1" };
@@ -190,6 +229,7 @@ describe("Wave 7 hardening invariants (S1-S7, P1-WP-1..2, P1-DP-1..3)", () => {
         const boundToctou = yield* Fiber.join(bindFiber);
         yield* Fiber.join(revokeFiber);
         assert.isTrue(Option.isNone(boundToctou));
+        assert.deepStrictEqual(yield* sql`SELECT * FROM issued_grants`, []);
 
         // P1-DP-2: bindSession rejects already-expired bindings even if not yet revoked.
         const expiredBinding = makeBinding({
@@ -271,7 +311,7 @@ describe("Wave 7 hardening invariants (S1-S7, P1-WP-1..2, P1-DP-1..3)", () => {
           assert.strictEqual(underlyingWrites, 1);
           assert.strictEqual(NodeFS.readFileSync(extPath, "utf8"), PI_T3_MCP_EXTENSION_SOURCE);
 
-          // Second write hits in-memory verified hash cache -> 0 underlying writes.
+          // Matching bytes skip the write, even across wrappers.
           yield* gatedFs.writeFileString(extPath, "ignored upstream source");
           assert.strictEqual(underlyingWrites, 1);
 
@@ -279,6 +319,10 @@ describe("Wave 7 hardening invariants (S1-S7, P1-WP-1..2, P1-DP-1..3)", () => {
           const freshGatedFs = wrapFileSystemForAtumPiExtension(countingFs);
           yield* freshGatedFs.writeFileString(extPath, "ignored upstream source");
           assert.strictEqual(underlyingWrites, 1);
+          yield* baseFs.remove(extPath);
+          yield* gatedFs.writeFileString(extPath, "ignored upstream source");
+          assert.strictEqual(underlyingWrites, 2);
+          assert.strictEqual(NodeFS.readFileSync(extPath, "utf8"), PI_T3_MCP_EXTENSION_SOURCE);
         } finally {
           NodeFS.rmSync(dir, { recursive: true, force: true });
         }

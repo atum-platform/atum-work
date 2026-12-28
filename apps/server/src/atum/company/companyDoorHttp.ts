@@ -560,7 +560,8 @@ export function makeCompanyDoorRawHandler(door: CompanyDoorServiceShape): Compan
     }
     const chunks: Array<Buffer> = [];
     let total = 0;
-    for await (const chunk of req) {
+    // Exiting the default async iterator destroys the socket before Node can send 413.
+    for await (const chunk of req.iterator({ destroyOnReturn: false })) {
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string);
       total += buf.byteLength;
       if (total > COMPANY_WORK_LIMITS.maxRequestBodyBytes) {
@@ -661,7 +662,12 @@ export function makeCompanyDoorRawHandler(door: CompanyDoorServiceShape): Compan
         );
         return;
       }
-      if (parts[0] === "threads" && parts.length === 3 && parts[2] === "events" && method === "GET") {
+      if (
+        parts[0] === "threads" &&
+        parts.length === 3 &&
+        parts[2] === "events" &&
+        method === "GET"
+      ) {
         const waitRaw = searchParams.get("wait");
         let waitSeconds = 0;
         if (waitRaw !== null) {
@@ -731,7 +737,12 @@ export function makeCompanyDoorRawHandler(door: CompanyDoorServiceShape): Compan
         );
         return;
       }
-      if (parts[0] === "threads" && parts.length === 3 && parts[2] === "reply" && method === "POST") {
+      if (
+        parts[0] === "threads" &&
+        parts.length === 3 &&
+        parts[2] === "reply" &&
+        method === "POST"
+      ) {
         const body = await readNodeJsonBody(req);
         if (!body.ok) {
           sendJson(res, {
@@ -748,7 +759,12 @@ export function makeCompanyDoorRawHandler(door: CompanyDoorServiceShape): Compan
         );
         return;
       }
-      if (parts[0] === "threads" && parts.length === 3 && parts[2] === "stop" && method === "POST") {
+      if (
+        parts[0] === "threads" &&
+        parts.length === 3 &&
+        parts[2] === "stop" &&
+        method === "POST"
+      ) {
         const body = await readNodeJsonBody(req);
         if (!body.ok) {
           sendJson(res, {

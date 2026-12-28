@@ -1473,7 +1473,12 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
             Effect.logWarning("Company Door /events live stream failed", {
               threadId: typedThreadId,
               error,
-            }).pipe(Effect.as({ ok: false as const, events: [] as ReadonlyArray<OrchestrationV2StoredEvent> })),
+            }).pipe(
+              Effect.as({
+                ok: false as const,
+                events: [] as ReadonlyArray<OrchestrationV2StoredEvent>,
+              }),
+            ),
           ),
         ),
     });
@@ -1500,7 +1505,8 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
       const wokenSeq = liveEvents.at(-1)?.sequence ?? afterSequence;
       const latestSeq = yield* deps.applicationEvents
         .latestAgentSequence(typedThreadId)
-        .pipe(Effect.orElseSucceed(() => wokenSeq));
+        .pipe(Effect.orElseSucceed(() => null));
+      if (latestSeq === null) return refusal("visibility_unavailable");
       if (latestSeq > wokenSeq) {
         const remainingLimit = Math.max(
           1,
@@ -1519,10 +1525,8 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
             Effect.map((chunk): ReadonlyArray<OrchestrationV2StoredEvent> => Array.from(chunk)),
             Effect.orElseSucceed(() => null),
           );
-        if (
-          drained === null ||
-          liveEvents.length + drained.length > COMPANY_WORK_LIMITS.eventsReplayMaxEvents
-        ) {
+        if (drained === null) return refusal("visibility_unavailable");
+        if (liveEvents.length + drained.length > COMPANY_WORK_LIMITS.eventsReplayMaxEvents) {
           return { status: 200, body: { replaced: true } };
         }
         liveEvents = [...liveEvents, ...drained];
@@ -1874,9 +1878,9 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
             creationSource: "mobile",
             companyActor,
           }).pipe(
-              Effect.map((value) => ({ ok: true as const, value })),
-              Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
-            );
+            Effect.map((value) => ({ ok: true as const, value })),
+            Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
+          );
 
           if (!sendResult.ok) {
             if (isQueueFullFailure(sendResult.error)) {

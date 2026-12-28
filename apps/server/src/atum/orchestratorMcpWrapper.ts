@@ -18,9 +18,9 @@ import {
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import * as DateTime from "effect/DateTime";
-import * as Digest from "effect/crypto/Digest";
+
 import * as Effect from "effect/Effect";
-import * as Hex from "effect/encoding/Hex";
+
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -39,11 +39,18 @@ import {
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
 import * as ThreadMcpServers from "../mcp/ThreadMcpServers.ts";
-import { validateThreadWaitTimeoutMs } from "../mcp/threadAccess.ts";
+import {
+  assertLiveCaller,
+  assertSendableThread,
+  assertTargetWithinLimits,
+  readThread,
+  validateThreadWaitTimeoutMs,
+} from "../mcp/threadAccess.ts";
 import { asAtumMcpScope } from "./mcpInvocationHelpers.ts";
 import { makeMcpAttachmentSender, type McpAttachmentSendError } from "./mcpSendStage.ts";
 import {
   AtumWakeOnInterimAfterPosition,
+  AtumWaitCapture,
   didWakeOnInterim,
 } from "./workThreadManagementWrapper.ts";
 
@@ -133,7 +140,7 @@ const turnItemText = (item: OrchestrationV2TurnItem): string | null => {
     case "command_execution":
       return item.output ?? item.title ?? null;
     case "dynamic_tool":
-      return typeof item.output === "string" ? item.output : item.title ?? item.toolName;
+      return typeof item.output === "string" ? item.output : (item.title ?? item.toolName);
     default:
       return item.title ?? null;
   }
@@ -150,41 +157,30 @@ export const wrapOrchestratorMcpServiceForAtum = <E, R>(
       const threadManagement = yield* ThreadManagementService.ThreadManagementService;
       const projects = yield* ProjectService.ProjectService;
       const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
-      const crypto = yield* Digest.Digest;
       const random = yield* SecureRandom.SecureRandom;
       const defaultAttachmentSender = yield* makeMcpAttachmentSender(threadManagement);
 
-      const stableId = Effect.fnUntraced(function* (
-        namespace: string,
-        operation: string,
-        key: string,
-      ) {
-        const bytes = new TextEncoder().encode(`${namespace}\0${operation}\0${key}`);
-        const hash = yield* crypto.digest(Digest.sha256, bytes).pipe(Effect.orDie);
-        return Hex.encode(hash).slice(0, 32);
-      });
-
       const requestKey = (clientRequestId: string | undefined) =>
-        clientRequestId !== undefined
-          ? Effect.succeed(clientRequestId)
-          : random.randomBytes(16).pipe(Effect.map(Hex.encode));
+        clientRequestId === undefined ? random.uuidV4() : Effect.succeed(clientRequestId);
 
       return OrchestratorMcpService.OrchestratorMcpService.of({
         ...base,
-        capabilities: Effect.fn("OrchestratorMcpService.atum.capabilities")(function* (scope, input) {
-          const result = yield* base.capabilities(scope, input);
-          return {
-            ...result,
-            features: {
-              ...result.features,
-              nativeOwnerAttachmentSend: true,
-              atomicSendEnsureModel: true,
-              inlineWaitResponse: true,
-              crossSessionLaunchIdempotency: true,
-              loopbackBootstrapAuth: true,
-            },
-          };
-        }),
+        capabilities: Effect.fn("OrchestratorMcpService.atum.capabilities")(
+          function* (scope, input) {
+            const result = yield* base.capabilities(scope, input);
+            return {
+              ...result,
+              features: {
+                ...result.features,
+                nativeOwnerAttachmentSend: true,
+                atomicSendEnsureModel: true,
+                inlineWaitResponse: true,
+                crossSessionLaunchIdempotency: true,
+                loopbackBootstrapAuth: true,
+              },
+            };
+          },
+        ),
         readThread: Effect.fn("OrchestratorMcpService.atum.readThread")(function* (scope, input) {
           const result = yield* base.readThread(scope, input);
           const assistantItems = result.items.filter((item) => item.type === "assistant_message");
@@ -235,26 +231,40 @@ export const wrapOrchestratorMcpServiceForAtum = <E, R>(
             const input = rawInput as AtumOrchestratorMcpThreadSendInput;
             const atumScope = asAtumMcpScope(scope);
             const consent = atumScope?.client?.nativeConsent;
-            const shell = yield* threadManagement
+            const initialShell = yield* threadManagement
               .getThreadShell(input.threadId)
               .pipe(Effect.mapError(threadManagementFailure));
             const needsAtumSend =
-              shell?.cloudBrowserRelay !== input.cloudBrowserRelay ||
+              initialShell?.cloudBrowserRelay !== input.cloudBrowserRelay ||
               input.cloudBrowserRelay !== undefined ||
               input.ensureModelSelection !== undefined ||
               (input.attachments !== undefined && input.attachments.length > 0) ||
               input.mcpServers !== undefined ||
               input.returnNextPosition === true ||
               consent !== undefined ||
-              shell?.hidden === true ||
+              initialShell?.hidden === true ||
+              (scope.client !== undefined &&
+                initialShell != null &&
+                hasExplicitEffort(initialShell.modelSelection)) ||
               stage !== undefined ||
               input.clientRequestId?.startsWith("work-learning-send-v1:") === true;
             if (!needsAtumSend) {
               return yield* base.sendToThread(scope, input);
             }
-            if (shell === null || shell.deletedAt !== null) {
+            if (initialShell === null || initialShell.deletedAt !== null) {
               return yield* base.sendToThread(scope, input);
             }
+            const context = yield* readThread(input.threadId).pipe(
+              Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+              Effect.provideService(
+                ThreadManagementService.ThreadManagementService,
+                threadManagement,
+              ),
+            );
+            const shell = context.projection.thread;
+            if (context.caller?.id !== shell.id) yield* assertLiveCaller(context);
+            yield* assertTargetWithinLimits(context.limits, shell, scope.client);
+            yield* assertSendableThread(shell, context.caller?.id);
             if (shell.cloudBrowserRelay !== input.cloudBrowserRelay) {
               return yield* ThreadMcpServers.cloudBrowserRelayRequired();
             }
@@ -312,10 +322,16 @@ export const wrapOrchestratorMcpServiceForAtum = <E, R>(
               input.mcpServers?.length === 1;
             const messageId = learningSend
               ? MessageId.make(learningId)
-              : MessageId.make(yield* stableId(scope.requestNamespace, "thread-send:message", key));
+              : MessageId.make(
+                  `message:mcp:${encodeURIComponent(scope.requestNamespace)}:thread-send:${encodeURIComponent(key)}`,
+                );
             const commandId = learningSend
               ? CommandId.make(input.threadId + ":" + key)
-              : CommandId.make(yield* stableId(scope.requestNamespace, "thread-send:command", key));
+              : OrchestratorMcpService.stableCommandId({
+                  scope,
+                  operation: "thread-send",
+                  requestKey: key,
+                });
             const send =
               attachments.length > 0 && effectiveStage
                 ? effectiveStage
@@ -417,6 +433,7 @@ export const wrapOrchestratorMcpServiceForAtum = <E, R>(
             return {
               threadId: input.threadId,
               link: McpInvocationContext.threadLinkFor(scope, input.threadId, shell.title),
+              messageId,
               runId: result.run.id,
               ...(result.run.delegatedTaskId === undefined
                 ? {}
@@ -430,10 +447,8 @@ export const wrapOrchestratorMcpServiceForAtum = <E, R>(
               ...(result.read === undefined ? {} : { read: result.read }),
             } as OrchestratorMcpThreadSendResult;
           })) as OrchestratorMcpService.OrchestratorMcpServiceShape["sendToThread"],
-        waitForThread: Effect.fn("OrchestratorMcpService.atum.waitForThread")(function* (
-          scope,
-          rawInput,
-        ) {
+        waitForThread: Effect.fn("OrchestratorMcpService.atum.waitForThread")(
+          function* (scope, rawInput) {
             const input = rawInput as AtumOrchestratorMcpThreadWaitInput;
             const isInlineWait =
               input.wakeOnInterimAfterPosition !== undefined ||
@@ -455,29 +470,17 @@ export const wrapOrchestratorMcpServiceForAtum = <E, R>(
               ...input,
               timeoutMs: waitTimeoutMs,
             });
+            const capture: { result?: ThreadManagementService.ThreadManagementWaitResult } = {};
             const baseResult = yield* input.wakeOnInterimAfterPosition === undefined
               ? waitEffect
               : waitEffect.pipe(
+                  Effect.provideService(AtumWaitCapture, capture),
                   Effect.provideService(
                     AtumWakeOnInterimAfterPosition,
                     input.wakeOnInterimAfterPosition,
                   ),
                 );
-            // Detect whether we woke early on an interim event: wait was not timedOut, yet the run
-            // is still non-terminal (because workThreadManagementWrapper returned timedOut: false,
-            // wokeOnInterim: true, and base.waitForThread preserved timedOut: false).
-            const wokeOnInterim =
-              didWakeOnInterim(
-                baseResult as unknown as ThreadManagementService.ThreadManagementWaitResult,
-              ) ||
-              (input.wakeOnInterimAfterPosition !== undefined &&
-                !baseResult.timedOut &&
-                baseResult.runId !== null &&
-                !ThreadManagementService.isTerminalRunStatus(
-                  baseResult.status as Parameters<
-                    typeof ThreadManagementService.isTerminalRunStatus
-                  >[0],
-                ));
+            const wokeOnInterim = capture.result !== undefined && didWakeOnInterim(capture.result);
 
             const shouldReadInterims = input.includeInterims === true || wokeOnInterim;
             let interims: ReadonlyArray<OrchestratorMcpThreadTimelineItem> | undefined;
@@ -675,7 +678,8 @@ export const wrapOrchestratorMcpServiceForAtum = <E, R>(
               ...(nextPosition === undefined ? {} : { nextPosition }),
               ...(finalMessage === undefined ? {} : { finalMessage }),
             } as OrchestratorMcpThreadWaitResult;
-          }),
+          },
+        ),
       });
     }),
   ).pipe(Layer.provide(baseLayer));

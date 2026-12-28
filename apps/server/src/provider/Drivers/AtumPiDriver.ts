@@ -4,6 +4,7 @@ import type { AnyProviderDriver } from "@t3tools/provider-core/server/driver";
 import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { PI_T3_MCP_EXTENSION_SOURCE as STOCK_EXTENSION } from "../../../../../packages/provider-pi/src/server/mcpExtensionSource.ts";
 import { PiDriver } from "@t3tools/provider-pi/server/driver";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
@@ -61,35 +62,25 @@ export const wrapFileSystemForAtumPiExtension = (
     filePath.endsWith(`/${PI_T3_MCP_EXTENSION_FILENAME}`) ||
     filePath.endsWith(`\\${PI_T3_MCP_EXTENSION_FILENAME}`);
 
-  // Track paths verified/written with our exact extension hash to skip redundant disk writes (S5).
-  const verifiedExtensionPaths = new Map<string, string>();
-
   return {
     ...fs,
     readFileString: ((filePath: string, encoding?: string) =>
       isTargetExtensionFile(filePath)
         ? fs.readFileString(filePath, encoding).pipe(
             Effect.map((content) => {
-              if (sha256Hex(content) === ATUM_PI_EXTENSION_HASH) {
-                verifiedExtensionPaths.set(filePath, ATUM_PI_EXTENSION_HASH);
-                return content;
-              }
-              verifiedExtensionPaths.delete(filePath);
-              return "";
+              // Upstream compares this result with its own source before staging + renaming.
+              // Signal a match only for the current Work bytes on disk.
+              return sha256Hex(content) === ATUM_PI_EXTENSION_HASH ? STOCK_EXTENSION : "";
             }),
           )
         : fs.readFileString(filePath, encoding)) as FileSystem.FileSystem["readFileString"],
     writeFileString: ((filePath: string, data: string, options?: unknown) =>
       isTargetExtensionFile(filePath)
         ? Effect.gen(function* () {
-            if (verifiedExtensionPaths.get(filePath) === ATUM_PI_EXTENSION_HASH) {
-              return;
-            }
             const existing = yield* fs
               .readFileString(filePath)
               .pipe(Effect.orElseSucceed(() => undefined));
             if (existing !== undefined && sha256Hex(existing) === ATUM_PI_EXTENSION_HASH) {
-              verifiedExtensionPaths.set(filePath, ATUM_PI_EXTENSION_HASH);
               return;
             }
             yield* fs.writeFileString(
@@ -97,7 +88,6 @@ export const wrapFileSystemForAtumPiExtension = (
               ATUM_PI_T3_MCP_EXTENSION_SOURCE,
               options as Parameters<FileSystem.FileSystem["writeFileString"]>[2],
             );
-            verifiedExtensionPaths.set(filePath, ATUM_PI_EXTENSION_HASH);
           })
         : fs.writeFileString(
             filePath,

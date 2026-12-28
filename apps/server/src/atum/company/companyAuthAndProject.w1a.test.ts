@@ -307,6 +307,15 @@ describe("W1a Deliverable 3 — EnvironmentAuth company-mode remote surface isol
             );
             expect(Exit.isFailure(exchangePending)).toBe(true);
 
+            const lateGrant = yield* grants.issueOneTimeToken({ subject: "one-time-token" });
+            const browser = yield* Effect.exit(
+              auth.createBrowserSession(lateGrant.credential, {
+                deviceType: "mobile",
+                ipAddress: "127.0.0.1",
+              }),
+            );
+            expect(Exit.isFailure(browser)).toBe(true);
+
             const newPairExit = yield* Effect.exit(auth.createPairingLink({ label: "Blocked" }));
             expect(Exit.isFailure(newPairExit)).toBe(true);
 
