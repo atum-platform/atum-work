@@ -607,7 +607,7 @@ const handlers: Record<string, (input: never) => unknown> = {
   [WORK_WS_METHODS.workEnvironmentCapabilities]: () =>
     Effect.sync(() => ({
       workStarters: workStartersEnabled,
-      binaryFileWrites: true,
+      binaryFileWrites: false,
       loopbackBootstrapAuth: true,
     })),
   [WORK_WS_METHODS.workProvidersFreshness]: () =>
