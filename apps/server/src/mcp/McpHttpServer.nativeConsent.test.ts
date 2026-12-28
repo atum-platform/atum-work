@@ -1,9 +1,14 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Loopback connector fixture.
 import * as NodeHttp from "node:http";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Desktop wire fixture.
+import * as NodeCrypto from "node:crypto";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- BigInt file identity on the Desktop wire.
+import * as NodeFSP from "node:fs/promises";
 import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -349,6 +354,83 @@ it.live(
             }
           }
         }
+
+        // A new Desktop pins the owner at startup. Neither a cold OAuth flow nor dispatch
+        // (including its post-check) should touch a frozen Electron connector.
+        vi.spyOn(Connector, "policyOwner", "get").mockReturnValue("owner-1");
+        consentQueue = ["hang"];
+        const policy = `${grantsPath}.policy`;
+        const stat = yield* Effect.promise(() => NodeFSP.lstat(grantsPath, { bigint: true }));
+        let sequence = 0;
+        const publish = (changes: Record<string, unknown> = {}) =>
+          Effect.gen(function* () {
+            const body = {
+              version: 1,
+              accountId: "owner-1",
+              hostId: "mac-test",
+              generation: 1,
+              sequence: ++sequence,
+              updatedAt: 1,
+              expiresAt: grant.expiresAt,
+              consentGranted: true,
+              revoked: false,
+              stamp: `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.size}:${stat.mode}`,
+              ...changes,
+            };
+            const hmac = NodeCrypto.createHmac("sha256", "connector-test-token")
+              .update("atum-forward-policy-v1\n")
+              .update(JSON.stringify([body, [grant]]))
+              .digest("hex");
+            yield* fs.writeFileString(`${policy}.next`, JSON.stringify({ body, hmac }), {
+              mode: 0o600,
+            });
+            yield* fs.rename(`${policy}.next`, policy);
+          });
+        yield* publish();
+        expect((yield* exchange()).status).toBe(200);
+        const benchmark = yield* Config.Boolean("ATUM_CONSENT_BENCH").pipe(
+          Config.withDefault(false),
+        );
+        // oxlint-disable-next-line t3code/no-wall-clock-in-tests -- Opt-in end-to-end loopback latency benchmark.
+        const start = benchmark ? performance.now() : 0;
+        const admitted = yield* callProbe(id++);
+        expect(admitted.status).toBe(200);
+        // oxlint-disable-next-line t3code/no-wall-clock-in-tests -- Opt-in real HTTP latency including both admission reads.
+        if (benchmark) expect(performance.now() - start).toBeLessThan(50);
+        expect(probeCalls).toBe(++expectedCalls);
+        const original = yield* fs.readFileString(policy);
+        for (const changes of [
+          { revoked: true },
+          { consentGranted: false },
+          { accountId: "wrong-owner" },
+          { hostId: "other-host" },
+          { generation: 2 },
+          { expiresAt: 1 },
+        ]) {
+          yield* publish(changes);
+          expect((yield* callProbe(id++)).status).toBe(403);
+        }
+        yield* fs.writeFileString(policy, original);
+        expect((yield* callProbe(id++)).status).toBe(403);
+        yield* publish();
+        const fresh = yield* fs.readFileString(policy);
+        yield* fs.writeFileString(policy, fresh.replace('"updatedAt":1', '"updatedAt":2'));
+        expect((yield* callProbe(id++)).status).toBe(403);
+        yield* fs.writeFileString(policy, "{}");
+        expect((yield* callProbe(id++)).status).toBe(403);
+        yield* publish();
+        yield* fs.chmod(policy, 0o644);
+        expect((yield* callProbe(id++)).status).toBe(403);
+        yield* fs.chmod(policy, 0o600);
+        yield* fs.rename(policy, `${policy}.target`);
+        expect((yield* callProbe(id++)).status).toBe(403);
+        yield* fs.symlink(`${policy}.target`, policy);
+        expect((yield* callProbe(id++)).status).toBe(403);
+        yield* publish();
+        yield* fs.writeFileString(grantsPath, JSON.stringify([{ ...grant, enabled: false }]));
+        expect((yield* callProbe(id++)).status).toBe(403);
+        expect(probeCalls).toBe(expectedCalls);
+        expect(consentQueue).toEqual(["hang"]);
       }),
     ).pipe(
       Effect.provide(
