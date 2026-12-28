@@ -87,6 +87,14 @@ no longer matches the upstream catalogs' hashes.
 Validate the map with `node scripts/atum-work/brand.mjs --check atum-work/brand.json`.
 Before a release, typecheck web, shared, client-runtime, contracts and server with the map applied.
 
+## Mobile graft (iOS brownfield package)
+
+The T3 Mobile graft for Atum iOS is described in `docs/atum/mobile-graft.md`. Run the producer
+build on the build host only: `node scripts/atum-work/mobile/build-apple.mjs --out <dir>`. It needs
+`pnpm install`, CocoaPods and Xcode, so never run it on the MacBook Air; `--dry-run` prints the
+plan anywhere. Check an embedded bundle by hand with
+`node scripts/atum-work/mobile/verify-module-graph.mjs --sourcemap <bundle.map>`.
+
 ## Theme
 
 `atum-work/theme/atum.json` is Atum's palette in T3's theme format, colours only, copied byte for byte from

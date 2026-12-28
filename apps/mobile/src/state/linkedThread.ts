@@ -6,6 +6,7 @@ import {
 import type { EnvironmentId, OrchestrationV2Subagent } from "@t3tools/contracts";
 import { useState } from "react";
 
+import { canAutoPairLinkedEnvironment, canFollowHandoffEnvironment } from "../atum/peers.logic";
 import { connectPairingUrl, reachesEnvironment } from "../connection/onboarding";
 import { linkedEnvironmentPrefillAtom } from "../features/connection/linkedEnvironmentPrefill";
 import { buildPairingUrl } from "../features/connection/pairing";
@@ -24,6 +25,7 @@ export function useLinkedThreadReach(
 ) {
   const { presentationById } = useEnvironments();
   const ownConnection = (id: EnvironmentId) => {
+    if (!canFollowHandoffEnvironment(id, true)) return undefined;
     const own = presentationById.get(id);
     return own && { connected: own.connection.phase === "connected" };
   };
@@ -35,7 +37,10 @@ export function useLinkedThreadReach(
       : [],
   );
   const links = useLinkedEnvironments(remote.length > 0 ? environmentId : null, remote);
-  return { ownConnection, isLinked: (id: EnvironmentId) => links.has(id) };
+  return {
+    ownConnection,
+    isLinked: (id: EnvironmentId) => canFollowHandoffEnvironment(id, true) && links.has(id),
+  };
 }
 
 export type LinkedEnvironmentConnectState =
@@ -58,6 +63,11 @@ export function useConnectLinkedEnvironment(target: LinkedThreadTarget) {
   const pair = useAtomCommand(connectPairingUrl, quiet);
   const [state, setState] = useState<LinkedEnvironmentConnectState>({ phase: "idle" });
   const connect = async () => {
+    // R2-P1-2: Disable automatic linked-environment pairing in graft mode.
+    if (!canAutoPairLinkedEnvironment()) {
+      setState({ phase: "unreachable", label: target.label });
+      return { type: "unreachable", label: target.label } as const;
+    }
     setState({ phase: "connecting" });
     const outcome = await connectLinkedEnvironment({
       label: target.label,
@@ -104,10 +114,15 @@ export function useLinkedThreadView(target: LinkedThreadTarget, active: boolean)
     environmentId: target.viaEnvironmentId,
     input: { environmentId: target.environmentId, threadId: target.threadId },
   };
-  const live = useEnvironmentQuery(active ? peerLinkEnvironment.threadView(viewTarget) : null);
+  const allowed =
+    canFollowHandoffEnvironment(target.environmentId, true) &&
+    canFollowHandoffEnvironment(target.viaEnvironmentId, true);
+  const live = useEnvironmentQuery(
+    active && allowed ? peerLinkEnvironment.threadView(viewTarget) : null,
+  );
   const view = useAtomValue(peerLinkEnvironment.lastThreadView(viewTarget));
   return {
-    view,
+    view: allowed ? view : null,
     /** Why the stream is not running: it ended, or it waits to ask again. */
     error: live.failure ?? view?.error ?? null,
     /** Asks again now. */

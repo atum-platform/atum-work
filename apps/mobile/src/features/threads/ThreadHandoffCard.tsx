@@ -10,6 +10,7 @@ import { useGT } from "gt-react-native";
 import { useEffect, useEffectEvent, useState } from "react";
 import { View } from "react-native";
 
+import { canAutoPairLinkedEnvironment, canFollowHandoffEnvironment } from "../../atum/peers.logic";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
@@ -105,6 +106,7 @@ export function ThreadHandoffCard({ thread }: { readonly thread: EnvironmentThre
     // Another screen the user opened on top is theirs to keep; coming back follows then.
     if (moved === null || !focused) return;
     if (reachable) {
+      if (!canFollowHandoffEnvironment(moved.environmentId, reachable)) return;
       navigation.dispatch(
         StackActions.replace("Thread", {
           environmentId: moved.environmentId,
@@ -113,6 +115,8 @@ export function ThreadHandoffCard({ thread }: { readonly thread: EnvironmentThre
       );
       return;
     }
+    // R2-P1-2: Never trigger automatic linked-environment pairing in graft mode.
+    if (!canAutoPairLinkedEnvironment()) return;
     if (followTried.has(moved.environmentId)) return;
     followTried.add(moved.environmentId);
     void connection.connect();
@@ -145,7 +149,8 @@ export function ThreadHandoffCard({ thread }: { readonly thread: EnvironmentThre
   };
 
   const openThere = () => {
-    if (handoff.state !== "departed") return;
+    if (handoff.state !== "departed" || !canFollowHandoffEnvironment(handoff.environmentId, true))
+      return;
     if (presentationById.get(handoff.environmentId)?.connection.phase === "connected") {
       openThread({ environmentId: handoff.environmentId, threadId: handoff.threadId });
       return;
@@ -201,6 +206,7 @@ export function ThreadHandoffCard({ thread }: { readonly thread: EnvironmentThre
           label={gt`Open on ${{ machine }}`}
           size="compact"
           icon="arrow.up.right"
+          disabled={!canFollowHandoffEnvironment(handoff.environmentId, true)}
           onPress={openThere}
         />
       ) : handoff.state === "failed" ? (

@@ -13,6 +13,7 @@ import { useState } from "react";
 import { Platform, Pressable, View } from "react-native";
 import { m as resolveMessage } from "../../i18n/messages";
 
+import { canEditEnvironmentUrl, canUseSavedPeer } from "../../atum/peers.logic";
 import { AppText as Text } from "../../components/ui/AppText";
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
 import { Button } from "../../components/ui/Button";
@@ -95,7 +96,16 @@ export function ConnectionEnvironmentRow(props: {
     enabled &&
     (props.environment.connectionState === "connecting" ||
       props.environment.connectionState === "reconnecting");
+  const canConnect = () =>
+    canUseSavedPeer(props.environment.environmentId, props.environment.displayUrl);
+  const reconnect = () => {
+    if (canConnect()) props.onReconnect(props.environment.environmentId);
+  };
+  const canEditUrl = canEditEnvironmentUrl(props.environment.isRelayManaged);
+  const urlEditingDisabled = !canEditUrl;
   const handleSave = async () => {
+    // R2-P1-2: Disable direct environment URL editing in graft mode.
+    if (urlEditingDisabled) return;
     const trimmedUrl = url.trim();
     const result = await props.onUpdate(props.environment.environmentId, {
       displayUrl: trimmedUrl,
@@ -148,7 +158,7 @@ export function ConnectionEnvironmentRow(props: {
               {props.environment.environmentLabel}
             </Text>
           </View>
-          {!props.environment.isRelayManaged && props.environment.displayUrl.trim() ? (
+          {canEditUrl && props.environment.displayUrl.trim() ? (
             <Text className="text-xs text-foreground-muted" numberOfLines={1}>
               {props.environment.displayUrl}
             </Text>
@@ -222,7 +232,9 @@ export function ConnectionEnvironmentRow(props: {
           accessibilityLabel={gt`Enable ${{ environment: props.environment.environmentLabel }}`}
           style={{ alignSelf: "center" }}
           disabled={unsupported && !canRetry}
-          onValueChange={(next) => props.onSetEnabled(props.environment.environmentId, next)}
+          onValueChange={(next) => {
+            if (!next || canConnect()) props.onSetEnabled(props.environment.environmentId, next);
+          }}
           value={enabled}
         />
         {!props.opensDetails ? (
@@ -263,7 +275,7 @@ export function ConnectionEnvironmentRow(props: {
             <Text className="text-sm text-foreground-muted">
               {gt`Managed by ${{ product: "T3 Connect" }}. Tunnel details update automatically.`}
             </Text>
-          ) : (
+          ) : urlEditingDisabled ? null : (
             <ConnectionFormField
               label="URL"
               autoCapitalize="none"
@@ -277,7 +289,7 @@ export function ConnectionEnvironmentRow(props: {
 
           {Platform.OS === "android" ? (
             <View className="flex-row items-center justify-end gap-2">
-              {props.environment.isRelayManaged ? null : (
+              {urlEditingDisabled ? null : (
                 <View className="flex-1">
                   <Button
                     label={gt`Save`}
@@ -294,7 +306,7 @@ export function ConnectionEnvironmentRow(props: {
                 icon="arrow.clockwise"
                 variant="tonal"
                 disabled={!enabled}
-                onPress={() => props.onReconnect(props.environment.environmentId)}
+                onPress={reconnect}
               />
               <IconButton
                 accessibilityLabel={gt`Remove environment`}
@@ -305,7 +317,7 @@ export function ConnectionEnvironmentRow(props: {
             </View>
           ) : (
             <View className="flex-row justify-end gap-2">
-              {props.environment.isRelayManaged ? null : (
+              {urlEditingDisabled ? null : (
                 <Pressable
                   className="min-h-[42px] flex-1 flex-row items-center justify-center gap-1.5 rounded-[14px] bg-primary px-3.5 py-2.5 active:opacity-70"
                   onPress={handleSave}
@@ -328,7 +340,7 @@ export function ConnectionEnvironmentRow(props: {
                 accessibilityState={{ disabled: !enabled }}
                 className="h-[42px] w-[42px] items-center justify-center rounded-[14px] border border-input-border bg-input active:opacity-70 disabled:opacity-40"
                 disabled={!enabled}
-                onPress={() => props.onReconnect(props.environment.environmentId)}
+                onPress={reconnect}
               >
                 <SymbolView
                   name="arrow.clockwise"

@@ -1,3 +1,4 @@
+import { atumSeams } from "../../../atum/seams";
 import { isDuoDevice } from "../../../lib/device-type";
 import { Platform } from "react-native";
 import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../../native/native-glass";
@@ -31,11 +32,11 @@ export function useCompactWorkspaceTabs() {
   const { layout } = useAdaptiveWorkspaceLayout();
   const deviceType = useDeviceType();
   // The compact glass picker reserves the trailing edge for a separate compose button.
-  return (
+  return atumSeams.workspaceTabDock(
     Platform.OS === "ios" &&
-    deviceType !== "pad" &&
-    !layout.usesSplitView &&
-    !isDuoDevice(deviceType)
+      deviceType !== "pad" &&
+      !layout.usesSplitView &&
+      !isDuoDevice(deviceType),
   );
 }
 
@@ -56,11 +57,11 @@ export function useSystemWorkspaceTabBar() {
   const { layout } = useAdaptiveWorkspaceLayout();
   const sidebarTabs = useSidebarWorkspaceTabs();
   const compactTabs = useCompactWorkspaceTabs();
-  return (
+  return atumSeams.workspaceTabDock(
     Platform.OS === "ios" &&
-    deviceType !== "pad" &&
-    layout.variant !== "medium" &&
-    sidebarTabs === null &&
-    !compactTabs
+      deviceType !== "pad" &&
+      layout.variant !== "medium" &&
+      sidebarTabs === null &&
+      !compactTabs,
   );
 }

@@ -66,6 +66,13 @@ export interface PairingConnectionInput {
   readonly host?: string;
   readonly pairingCode?: string;
   readonly expectedEnvironmentId?: EnvironmentId;
+  /**
+   * When true, refuse the bearer fallback and fail with an authentication
+   * `ConnectionBlockedError` on the device hop before spending the one-time code.
+   */
+  readonly requireKeyBoundSession?: boolean;
+  /** A native account or peer route can be withdrawn during descriptor lookup, signing or exchange. */
+  readonly isPairingCurrent?: () => boolean;
 }
 
 export interface SshConnectionInput {
@@ -150,6 +157,7 @@ function differentMachineError(label: string) {
 export const preparePairingRegistration = Effect.fn(
   "clientRuntime.connection.onboarding.preparePairingRegistration",
 )(function* (input: PairingConnectionInput) {
+  if (input.isPairingCurrent?.() === false) return yield* Effect.interrupt;
   const target = yield* resolvePairingTarget(input);
   const presentation = yield* ClientCapabilities.ClientPresentation;
   const descriptor = yield* fetchRemoteEnvironmentDescriptor({
@@ -199,6 +207,17 @@ export const preparePairingRegistration = Effect.fn(
           })
           .pipe(Effect.option)
       : Option.none<string>();
+  if (input.isPairingCurrent?.() === false) return yield* Effect.interrupt;
+  if (
+    input.requireKeyBoundSession === true &&
+    (!supportsDirectPairing(descriptor) || Option.isNone(dpopProof) || !dpopProof.value.trim())
+  ) {
+    return yield* new ConnectionBlockedError({
+      reason: "authentication",
+      ...translatableDetail(msg("A key-bound DPoP session is required for this environment.")),
+      hop: "device",
+    });
+  }
   if (Option.isSome(dpopProof)) {
     const access = yield* exchangeRemoteDpopAccessToken({
       httpBaseUrl: target.httpBaseUrl,
@@ -213,6 +232,14 @@ export const preparePairingRegistration = Effect.fn(
           : mapRemoteEnvironmentError(error),
       ),
     );
+    // The exchange response schema accepts both token types. Never relabel a bearer as DPoP.
+    if (input.requireKeyBoundSession === true && access.token_type !== "DPoP") {
+      return yield* new ConnectionBlockedError({
+        reason: "authentication",
+        ...translatableDetail(msg("A key-bound DPoP session is required for this environment.")),
+        hop: "server",
+      });
+    }
     return new BearerConnectionRegistration({
       ...route,
       credential: new DpopConnectionCredential({
@@ -241,9 +268,11 @@ const registerPairingConnection = Effect.fn(
   const registration = yield* preparePairingRegistration(input);
   const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
   const knownAddressOnly = input.expectedEnvironmentId === undefined;
+  if (input.isPairingCurrent?.() === false) return yield* Effect.interrupt;
   if (!(yield* registry.register(registration, { knownAddressOnly }))) {
     return registration.target.environmentId;
   }
+  if (input.isPairingCurrent?.() === false) return yield* Effect.interrupt;
   yield* registry.setCompatibility(registration.target.environmentId, null);
   yield* registry
     .setEnabled(registration.target.environmentId, true)

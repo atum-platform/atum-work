@@ -7,19 +7,24 @@ import {
 import type { EnvironmentId } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 
+import { atumSeams } from "../atum/seams";
 import { environmentCatalog } from "../connection/catalog";
 import { environmentServerConfigsAtom, serverEnvironment } from "./server";
 import { createThreadListEnvironmentsAtom } from "./thread-list-environments";
 
+export const presentedCatalogValueAtom = atumSeams.presentedCatalogValueAtom(
+  environmentCatalog.catalogValueAtom,
+);
+
 export const environmentPresentations = createEnvironmentPresentationAtoms({
-  catalogValueAtom: environmentCatalog.catalogValueAtom,
+  catalogValueAtom: presentedCatalogValueAtom,
   stateAtom: environmentCatalog.stateAtom,
   serverConfigValueAtom: serverEnvironment.configValueAtom,
 });
 
 export const { connectedEnvironmentIdsAtom, identitiesAtom: environmentIdentitiesAtom } =
   createEnvironmentSummaryAtoms({
-    catalogValueAtom: environmentCatalog.catalogValueAtom,
+    catalogValueAtom: presentedCatalogValueAtom,
     presentationAtom: environmentPresentations.presentationAtom,
   });
 

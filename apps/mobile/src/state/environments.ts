@@ -7,6 +7,7 @@ import {
 import type { ComposerEnvironmentCandidate } from "@t3tools/client-runtime/composerThreadItems";
 import { type EnvironmentId, resolveEnvironmentMachineKind } from "@t3tools/contracts";
 
+import { isAtumGraftMode } from "../atum/peers.logic";
 import { environmentCatalog } from "../connection/catalog";
 import { environmentPresentations } from "./presentation";
 
@@ -26,7 +27,7 @@ export function projectEnvironmentPresentation(
     ...presentation,
     environmentId,
     label: presentation.entry.target.label,
-    displayUrl: connectionCatalogDisplayUrl(presentation.entry),
+    displayUrl: isAtumGraftMode() ? null : connectionCatalogDisplayUrl(presentation.entry),
     relayManaged: hasRelayRoute(presentation.entry),
     pinned: presentation.entry.pinned === true,
   };

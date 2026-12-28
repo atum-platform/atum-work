@@ -13,6 +13,8 @@ import { Pressable, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
+import { isAtumGraftMode } from "../../atum/peers.logic";
+import { presentedCatalogValueAtom } from "../../state/presentation";
 import { environmentCatalog } from "../../connection/catalog";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "../settings/components/SettingsSection";
@@ -44,7 +46,7 @@ const options: ReadonlyArray<{
 export function PullRequestRoutingSettings() {
   const gt = useGT();
   const m = useMessages();
-  const catalog = useAtomValue(environmentCatalog.catalogValueAtom);
+  const catalog = useAtomValue(presentedCatalogValueAtom);
   const permissions = useAtomValue(environmentCatalog.pullRequestRoutingPermissionsValueAtom);
   const update = useAtomCommand(environmentCatalog.setPullRequestRoutingPermission);
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -72,9 +74,11 @@ export function PullRequestRoutingSettings() {
                   <Text className="text-base font-t3-bold text-foreground">
                     {entry.target.label}
                   </Text>
-                  <Text className="text-xs text-foreground-muted" numberOfLines={1}>
-                    {connectionCatalogDisplayUrl(entry) ?? "T3 Connect"}
-                  </Text>
+                  {!isAtumGraftMode() ? (
+                    <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+                      {connectionCatalogDisplayUrl(entry) ?? "T3 Connect"}
+                    </Text>
+                  ) : null}
                 </View>
                 <Text className="text-sm text-foreground-muted">
                   {m(options.find((option) => option.value === selected)?.label ?? "")}

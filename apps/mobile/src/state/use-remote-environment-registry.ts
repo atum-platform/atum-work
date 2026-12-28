@@ -13,7 +13,7 @@ import { hasCloudPublicConfig } from "../features/cloud/publicConfig";
 import { m } from "../i18n/messages";
 import { useConnectionController } from "../features/connection/useConnectionController";
 import { useRetryEnvironment } from "../features/connection/useRetryEnvironment";
-import { environmentPresentations } from "./presentation";
+import { environmentPresentations, presentedCatalogValueAtom } from "./presentation";
 import { useWorkspaceConnectionState, useWorkspaceEnvironments } from "./workspace";
 import type { SavedRemoteConnection } from "../lib/connection";
 import { appAtomRegistry } from "./atom-registry";
@@ -105,9 +105,8 @@ const EMPTY_RUNTIME_STATE_ATOM = Atom.make<EnvironmentRuntimeState | null>(null)
   Atom.withLabel("mobile:environment-runtime-state:empty"),
 );
 
-export const savedEnvironmentLabelsAtom = createSavedEnvironmentLabelsAtom(
-  environmentCatalog.catalogValueAtom,
-);
+export const savedEnvironmentLabelsAtom =
+  createSavedEnvironmentLabelsAtom(presentedCatalogValueAtom);
 
 export function useSavedEnvironmentLabels(): ReadonlyMap<EnvironmentId, string> {
   return useAtomValue(savedEnvironmentLabelsAtom);
