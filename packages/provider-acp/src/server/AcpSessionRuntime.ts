@@ -41,11 +41,15 @@ import { windowsSystem32Path } from "@t3tools/shared/windowsSystem";
 import { signalProcessGroup } from "@t3tools/provider-core/server/processGroup";
 import {
   AcpProcessGroupTerminationError,
+  makePosixProcessTreeController,
+  posixProcessIsZombie,
   type AcpPosixProcessIdentity,
   type AcpPosixProcessTreeController,
 } from "./posixProcessTree.ts";
 export {
   AcpProcessGroupTerminationError,
+  makePosixProcessTreeController,
+  posixProcessIsZombie,
   type AcpPosixProcessIdentity,
   type AcpPosixProcessTreeController,
 };
@@ -108,27 +112,6 @@ const defaultCancelTimeout = Duration.seconds(15);
 const maxStartupMetadataUpdates = 32;
 // Antigravity can emit an accepted 16 KiB Google authorization URL on stderr.
 const maxStderrChunkLength = 32_768;
-
-import {
-  CompanyAcpLaunchGuard,
-  isForbiddenCompanyInheritedEnvKey,
-  verifyCompanyAcpLaunchAgainstSpec,
-} from "./companyLaunchGuard.ts";
-export {
-  COMPANY_FORBIDDEN_INHERITED_ENV_EXACT,
-  COMPANY_MANAGED_DRIVER_KIND,
-  COMPANY_MANAGED_INSTANCE_ID,
-  CompanyAcpLaunchGuard,
-  CompanyAcpLaunchGuardError,
-  isForbiddenCompanyInheritedEnvKey,
-  layerCompanyAcpLaunchGuard,
-  makeCompanyAcpLaunchGuard,
-  verifyCompanyAcpLaunchAgainstSpec,
-  verifyOptionalCompanyAcpLaunch,
-  type CompanyAcpEffectiveLaunch,
-  type CompanyAcpLaunchGuardShape,
-  type CompanyAcpTrustedLaunchSpec,
-} from "./companyLaunchGuard.ts";
 
 export interface AcpSpawnInput {
   readonly command: string;
@@ -576,92 +559,7 @@ export function signalLinuxCgroupRootTerm(input: {
   } catch {}
 }
 
-function readLinuxProcessIdentity(pid: number): AcpPosixProcessIdentity | undefined {
-  try {
-    const stat = NodeFS.readFileSync(`/proc/${pid}/stat`, "utf8");
-    const commandEnd = stat.lastIndexOf(")");
-    if (commandEnd < 0) return undefined;
-    const fields = stat
-      .slice(commandEnd + 2)
-      .trim()
-      .split(/\s+/);
-    // After comm: state, ppid, pgrp, session, … starttime (field 22 / index 19).
-    const state = fields[0];
-    const ppid = Number(fields[1]);
-    const pgid = Number(fields[2]);
-    const sid = Number(fields[3]);
-    const startTime = fields[19];
-    if (
-      state === undefined ||
-      !Number.isSafeInteger(ppid) ||
-      !Number.isSafeInteger(pgid) ||
-      !Number.isSafeInteger(sid) ||
-      startTime === undefined
-    ) {
-      return undefined;
-    }
-    let executable: string | undefined;
-    try {
-      executable = NodeFS.readlinkSync(`/proc/${pid}/exe`);
-    } catch {
-      executable = undefined;
-    }
-    return { executable, pgid, pid, ppid, sid, startTime, state };
-  } catch {
-    return undefined;
-  }
-}
-
-/** POSIX zombies keep pid/starttime until reaped; they are not live survivors. */
-export function posixProcessIsZombie(process: AcpPosixProcessIdentity): boolean {
-  return process.state?.startsWith("Z") === true;
-}
-
-function readLinuxChildPids(pid: number): ReadonlyArray<number> {
-  const childPids = new Set<number>();
-  let taskIds: ReadonlyArray<string> = [];
-  try {
-    taskIds = NodeFS.readdirSync(`/proc/${pid}/task`).filter((entry) =>
-      /^[1-9][0-9]*$/.test(entry),
-    );
-  } catch {
-    return [];
-  }
-  for (const taskId of taskIds) {
-    try {
-      for (const childPid of NodeFS.readFileSync(`/proc/${pid}/task/${taskId}/children`, "utf8")
-        .trim()
-        .split(/\s+/)
-        .filter(Boolean)
-        .map(Number)) {
-        childPids.add(childPid);
-      }
-    } catch {}
-  }
-  return [...childPids];
-}
-
-function makeLinuxProcessTreeController(): AcpPosixProcessTreeController {
-  return {
-    childPidsOf: readLinuxChildPids,
-    childrenOf: (pid) =>
-      readLinuxChildPids(pid).flatMap((childPid) => {
-        const identity = readLinuxProcessIdentity(childPid);
-        return identity === undefined ? [] : [identity];
-      }),
-    identity: readLinuxProcessIdentity,
-    snapshot: () =>
-      // By name only: withFileTypes lstats entries, which throws when a process exits mid-scan.
-      NodeFS.readdirSync("/proc").flatMap((entry) => {
-        if (!/^[1-9][0-9]*$/.test(entry)) return [];
-        const identity = readLinuxProcessIdentity(Number(entry));
-        return identity === undefined ? [] : [identity];
-      }),
-    signalProcess: (pid, signal) => process.kill(pid, signal),
-  };
-}
-
-export function observePosixOwnershipLedger(input: {
+function observePosixOwnershipLedger(input: {
   readonly childQueues: Map<number, Array<number>>;
   readonly controller: AcpPosixProcessTreeController;
   readonly frontier: Map<number, AcpOwnedPosixProcess>;
@@ -773,49 +671,6 @@ function observePosixOwnershipLedgerContinuously(input: {
   ).pipe(withWallClock);
 }
 
-import {
-  buildProcessTreeIndex,
-  isAsyncPosixProcessTreeController,
-  makeDarwinProcessTreeController,
-  parseDarwinPsOutput,
-  snapshotDarwinProcessTreeAsync,
-} from "./darwinProcessTree.ts";
-
-export { parseDarwinPsOutput };
-
-function observeDarwinOwnershipLedgerContinuously(input: {
-  readonly controller: AcpPosixProcessTreeController;
-  readonly ledger: Map<string, AcpOwnedPosixProcess>;
-  readonly root: AcpPosixOwnershipRoot;
-  readonly rootPid: number;
-}): Effect.Effect<never> {
-  return Effect.forever(
-    Effect.gen(function* () {
-      yield* Effect.sleep("1 second");
-      const table = yield* snapshotDarwinProcessTreeAsync();
-      if (Option.isNone(table)) return;
-      yield* Effect.sync(() =>
-        capturePosixOwnershipLedger({
-          controller: input.controller,
-          ledger: input.ledger,
-          root: input.root,
-          rootPid: input.rootPid,
-          table: table.value,
-        }),
-      ).pipe(Effect.exit);
-    }),
-  ).pipe(withWallClock);
-}
-
-export function makePosixProcessTreeController(
-  platform: NodeJS.Platform,
-): AcpPosixProcessTreeController {
-  if (platform === "linux") return makeLinuxProcessTreeController();
-  if (platform === "darwin") return makeDarwinProcessTreeController();
-  throw new AcpProcessGroupTerminationError({
-    detail: `Detached ACP descendant ownership is unsupported on ${platform}`,
-  });
-}
 function samePosixProcessIdentity(
   expected: AcpPosixProcessIdentity,
   observed: AcpPosixProcessIdentity | undefined,
@@ -853,7 +708,7 @@ function processDepth(
   return depth;
 }
 
-export function capturePosixOwnershipLedger(input: {
+function capturePosixOwnershipLedger(input: {
   readonly controller: AcpPosixProcessTreeController;
   readonly ledger: Map<string, AcpOwnedPosixProcess>;
   readonly root?: AcpPosixOwnershipRoot;
@@ -942,12 +797,17 @@ export function capturePosixOwnershipLedger(input: {
   return table;
 }
 
-function makePosixTreeOperations(input: {
+export function terminatePosixOwnedProcessTree(input: {
   readonly controller: AcpPosixProcessTreeController;
-  readonly ledger: Map<string, AcpOwnedPosixProcess>;
+  readonly discoveryPasses?: number;
+  readonly grace?: Duration.Input;
+  readonly ledger?: Map<string, AcpOwnedPosixProcess>;
   readonly root?: AcpPosixOwnershipRoot;
   readonly rootPid: number;
-}) {
+}): Effect.Effect<void, AcpProcessGroupTerminationError> {
+  // Parent-chain discovery misses early double-forks; only pre-exec cgroups guarantee ownership.
+  const ledger = input.ledger ?? new Map<string, AcpOwnedPosixProcess>();
+
   const fail = (detail: string, cause?: unknown) =>
     new AcpProcessGroupTerminationError({ detail, ...(cause === undefined ? {} : { cause }) });
   const snapshot = () => {
@@ -960,42 +820,27 @@ function makePosixTreeOperations(input: {
   const discover = (table: ReadonlyArray<AcpPosixProcessIdentity>) =>
     capturePosixOwnershipLedger({
       controller: input.controller,
-      ledger: input.ledger,
+      ledger,
       ...(input.root === undefined ? {} : { root: input.root }),
       rootPid: input.rootPid,
       table,
     });
-  const liveSurvivors = (
-    table: ReadonlyArray<AcpPosixProcessIdentity>,
-    includeRoot: boolean,
-  ): ReadonlyArray<AcpOwnedPosixProcess> => {
-    discover(table);
-    const survivors = new Map(table.map((entry) => [entry.pid, entry]));
-    return [...input.ledger.values()].filter((owned) => {
-      if (!includeRoot && owned.pid === input.rootPid) return false;
-      const observed = survivors.get(owned.pid);
-      if (!samePosixProcessIdentity(owned, observed) || observed === undefined) {
-        return false;
-      }
-      return !posixProcessIsZombie(observed);
-    });
-  };
-  const signalPhase = (signal: NodeJS.Signals, includeRoot: boolean): ReadonlySet<number> => {
+  const signalPhase = (signal: NodeJS.Signals, includeRoot: boolean) => {
     const table = snapshot();
     discover(table);
     const byPid = new Map(table.map((entry) => [entry.pid, entry]));
     const current = input.controller.identity(process.pid);
     if (current === undefined) throw fail("Cannot identify the current T3 process group");
     const ledgerByPid = new Map(
-      [...input.ledger.values()].map((entry) => [entry.pid, entry] as const),
+      [...ledger.values()].map((process) => [process.pid, process] as const),
     );
-    const pending = [...input.ledger.values()].filter(
+    const pending = [...ledger.values()].filter(
       (candidate) =>
         (includeRoot || candidate.pid !== input.rootPid) &&
         samePosixProcessIdentity(candidate, byPid.get(candidate.pid)),
     );
     const retainedByPid = new Map(
-      [...input.ledger.values()]
+      [...ledger.values()]
         .filter((owned) => samePosixProcessIdentity(owned, byPid.get(owned.pid)))
         .map((owned) => [owned.pid, owned]),
     );
@@ -1010,12 +855,10 @@ function makePosixTreeOperations(input: {
       if (
         candidate.pid <= 1 ||
         candidate.pid === process.pid ||
-        (!includeRoot && candidate.pid === input.rootPid) ||
         observed === undefined ||
         observed.pgid === current.pgid ||
-        (current.sid > 0 && observed.sid === current.sid) ||
-        !samePosixProcessIdentity(candidate, observed) ||
-        (!includeRoot && posixProcessIsZombie(observed))
+        observed.sid === current.sid ||
+        !samePosixProcessIdentity(candidate, observed)
       ) {
         continue;
       }
@@ -1031,7 +874,7 @@ function makePosixTreeOperations(input: {
                 parentStartTime: observed.startTime,
               }
             : { ...reservedPid, ...child };
-        input.ledger.set(processIdentityKey(child), owned);
+        ledger.set(processIdentityKey(child), owned);
         ledgerByPid.set(child.pid, owned);
         retainedByPid.set(child.pid, owned);
         // Signal newly discovered children in this same pass (fork-during-kill).
@@ -1053,195 +896,45 @@ function makePosixTreeOperations(input: {
         }
       }
     }
-    return signalled;
   };
-  const snapshotEffect = (): Effect.Effect<
-    ReadonlyArray<AcpPosixProcessIdentity>,
-    AcpProcessGroupTerminationError
-  > => {
-    if (isAsyncPosixProcessTreeController(input.controller)) {
-      return input.controller.snapshotAsync().pipe(
-        Effect.flatMap(
-          Option.match({
-            onNone: () => Effect.fail(fail(`Failed to snapshot ACP process tree ${input.rootPid}`)),
-            onSome: Effect.succeed,
-          }),
-        ),
-      );
-    }
-    return Effect.try({
-      try: () => snapshot(),
-      catch: (cause) => cause as AcpProcessGroupTerminationError,
-    });
-  };
-  const signalPhaseEffect = (
-    signal: NodeJS.Signals,
-    includeRoot: boolean,
-  ): Effect.Effect<ReadonlySet<number>, AcpProcessGroupTerminationError> => {
-    if (!isAsyncPosixProcessTreeController(input.controller)) {
-      return Effect.try({
-        try: () => signalPhase(signal, includeRoot),
-        catch: (cause) => cause as AcpProcessGroupTerminationError,
-      });
-    }
-    const asyncController = input.controller;
-    return Effect.gen(function* () {
-      const table = yield* snapshotEffect();
-      const { byPid } = buildProcessTreeIndex(table);
-      const current = byPid.get(process.pid);
-      if (current === undefined) return yield* fail("Cannot identify the current T3 process group");
-      // Discovery already walks the entire snapshot. Signal the resulting ledger once,
-      // deepest first, without yielding between candidates or re-enqueuing stale children.
-      return yield* Effect.try({
-        try: () => {
-          discover(table);
-          const owned = [...input.ledger.values()].filter((candidate) =>
-            samePosixProcessIdentity(candidate, byPid.get(candidate.pid)),
-          );
-          const ledgerByPid = new Map(owned.map((entry) => [entry.pid, entry] as const));
-          owned.sort(
-            (left, right) => processDepth(right, ledgerByPid) - processDepth(left, ledgerByPid),
-          );
-          const signalled = new Set<number>();
-          for (const candidate of owned) {
-            const observed = byPid.get(candidate.pid);
-            if (
-              candidate.pid <= 1 ||
-              candidate.pid === process.pid ||
-              (!includeRoot && candidate.pid === input.rootPid) ||
-              observed === undefined ||
-              observed.pgid === current.pgid ||
-              (current.sid > 0 && observed.sid === current.sid) ||
-              posixProcessIsZombie(observed)
-            )
-              continue;
-            try {
-              asyncController.signalProcess(candidate.pid, signal);
-              signalled.add(candidate.pid);
-            } catch (cause) {
-              if ((cause as NodeJS.ErrnoException | null)?.code !== "ESRCH") {
-                throw fail(`Failed to signal ACP process ${candidate.pid}`, cause);
-              }
-            }
-          }
-          return signalled;
-        },
-        catch: (cause) => cause as AcpProcessGroupTerminationError,
-      });
-    });
-  };
-  return {
-    discover,
-    fail,
-    liveSurvivors,
-    signalPhase,
-    signalPhaseEffect,
-    snapshot,
-    snapshotEffect,
-  };
-}
-
-export function terminatePosixOwnedProcessTree(input: {
-  readonly controller: AcpPosixProcessTreeController;
-  readonly discoveryPasses?: number;
-  readonly grace?: Duration.Input;
-  readonly ledger?: Map<string, AcpOwnedPosixProcess>;
-  readonly root?: AcpPosixOwnershipRoot;
-  readonly rootPid: number;
-}): Effect.Effect<void, AcpProcessGroupTerminationError> {
-  // Parent-chain discovery misses early double-forks; only pre-exec cgroups guarantee ownership.
-  const ledger = input.ledger ?? new Map<string, AcpOwnedPosixProcess>();
-  const ops = makePosixTreeOperations({
-    controller: input.controller,
-    ledger,
-    ...(input.root === undefined ? {} : { root: input.root }),
-    rootPid: input.rootPid,
-  });
 
   return Effect.gen(function* () {
     const passes = Math.max(2, Math.min(input.discoveryPasses ?? 4, 8));
     for (let pass = 0; pass < passes; pass += 1) {
-      yield* ops.signalPhaseEffect("SIGTERM", false);
+      yield* Effect.try({
+        try: () => signalPhase("SIGTERM", false),
+        catch: (cause) => cause as AcpProcessGroupTerminationError,
+      });
       yield* Effect.sleep("10 millis");
     }
-    yield* ops.signalPhaseEffect("SIGTERM", true);
+    yield* Effect.try({
+      try: () => signalPhase("SIGTERM", true),
+      catch: (cause) => cause as AcpProcessGroupTerminationError,
+    });
     const grace = input.grace ?? "1 second";
     if (grace !== 0) yield* Effect.sleep(grace);
     for (let pass = 0; pass < passes; pass += 1) {
-      yield* ops.signalPhaseEffect("SIGKILL", true);
+      yield* Effect.try({
+        try: () => signalPhase("SIGKILL", true),
+        catch: (cause) => cause as AcpProcessGroupTerminationError,
+      });
       yield* Effect.sleep("10 millis");
     }
-    const residual = ops.liveSurvivors(yield* ops.snapshotEffect(), true);
+    const finalTable = snapshot();
+    discover(finalTable);
+    const survivors = new Map(finalTable.map((entry) => [entry.pid, entry]));
+    const residual = [...ledger.values()].filter((owned) => {
+      const observed = survivors.get(owned.pid);
+      if (!samePosixProcessIdentity(owned, observed) || observed === undefined) {
+        return false;
+      }
+      return !posixProcessIsZombie(observed);
+    });
     if (residual.length > 0) {
-      return yield* ops.fail(
+      return yield* fail(
         `ACP process tree ${input.rootPid} retained owned processes: ${residual.map((entry) => entry.pid).join(", ")}`,
       );
     }
-  }).pipe(withWallClock);
-}
-
-export function reapPosixDescendantProcesses(input: {
-  readonly controller: AcpPosixProcessTreeController;
-  readonly discoveryPasses?: number;
-  readonly grace?: Duration.Input;
-  readonly ledger?: Map<string, AcpOwnedPosixProcess>;
-  readonly root?: AcpPosixOwnershipRoot;
-  readonly rootPid: number;
-}): Effect.Effect<{ readonly reapedPids: ReadonlyArray<number> }, AcpProcessGroupTerminationError> {
-  const ledger = input.ledger ?? new Map<string, AcpOwnedPosixProcess>();
-  const ops = makePosixTreeOperations({
-    controller: input.controller,
-    ledger,
-    ...(input.root === undefined ? {} : { root: input.root }),
-    rootPid: input.rootPid,
-  });
-
-  return Effect.gen(function* () {
-    const passes = Math.max(2, Math.min(input.discoveryPasses ?? 2, 8));
-    const reapedPids = new Set<number>();
-    const recordSignals = (signal: NodeJS.Signals) =>
-      ops.signalPhaseEffect(signal, false).pipe(
-        Effect.tap((signalled) =>
-          Effect.sync(() => {
-            for (const pid of signalled) reapedPids.add(pid);
-          }),
-        ),
-      );
-    const hasSurvivors = () =>
-      ops.snapshotEffect().pipe(Effect.map((table) => ops.liveSurvivors(table, false).length > 0));
-
-    for (let pass = 0; pass < passes; pass += 1) {
-      const signalled = yield* recordSignals("SIGTERM");
-      if (signalled.size === 0 && !(yield* hasSurvivors())) {
-        return { reapedPids: [...reapedPids] };
-      }
-      if (pass + 1 < passes) yield* Effect.sleep("10 millis");
-    }
-
-    if (!(yield* hasSurvivors())) {
-      return { reapedPids: [...reapedPids] };
-    }
-
-    const grace = input.grace ?? "2 seconds";
-    const graceMillis = grace === 0 ? 0 : Duration.toMillis(grace);
-    if (graceMillis > 0) {
-      const deadline = (yield* Clock.currentTimeMillis) + graceMillis;
-      while (true) {
-        const remaining = deadline - (yield* Clock.currentTimeMillis);
-        if (remaining <= 0) break;
-        yield* Effect.sleep(Duration.millis(Math.min(remaining, 50)));
-        if (!(yield* hasSurvivors())) {
-          return { reapedPids: [...reapedPids] };
-        }
-      }
-    }
-
-    for (let pass = 0; pass < passes; pass += 1) {
-      const signalled = yield* recordSignals("SIGKILL");
-      if (signalled.size === 0 && !(yield* hasSurvivors())) break;
-      if (pass + 1 < passes) yield* Effect.sleep("10 millis");
-    }
-    return { reapedPids: [...reapedPids] };
   }).pipe(withWallClock);
 }
 
@@ -1418,12 +1111,6 @@ export class AcpSessionRuntime extends Context.Service<
     ) => Effect.Effect<EffectAcpSchema.PromptResponse, EffectAcpErrors.AcpError>;
     readonly cancel: Effect.Effect<void, EffectAcpErrors.AcpError>;
     readonly terminateProcessGroup?: Effect.Effect<void, AcpProcessGroupTerminationError>;
-    readonly reapDescendantProcesses?: (
-      grace?: Duration.Input,
-    ) => Effect.Effect<
-      { readonly reapedPids: ReadonlyArray<number> },
-      AcpProcessGroupTerminationError
-    >;
     readonly setMode: (
       modeId: string,
     ) => Effect.Effect<EffectAcpSchema.SetSessionModeResponse, EffectAcpErrors.AcpError>;
@@ -1695,40 +1382,16 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
       ),
     );
 
-  const companyLaunchGuard = Option.getOrUndefined(
-    yield* Effect.serviceOption(CompanyAcpLaunchGuard),
-  );
-  const effectiveExtendEnv =
-    companyLaunchGuard !== undefined ? false : spawnExtendsEnv(options.spawn);
-  if (companyLaunchGuard !== undefined) {
-    const launchFailure = verifyCompanyAcpLaunchAgainstSpec(companyLaunchGuard.spec, {
-      stage: "runtime_spawn",
-      command: options.spawn.command,
-      args: options.spawn.args,
-      env: options.spawn.env,
-      extendEnv: options.spawn.extendEnv !== false,
-    });
-    if (launchFailure !== null) {
-      return yield* new EffectAcpErrors.AcpSpawnError({
-        command: options.spawn.command,
-        cause: launchFailure,
-      });
-    }
-  }
   const spawnCommand =
-    options.spawn.shell === false || companyLaunchGuard !== undefined
+    options.spawn.shell === false
       ? { command: options.spawn.command, args: options.spawn.args, shell: false }
       : yield* resolveSpawnCommand(options.spawn.command, options.spawn.args, {
           ...(options.spawn.env ? { env: options.spawn.env } : {}),
-          extendEnv: effectiveExtendEnv,
+          extendEnv: spawnExtendsEnv(options.spawn),
         });
-  const commandLookupEnv = effectiveExtendEnv
+  const commandLookupEnv = spawnExtendsEnv(options.spawn)
     ? { ...process.env, ...options.spawn.env }
-    : Object.fromEntries(
-        Object.entries(options.spawn.env ?? {}).filter(
-          ([key]) => companyLaunchGuard === undefined || !isForbiddenCompanyInheritedEnvKey(key),
-        ),
-      );
+    : (options.spawn.env ?? {});
   const linuxCgroupLease =
     options.ownDescendantProcessGroups === true && options.processGroupPlatform === "linux"
       ? yield* Effect.sync(() => {
@@ -1806,7 +1469,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
       ChildProcess.make(containedSpawnCommand.command, containedSpawnCommand.args, {
         ...(options.spawn.cwd ? { cwd: options.spawn.cwd } : {}),
         ...(spawnEnvironment ? { env: spawnEnvironment } : {}),
-        extendEnv: effectiveExtendEnv,
+        extendEnv: spawnExtendsEnv(options.spawn),
         // Windows `detached` gives the child its own console, which breaks stdio pipes through
         // `.cmd` shims; taskkill /T cleans up the tree there without it.
         ...(options.ownDetachedProcessGroup === undefined
@@ -1877,24 +1540,14 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     });
     // Cgroup teardown needs only the root identity captured above.
     if (linuxCgroupLease === undefined) {
-      const observer =
-        options.posixProcessTreeController === undefined &&
-        options.processGroupPlatform === "darwin"
-          ? observeDarwinOwnershipLedgerContinuously({
-              controller: posixController,
-              ledger: posixOwnershipLedger,
-              root: posixOwnershipRoot,
-              rootPid: Number(child.pid),
-            })
-          : observePosixOwnershipLedgerContinuously({
-              childQueues: posixOwnershipChildQueues,
-              controller: posixController,
-              frontier: posixOwnershipFrontier,
-              ledger: posixOwnershipLedger,
-              root: posixOwnershipRoot,
-              rootPid: Number(child.pid),
-            });
-      yield* observer.pipe(Effect.forkIn(runtimeScope));
+      yield* observePosixOwnershipLedgerContinuously({
+        childQueues: posixOwnershipChildQueues,
+        controller: posixController,
+        frontier: posixOwnershipFrontier,
+        ledger: posixOwnershipLedger,
+        root: posixOwnershipRoot,
+        rootPid: Number(child.pid),
+      }).pipe(Effect.forkIn(runtimeScope));
     }
   }
 
@@ -1948,20 +1601,6 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
       });
     },
   );
-  const reapDescendantProcesses = Effect.fn("AcpSessionRuntime.reapDescendantProcesses")(function* (
-    grace?: Duration.Input,
-  ) {
-    if (posixController === undefined) {
-      return { reapedPids: [] as ReadonlyArray<number> };
-    }
-    return yield* reapPosixDescendantProcesses({
-      controller: posixController,
-      ...(grace === undefined ? {} : { grace }),
-      ledger: posixOwnershipLedger,
-      root: posixOwnershipRoot,
-      rootPid: Number(child.pid),
-    });
-  });
   const terminateOwnedProcessGroupImpl = Effect.gen(function* () {
     if (options.ownDetachedProcessGroup !== true) return;
     if (options.processGroupPlatform === undefined) {
@@ -2914,13 +2553,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     error: EffectAcpErrors.AcpError,
   ) {
     yield* recordTermination(error);
-    if (options.ownDetachedProcessGroup === true) {
-      yield* terminateProcessGroup.pipe(
-        Effect.catch(() => child.kill({ forceKillAfter: "1 second" }).pipe(Effect.ignore)),
-      );
-    } else {
-      yield* child.kill({ forceKillAfter: "1 second" }).pipe(Effect.ignore);
-    }
+    yield* child.kill({ forceKillAfter: "1 second" }).pipe(Effect.ignore);
   });
 
   const joinPrompt = (
@@ -3291,7 +2924,6 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         ? promptDispatchSemaphore.withPermit(cancel)
         : cancel,
     ...(options.ownDetachedProcessGroup === true ? { terminateProcessGroup } : {}),
-    ...(posixController !== undefined ? { reapDescendantProcesses } : {}),
     // A session's mode is its `category: "mode"` config option. ACP v1 agents
     // that only advertise `modes` (gemini-cli) take `session/set_mode`
     // instead, which ACP v2 removed.

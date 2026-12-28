@@ -15,7 +15,7 @@ import { HttpBody, HttpClient } from "effect/http";
 import { vi } from "vite-plus/test";
 import { serveAtumPeer } from "../atum/atumPeerTestkit.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
-import * as McpHttpServer from "./McpHttpServer.ts";
+import * as McpHttpServer from "../atum/atumMcpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
 import * as Admission from "./toolkits/atum/forwardAdmission.ts";

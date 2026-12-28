@@ -1,14 +1,6 @@
-import {
-  forwardGrantsFile,
-  DESKTOP_CONNECTOR_UNRESPONSIVE_CODE,
-  ForwardAdmissionError,
-  admitForwardSession,
-  isDesktopConnectorUnresponsiveError,
-} from "./toolkits/atum/forwardAdmission.ts";
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
-import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -31,7 +23,6 @@ import { AiError, McpProtocol, McpSchema, McpServer, Tool, Toolkit } from "effec
 import { HttpBody, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import {
   AuthSessionId,
-  DEFAULT_SERVER_SETTINGS,
   DeviceToolError,
   managedCapabilityDenial,
   OrchestratorMcpFailure,
@@ -44,13 +35,9 @@ import {
 } from "@t3tools/contracts";
 
 import packageJson from "../../package.json" with { type: "json" };
-import { configured as atumConnectorConfigured } from "./toolkits/atum/config.ts";
-import * as AtumHandlers from "./toolkits/atum/handlers.ts";
-import { AtumToolkit } from "./toolkits/atum/tools.ts";
 import * as PendingUploadOwners from "../assets/PendingUploadOwners.ts";
 import { parseBearerToken } from "../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
-import * as DesktopPeerAuthority from "../atum/desktopPeer/authority.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as DeviceService from "../device/DeviceService.ts";
@@ -59,7 +46,6 @@ import * as MilestoneEvents from "../milestones/MilestoneEvents.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
-import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as PullRequestWatchService from "../pullRequest/PullRequestWatchService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
@@ -73,17 +59,9 @@ import {
 } from "../telemetry/ProviderDimensions.ts";
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
 import * as McpClientInput from "./McpClientInput.ts";
-import { isAnyOrchestratorMcpFailure } from "@t3tools/shared/atumOrchestratorMcp";
-import {
-  asAtumMcpScope,
-  toolPermitted,
-  type AtumMcpInvocationScope,
-} from "../atum/mcpInvocationHelpers.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
 import * as McpToolExposure from "./McpToolExposure.ts";
-import { makeWorkToolExposure } from "./WorkToolExposure.ts";
-import * as ThreadMcpServers from "./ThreadMcpServers.ts";
 import * as ToolFailures from "./ToolFailures.ts";
 import * as McpWebhookTransport from "./McpWebhookTransport.ts";
 import { HTML_RENDER_TOOL_NAME } from "@t3tools/shared/htmlRender";
@@ -100,17 +78,7 @@ import {
   MCP_TOOL_EXPOSURE_HEADER,
   parseMcpToolExposureMode,
 } from "@t3tools/provider-core/server/mcpSession";
-import { wrapOrchestratorMcpServiceForAtum } from "../atum/orchestratorMcpWrapper.ts";
-import { atumThreadLaunchHandlerLayer } from "../atum/workThreadLaunchMcpHandler.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
-import {
-  AtumAdvertiseProgrammaticMcpFields,
-  guardAtumHandlersLayer,
-  layerOptionalPeerLinksFallback,
-  overlayAtumToolkit,
-  withAtumToolkitOverlay,
-} from "../atum/mcpToolkitOverlay.ts";
-import { probeThreadGitWorkspaceBounded } from "../atum/gitWorkspaceProbe.ts";
 import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
 import * as PreviewControlsHandlers from "./toolkits/previewControls/handlers.ts";
 import * as FeedbackHandlers from "./toolkits/feedback/handlers.ts";
@@ -160,16 +128,7 @@ import * as HtmlHandlers from "./toolkits/html/handlers.ts";
 import { MessageToolkit } from "./toolkits/message/tools.ts";
 import * as MessageHandlers from "./toolkits/message/handlers.ts";
 import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolkits/html/tools.ts";
-import * as WorkHandlers from "./toolkits/work/handlers.ts";
-import { layerBetterOfficeToolkit } from "./toolkits/work/betterOfficeMcp.ts";
-import { WorkToolkit } from "./toolkits/work/tools.ts";
-import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import { MCP_HTTP_PATH } from "../httpCors.ts";
-import { WORK_AGENT_MCP_PATH } from "./WorkToolView.ts";
-import { assertWorkBrandText } from "@t3tools/shared/workBrandCheck";
-import { buildAtumCodexAdditionalContext as buildCodexAdditionalContext } from "../provider/WorkCodexDeveloperInstructions.ts";
-import { canonicalWorkToolName, workToolName } from "@t3tools/shared/workToolNames";
-import { isWorkToolVisible, projectWorkTool, WorkToolView } from "./WorkToolView.ts";
 import { requestUrl } from "../requestUrl.ts";
 import { routineSpan } from "@t3tools/shared/observability";
 
@@ -199,7 +158,7 @@ const unauthorized = (input: {
   return HttpServerResponse.jsonUnsafe(
     {
       error: "invalid_mcp_credential",
-      message: "A valid Work MCP credential is required.",
+      message: "A valid T3 Code MCP credential is required.",
     },
     {
       status: 401,
@@ -365,48 +324,11 @@ const withLinkLabel = (
 const FORGE_LOOKUP_WAIT = Duration.seconds(1);
 const FORGE_LOOKUP_WAIT_NANOS = Duration.toNanosUnsafe(FORGE_LOOKUP_WAIT);
 
-export const desktopConnectorUnresponsiveResponse = HttpServerResponse.jsonUnsafe(
-  { error: DESKTOP_CONNECTOR_UNRESPONSIVE_CODE },
-  {
-    status: 503,
-    headers: {
-      "cache-control": "no-store",
-      "x-atum-admission-error": DESKTOP_CONNECTOR_UNRESPONSIVE_CODE,
-    },
-  },
-);
-
 const makeMcpAuthMiddleware = Effect.gen(function* () {
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
   const clients = yield* Effect.serviceOption(McpClientAuthenticator);
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const runtimeModeCeiling = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
-  const threadMcpServers = Option.getOrUndefined(
-    yield* Effect.serviceOption(ThreadMcpServers.ThreadMcpServers),
-  );
-  const managedWork =
-    atumConnectorConfigured() || forwardGrantsFile !== undefined || threadMcpServers !== undefined;
-  const admitForwardConsent = (grantsPath: string, metadata: string, phase: "pre" | "post") =>
-    Effect.tryPromise({
-      try: () => admitForwardSession(grantsPath, metadata, phase === "post"),
-      catch: (error) =>
-        isDesktopConnectorUnresponsiveError(error)
-          ? error
-          : new ForwardAdmissionError({ message: "Consent unavailable" }),
-    }).pipe(
-      Effect.catch((error) =>
-        isDesktopConnectorUnresponsiveError(error)
-          ? Effect.logWarning(DESKTOP_CONNECTOR_UNRESPONSIVE_CODE).pipe(
-              Effect.annotateLogs({
-                phase,
-                reason: error.causeReason,
-                elapsedMs: error.elapsedMs,
-              }),
-              Effect.as(desktopConnectorUnresponsiveResponse),
-            )
-          : Effect.succeed(HttpServerResponse.empty({ status: 403 })),
-      ),
-    );
   const linksDisabled = managedCapabilityDenial(serverSettings.managedPolicy, "linkedEnvironments");
   // A managed policy turns links off here: they wait until it no longer does.
   const linkedEnvironmentsOff = HttpServerResponse.jsonUnsafe(
@@ -427,23 +349,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   );
   const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
   const projections = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
-  const projectStore = yield* Effect.serviceOption(ProjectStore.ProjectStoreV2);
-  const workspaceFolders = yield* Effect.serviceOption(WorkspaceFolders.WorkspaceFolders);
-  const gitProbeFileSystem = yield* Effect.serviceOption(FileSystem.FileSystem);
-  const gitProbePath = yield* Effect.serviceOption(Path.Path);
   const sessions = yield* Effect.serviceOption(SessionStore.SessionStore);
-  const desktopPeers = yield* Effect.serviceOption(DesktopPeerAuthority.DesktopPeerAuthority);
-  // A peer Mac works on this one only; an agent it drives must not carry it on to linked ones.
-  const drivenByDesktopPeer = (threadId: string | undefined) =>
-    threadId === undefined || Option.isNone(desktopPeers)
-      ? Effect.succeed(false)
-      : desktopPeers.value.drivesThread(threadId).pipe(
-          Effect.catch((cause) =>
-            Effect.logWarning("Failed to read whether a desktop peer drives a thread.", {
-              cause,
-            }).pipe(Effect.as(true)),
-          ),
-        );
   // Auth runs once per request, so a response that streams on ends when the outside client's
   // session is revoked or expires. `events/stream` ends itself first with
   // `notifications/events/terminated`, which cutting the body here would lose.
@@ -482,25 +388,6 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
                 : pullRequests.value.servesProject(thread.projectId),
             ),
             Effect.orElseSucceed(() => undefined),
-          ),
-  });
-  const isGitWorkspaceOfThread = yield* Cache.make({
-    capacity: 1_000,
-    timeToLive: Duration.minutes(1),
-    lookup: (threadId: ThreadId): Effect.Effect<boolean | undefined> =>
-      Option.isNone(workspaceFolders) ||
-      Option.isNone(projections) ||
-      Option.isNone(gitProbeFileSystem) ||
-      Option.isNone(gitProbePath)
-        ? Effect.undefined
-        : probeThreadGitWorkspaceBounded({
-            threadId,
-            projections: projections.value,
-            projects: Option.getOrUndefined(projectStore),
-            workspaceFolders: workspaceFolders.value,
-          }).pipe(
-            Effect.provideService(FileSystem.FileSystem, gitProbeFileSystem.value),
-            Effect.provideService(Path.Path, gitProbePath.value),
           ),
   });
   interface InFlightForgeLookup {
@@ -554,7 +441,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   ) {
     const authorization = request.headers.authorization;
     const token = parseBearerToken(request) ?? "";
-    let invocation =
+    const invocation =
       (yield* registry.resolve(token)) ??
       (Option.isSome(clients) && token.length > 0
         ? yield* clients.value.authenticate(request)
@@ -576,27 +463,12 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
         offerOAuth: Option.isSome(clients) && !looksLikeProviderToken(token),
       });
     }
-    const atumInvocation = asAtumMcpScope(invocation);
-    if (atumInvocation?.client?.nativeForwardConsent !== undefined) {
-      if (!forwardGrantsFile) return HttpServerResponse.empty({ status: 403 });
-      const nativeConsent = yield* admitForwardConsent(
-        forwardGrantsFile,
-        atumInvocation.client.nativeForwardConsent,
-        "pre",
-      );
-      if (HttpServerResponse.isHttpServerResponse(nativeConsent)) return nativeConsent;
-      invocation = {
-        ...invocation,
-        client: { ...invocation.client!, nativeConsent },
-      } as McpInvocationContext.McpInvocationScope;
-    }
     const asked = withModeLimit(
       withLinkLabel(withSenderThread(invocation, request), request),
       request,
     );
     if (asked === undefined) return invalidModeLimit;
     const limited = McpInvocationContext.withRuntimeModeCeiling(asked, runtimeModeCeiling);
-    const limitedAtum = asAtumMcpScope(limited);
     const { agentFeedback, workflows, threadGroups } = yield* settingsFlags;
     if (limited.client?.linked === true && linksDisabled !== undefined) {
       return linkedEnvironmentsOff;
@@ -604,24 +476,6 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     const origin = Option.getOrUndefined(Option.map(requestUrl(request), (url) => url.origin));
     const forge =
       limited.thread === undefined ? undefined : yield* lookupForge(limited.thread.threadId);
-    const isGitWorkspace =
-      limitedAtum?.isGitWorkspace !== undefined
-        ? limitedAtum.isGitWorkspace
-        : limitedAtum?.thread?.workPresentation !== true
-          ? undefined
-          : yield* Cache.get(isGitWorkspaceOfThread, limited.thread!.threadId);
-    const threadMcpAuthorization =
-      limited.client === undefined
-        ? undefined
-        : ThreadMcpServers.authorizationReferences(
-            request.headers[ThreadMcpServers.AUTHORIZATION_HEADER],
-          );
-    const atumAgentToolsAttached =
-      limited.thread !== undefined &&
-      threadMcpServers !== undefined &&
-      (yield* threadMcpServers.read(limited.thread.threadId)).some(
-        (server) => server.name === ThreadMcpServers.ATUM_AGENT_TOOLS_NAME,
-      );
     const toolExposure = parseMcpToolExposureMode(request.headers[MCP_TOOL_EXPOSURE_HEADER]);
     return {
       ...limited,
@@ -629,17 +483,12 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
         limited.client?.linked === true
           ? request.headers[McpInvocationContext.QUESTION_CURSOR_HEADER]
           : undefined,
-      linkedEnvironments:
-        linksDisabled === undefined && !(yield* drivenByDesktopPeer(limited.thread?.threadId)),
-      ...(managedWork && limited.thread !== undefined ? { managedWork: true } : {}),
-      ...(atumAgentToolsAttached ? { atumAgentToolsAttached: true } : {}),
+      linkedEnvironments: linksDisabled === undefined,
       agentFeedback,
       workflows,
       threadGroups,
       origin,
-      ...(threadMcpAuthorization === undefined ? {} : { threadMcpAuthorization }),
       ...(forge === undefined ? {} : { forge }),
-      ...(isGitWorkspace === undefined ? {} : { isGitWorkspace }),
       ...(toolExposure === undefined ? {} : { toolExposure }),
     };
   });
@@ -650,30 +499,10 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     if (request.headers.origin !== undefined) return HttpServerResponse.empty({ status: 403 });
     const admitted = yield* authenticateRequest(request);
     if (HttpServerResponse.isHttpServerResponse(admitted)) return admitted;
-    const admittedAtum = asAtumMcpScope(admitted);
-    if (
-      request.url.split("?", 1)[0] === WORK_AGENT_MCP_PATH &&
-      admittedAtum?.thread?.workPresentation !== true
-    )
-      return HttpServerResponse.empty({ status: 403 });
     if (yield* isUndefinedNotification(request)) return HttpServerResponse.empty({ status: 202 });
     const linkExpiresAt = admitted.client?.linkExpiresAt;
     return yield* httpEffect.pipe(
       Effect.provideService(McpInvocationContext.McpInvocationContext, admitted),
-      Effect.flatMap((response) =>
-        Effect.gen(function* () {
-          if (admittedAtum?.client?.nativeForwardConsent !== undefined) {
-            if (!forwardGrantsFile) return HttpServerResponse.empty({ status: 403 });
-            const postConsent = yield* admitForwardConsent(
-              forwardGrantsFile,
-              admittedAtum.client.nativeForwardConsent,
-              "post",
-            );
-            if (HttpServerResponse.isHttpServerResponse(postConsent)) return postConsent;
-          }
-          return response;
-        }),
-      ),
       Effect.map(normalizeMcpHttpResponse),
       Effect.map((response) => endWithSession(response, request, admitted.client)),
       Effect.map((response) =>
@@ -1266,7 +1095,7 @@ const registerDeviceScreenshot = Effect.fn("McpHttpServer.registerDeviceScreensh
   );
 });
 
-const isOrchestratorMcpFailure = isAnyOrchestratorMcpFailure;
+const isOrchestratorMcpFailure = Schema.is(OrchestratorMcpFailure);
 const isDeviceToolError = Schema.is(DeviceToolError);
 
 const registerHtmlPreview = Effect.fn("McpHttpServer.registerHtmlPreview")(function* () {
@@ -1525,71 +1354,6 @@ const withToolAnalytics =
     return yield* registration.pipe(Effect.provideService(McpServer.McpServer, recordingServer));
   });
 
-/**
- * A credential issued with a tool allow-list calls only those tools. Every registration passes through
- * here, so a tool added later is refused for that credential until it is named in the list. The refusal
- * happens before the handler, so nothing a refused tool reads or changes is touched.
- */
-const withWorkToolView = Effect.fnUntraced(function* <A, E, R>(
-  registration: Effect.Effect<A, E, R>,
-) {
-  if (!(yield* WorkToolView)) return yield* registration;
-  const server = yield* McpServer.McpServer;
-  const view = McpServer.McpServer.of({
-    ...server,
-    addTool: Effect.fn("McpServer.addTool")(function* (options) {
-      const tool = projectWorkTool(options.tool);
-      if (server.tools.some((entry) => entry.tool.name === tool.name)) {
-        return yield* Effect.die(new Error(`Duplicate Work MCP tool name: ${tool.name}`));
-      }
-      return yield* server.addTool({ ...options, tool });
-    }),
-  });
-  return yield* registration.pipe(Effect.provideService(McpServer.McpServer, view));
-});
-
-const withToolAllowList = Effect.fn("McpHttpServer.withToolAllowList")(function* <A, E, R>(
-  registration: Effect.Effect<A, E, R>,
-) {
-  const server = yield* McpServer.McpServer;
-  const allowListedServer = McpServer.McpServer.of({
-    ...server,
-    addTool: Effect.fn("McpServer.addTool")(function (options) {
-      const name = options.tool.name;
-      return server.addTool({
-        ...options,
-        handle: (payload) =>
-          Effect.flatMap(Effect.serviceOption(McpInvocationContext.McpInvocationContext), (scope) =>
-            toolPermitted(Option.getOrUndefined(scope), name)
-              ? options.handle(payload)
-              : Effect.succeed(
-                  new McpSchema.CallToolResult({
-                    isError: true,
-                    structuredContent: {
-                      error: {
-                        _tag: "McpToolNotAllowed",
-                        tool:
-                          asAtumMcpScope(Option.getOrUndefined(scope))?.thread?.workPresentation ===
-                          true
-                            ? workToolName(name)
-                            : name,
-                      },
-                    },
-                    content: [
-                      {
-                        type: "text",
-                        text: "This session’s credential does not include that tool.",
-                      },
-                    ],
-                  }),
-                ),
-          ),
-      });
-    }),
-  });
-  return yield* registration.pipe(Effect.provideService(McpServer.McpServer, allowListedServer));
-});
-
 const SCREENSHOT_TOOLS: ReadonlySet<string> = new Set([
   "preview_snapshot",
   "device_screenshot",
@@ -1800,23 +1564,13 @@ const provideRegistrationServices = <Services>() =>
 export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, RX>(
   toolkit: Toolkit.Toolkit<Tools>,
   handlers: McpToolAccess.HandlersLayer<Tools, EX, RX>,
-) => {
-  const effectiveToolkit = overlayAtumToolkit(toolkit);
-  return Layer.effectDiscard(
-    withWorkToolView(
-      withAtumToolkitOverlay(
-        withToolAnalytics(
-          withToolResultCapture(
-            withToolSpans(
-              withToolAllowList(
-                withClientInput(
-                  withAdvertisedSchemas(
-                    effectiveToolkit,
-                    McpServer.registerToolkit(decodeAsAdvertised(effectiveToolkit)),
-                  ),
-                ),
-              ),
-            ),
+) =>
+  Layer.effectDiscard(
+    withToolAnalytics(
+      withToolResultCapture(
+        withToolSpans(
+          withClientInput(
+            withAdvertisedSchemas(toolkit, McpServer.registerToolkit(decodeAsAdvertised(toolkit))),
           ),
         ),
       ),
@@ -1828,23 +1582,8 @@ export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, 
       >().layer,
     ),
     Layer.provide(McpServer.McpServer.layer),
-    Layer.provide(
-      guardAtumHandlersLayer(
-        effectiveToolkit,
-        "t3_thread_launch" in effectiveToolkit.tools
-          ? Layer.merge(
-              McpToolAccess.HandlersLayer.layer(handlers),
-              McpToolAccess.HandlersLayer.layer(atumThreadLaunchHandlerLayer) as unknown as Layer.Layer<
-                never,
-                never,
-                never
-              >,
-            )
-          : McpToolAccess.HandlersLayer.layer(handlers),
-      ),
-    ),
+    Layer.provide(McpToolAccess.HandlersLayer.layer(handlers)),
   );
-};
 
 /** A served tool without work-log copy in `T3_MCP_TOOLS` fails to compile here. */
 type RequirePresentation<Tools> = [Exclude<keyof Tools & string, T3McpToolId>] extends [never]
@@ -1861,11 +1600,9 @@ const imageToolRegistration = <Tools extends Record<string, Tool.Any>, A, E, R, 
   register: Effect.Effect<A, E, R>,
   handlers: McpToolAccess.HandlersLayer<Tools, EX, RX> & RequirePresentation<Tools>,
 ) =>
-  Layer.effectDiscard(
-    withWorkToolView(
-      withToolAnalytics(withToolResultCapture(withToolSpans(withToolAllowList(register)))),
-    ),
-  ).pipe(Layer.provide(McpToolAccess.HandlersLayer.layer(handlers)));
+  Layer.effectDiscard(withToolAnalytics(withToolResultCapture(withToolSpans(register)))).pipe(
+    Layer.provide(McpToolAccess.HandlersLayer.layer(handlers)),
+  );
 
 export const layerHtmlToolkit = Layer.mergeAll(
   servedToolkitRegistration(HtmlRenderToolkit, HtmlHandlers.layerRender),
@@ -1890,11 +1627,7 @@ export const layerPreviewToolkit = Layer.mergeAll(
 export const layerOrchestratorToolkit = servedToolkitRegistration(
   OrchestratorToolkit,
   OrchestratorHandlers.layer,
-).pipe(
-  Layer.provide(layerOptionalPeerLinksFallback),
-  Layer.provide(wrapOrchestratorMcpServiceForAtum(OrchestratorMcpService.layer)),
-  Layer.provide(ThreadMetadataMcpService.layer),
-);
+).pipe(Layer.provide(OrchestratorMcpService.layer), Layer.provide(ThreadMetadataMcpService.layer));
 
 export const layerThreadToolkit = servedToolkitRegistration(ThreadToolkit, ThreadHandlers.layer);
 const layerWorkflowToolkit = servedToolkitRegistration(WorkflowToolkit, WorkflowHandlers.layer);
@@ -1994,78 +1727,18 @@ export const layerInProcessMcpServer = McpServer.middleware<{
   { global: true },
 ).pipe(Layer.provideMerge(McpServer.McpServer.layer));
 
-// The packaged smoke test opts in. Check the registered catalog and prompt builder
-// from the running executable, including the compiled settings default.
-const layerVerifyPackagedBrand = Layer.effectDiscard(
-  Effect.gen(function* () {
-    if (!(yield* Config.Boolean("ATUM_WORK_VERIFY_BRAND").pipe(Config.withDefault(false)))) return;
-    const { tools } = yield* McpServer.McpServer;
-    const names = new Set(tools.map(({ tool }) => tool.name));
-    for (const required of [
-      "thread_launch",
-      "thread_wait",
-      "delegate_task",
-      "preview_open",
-      "tool_search",
-    ]) {
-      if (!names.has(required))
-        return yield* Effect.die(new Error("Missing Work tool: " + required));
-    }
-    yield* Effect.sync(() => {
-      for (const { tool } of tools) assertWorkBrandText("tool/" + tool.name, encodeJsonText(tool));
-      assertWorkBrandText("agent instructions", DEFAULT_SERVER_SETTINGS.agentInstructions);
-      const context = buildCodexAdditionalContext(
-        { model: "fixture", workPresentation: true },
-        { browser: true, device: true },
-      );
-      assertWorkBrandText("Codex server instructions", encodeJsonText(context));
-    });
-    yield* Effect.logInfo("Work presentation verified");
-  }).pipe(Effect.orDie),
-);
-
-export const WORK_FASTPATH_EXTENSION_ID = "com.atum.work/fastpath";
-export const WORK_FASTPATH_CAPABILITIES = {
-  atomicSendEnsureModel: true,
-  inlineWaitResponse: true,
-  crossSessionLaunchIdempotency: true,
-  loopbackBootstrapAuth: true,
-} as const;
-
-export const layerMcpTransport = <RA, RE, RR>(
-  registrations: Layer.Layer<RA, RE, RR>,
-  workPresentation = false,
-) =>
+export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE, RR>) =>
   McpServer.layerHttp({
-    name: workPresentation ? "Atum Work" : "T3 Code",
+    name: "T3 Code",
     version: packageJson.version,
-    path: workPresentation ? WORK_AGENT_MCP_PATH : MCP_HTTP_PATH,
+    path: MCP_HTTP_PATH,
     protocols: mcpProtocols,
-    extensions: {
-      [WORK_FASTPATH_EXTENSION_ID]: WORK_FASTPATH_CAPABILITIES,
-    },
     allowSessionTermination: true,
-    registrations: workPresentation
-      ? layerVerifyPackagedBrand.pipe(
-          Layer.provide(registrations.pipe(Layer.provide(Layer.succeed(WorkToolView, true)))),
-        )
-      : registrations.pipe(Layer.provide(Layer.succeed(AtumAdvertiseProgrammaticMcpFields, true))),
+    registrations,
   }).pipe(Layer.provide(layerMcpAuthMiddleware));
-
-export const layerWorkToolkit = Layer.mergeAll(
-  toolkitRegistration(WorkToolkit, WorkHandlers.layer),
-  layerBetterOfficeToolkit,
-);
-
-export const layerAtumToolkit = atumConnectorConfigured()
-  ? toolkitRegistration(AtumToolkit, AtumHandlers.layer).pipe(
-      Layer.provide(ThreadCommandExecutor.layer),
-    )
-  : Layer.empty;
 
 /** Every tool the T3 MCP server advertises. AgentContextBudget.test.ts measures this set. */
 export const layerTools = Layer.mergeAll(
-  layerAtumToolkit,
   layerPreviewToolkit,
   layerOrchestratorToolkit,
   layerThreadToolkit,
@@ -2109,23 +1782,15 @@ const layerToolExposure = Layer.effect(
   McpToolExposure.McpToolExposure,
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
-    const workPresentation = yield* WorkToolView;
-    return makeWorkToolExposure(
-      () => {
-        const fiber = Fiber.getCurrent();
-        const scope =
-          fiber && Context.getOrUndefined(fiber.context, McpInvocationContext.McpInvocationContext);
-        return server.tools.map(({ tool, annotations }) => ({
+    return McpToolExposure.make(
+      () =>
+        server.tools.map(({ tool, annotations }) => ({
           name: tool.name,
           description: tool.description ?? "",
           inputSchema: tool.inputSchema,
-          isEnabled: () =>
-            (!workPresentation || isWorkToolVisible(tool.name, asAtumMcpScope(scope))) &&
-            isToolRegistrationEnabled(annotations),
-        }));
-      },
+          isEnabled: () => isToolRegistrationEnabled(annotations),
+        })),
       () => server.notifications["notifications/tools/list_changed"]({}),
-      workPresentation,
     );
   }),
 );
@@ -2286,33 +1951,16 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
  */
 const layerDeferredListing = McpServer.visibility(
   Effect.gen(function* () {
-    const workPresentation = yield* WorkToolView;
     const exposure = yield* McpToolExposure.McpToolExposure;
     // Untraced: it runs once per tool on every list request.
     return Effect.fnUntraced(function* ({ method, target, headers }: McpServer.MiddlewareOptions) {
       if (method !== "tools/list") return true;
-      const scope = Option.getOrUndefined(
-        yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext),
-      );
-      const atumScope = asAtumMcpScope(scope);
-      // A credential with a tool allow-list is shown those tools and nothing else, `tool_search`
-      // included, and shown them outright: there is nothing left to defer.
-      if (atumScope?.toolAllowList !== undefined) {
-        return toolPermitted(
-          atumScope,
-          workPresentation ? canonicalWorkToolName(target) : target,
-        );
-      }
-      if (workPresentation && !isWorkToolVisible(target, atumScope)) {
-        return false;
-      }
-      const providerSessionId = scope?.thread?.providerSessionId;
+      const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
+      const providerSessionId = Option.getOrUndefined(scope)?.thread?.providerSessionId;
       if (
         providerSessionId !== undefined &&
         headers[MCP_DIRECT_TOOLS_HEADER]?.trim() === "1" &&
-        !CODEX_DIRECT_ONLY_T3_TOOL_SET.has(
-          workPresentation ? canonicalWorkToolName(target) : target,
-        )
+        !CODEX_DIRECT_ONLY_T3_TOOL_SET.has(target)
       ) {
         return false;
       }
@@ -2329,7 +1977,7 @@ const layerDeferredListing = McpServer.visibility(
 /** Outside layerTools: the clients its budget measures never list `tool_search` or `tool_call`. */
 export const layerToolSearch = Layer.mergeAll(
   servedToolkitRegistration(ToolSearchToolkit, ToolSearchHandlers.layer),
-  Layer.effectDiscard(withWorkToolView(withToolAllowList(registerToolCall()))),
+  Layer.effectDiscard(registerToolCall()),
   layerDeferredListing,
 ).pipe(Layer.provide(layerToolExposure));
 
@@ -2394,18 +2042,8 @@ export const layerMilestoneEvents = Layer.effectDiscard(
   Layer.provide(layerWebhookTransport),
 );
 
-export const layer = Layer.merge(
-  layerMcpTransport(
-    Layer.mergeAll(layerTools, layerToolSearch, layerMilestoneEvents).pipe(
-      Layer.provide(ToolFailures.layer),
-    ),
-  ),
-  Layer.fresh(
-    layerMcpTransport(
-      Layer.mergeAll(layerTools, layerWorkToolkit, layerToolSearch).pipe(
-        Layer.provide(ToolFailures.layer),
-      ),
-      true,
-    ),
+export const layer = layerMcpTransport(
+  Layer.mergeAll(layerTools, layerToolSearch, layerMilestoneEvents).pipe(
+    Layer.provide(ToolFailures.layer),
   ),
 );

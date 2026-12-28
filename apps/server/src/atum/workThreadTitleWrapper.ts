@@ -1,5 +1,7 @@
 import { isAttachmentOnlyBootstrapPrompt } from "@t3tools/shared/composerContextReferences";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { resolveAtumWorkProjectSettings } from "@t3tools/shared/workSettings";
+import { AtumWorkSettingsService, getAtumWorkSettingsOrDefault } from "./atumWorkSettingsService.ts";
 import {
   CommandId,
   type ChatAttachment,
@@ -127,6 +129,12 @@ const makeAtumThreadTitleRegeneration = Effect.gen(function* () {
   const workPanel = Option.getOrUndefined(
     yield* Effect.serviceOption(WorkPanelService.WorkPanelService),
   );
+  const workSettingsService = yield* Effect.serviceOption(AtumWorkSettingsService);
+  const readWorkSettings = getAtumWorkSettingsOrDefault.pipe(
+    Option.isSome(workSettingsService)
+      ? Effect.provideService(AtumWorkSettingsService, workSettingsService.value)
+      : (eff) => eff,
+  );
 
   const complete = (input: {
     readonly threadId: ThreadId;
@@ -243,7 +251,9 @@ const makeAtumThreadTitleRegeneration = Effect.gen(function* () {
           yield* serverSettings.getSettings,
           projection.thread.projectId,
         ).settings;
-        const work = settings.atumSurfaceMode === "work";
+        const work =
+          resolveAtumWorkProjectSettings(yield* readWorkSettings, projection.thread.projectId)
+            .atumSurfaceMode === "work";
         const artifactTitle = projection.thread.titleRegeneration.workArtifactTitle;
         if (artifactTitle !== undefined && !work) return { status: "unchanged" as const };
         if (artifactTitle !== undefined) {
@@ -360,11 +370,12 @@ const makeAtumThreadTitleRegeneration = Effect.gen(function* () {
         yield* Effect.gen(function* () {
           const shell = yield* threads.getThreadShell(input.threadId);
           if (shell === null || shell.deletedAt !== null) return;
-          const settings = resolveProjectSettings(
-            yield* serverSettings.getSettings,
-            shell.projectId,
-          ).settings;
-          if (settings.atumSurfaceMode !== "work") return;
+          if (
+            resolveAtumWorkProjectSettings(yield* readWorkSettings, shell.projectId)
+              .atumSurfaceMode !== "work"
+          ) {
+            return;
+          }
           let workspaceRoot = shell.worktreePath;
           if (workspaceRoot === null) {
             const project = yield* projects.get(shell.projectId);

@@ -54,6 +54,8 @@ Object.assign(env, {
   VITE_ATUM_WORK_BUILD: "1",
   // Release builds prune web .map files during staging anyway; skip generating them up front.
   T3CODE_WEB_SOURCEMAP: "false",
+  // Default release archives to pigz -11 (Zopfli) when available, falling back to gzip -9.
+  ATUM_WORK_GZIP_LEVEL: process.env.ATUM_WORK_GZIP_LEVEL ?? "11",
   // No VITE_HOSTED_APP_CHANNEL: it makes the client a hosted static app that never connects
   // to the server serving it, so Work would open on "No computer connected".
   VITE_RELEASE_CHANNEL: "stable",

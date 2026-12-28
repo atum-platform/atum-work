@@ -257,7 +257,7 @@ export const stageWorkRuntimeExternals = Effect.fn("buildWorkArchive.stageWorkRu
   },
 );
 
-/** Stages built web client assets, pruning sourcemaps and unused `.vite/` build manifests. */
+/** Stages built web client assets, pruning sourcemaps, unused `.vite/` manifests, and whitespace in license JSON. */
 export const stageWorkWebClient = Effect.fn("buildWorkArchive.stageWorkWebClient")(function* (
   source: string,
   target: string,
@@ -271,6 +271,14 @@ export const stageWorkWebClient = Effect.fn("buildWorkArchive.stageWorkWebClient
   );
   for (const entry of maps) {
     yield* fs.remove(path.join(target, entry), { force: true });
+  }
+  const licensePath = path.join(target, "third-party-licenses.json");
+  if (yield* fs.exists(licensePath)) {
+    const raw = yield* fs.readFileString(licensePath);
+    const minified = JSON.stringify(JSON.parse(raw));
+    if (minified.length < raw.length) {
+      yield* fs.writeFileString(licensePath, minified);
+    }
   }
 });
 

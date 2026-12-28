@@ -911,7 +911,7 @@ it.layer(layerPlatform)("desktop peers across restarts", (it) => {
           const start = Effect.provide(
             Layer.fresh(layerAuth(connector, { baseDir, databasePath })),
           );
-          const upgraded = { upstream: 164, atum: 10, peerTables: 2 };
+          const upgraded = { upstream: 164, atum: 11, peerTables: 2 };
           const peer = yield* Effect.gen(function* () {
             expect(yield* schemaState).toEqual(upgraded);
             const authority = yield* DesktopPeerAuthority.DesktopPeerAuthority;

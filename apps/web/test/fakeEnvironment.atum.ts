@@ -45,7 +45,15 @@ import type {
 import type { WsRpcProtocolClient } from "@t3tools/client-runtime/rpc";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { AtumWsRpcGroup, WORK_WS_METHODS } from "@t3tools/shared/workRpc";
+import {
+  applyAtumWorkSettingsPatch,
+  DEFAULT_ATUM_WORK_SETTINGS,
+  extractLegacyWorkSettingsFromRawServerSettings,
+  type AtumWorkSettings,
+  type AtumWorkSettingsPatch,
+} from "@t3tools/shared/workSettings";
 import { resetWorkCapabilitiesCacheForTests } from "~/atum/workCapabilitiesCache";
+import { resetWorkSettingsCacheForTests } from "~/atum/workSettingsCache";
 import { APP_VERSION } from "~/branding";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -60,6 +68,7 @@ export const ENVIRONMENT_ID = EnvironmentId.make("environment-render");
 export const PROJECT_ID = ProjectId.make("project-render");
 const CODEX = ProviderInstanceId.make("codex");
 let workStartersEnabled = false;
+let fakeWorkSettings: AtumWorkSettings = DEFAULT_ATUM_WORK_SETTINGS;
 const MODEL = { instanceId: CODEX, model: "gpt-5.4" };
 const AT = DateTime.makeUnsafe("2026-03-17T19:12:28.000Z");
 // After the last visit, so the wake is unseen.
@@ -612,6 +621,14 @@ const handlers: Record<string, (input: never) => unknown> = {
     })),
   [WORK_WS_METHODS.workProvidersFreshness]: () =>
     Effect.succeed({ freshnessByInstanceId: {} }),
+  [WORK_WS_METHODS.workSettingsGet]: () => Effect.sync(() => fakeWorkSettings),
+  [WORK_WS_METHODS.workSettingsUpdate]: (input: { readonly patch: AtumWorkSettingsPatch }) =>
+    Effect.sync(() => {
+      fakeWorkSettings = applyAtumWorkSettingsPatch(fakeWorkSettings, input.patch);
+      return fakeWorkSettings;
+    }),
+  [WORK_WS_METHODS.workSettingsSubscribe]: () =>
+    subscribe<AtumWorkSettings>([fakeWorkSettings], () => () => {}),
   [WS_METHODS.subscribeServerConfig]: subscribeConfig,
 };
 
@@ -693,7 +710,13 @@ export function installFakeEnvironment(
 ): Disposable {
   threads = fixtures;
   workStartersEnabled = options?.workStarters === true;
+  const legacyWorkPatch = extractLegacyWorkSettingsFromRawServerSettings(options?.settings);
+  fakeWorkSettings =
+    legacyWorkPatch === null
+      ? DEFAULT_ATUM_WORK_SETTINGS
+      : applyAtumWorkSettingsPatch(DEFAULT_ATUM_WORK_SETTINGS, legacyWorkPatch);
   resetWorkCapabilitiesCacheForTests();
+  resetWorkSettingsCacheForTests();
   baseServerConfig = {
     ...makeServerConfig(
       options?.providers ?? [CODEX_PROVIDER],
@@ -746,7 +769,9 @@ export function installFakeEnvironment(
       globalThis.fetch = realFetch;
       threads = [];
       workStartersEnabled = false;
+      fakeWorkSettings = DEFAULT_ATUM_WORK_SETTINGS;
       resetWorkCapabilitiesCacheForTests();
+      resetWorkSettingsCacheForTests();
       baseServerConfig = makeServerConfig([CODEX_PROVIDER]);
       dispatched = [];
       acceptCommands = false;

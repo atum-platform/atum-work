@@ -81,6 +81,8 @@ export const AtumVerifiedConsent = Context.Reference<{ value?: string } | undefi
   { defaultValue: () => undefined },
 );
 
+const NATIVE_FORWARD_CONSENT_CACHE_MAX = 512;
+
 /**
  * Wraps upstream `SessionStore.layer` with Atum desktop-peer lifecycle admission/binding/revocation
  * and `nativeForwardConsent` persistence/hydration, keeping `apps/server/src/auth/SessionStore.ts`
@@ -95,11 +97,34 @@ export const wrapSessionStoreForAtum = <E, R>(
       const authSessions = yield* AuthSessions.AuthSessionRepository;
       const desktopPeers = yield* DesktopPeerAuthority.DesktopPeerAuthority;
       const sql = yield* SqlClient.SqlClient;
-      const forcedInvalidations = yield* PubSub.unbounded<AuthSessionId>();
+      const forcedInvalidations = yield* PubSub.sliding<AuthSessionId>(256);
+
+      // Bounded LRU cache for immutable-per-session native_forward_consent so verify() skips
+      // extra SQLite reads on the hot MCP auth path (S2).
+      const consentCache = new Map<AuthSessionId, string | null>();
+      const getCachedConsent = (sessionId: AuthSessionId): string | null | undefined => {
+        const value = consentCache.get(sessionId);
+        if (value === undefined) return undefined;
+        consentCache.delete(sessionId);
+        consentCache.set(sessionId, value);
+        return value;
+      };
+      const setCachedConsent = (sessionId: AuthSessionId, consent: string | null): void => {
+        consentCache.delete(sessionId);
+        consentCache.set(sessionId, consent);
+        while (consentCache.size > NATIVE_FORWARD_CONSENT_CACHE_MAX) {
+          const oldest = consentCache.keys().next().value;
+          if (oldest === undefined) break;
+          consentCache.delete(oldest);
+        }
+      };
 
       const forgetSession = (sessionId: AuthSessionId) =>
         Effect.all(
           [
+            Effect.sync(() => {
+              consentCache.delete(sessionId);
+            }),
             base.revoke(sessionId).pipe(Effect.ignore),
             PubSub.publish(forcedInvalidations, sessionId).pipe(Effect.asVoid),
           ],
@@ -158,14 +183,18 @@ export const wrapSessionStoreForAtum = <E, R>(
       ) {
         if (verified.subject !== "mcp-client") return verified;
         const { sessionId } = verified;
-        const [row] = yield* sql<{ readonly native_forward_consent: string | null }>`
-          SELECT native_forward_consent FROM auth_sessions WHERE session_id = ${sessionId}
-        `.pipe(
-          Effect.mapError(
-            (cause) => new SessionStore.SessionCredentialVerificationError({ sessionId, cause }),
-          ),
-        );
-        const consent = row?.native_forward_consent;
+        let consent = getCachedConsent(sessionId);
+        if (consent === undefined) {
+          const [row] = yield* sql<{ readonly native_forward_consent: string | null }>`
+            SELECT native_forward_consent FROM auth_sessions WHERE session_id = ${sessionId}
+          `.pipe(
+            Effect.mapError(
+              (cause) => new SessionStore.SessionCredentialVerificationError({ sessionId, cause }),
+            ),
+          );
+          consent = row?.native_forward_consent ?? null;
+          setCachedConsent(sessionId, consent);
+        }
         if (!consent) return verified;
         const capture = yield* AtumVerifiedConsent;
         if (capture) capture.value = consent;
@@ -204,7 +233,15 @@ export const wrapSessionStoreForAtum = <E, R>(
               .issue(effectiveInput)
               .pipe(Effect.tap((issued) => persistConsent(issued.sessionId)));
             if (grantId === undefined && consent === undefined) {
-              return yield* runIssue;
+              return yield* runIssue.pipe(
+                Effect.tap((issued) =>
+                  Effect.sync(() => {
+                    if (effectiveInput?.subject === "mcp-client") {
+                      setCachedConsent(issued.sessionId, null);
+                    }
+                  }),
+                ),
+              );
             }
             // Atomic bind: session creation and desktop-peer grant binding share one SQLite
             // transaction so an unbindable/unknown grant never leaves an active session row.
@@ -223,6 +260,13 @@ export const wrapSessionStoreForAtum = <E, R>(
                     ),
               ),
               sql.withTransaction,
+              Effect.tap((issued) =>
+                Effect.sync(() => {
+                  if (consent !== undefined || effectiveInput?.subject === "mcp-client") {
+                    setCachedConsent(issued.sessionId, consent ?? null);
+                  }
+                }),
+              ),
               Effect.mapError((cause) =>
                 cause instanceof SessionStore.SessionCredentialIssueError
                   ? cause
@@ -233,6 +277,34 @@ export const wrapSessionStoreForAtum = <E, R>(
             );
           }),
         verify: (token) => base.verify(token).pipe(Effect.flatMap(hydrateNativeForwardConsent)),
+        revoke: (sessionId) =>
+          base.revoke(sessionId).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                consentCache.delete(sessionId);
+              }),
+            ),
+          ),
+        revokeAllExcept: (sessionId) =>
+          base.revokeAllExcept(sessionId).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                const kept = consentCache.get(sessionId);
+                consentCache.clear();
+                if (kept !== undefined) {
+                  consentCache.set(sessionId, kept);
+                }
+              }),
+            ),
+          ),
+        revokeByProofKey: (proofKeyThumbprint) =>
+          base.revokeByProofKey(proofKeyThumbprint).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                consentCache.clear();
+              }),
+            ),
+          ),
         streamChanges: Stream.merge(
           base.streamChanges,
           Stream.fromPubSub(forcedInvalidations).pipe(
@@ -246,6 +318,17 @@ export const wrapSessionStoreForAtum = <E, R>(
           Effect.scoped(
             Effect.gen(function* () {
               const sub = yield* PubSub.subscribe(forcedInvalidations);
+              // Post-subscribe check closes the race where forcedInvalidations published before
+              // subscription (or slid past capacity) for an already-revoked/missing session (P1-2).
+              const current = yield* authSessions
+                .getById({ sessionId })
+                .pipe(Effect.orElseSucceed(() => undefined));
+              if (
+                current !== undefined &&
+                (Option.isNone(current) || current.value.revokedAt !== null)
+              ) {
+                return;
+              }
               const forced = Stream.fromSubscription(sub).pipe(
                 Stream.filter((id) => id === sessionId),
                 Stream.runHead,

@@ -15,9 +15,28 @@ const NON_RUNTIME_NODE_MODULES_SUFFIXES = [
   ".hh",
   ".gyp",
   ".gypi",
+  ".o",
+  ".a",
+  ".pdb",
+  ".lib",
+  ".exp",
+  ".tsbuildinfo",
+  ".asm",
+  ".s",
+  ".flow",
 ] as const;
 // Safe top-level package directories that never contain runtime code.
-const PRUNABLE_PACKAGE_TOP_DIRS = new Set(["test", "tests", "__tests__", "docs", "examples"]);
+const PRUNABLE_PACKAGE_TOP_DIRS = new Set([
+  "test",
+  "tests",
+  "__tests__",
+  "docs",
+  "examples",
+  "benchmark",
+  "benchmarks",
+  "coverage",
+  ".github",
+]);
 // Playwright installs Markdown skills and references at runtime. Prune only known package docs.
 const NON_RUNTIME_DOC = /^(?:readme|changelog|history|contributing)\.(?:md|markdown)$/iu;
 
@@ -113,9 +132,10 @@ const PRUNABLE_SUBTREES: ReadonlyArray<string> = [
   "zod/src",
   // Pure C++ compile-time headers (never required at runtime).
   "node-addon-api",
-  // Koffi C/C++ build headers & docs. Runtime JS lives in koffi/index.* -> koffi/src/koffi/index.* -> src/static.*.
+  // Koffi C/C++ build headers, build tooling & docs. Runtime JS lives in koffi/index.* -> koffi/src/koffi/index.* -> src/static.*.
   "koffi/vendor",
   "koffi/doc",
+  "koffi/src/cnoke",
 ];
 
 /** Non-runtime individual build/codegen files pruned from every staged CLI runtime archive. */
@@ -366,6 +386,10 @@ export async function pruneBetterOfficeServerDuplicates(
       if (entry.isSymbolicLink()) continue;
       const child = NodePath.join(dir, entry.name);
       if (entry.isDirectory()) {
+        if (entry.name.endsWith(".dSYM")) {
+          await removeTree(NodePath.relative(nodeModulesDir, child).split(NodePath.sep).join("/"));
+          continue;
+        }
         await walkAndPrune(child, insideBetterOffice || child === scopeDir);
       } else if (entry.isFile() && isPrunableNonRuntimeFile(entry.name, insideBetterOffice)) {
         await removeFile(child);

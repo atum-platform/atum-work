@@ -1,6 +1,5 @@
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type {
-  AtumSurfaceMode,
   EnvironmentId,
   ModelSelection,
   ProjectId,
@@ -10,6 +9,7 @@ import type {
   ServerConfig,
   ThreadId,
 } from "@t3tools/contracts";
+import type { AtumSurfaceMode } from "@t3tools/shared/workSettings";
 import { useGT } from "gt-react";
 import { useEffect, useLayoutEffect, useState } from "react";
 

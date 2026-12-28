@@ -15,8 +15,8 @@ import {
   ClaudeAgentSdkQueryRunner,
   type ClaudeAgentSdkBindings,
   type ClaudeAgentSdkQueryOpenInput,
-  makeLayerQueryRunner,
 } from "./ClaudeAdapter.ts";
+import { makeAtumLayerQueryRunner as makeLayerQueryRunner } from "../../provider/Drivers/AtumClaudeDriver.ts";
 
 const makeTestQueryRunner = (sdk: ClaudeAgentSdkBindings = {}) =>
   makeLayerQueryRunner(sdk).pipe(

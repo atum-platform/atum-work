@@ -1,11 +1,11 @@
 import type {
   AssetResource,
-  AtumSurfaceMode,
   EnvironmentId,
   RunId,
   ScopedThreadRef,
   WorkPanelHighlightTarget,
 } from "@t3tools/contracts";
+import type { AtumSurfaceMode } from "@t3tools/shared/workSettings";
 import { createElement, lazy, Suspense, type ReactNode } from "react";
 
 import type { RightPanelSurface } from "./overrides/patchedRightPanelStore";

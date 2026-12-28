@@ -193,7 +193,7 @@ import {
   ACP_SESSION_MODE_OPTION_ID,
   flattenSelectChoices,
 } from "./sessionConfig.ts";
-import * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
+import * as AcpSessionRuntime from "./atumSessionRuntime.ts";
 import {
   atumAcpPromptWithInstructions as t3AcpPromptWithInstructions,
   buildAtumRuntimeInstructions as buildRuntimeInstructions,

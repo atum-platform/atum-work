@@ -21,7 +21,7 @@ import { resolveAtumToolEnabledWhen } from "../atum/mcpToolkitOverlay.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
-import * as McpHttpServer from "./McpHttpServer.ts";
+import * as McpHttpServer from "../atum/atumMcpHttpServer.ts";
 import { OWN_THREAD_TOOL_ALLOW_LIST } from "../atum/mcpInvocationHelpers.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";

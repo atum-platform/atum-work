@@ -10,18 +10,15 @@ import * as SqlError from "effect/sql/SqlError";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 
 import {
-  assertMigrationHistoryCompatible,
   BUILD_MIGRATION_HEAD,
   checkMigrations,
   checkDatabaseFile,
   isDatabaseBusy,
   runMigrations,
 } from "./Migrations.ts";
-import { hasPendingAtumMigrations } from "./AtumMigrations/AtumMigrations.ts";
 import { missingDatabaseError } from "./databaseMigrationHead.ts";
 import { initializeV2Database } from "./initializeV2Database.ts";
 import * as ServerConfig from "../config.ts";
-import * as DesktopPeerAuthority from "../atum/desktopPeer/authority.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
 
 const WAL_SIZE_LIMIT_BYTES = 128 * 1024 * 1024;
@@ -78,7 +75,7 @@ const runMigrationsAsOwner = Effect.fn("SqlitePersistence.runMigrationsAsOwner")
   yield* runMigrations();
 }, Effect.scoped);
 
-const makeLayerSetup = <E, R>(mode: "server" | "cli", migrate: Effect.Effect<unknown, E, R>) =>
+const makeLayerSetup = <E, R>(migrate: Effect.Effect<unknown, E, R>) =>
   Layer.effectDiscard(
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -90,11 +87,6 @@ const makeLayerSetup = <E, R>(mode: "server" | "cli", migrate: Effect.Effect<unk
       const tables = yield* sql<{
         readonly count: number;
       }>`SELECT COUNT(*) AS count FROM sqlite_schema WHERE type = 'table'`;
-      // Reject incompatible migration histories before switching journal_mode to WAL so an
-      // incompatible existing database stays byte-identical on disk.
-      if ((tables[0]?.count ?? 0) > 0) {
-        yield* assertMigrationHistoryCompatible();
-      }
       if (tables[0]?.count === 0) yield* sql`PRAGMA auto_vacuum = INCREMENTAL;`;
       yield* sql`PRAGMA journal_mode = WAL;`;
       // FULL fsyncs every event commit; NORMAL syncs only at WAL checkpoints.
@@ -104,27 +96,12 @@ const makeLayerSetup = <E, R>(mode: "server" | "cli", migrate: Effect.Effect<unk
       yield* sql`PRAGMA checkpoint_fullfsync = ON;`;
       // PASSIVE checkpoints retain peak WAL size until the last connection closes.
       yield* sql.unsafe(`PRAGMA journal_size_limit = ${WAL_SIZE_LIMIT_BYTES};`);
-      // Desktop can run auth CLI commands before taking its upgrade snapshot.
-      // Leave Atum-only upgrades to server startup, even when the old server has exited.
-      if (
-        latest < BUILD_MIGRATION_HEAD ||
-        (mode === "server" && (yield* hasPendingAtumMigrations()))
-      ) {
+      if (latest < BUILD_MIGRATION_HEAD) {
         // Index builds sort the entire history. Let SQLite spill to disk on the writer worker.
         yield* sql`PRAGMA temp_store = FILE;`;
         yield* migrate;
       }
-      // CLI auth uses upstream EnvironmentAuth.layerRuntime. Retire legacy peer rows before
-      // it lists them, without applying pending Atum migrations ahead of Desktop's snapshot.
-      if (mode === "cli" && (yield* hasPendingAtumMigrations())) {
-        yield* DesktopPeerAuthority.DesktopPeerAuthority.pipe(
-          Effect.flatMap((authority) => authority.revokeUnbound({ all: false })),
-          Effect.provide(DesktopPeerAuthority.layer),
-        );
-      }
       yield* sql`PRAGMA temp_store = MEMORY;`;
-      yield* sql`PRAGMA cache_size = -16000;`;
-      yield* sql`PRAGMA mmap_size = 67108864;`;
       // Collecting stats scans every page, and stale small-table stats cause scans after growth; use indexes by default.
       // Connections cache stats; reload after deleting them.
       const statTables = yield* sql`SELECT 1 FROM sqlite_schema WHERE name = 'sqlite_stat1'`;
@@ -135,7 +112,7 @@ const makeLayerSetup = <E, R>(mode: "server" | "cli", migrate: Effect.Effect<unk
     }).pipe(Effect.withSpan("Sqlite.setup")),
   );
 
-const layerSetup = makeLayerSetup("server", runMigrations());
+const layerSetup = makeLayerSetup(runMigrations());
 
 const makeLayerFromPath = <E, R>(makeSetup: (dbPath: string) => Layer.Layer<never, E, R>) =>
   Effect.fn("makeSqlitePersistenceLive")(function* (dbPath: string) {
@@ -205,7 +182,7 @@ const makeLayerConfig = <E, R>(
 
 export const layerConfig = makeLayerConfig(layerFromPath);
 
-/** For CLI commands: only upstream schema changes trigger migration, under the T3 home lock. */
+/** For CLI commands: pending migrations run only while no server owns the T3 home. */
 export const layerCliConfig = makeLayerConfig(
-  makeLayerFromPath(() => makeLayerSetup("cli", runMigrationsAsOwner())),
+  makeLayerFromPath(() => makeLayerSetup(runMigrationsAsOwner())),
 );

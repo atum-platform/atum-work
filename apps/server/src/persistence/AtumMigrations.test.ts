@@ -29,8 +29,10 @@ import AtumMigration0001 from "./AtumMigrations/001_NativeForwardConsent.ts";
 import AtumMigration0002 from "./AtumMigrations/002_WorkPresentation.ts";
 import AtumMigration0003 from "./AtumMigrations/003_McpLaunchReceipts.ts";
 import { ATUM_MIGRATIONS_TABLE, atumMigrationManifest } from "./AtumMigrations/AtumMigrations.ts";
-import { hasPendingMigrations, migrationManifest, runMigrations } from "./Migrations.ts";
-import { layerFromPath } from "./Sqlite.ts";
+import { hasPendingMigrations } from "../atum/atumMigrations.ts";
+import { layerFromPath } from "../atum/atumSqlitePersistence.ts";
+import { snapshotWorkPresentation } from "../atum/workPresentationStore.ts";
+import { migrationManifest, runMigrations } from "./Migrations.ts";
 
 const LEGACY_TIMESTAMPS = {
   111: "2026-12-01 01:00:00",
@@ -423,10 +425,8 @@ describe("AtumMigrations", () => {
             INSERT INTO work_thread_presentation (thread_id, epoch, agent_instructions)
             VALUES ('thread-legacy-2', 0, NULL)
           `;
-          const projections = yield* ProjectionStore.ProjectionStoreV2.pipe(
-            Effect.provide(ProjectionStore.layer.pipe(Layer.provide(EffectNodeCrypto.layer))),
-          );
-          const upgradedWork = yield* projections.snapshotWorkPresentation(
+          const upgradedWork = yield* snapshotWorkPresentation(
+            sql,
             ThreadId.make("thread-legacy-1"),
             "Fresh Work instructions",
             "Legacy Code instructions",
@@ -438,7 +438,8 @@ describe("AtumMigrations", () => {
             upgradedWork.agentInstructions,
             "Keep the deck concise and preserve slide order.",
           );
-          const upgradedCode = yield* projections.snapshotWorkPresentation(
+          const upgradedCode = yield* snapshotWorkPresentation(
+            sql,
             ThreadId.make("thread-legacy-2"),
             "Fresh Work instructions",
             "Legacy Code instructions",
@@ -1132,8 +1133,8 @@ describe("AtumMigrations", () => {
               },
             );
             assert.deepStrictEqual(atumRows.at(-1), {
-              migration_id: 10,
-              name: "DesktopPeerBindingIndexes",
+              migration_id: 11,
+              name: "WorkWriteTempsAndIndexes",
             });
 
             const columns = yield* sql<{ readonly name: string; readonly pk: number }>`

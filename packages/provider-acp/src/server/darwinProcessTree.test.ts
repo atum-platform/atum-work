@@ -5,7 +5,7 @@ import * as Option from "effect/Option";
 import {
   reapPosixDescendantProcesses,
   terminatePosixOwnedProcessTree,
-} from "./AcpSessionRuntime.ts";
+} from "./atumSessionRuntime.ts";
 import {
   buildProcessTreeIndex,
   parseDarwinPsOutput,

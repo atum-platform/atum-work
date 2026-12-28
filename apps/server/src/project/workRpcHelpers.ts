@@ -4,13 +4,15 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
 import {
-  ProjectWriteFileError,
   WorkFilesHistoryError,
   type ActivePanelContext,
   type ProjectEntry,
-  type ProjectWriteFileInput,
-  type ProjectWriteFileResult,
 } from "@t3tools/contracts";
+import {
+  WorkFilesWriteError,
+  type WorkFilesWriteInput,
+  type WorkFilesWriteResult,
+} from "@t3tools/shared/workRpc";
 import * as Effect from "effect/Effect";
 
 import * as KnownWorkspaces from "../workspace/KnownWorkspaces.ts";
@@ -74,12 +76,12 @@ export async function filterHiddenWorkHistoryEntries(
 }
 
 export function mapWorkFileWriteErrorToProjectError(
-  input: Pick<ProjectWriteFileInput, "cwd" | "relativePath">,
+  input: Pick<WorkFilesWriteInput, "cwd" | "relativePath">,
   cause: WorkFileWriter.WorkFileWriteError | KnownWorkspaces.UnknownWorkspaceError,
-): ProjectWriteFileError {
+): WorkFilesWriteError {
   switch (cause._tag) {
     case "UnknownWorkspaceError":
-      return new ProjectWriteFileError({
+      return new WorkFilesWriteError({
         cwd: input.cwd,
         relativePath: input.relativePath,
         failure: "workspace_path_outside_root",
@@ -87,7 +89,7 @@ export function mapWorkFileWriteErrorToProjectError(
         cause,
       });
     case "WorkFileMissingBaseError":
-      return new ProjectWriteFileError({
+      return new WorkFilesWriteError({
         cwd: input.cwd,
         relativePath: input.relativePath,
         failure: "missing_base",
@@ -95,7 +97,7 @@ export function mapWorkFileWriteErrorToProjectError(
         cause,
       });
     case "WorkFileAlreadyExistsError":
-      return new ProjectWriteFileError({
+      return new WorkFilesWriteError({
         cwd: input.cwd,
         relativePath: input.relativePath,
         failure: "file_exists",
@@ -104,7 +106,7 @@ export function mapWorkFileWriteErrorToProjectError(
         cause,
       });
     case "WorkFileStaleBaseError":
-      return new ProjectWriteFileError({
+      return new WorkFilesWriteError({
         cwd: input.cwd,
         relativePath: input.relativePath,
         failure: "stale_file",
@@ -113,7 +115,7 @@ export function mapWorkFileWriteErrorToProjectError(
         cause,
       });
     case "WorkFileFlushConflictError":
-      return new ProjectWriteFileError({
+      return new WorkFilesWriteError({
         cwd: input.cwd,
         relativePath: input.relativePath,
         failure: "flush_conflict",
@@ -121,7 +123,7 @@ export function mapWorkFileWriteErrorToProjectError(
         cause,
       });
     case "WorkFileReconcileRequiredError":
-      return new ProjectWriteFileError({
+      return new WorkFilesWriteError({
         cwd: input.cwd,
         relativePath: input.relativePath,
         failure: "reconcile_required",
@@ -130,7 +132,7 @@ export function mapWorkFileWriteErrorToProjectError(
         cause,
       });
     case "WorkFileInvalidPathError":
-      return new ProjectWriteFileError({
+      return new WorkFilesWriteError({
         cwd: input.cwd,
         relativePath: input.relativePath,
         failure: "workspace_path_outside_root",
@@ -139,7 +141,7 @@ export function mapWorkFileWriteErrorToProjectError(
       });
     case "WorkFileNotFoundError":
     case "WorkFileIoError":
-      return new ProjectWriteFileError({
+      return new WorkFilesWriteError({
         cwd: input.cwd,
         relativePath: input.relativePath,
         failure: "operation_failed",
@@ -186,13 +188,13 @@ export function mapWorkFileWriteErrorToHistoryError(
 export const writeWorkFileViaRpc = Effect.fn("workRpcHelpers.writeWorkFileViaRpc")(function* (
   knownWorkspaces: KnownWorkspaces.KnownWorkspaces["Service"] | undefined,
   workFileWriter: WorkFileWriter.WorkFileWriter["Service"],
-  input: ProjectWriteFileInput & {
-    readonly threadId: NonNullable<ProjectWriteFileInput["threadId"]>;
+  input: WorkFilesWriteInput & {
+    readonly threadId: NonNullable<WorkFilesWriteInput["threadId"]>;
   },
   panel?: WorkPanelService.WorkPanelService["Service"],
-): Effect.fn.Return<ProjectWriteFileResult, ProjectWriteFileError> {
+): Effect.fn.Return<WorkFilesWriteResult, WorkFilesWriteError> {
   if (input.expectedSha256 === undefined) {
-    return yield* new ProjectWriteFileError({
+    return yield* new WorkFilesWriteError({
       cwd: input.cwd,
       relativePath: input.relativePath,
       failure: "missing_base",

@@ -1,7 +1,8 @@
 /**
  * Typed re-exports for chat-surface upstream modules extended by `atumWorkPatchesWave4.mjs`.
  */
-import type { AtumSurfaceMode, RunId, ScopedThreadRef } from "@t3tools/contracts";
+import type { RunId, ScopedThreadRef } from "@t3tools/contracts";
+import type { AtumSurfaceMode } from "@t3tools/shared/workSettings";
 import type { ComponentProps, ComponentType, ReactNode } from "react";
 
 import type { THREAD_DETAILS_ITEMS } from "../../components/chat/threadDetailsItems";

@@ -20,7 +20,7 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerHttp from "../http.ts";
-import * as McpHttpServer from "../mcp/McpHttpServer.ts";
+import * as McpHttpServer from "./atumMcpHttpServer.ts";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
 import * as PeerHttp from "../peer/http.ts";
 import * as PeerClientPairing from "../peer/PeerClientPairing.ts";

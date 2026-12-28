@@ -10,6 +10,10 @@ import {
 } from "@t3tools/contracts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { applicableUsageWindows, exhaustedUsageWindows } from "@t3tools/shared/atumUsageLimits";
+import {
+  resolveAtumWorkProjectSettings,
+  type AtumWorkSettings,
+} from "@t3tools/shared/workSettings";
 import * as Effect from "effect/Effect";
 
 type ExhaustedUntil = ProviderFallbackState["exhaustedUntil"];
@@ -28,19 +32,17 @@ export const CONTINUABLE_WORK_ITEM_TYPES = [
 const isGo = (model: string) => model.startsWith("opencode-go/");
 
 export function workFallbackOrder(
-  settings: ServerSettings,
+  settings: AtumWorkSettings,
   thread: Pick<
     OrchestrationV2AppThread,
     "projectId" | "providerFallbackOrder" | "lineage" | "creationSource"
   >,
 ): ReadonlyArray<ProviderInstanceId> {
-  const surface =
-    settings.projectSettingsOverrides[thread.projectId]?.atumSurfaceMode ??
-    settings.atumSurfaceMode;
-  return surface === "work" &&
+  const resolved = resolveAtumWorkProjectSettings(settings, thread.projectId);
+  return resolved.atumSurfaceMode === "work" &&
     thread.lineage.relationshipToParent !== "subagent" &&
     (thread.creationSource === "web" || thread.creationSource === "mobile")
-    ? (thread.providerFallbackOrder ?? settings.providerFallbackOrder)
+    ? (thread.providerFallbackOrder ?? resolved.providerFallbackOrder)
     : [];
 }
 

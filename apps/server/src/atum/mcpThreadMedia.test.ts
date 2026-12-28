@@ -35,7 +35,7 @@ import * as WorkspacePreviewRevisions from "../assets/WorkspacePreviewRevisions.
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import { layerAssetRoute } from "../http.ts";
-import * as McpHttpServer from "../mcp/McpHttpServer.ts";
+import * as McpHttpServer from "./atumMcpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";

@@ -88,7 +88,7 @@ export function planBrand(repo, { data, directory }) {
     const instructions = NodeFS.readFileSync(resolveBelow(repo, data.agentInstructions), "utf8");
     NodeAssert.ok(Buffer.byteLength(instructions, "utf8") < 4000 && instructions.trim());
     assertWorkBrandText("agent instructions", instructions);
-    const path = resolveBrandTarget(repo, "../../packages/contracts/src/settings.ts");
+    const path = resolveBrandTarget(repo, "../../packages/shared/src/workSettings.ts");
     const before = writes.get(path)?.before ?? NodeFS.readFileSync(path);
     const text = writes.get(path)?.after ?? before.toString("utf8");
     const from =

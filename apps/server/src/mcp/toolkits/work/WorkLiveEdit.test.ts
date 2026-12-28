@@ -32,7 +32,7 @@ import * as ProjectService from "../../../project/ProjectService.ts";
 import * as WorkPanelBroker from "../../../project/WorkPanelBroker.ts";
 import * as WorkPanelService from "../../../project/WorkPanelService.ts";
 import { sha256Hex } from "../../../project/workFilePaths.ts";
-import * as McpHttpServer from "../../McpHttpServer.ts";
+import * as McpHttpServer from "../../../atum/atumMcpHttpServer.ts";
 import { hiddenOutsideWorkThreads } from "../../../atum/mcpInvocationHelpers.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";

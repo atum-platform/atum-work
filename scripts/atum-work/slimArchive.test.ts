@@ -4,13 +4,17 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import {
   resolveWorkGzipLevel,
   stageWorkRuntimeExternals,
   stageWorkWebClient,
 } from "./build-work-archive.ts";
-import { filterAtumWorkRuntimeExternals } from "./pruneBetterOfficeRuntime.ts";
+import {
+  filterAtumWorkRuntimeExternals,
+  pruneBetterOfficeServerDuplicates,
+} from "./pruneBetterOfficeRuntime.ts";
 
 it.layer(NodeServices.layer)("Work archive", (it) => {
   it.effect("filters foreign platform and arch native bindings for mac arm64 slim staging", () =>
@@ -50,25 +54,88 @@ it.layer(NodeServices.layer)("Work archive", (it) => {
     }),
   );
 
-  it.effect("removes client/.vite manifest and sourcemaps while keeping runtime web assets", () =>
+  it.effect(
+    "removes client/.vite manifest and sourcemaps and minifies third-party-licenses.json while keeping runtime web assets",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped();
+        const src = path.join(root, "src");
+        const dst = path.join(root, "client");
+        yield* fs.makeDirectory(path.join(src, ".vite"), { recursive: true });
+        yield* fs.makeDirectory(path.join(src, "assets"), { recursive: true });
+        yield* fs.writeFileString(path.join(src, "index.html"), "<html/>");
+        yield* fs.writeFileString(path.join(src, ".vite/manifest.json"), "{}");
+        yield* fs.writeFileString(path.join(src, "assets/app.js"), "console.log(1);");
+        yield* fs.writeFileString(path.join(src, "assets/app.js.map"), "{}");
+        const prettyLicenses = JSON.stringify(
+          { entries: [{ name: "example", license: "MIT" }] },
+          null,
+          2,
+        );
+        yield* fs.writeFileString(path.join(src, "third-party-licenses.json"), prettyLicenses);
+
+        yield* stageWorkWebClient(src, dst);
+        assert.isTrue(yield* fs.exists(path.join(dst, "index.html")));
+        assert.isTrue(yield* fs.exists(path.join(dst, "assets/app.js")));
+        assert.isFalse(yield* fs.exists(path.join(dst, ".vite")));
+        assert.isFalse(yield* fs.exists(path.join(dst, "assets/app.js.map")));
+        const stagedLicenses = yield* fs.readFileString(path.join(dst, "third-party-licenses.json"));
+        assert.isBelow(stagedLicenses.length, prettyLicenses.length);
+        assert.deepStrictEqual(JSON.parse(stagedLicenses), JSON.parse(prettyLicenses));
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect("hardlinks matching BetterOffice .zst fonts so tar stores them once (T4)", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       const root = yield* fs.makeTempDirectoryScoped();
-      const src = path.join(root, "src");
-      const dst = path.join(root, "client");
-      yield* fs.makeDirectory(path.join(src, ".vite"), { recursive: true });
-      yield* fs.makeDirectory(path.join(src, "assets"), { recursive: true });
-      yield* fs.writeFileString(path.join(src, "index.html"), "<html/>");
-      yield* fs.writeFileString(path.join(src, ".vite/manifest.json"), "{}");
-      yield* fs.writeFileString(path.join(src, "assets/app.js"), "console.log(1);");
-      yield* fs.writeFileString(path.join(src, "assets/app.js.map"), "{}");
+      const stage = path.join(root, "atum-work-test");
+      const clientFont = path.join(stage, "client/assets/NotoSansSC-a1b2c3.otf.zst");
+      const serverFont = path.join(
+        stage,
+        "node_modules/@betteroffice/fonts-cjk/assets/NotoSansSC.otf.zst",
+      );
+      yield* fs.makeDirectory(path.dirname(clientFont), { recursive: true });
+      yield* fs.makeDirectory(path.dirname(serverFont), { recursive: true });
+      const payload = "font-zst-payload-".repeat(256);
+      yield* fs.writeFileString(clientFont, payload);
+      yield* fs.writeFileString(serverFont, payload);
 
-      yield* stageWorkWebClient(src, dst);
-      assert.isTrue(yield* fs.exists(path.join(dst, "index.html")));
-      assert.isTrue(yield* fs.exists(path.join(dst, "assets/app.js")));
-      assert.isFalse(yield* fs.exists(path.join(dst, ".vite")));
-      assert.isFalse(yield* fs.exists(path.join(dst, "assets/app.js.map")));
+      yield* Effect.promise(() =>
+        pruneBetterOfficeServerDuplicates(path.join(stage, "node_modules"), {
+          linkClientFonts: true,
+          platform: "mac",
+          arch: "arm64",
+          atumWorkSlim: true,
+        }),
+      );
+
+      const clientStat = yield* fs.lstat(clientFont);
+      const serverStat = yield* fs.lstat(serverFont);
+      assert.deepStrictEqual(serverStat.ino, clientStat.ino);
+
+      const archivePath = path.join(root, "fonts.tar.gz");
+      const pack = yield* spawner.spawn(
+        ChildProcess.make("tar", ["-czf", archivePath, "-C", root, "atum-work-test"]),
+      );
+      assert.strictEqual(Number(yield* pack.exitCode), 0);
+
+      const list = yield* spawner.spawn(
+        ChildProcess.make("tar", ["-tvzf", archivePath], { stdout: "pipe" }),
+      );
+      const [listing, listExit] = yield* Effect.all(
+        [Stream.mkString(Stream.decodeText(list.stdout)), list.exitCode],
+        { concurrency: "unbounded" },
+      );
+      assert.strictEqual(Number(listExit), 0);
+      assert.isTrue(
+        /^h|link to /m.test(listing),
+        `Expected tar listing to record hardlinked font entry:\n${listing}`,
+      );
     }).pipe(Effect.scoped),
   );
 

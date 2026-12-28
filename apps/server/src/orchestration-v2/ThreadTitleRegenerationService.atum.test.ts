@@ -26,6 +26,7 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
+import * as AtumWorkSettingsService from "../atum/atumWorkSettingsService.ts";
 import { AtumPreferredTextGenModel } from "../atum/textGenerationWrapper.ts";
 import { retitleForFirstArtifact } from "../atum/workThreadTitleWrapper.ts";
 import * as ThreadTitleRegeneration from "./ThreadTitleRegenerationService.ts";
@@ -68,12 +69,15 @@ function makeHarness(
     ProviderAdapterRegistry.layerFromAdapters([adapter]),
     {
       databaseLayer: layerDatabase,
-      settings: {
-        projectSettingsOverrides: { [projectId]: { atumSurfaceMode: options.mode ?? "work" } },
-      },
       runEffectWorker: false,
       textGeneration: { generateThreadTitle },
     },
+  ).pipe(
+    Layer.provideMerge(
+      AtumWorkSettingsService.layerTest({
+        projectSettingsOverrides: { [projectId]: { atumSurfaceMode: options.mode ?? "work" } },
+      }),
+    ),
   );
   const createdAt = "2026-06-20T00:00:00.000Z";
   const layerProject = Layer.effectDiscard(

@@ -1,5 +1,4 @@
 import {
-  DEFAULT_SERVER_SETTINGS,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -7,6 +6,7 @@ import {
   type ServerProvider,
   type ServerProviderUsageWindow,
 } from "@t3tools/contracts";
+import { DEFAULT_ATUM_WORK_SETTINGS } from "@t3tools/shared/workSettings";
 import { describe, expect, it } from "vite-plus/test";
 
 import { quotaExhaustedUntil, workFallbackOrder } from "./ProviderFallback.ts";
@@ -54,8 +54,8 @@ const provider = (
 
 describe("Work provider fallback settings", () => {
   it("inherits the account order, supports an override, and allows an explicit opt-out", () => {
-    const settings = { ...DEFAULT_SERVER_SETTINGS, providerFallbackOrder: [claude, codex] };
-    expect(workFallbackOrder(DEFAULT_SERVER_SETTINGS, thread)).toEqual([]);
+    const settings = { ...DEFAULT_ATUM_WORK_SETTINGS, providerFallbackOrder: [claude, codex] };
+    expect(workFallbackOrder(DEFAULT_ATUM_WORK_SETTINGS, thread)).toEqual([]);
     expect(workFallbackOrder(settings, thread)).toEqual([claude, codex]);
     expect(workFallbackOrder(settings, { ...thread, providerFallbackOrder: null })).toEqual([
       claude,

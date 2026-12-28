@@ -1,7 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import { ProjectId, ThreadId } from "@t3tools/contracts";
 
-import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
+import * as ServerStartupHelpers from "./atum/serverStartupHelpers.ts";
 
 it("selectBootstrapThread prefers the most recent unsettled thread and avoids stranding on settled threads", () => {
   const projectId = ProjectId.make("project-work");
@@ -39,7 +39,7 @@ it("selectBootstrapThread prefers the most recent unsettled thread and avoids st
   const otherProjectActive = entry({ id: "thread-other", projectId: otherProjectId });
 
   assert.deepStrictEqual(
-    ServerRuntimeStartup.selectBootstrapThread(
+    ServerStartupHelpers.selectBootstrapThread(
       [oldSettled, olderActive, newerActive, otherProjectActive],
       projectId,
     ),
@@ -52,7 +52,7 @@ it("selectBootstrapThread prefers the most recent unsettled thread and avoids st
   // When every thread in the project is settled, do not strand on a settled thread (and report
   // hasProjectThreads=true so startup does not spawn a spurious server thread).
   assert.deepStrictEqual(
-    ServerRuntimeStartup.selectBootstrapThread([oldSettled, otherProjectActive], projectId),
+    ServerStartupHelpers.selectBootstrapThread([oldSettled, otherProjectActive], projectId),
     {
       hasProjectThreads: true,
       thread: undefined,
@@ -60,7 +60,7 @@ it("selectBootstrapThread prefers the most recent unsettled thread and avoids st
   );
 
   assert.deepStrictEqual(
-    ServerRuntimeStartup.selectBootstrapThread([otherProjectActive], projectId),
+    ServerStartupHelpers.selectBootstrapThread([otherProjectActive], projectId),
     {
       hasProjectThreads: false,
       thread: undefined,

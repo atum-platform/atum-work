@@ -12,11 +12,15 @@ export const WORK_RPC_AGGREGATES: Readonly<Record<string, string>> = {
   [WORK_WS_METHODS.workPanelBrokerConnect]: "orchestrationV2",
   [WORK_WS_METHODS.workPanelBrokerUpdateOpenFiles]: "orchestrationV2",
   [WORK_WS_METHODS.workPanelBrokerRespond]: "orchestrationV2",
+  [WORK_WS_METHODS.workFilesWrite]: "workspace",
   [WORK_WS_METHODS.workFilesListHistory]: "workspace",
   [WORK_WS_METHODS.workFilesRestoreHistory]: "workspace",
   [WORK_WS_METHODS.workDesignEditGrant]: "workspace",
   [WORK_WS_METHODS.workEnvironmentCapabilities]: "server",
   [WORK_WS_METHODS.workProvidersFreshness]: "server",
+  [WORK_WS_METHODS.workSettingsGet]: "server",
+  [WORK_WS_METHODS.workSettingsUpdate]: "server",
+  [WORK_WS_METHODS.workSettingsSubscribe]: "server",
 };
 
 const RPC_SPAN_PREFIX = "ws.rpc";

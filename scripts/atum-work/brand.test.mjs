@@ -60,7 +60,7 @@ WorkTest.test(
     const strings = [{ file: "index.html", from: "T3 Code", to: "Work fixture", count: 1 }];
     const map = { directory: tmp, data: { strings, assets: [] } };
     try {
-      const settings = NodePath.join(tmp, "packages/contracts/src/settings.ts");
+      const settings = NodePath.join(tmp, "packages/shared/src/workSettings.ts");
       NodeFS.mkdirSync(NodePath.dirname(settings), { recursive: true });
       const original =
         'agentInstructions: AgentInstructions.pipe(Schema.withDecodingDefault(Effect.succeed("")))';

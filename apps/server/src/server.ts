@@ -53,7 +53,7 @@ import {
 import { pointServicePathAtRuntime, resolveLauncherPath } from "./cloud/pinnedRuntime.ts";
 import { claimLoopback, needsLoopbackClaim } from "./loopbackClaim.ts";
 import { fixPath } from "./os-jank.ts";
-import * as Ws from "./ws.ts";
+import * as Ws from "./atum/atumWs.ts";
 import * as AgentScopeLive from "./process/agentScope.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as AsarSafeFileSystem from "./AsarSafeFileSystem.ts";
@@ -80,7 +80,7 @@ import * as IssueService from "./issue/IssueService.ts";
 import * as IssueTrackerConnections from "./issue/IssueTrackerConnections.ts";
 import * as IssueTrackerBindings from "./persistence/IssueTrackerBindings.ts";
 import * as IssueTrackerRegistry from "./issue/IssueTrackerRegistry.ts";
-import * as SqlitePersistence from "./persistence/Sqlite.ts";
+import * as SqlitePersistence from "./atum/atumSqlitePersistence.ts";
 import * as PullRequestFilesViewed from "./persistence/PullRequestFilesViewed.ts";
 import * as PullRequestReviewGuides from "./persistence/PullRequestReviewGuides.ts";
 import * as McpLaunchReceipts from "./persistence/McpLaunchReceipts.ts";
@@ -103,6 +103,7 @@ import {
 } from "./atum/mcpOAuthConsentWrapper.ts";
 import { layerAtumInstallationGate } from "./atum/providerInstallationGateWrapper.ts";
 import { wrapServerEnvironmentForAtum } from "./atum/serverEnvironmentWrapper.ts";
+import * as AtumWorkSettingsService from "./atum/atumWorkSettingsService.ts";
 import { wrapServerSettingsForAtum } from "./atum/serverSettingsWrapper.ts";
 import { wrapTextGenerationForAtum } from "./atum/textGenerationWrapper.ts";
 import { wrapThreadSearchForAtum } from "./atum/threadSearchWrapper.ts";
@@ -132,17 +133,11 @@ import * as SecretCheck from "./secrets/SecretCheck.ts";
 import * as SecretResolver from "./secrets/SecretResolver.ts";
 import * as ProviderInstanceRegistryHydration from "./provider/ProviderInstanceRegistryHydration.ts";
 import { BUILT_IN_DRIVERS } from "./provider/builtInDrivers.ts";
-import { installAtumAcpRegistryDriver } from "./provider/Drivers/AtumAcpRegistryDriver.ts";
-import { installAtumAntigravityDriver } from "./provider/Drivers/AtumAntigravityDriver.ts";
-import { installAtumCursorDriver } from "./provider/Drivers/AtumCursorDriver.ts";
-import { installAtumKiroDriver } from "./provider/Drivers/AtumKiroDriver.ts";
-import { installAtumMuseDriver } from "./provider/Drivers/AtumMuseDriver.ts";
-import { installAtumOpenCodeDriver } from "./provider/Drivers/AtumOpenCodeDriver.ts";
-import { installAtumPiDriver } from "./provider/Drivers/AtumPiDriver.ts";
+import { installAllAtumDrivers } from "./atum/serverComposition.ts";
 import * as ProviderHostPathWatcher from "./provider/ProviderHostPathWatcher.ts";
 import * as ProjectSettingsOverrideSweep from "./provider/ProjectSettingsOverrideSweep.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
-import * as McpHttpServer from "./mcp/McpHttpServer.ts";
+import * as McpHttpServer from "./atum/atumMcpHttpServer.ts";
 import * as AtumAdmission from "./mcp/toolkits/atum/admission.ts";
 import * as DesktopPeerHttp from "./atum/desktopPeer/http.ts";
 import * as CompanyMode from "./atum/company/companyMode.ts";
@@ -320,7 +315,7 @@ import * as CursorAccountReader from "@t3tools/provider-cursor/server/CursorAcco
 import * as CursorUsageAccounts from "@t3tools/provider-cursor/server/CursorUsageAccounts";
 import * as UsageService from "./usage/UsageService.ts";
 import * as CodexUsageHistory from "./usage/CodexUsageHistory.ts";
-import * as RuntimeLayer from "./orchestration-v2/runtimeLayer.ts";
+import * as RuntimeLayer from "./atum/atumRuntimeLayer.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
 import * as WorkflowForge from "./workflows/WorkflowForge.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
@@ -387,8 +382,11 @@ const layerPtyAdapter = NodePtyAdapter.layer;
 const layerManagedPolicyAndCompanyMode = CompanyProfile.layerServerPolicyAndCompanyMode;
 const layerSharedCompanyDoorTunnelRegistry = layerCompanyDoorTunnelHandlerRegistry;
 
-const layerServerSettings = wrapServerSettingsForCompanyMode(
-  wrapServerSettingsForAtum(ServerSettings.layer.pipe(Layer.provide(ServerSecretStore.layer))),
+const layerServerSettings = Layer.merge(
+  wrapServerSettingsForCompanyMode(
+    wrapServerSettingsForAtum(ServerSettings.layer.pipe(Layer.provide(ServerSecretStore.layer))),
+  ),
+  AtumWorkSettingsService.layer,
 ).pipe(
   Layer.provideMerge(layerManagedPolicyAndCompanyMode),
   Layer.provideMerge(SqlitePersistence.layerConfig),
@@ -972,13 +970,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       provideCompanyAcpLaunchGuardIfActive(
         Layer.unwrap(
           Effect.gen(function* () {
-            installAtumKiroDriver(BUILT_IN_DRIVERS);
-            installAtumAntigravityDriver(BUILT_IN_DRIVERS);
-            installAtumAcpRegistryDriver(BUILT_IN_DRIVERS);
-            installAtumCursorDriver(BUILT_IN_DRIVERS);
-            installAtumMuseDriver(BUILT_IN_DRIVERS);
-            installAtumOpenCodeDriver(BUILT_IN_DRIVERS);
-            installAtumPiDriver(BUILT_IN_DRIVERS);
+            installAllAtumDrivers(BUILT_IN_DRIVERS);
             const companyMode = yield* CompanyMode.CompanyMode;
             const base = ProviderInstanceRegistryHydration.layer.pipe(
               Layer.provide(SqlitePersistence.layerConfig),

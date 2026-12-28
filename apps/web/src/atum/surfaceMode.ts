@@ -1,11 +1,12 @@
 import { useEffect, useSyncExternalStore } from "react";
-import { EnvironmentId, type AtumSurfaceMode, type ProjectId } from "@t3tools/contracts";
-import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { EnvironmentId, type ProjectId } from "@t3tools/contracts";
+import {
+  resolveAtumWorkProjectSettings,
+  type AtumSurfaceMode,
+} from "@t3tools/shared/workSettings";
 import { useStableCallback } from "../hooks/useStableCallback";
-import { useEnvironmentSettings } from "../hooks/useSettings";
 import { usePrimaryEnvironmentId } from "../state/environments";
-import { useAtomCommand } from "../state/use-atom-command";
-import { serverEnvironment } from "../state/server";
+import { useAtumWorkSettings, useUpdateAtumWorkSettings } from "./workSettings";
 
 export const isAtumWorkBuild = import.meta.env.VITE_ATUM_WORK_BUILD === "1";
 export interface SurfaceModeSnapshot {
@@ -40,11 +41,11 @@ export function useActiveAtumSurfaceMode(): AtumSurfaceMode {
 
 export function useAtumSurfaceMode(projectId: ProjectId | null, environmentId?: EnvironmentId) {
   const primary = usePrimaryEnvironmentId();
-  const settings = useEnvironmentSettings(
+  const workSettings = useAtumWorkSettings(
     environmentId ?? primary ?? EnvironmentId.make("atum-no-environment"),
   );
   return isAtumWorkBuild
-    ? resolveProjectSettings(settings, projectId).settings.atumSurfaceMode
+    ? resolveAtumWorkProjectSettings(workSettings, projectId).atumSurfaceMode
     : "code";
 }
 
@@ -54,8 +55,8 @@ export function useAtumSurfaceModeController(
   active: boolean,
 ) {
   const mode = useAtumSurfaceMode(projectId, environmentId);
-  const settings = useEnvironmentSettings(environmentId);
-  const persist = useAtomCommand(serverEnvironment.updateSettings);
+  const workSettings = useAtumWorkSettings(environmentId);
+  const updateWorkSettings = useUpdateAtumWorkSettings(environmentId);
   const setMode = useStableCallback(async (id: string, value: AtumSurfaceMode) => {
     if (
       !isAtumWorkBuild ||
@@ -64,16 +65,11 @@ export function useAtumSurfaceModeController(
       (value !== "work" && value !== "code")
     )
       throw new Error("work_project_unavailable");
-    const result = await persist({
-      environmentId,
-      input: {
-        patch: {
-          projectSettingsOverrides: {
-            [projectId]: {
-              ...settings.projectSettingsOverrides[projectId],
-              atumSurfaceMode: value,
-            },
-          },
+    const result = await updateWorkSettings({
+      projectSettingsOverrides: {
+        [projectId]: {
+          ...workSettings.projectSettingsOverrides[projectId],
+          atumSurfaceMode: value,
         },
       },
     });

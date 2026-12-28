@@ -567,3 +567,86 @@ test("Wave 7 pruning removes foreign koffi/build/koffi/*, playwright-core non-ru
     await NodeFSP.rm(root, { recursive: true, force: true });
   }
 });
+
+test("Wave 8 pruning removes build artifacts, benchmark/coverage/.github dirs, koffi/src/cnoke, and .dSYM bundles while preserving runtime files", async () => {
+  const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "atum-wave8-prune-"));
+  try {
+    const nm = NodePath.join(root, "node_modules");
+    const write = async (rel, content) => {
+      const full = NodePath.join(nm, rel);
+      await NodeFSP.mkdir(NodePath.dirname(full), { recursive: true });
+      await NodeFSP.writeFile(full, content);
+    };
+
+    // Prunable Wave 8 artifacts
+    await write("native-pkg/build/obj.o", "obj");
+    await write("native-pkg/build/libfoo.a", "archive");
+    await write("native-pkg/build/foo.pdb", "pdb");
+    await write("native-pkg/build/foo.lib", "lib");
+    await write("native-pkg/build/foo.exp", "exp");
+    await write("native-pkg/tsconfig.tsbuildinfo", "{}");
+    await write("native-pkg/asm/trampoline.asm", "nop");
+    await write("native-pkg/asm/trampoline.S", "nop");
+    await write("native-pkg/index.js.flow", "// @flow");
+    await write("native-pkg/native.node.dSYM/Contents/Info.plist", "<plist/>");
+    await write("native-pkg/benchmark/bench.js", "bench");
+    await write("native-pkg/benchmarks/bench2.js", "bench2");
+    await write("native-pkg/coverage/lcov.info", "lcov");
+    await write("native-pkg/.github/workflows/ci.yml", "ci");
+    await write("koffi/src/cnoke/cnoke.js", "build tool");
+
+    // Protected runtime files
+    await write("native-pkg/build/native.node", "addon");
+    await write("native-pkg/build/libfoo.dylib", "dylib");
+    await write("native-pkg/dist/index.mjs", "export const ok = 1;");
+    await write("native-pkg/LICENSE", "MIT");
+    await write("koffi/build/koffi/darwin_arm64/koffi.node", "koffi-bin");
+    await write("koffi/src/koffi/src/static.js", "export const loadStatic = () => null;");
+
+    await pruneBetterOfficeServerDuplicates(nm, {
+      linkClientFonts: false,
+      platform: "mac",
+      arch: "arm64",
+      atumWorkSlim: true,
+    });
+
+    const exists = async (rel) =>
+      NodeFSP.access(NodePath.join(nm, rel)).then(
+        () => true,
+        () => false,
+      );
+
+    for (const keep of [
+      "native-pkg/build/native.node",
+      "native-pkg/build/libfoo.dylib",
+      "native-pkg/dist/index.mjs",
+      "native-pkg/LICENSE",
+      "koffi/build/koffi/darwin_arm64/koffi.node",
+      "koffi/src/koffi/src/static.js",
+    ]) {
+      NodeAssert.equal(await exists(keep), true, `must keep: ${keep}`);
+    }
+
+    for (const gone of [
+      "native-pkg/build/obj.o",
+      "native-pkg/build/libfoo.a",
+      "native-pkg/build/foo.pdb",
+      "native-pkg/build/foo.lib",
+      "native-pkg/build/foo.exp",
+      "native-pkg/tsconfig.tsbuildinfo",
+      "native-pkg/asm/trampoline.asm",
+      "native-pkg/asm/trampoline.S",
+      "native-pkg/index.js.flow",
+      "native-pkg/native.node.dSYM",
+      "native-pkg/benchmark",
+      "native-pkg/benchmarks",
+      "native-pkg/coverage",
+      "native-pkg/.github",
+      "koffi/src/cnoke",
+    ]) {
+      NodeAssert.equal(await exists(gone), false, `must prune: ${gone}`);
+    }
+  } finally {
+    await NodeFSP.rm(root, { recursive: true, force: true });
+  }
+});
