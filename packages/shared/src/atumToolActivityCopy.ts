@@ -1,7 +1,7 @@
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
-import { resolveT3McpToolId } from "./t3McpToolPresentation.ts";
+import { resolveT3McpToolId } from "./atumT3McpToolPresentation.ts";
 import * as UpstreamToolActivityCopy from "./toolActivityCopy.ts";
 
 export * from "./toolActivityCopy.ts";

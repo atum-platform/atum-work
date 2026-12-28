@@ -1,4 +1,5 @@
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { tagAtumRuntimePolicyGitRepository } from "@t3tools/shared/workInstructions";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -70,10 +71,12 @@ export const wrapRuntimePolicyForAtum = <E, R>(
               : policy.workspace !== undefined && policy.workspace.folders.length > 0
                 ? policy.workspace.folders.some((folder) => folder.isGitRepository)
                 : undefined;
-          return ProviderAdapter.ProviderAdapterRuntimePolicy.make({
+          const nextPolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
             ...policy,
-            ...(isGitRepository === undefined ? {} : { isGitRepository }),
           });
+          return isGitRepository === undefined
+            ? nextPolicy
+            : tagAtumRuntimePolicyGitRepository(nextPolicy, isGitRepository);
         }),
       });
     }),

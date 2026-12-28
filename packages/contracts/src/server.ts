@@ -271,9 +271,6 @@ export const ServerProviderUpdateState = Schema.Struct({
 });
 export type ServerProviderUpdateState = typeof ServerProviderUpdateState.Type;
 
-export const ServerProviderFreshness = Schema.Literals(["cached", "live"]);
-export type ServerProviderFreshness = typeof ServerProviderFreshness.Type;
-
 export const McpStartupFailure = Schema.Struct({
   name: Schema.String,
   canDisable: Schema.Boolean,
@@ -333,7 +330,6 @@ export const ServerProvider = Schema.Struct({
   // server. Null means unknown; absence keeps legacy snapshots on `version`.
   installedVersion: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
   status: ServerProviderState,
-  freshness: Schema.optionalKey(ServerProviderFreshness),
   auth: ServerProviderAuth,
   checkedAt: IsoDateTime,
   message: Schema.optional(TrimmedNonEmptyString),

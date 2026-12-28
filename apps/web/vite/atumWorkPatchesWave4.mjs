@@ -476,7 +476,7 @@ export const TRANSFORM_PATCHES_WAVE4 = {
   "providerInstances.ts": [
     [
       'import { pipe } from "effect/Function";\n',
-      'import { atumProviderName, projectAtumModels } from "@t3tools/shared/atumModels";\nimport { pipe } from "effect/Function";\n',
+      'import { atumProviderName, projectAtumModels, readAtumShowInPicker } from "@t3tools/shared/atumModels";\nimport { pipe } from "effect/Function";\n',
     ],
     [
       "  readonly enabled: boolean;\n  readonly installed: boolean;\n",
@@ -492,7 +492,7 @@ export const TRANSFORM_PATCHES_WAVE4 = {
     ],
     [
       '    : undefined;\n  if (entry.driverKind !== "acpRegistry" || explicitInstance === undefined) return entry;\n  const config =\n',
-      '    : undefined;\n  if (explicitInstance === undefined) return entry;\n  if (explicitInstance.showInPicker === false) entry = { ...entry, showInPicker: false };\n  if (entry.driverKind !== "acpRegistry") return entry;\n  const config =\n',
+      '    : undefined;\n  if (explicitInstance === undefined) return entry;\n  if (readAtumShowInPicker(explicitInstance) === false) entry = { ...entry, showInPicker: false };\n  if (entry.driverKind !== "acpRegistry") return entry;\n  const config =\n',
     ],
   ],
   "shortcuts/dispatcher.ts": [
@@ -1260,7 +1260,7 @@ export const TRANSFORM_PATCHES_WAVE4 = {
     ],
     [
       'import { buildFileReviewComment, type ReviewCommentContext } from "~/reviewCommentContext";\nimport { assetEnvironment } from "~/state/assets";\n',
-      'import { buildFileReviewComment, type ReviewCommentContext } from "~/reviewCommentContext";\nimport { buildSlideReviewComment } from "~/atum/workSlideReviewComment";\nimport { extractDocumentTitleFromText } from "~/atum/documentTitle";\nimport { filePreviewRenderer, missingFileRenderer, workFileNotices } from "~/atum/seams";\nimport {\n  fileExplorerPreference,\n  workEditableOfficePath,\n  workWorkspaceAssetResource,\n} from "~/atum/workFilePreviewMode";\nimport {\n  isWorkSheetsStudioEnabled,\n  isWorkSlidesStudioEnabled,\n} from "~/atum/studios/workStudioFlag";\nimport { isWorkDesignStudioEnabled } from "~/atum/design-studio/workDesignStudioFlag";\nimport { useActiveAtumSurfaceMode } from "~/atum/surfaceMode";\nimport {\n  getWorkEditorMountKey,\n  isWorkPanelHydrated,\n  selectPresentationSlide,\n  selectWorkFileViewState,\n  usePresentationSlideStore,\n  useWorkFileViewStore,\n  type WorkFileRevealTarget,\n} from "~/atum/workPanel";\nimport { assetEnvironment } from "~/state/assets";\n',
+      'import { buildFileReviewComment, type ReviewCommentContext } from "~/reviewCommentContext";\nimport { buildSlideReviewComment } from "~/atum/workSlideReviewComment";\nimport { extractDocumentTitleFromText } from "~/atum/documentTitle";\nimport { filePreviewRenderer, missingFileRenderer, workFileNotices } from "~/atum/seams";\nimport {\n  fileExplorerPreference,\n  workEditableOfficePath,\n  workWorkspaceAssetResource,\n} from "~/atum/workFilePreviewMode";\nimport {\n  isWorkSheetsStudioEnabled,\n  isWorkSlidesStudioEnabled,\n} from "~/atum/studios/workStudioFlag";\nimport { isWorkDesignStudioEnabled } from "~/atum/design-studio/workDesignStudioFlag";\nimport { useActiveAtumSurfaceMode } from "~/atum/surfaceMode";\nimport { useAtumWorkCapabilities } from "~/atum/workCapabilities";\nimport {\n  getWorkEditorMountKey,\n  isWorkPanelHydrated,\n  selectPresentationSlide,\n  selectWorkFileViewState,\n  usePresentationSlideStore,\n  useWorkFileViewStore,\n  type WorkFileRevealTarget,\n} from "~/atum/workPanel";\nimport { assetEnvironment } from "~/state/assets";\n',
     ],
     [
       "  revealRequestId: number;\n  onOpenFile: (relativePath: string, tabMode?: FileTabMode) => void;\n",
@@ -1344,7 +1344,7 @@ export const TRANSFORM_PATCHES_WAVE4 = {
     ],
     [
       "  const canWriteFiles = useEnvironmentScope(environmentId, AuthFilesystemWriteScope);\n  const file = useProjectFileQuery(\n",
-      "  const canWriteFiles = useEnvironmentScope(environmentId, AuthFilesystemWriteScope);\n  const binaryFileWrites = useAtomValue(\n    serverEnvironment.configValueAtom(environmentId),\n    (config) => config?.environment.capabilities.binaryFileWrites === true,\n  );\n  const file = useProjectFileQuery(\n",
+      "  const canWriteFiles = useEnvironmentScope(environmentId, AuthFilesystemWriteScope);\n  const workServerConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));\n  const { binaryFileWrites } = useAtumWorkCapabilities(environmentId, workServerConfig);\n  const file = useProjectFileQuery(\n",
     ],
     [
       "  const [fileRefreshRevision, setFileRefreshRevision] = useState(0);\n  const attemptedPath = file.readError?.resolvedPath ?? file.readError?.operationPath;\n",

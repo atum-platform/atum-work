@@ -29,6 +29,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import { idleThreadProjection, liveThreadShell } from "./McpToolAccess.testkit.ts";
+import { wrapOrchestratorMcpServiceForAtum } from "../atum/orchestratorMcpWrapper.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import * as ThreadMcpServers from "./ThreadMcpServers.ts";
 
@@ -68,7 +69,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread lookup (Atum)", (it
     sent: Ref.Ref<number>,
     overrides: Partial<ThreadManagementService.ThreadManagementService["Service"]> = {},
   ) =>
-    OrchestratorMcpService.layer.pipe(
+    wrapOrchestratorMcpServiceForAtum(OrchestratorMcpService.layer).pipe(
       Layer.provide(
         Layer.mergeAll(
           NodeServices.layer,
@@ -128,12 +129,13 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread lookup (Atum)", (it
         ...thread,
         activeRunId: RunId.make("active-relay-run"),
       });
-      const scope = (value: string): McpInvocationScope => ({
-        ...client,
-        threadMcpAuthorization: ThreadMcpServers.authorizationReferences(
-          `{"relay":"Bearer ${value}"}`,
-        )!,
-      });
+      const scope = (value: string): McpInvocationScope =>
+        ({
+          ...client,
+          threadMcpAuthorization: ThreadMcpServers.authorizationReferences(
+            `{"relay":"Bearer ${value}"}`,
+          )!,
+        }) as McpInvocationScope;
       yield* Effect.gen(function* () {
         const relay = yield* ThreadMcpServers.ThreadMcpServers;
         const sent = yield* Ref.make(0);
@@ -156,7 +158,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread lookup (Atum)", (it
               clientRequestId: "update-attachment",
               mcpServers,
               ...(freshContext === undefined ? {} : { freshContext }),
-            });
+            } as Parameters<typeof mcp.sendToThread>[1]);
           const busy = yield* update(servers).pipe(Effect.flip);
           assert.equal(busy.code, "thread_mcp_update_busy");
           yield* Ref.set(shell, thread);
@@ -170,7 +172,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread lookup (Atum)", (it
             message: "Follow up",
             clientRequestId: "turn-2",
             mcpServers: servers,
-          });
+          } as Parameters<typeof mcp.sendToThread>[1]);
           assert.equal(result.runId, "fixture-run");
           assert.deepEqual(yield* relay.read(thread.id), initial);
           yield* update(changedServers, true);

@@ -5,12 +5,7 @@ import * as NodePath from "node:path";
 import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import {
-  AuthDesktopPeerClientScopes,
-  type AuthSessionId,
-  connectDeviceVerificationCode,
-  ThreadId,
-} from "@t3tools/contracts";
+import { type AuthSessionId, connectDeviceVerificationCode, ThreadId } from "@t3tools/contracts";
 import * as NetService from "@t3tools/shared/Net";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -27,6 +22,7 @@ import * as TestConsole from "effect/testing/TestConsole";
 
 import { makeDpopKey } from "../../auth/dpop.testkit.ts";
 import * as AssetSigner from "../../assets/AssetSigner.ts";
+import { wrapEnvironmentAuthForAtum } from "../environmentAuthWrapper.ts";
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as SessionStore from "../../auth/SessionStore.ts";
@@ -44,11 +40,12 @@ import * as DesktopPeerAuthority from "./authority.ts";
 import { CurrentDesktopPeerConnector } from "./connector.ts";
 import { CurrentDesktopPeerSession } from "./gate.ts";
 import { mintDesktopPeerBootstrap } from "./http.ts";
-import { DESKTOP_PEER_PAIRING_SUBJECT, type DesktopPeerBinding } from "./protocol.ts";
 import {
-  AtumPendingDesktopPeerGrantId,
-  DesktopPeerSessionManager,
-} from "./sessionStoreWrapper.ts";
+  AuthDesktopPeerClientScopes,
+  DESKTOP_PEER_PAIRING_SUBJECT,
+  type DesktopPeerBinding,
+} from "./protocol.ts";
+import { AtumPendingDesktopPeerGrantId, DesktopPeerSessionManager } from "./sessionStoreWrapper.ts";
 import { layerAuth, makeBinding, makeFakeDesktop } from "./testkit.ts";
 
 const METADATA = { deviceType: "desktop" as const, ipAddress: "203.0.113.9" };
@@ -236,10 +233,7 @@ it.layer(layerPlatform)("desktop peer binding", (it) => {
       // The same order without the earlier link revocation: the transaction itself refuses.
       yield* sessions
         .issue({ subject: DESKTOP_PEER_PAIRING_SUBJECT })
-        .pipe(
-          Effect.provideService(AtumPendingDesktopPeerGrantId, "unknown-grant"),
-          Effect.flip,
-        );
+        .pipe(Effect.provideService(AtumPendingDesktopPeerGrantId, "unknown-grant"), Effect.flip);
       expect(
         (yield* sessions.listActive()).filter(
           ({ subject }) => subject === DESKTOP_PEER_PAIRING_SUBJECT,
@@ -405,7 +399,11 @@ it.layer(layerPlatform)("desktop peer online check", (it) => {
       yield* TestClock.adjust("2 minutes");
       expect(Option.isSome(yield* mint("a-4"))).toBe(true);
 
-      yield* desktopPeerSessions.endDesktopPeers({ ...notice, callerId: null, reason: "signed_out" });
+      yield* desktopPeerSessions.endDesktopPeers({
+        ...notice,
+        callerId: null,
+        reason: "signed_out",
+      });
       expect(yield* isLive(phone.sessionId)).toBe(false);
       expect(yield* isLive(mcp.sessionId)).toBe(true);
     }).pipe(Effect.provide(layerAuth(connector)));
@@ -676,7 +674,7 @@ it.layer(layerPlatform)("desktop peers across restarts", (it) => {
     connector: ReturnType<typeof makeFakeDesktop>["connector"],
     disk: { readonly baseDir: string; readonly databasePath: string },
   ) =>
-    EnvironmentAuth.layer.pipe(
+    wrapEnvironmentAuthForAtum().pipe(
       Layer.provide(Layer.succeed(CurrentDesktopPeerConnector, connector)),
       Layer.provide(ManagedPolicy.layerTest()),
       Layer.provideMerge(NodeSqliteClient.layer({ filename: disk.databasePath })),
@@ -772,11 +770,12 @@ it.layer(layerPlatform)("desktop peers across restarts", (it) => {
             expect(peerSession?.revoked_at).not.toBeNull();
             expect(peerLink?.revoked_at).not.toBeNull();
 
-            // 5. Run Atum migrations (008 + 009) on that same DB.
+            // 5. Run Atum migrations (008 through 010) on that same DB.
             const ran = yield* runAtumMigrations();
             expect(ran).toEqual([
               [8, "DesktopPeerBindings"],
               [9, "WorkThreadHiddenIndex"],
+              [10, "DesktopPeerBindingIndexes"],
             ]);
             expect(yield* hasDesktopPeerBindingsTable).toBe(true);
           }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: databasePath })));
@@ -912,7 +911,7 @@ it.layer(layerPlatform)("desktop peers across restarts", (it) => {
           const start = Effect.provide(
             Layer.fresh(layerAuth(connector, { baseDir, databasePath })),
           );
-          const upgraded = { upstream: 164, atum: 9, peerTables: 2 };
+          const upgraded = { upstream: 164, atum: 10, peerTables: 2 };
           const peer = yield* Effect.gen(function* () {
             expect(yield* schemaState).toEqual(upgraded);
             const authority = yield* DesktopPeerAuthority.DesktopPeerAuthority;

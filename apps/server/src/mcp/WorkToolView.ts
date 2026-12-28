@@ -6,7 +6,7 @@ import {
 import { McpSchema } from "effect/ai";
 import * as Context from "effect/Context";
 
-import type { McpInvocationScope } from "./McpInvocationContext.ts";
+import type { AtumMcpInvocationScope } from "../atum/mcpInvocationHelpers.ts";
 
 export const WORK_AGENT_MCP_PATH = "/mcp/agent";
 
@@ -55,7 +55,7 @@ export function isNonGitWorkHiddenTool(toolName: string): boolean {
  */
 export function isWorkToolVisible(
   toolName: string,
-  scope: Pick<McpInvocationScope, "toolAllowList" | "isGitWorkspace"> | undefined,
+  scope: Pick<AtumMcpInvocationScope, "toolAllowList" | "isGitWorkspace"> | undefined,
 ): boolean {
   const canonical = canonicalWorkToolName(toolName);
   if (scope?.toolAllowList !== undefined) {

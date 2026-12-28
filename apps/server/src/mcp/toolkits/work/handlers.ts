@@ -147,7 +147,7 @@ const requireWorkThreadCaller = Effect.fn("WorkToolkit.requireWorkThreadCaller")
 ) {
   const scope = yield* McpInvocationContext.McpInvocationContext;
   const threadScope = yield* McpInvocationContext.requireThreadScope(scope, operation);
-  if (threadScope.thread.workPresentation !== true) {
+  if ((threadScope.thread as { readonly workPresentation?: boolean }).workPresentation !== true) {
     return yield* new OrchestratorMcpFailure({
       code: "capability_denied",
       message: `${operation} is only available inside Atum Work sessions.`,

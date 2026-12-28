@@ -4,7 +4,8 @@ import {
   createEnvironmentRpcCommand,
   type AtomCommand,
 } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId, WorkWsRpcGroup } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts";
+import type { WorkWsRpcGroup } from "@t3tools/shared/workRpc";
 import type * as Effect from "effect/Effect";
 import type * as RpcClient from "effect/rpc/RpcClient";
 import type * as Stream from "effect/Stream";

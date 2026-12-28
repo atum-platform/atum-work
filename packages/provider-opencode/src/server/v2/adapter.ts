@@ -19,7 +19,6 @@ import * as Shell from "@opencode/schema/shell";
 import { Mcp } from "@opencode/schema/mcp";
 import {
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
-  ThreadId,
   isOrchestrationV2WorkActive,
   parseGoalCommand,
   type ChatAttachment,
@@ -44,6 +43,7 @@ import {
   type ProviderInstanceId,
   type RunId,
   type RuntimeRequestId,
+  ThreadId,
 } from "@t3tools/contracts";
 import type * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -68,16 +68,11 @@ import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as OpenCode2Client from "./OpenCode2Client.ts";
 import * as OpenCode2Server from "./OpenCode2Server.ts";
 import * as OpenCodeRuntime from "../OpenCodeRuntime.ts";
-import { isOpenRouterFreeDailyLimit, openRouterFreeError } from "../openRouterFreePolicy.ts";
 import { readableProviderErrorMessage } from "../providerErrorMessage.ts";
-import { workInstructionText } from "@t3tools/shared/workToolNames";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import {
-  atumOrchestrationSystemPrompt as t3OrchestrationSystemPrompt,
-  buildAtumRuntimeInstructions as buildRuntimeInstructions,
-  isNonGitWorkWorkspace,
-} from "@t3tools/shared/workInstructions";
+import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import { t3OrchestrationSystemPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { HTML_RENDER_TOOL_NAME } from "@t3tools/shared/htmlRender";
@@ -365,16 +360,12 @@ const rule = (action: string, effect: Rule["effect"]): Rule => ({ action, resour
 
 /** OpenCode names tools `<server>_<tool>` and models reject names over 64 chars; a short hashed
  * server name leaves room for the longest T3 tool name. */
-export const t3McpServerName = Effect.fn("t3McpServerName")(function* (
-  threadId: string,
-  workPresentation = false,
-) {
-  const prefix = workPresentation ? "atum-work" : "t3-code";
+export const t3McpServerName = Effect.fn("t3McpServerName")(function* (threadId: string) {
   const crypto = yield* Digest.Digest;
   const digest = yield* crypto
     .digest(Digest.sha256, new TextEncoder().encode(threadId))
     .pipe(Effect.orDie);
-  return `${prefix}-${Hex.encode(digest).slice(0, 16)}`;
+  return `t3-code-${Hex.encode(digest).slice(0, 16)}`;
 });
 
 /**
@@ -405,9 +396,6 @@ const mcpRules = (
     ? []
     : [
         { action: "t3-code-*", resource: "*", effect: "deny" as const },
-        ...(mcpServerName.startsWith("atum-work-")
-          ? [{ action: "atum-work-*", resource: "*", effect: "deny" as const }]
-          : []),
         { action: `${mcpServerName}_*`, resource: "*", effect: "allow" as const },
       ]),
   // Registrations are shared per directory, so another thread's user servers
@@ -829,8 +817,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
   const crypto = yield* Digest.Digest;
   const driver = OPENCODE_PROVIDER;
   let nativeGoalSupport: boolean | undefined;
-  const mcpServerNameFor = (threadId: string, workPresentation = false) =>
-    t3McpServerName(threadId, workPresentation).pipe(Effect.provideService(Digest.Digest, crypto));
+  const mcpServerNameFor = (threadId: string) =>
+    t3McpServerName(threadId).pipe(Effect.provideService(Digest.Digest, crypto));
   const userMcpPrefixFor = (threadId: string) =>
     userMcpServerPrefix(threadId).pipe(Effect.provideService(Digest.Digest, crypto));
 
@@ -1663,7 +1651,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       }> = nestedSentMessages.map(({ index, messageId, sentMessage }) => ({
         index,
         id: messageId,
-        toolName: `${state.mcp?.name ?? "t3-code"}.${SEND_TO_USER_TOOL_NAME}`,
+        toolName: `t3-code.${SEND_TO_USER_TOOL_NAME}`,
         input: { message: sentMessage },
         output: { sentMessage },
       }));
@@ -1676,7 +1664,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         recoveredItems.push({
           index,
           id: pageId,
-          toolName: `${state.mcp?.name ?? "t3-code"}.${HTML_RENDER_TOOL_NAME}`,
+          toolName: `t3-code.${HTML_RENDER_TOOL_NAME}`,
           input: { title: page.title, height: page.height },
           output: { htmlRender: page },
         });
@@ -1789,39 +1777,12 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       });
     });
 
-    const openRouterDailyLimitFailure = Effect.fnUntraced(function* () {
-      const now = yield* DateTime.now;
-      const reset = DateTime.startOf(DateTime.add(now, { days: 1 }), "day");
-      const time = new Intl.DateTimeFormat(undefined, {
-        hour: "numeric",
-        minute: "2-digit",
-      }).format(DateTime.toDateUtc(reset));
-      return makeProviderFailure({
-        message: `You've used today's free OpenRouter requests. They reset at ${time}.`,
-        code: "openrouter_free_daily_limit",
-        class: "usage_limit",
-        retryable: false,
-        resetAt: DateTime.formatIso(reset),
-      });
-    });
-
     const updateRetry = Effect.fnUntraced(function* (
       state: ThreadState,
       turn: ActiveTurn,
       { attempt, error }: Pick<EventOf<"session.retry.scheduled">["data"], "attempt" | "error">,
       delayMs: number,
     ) {
-      if (isOpenRouterFreeDailyLimit(instanceId, error)) {
-        markUnsettled(state);
-        yield* client.session
-          .interrupt({ sessionID: Session.ID.make(state.sessionId) })
-          .pipe(Effect.timeout("2 seconds"), Effect.ignore({ log: true }));
-        yield* finishTurn(state, {
-          status: "failed",
-          failure: yield* openRouterDailyLimitFailure(),
-        });
-        return;
-      }
       turn.retry = {
         retry: {
           // OpenCode counts the first request as attempt 1, so its first retry is attempt 2.
@@ -3333,21 +3294,11 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         case "session.execution.interrupted":
           return yield* endExecution(state, turn, { status: "interrupted" });
         case "session.execution.failed": {
-          if (isOpenRouterFreeDailyLimit(instanceId, event.data.error)) {
-            return yield* endExecution(state, turn, {
-              status: "failed",
-              failure: yield* openRouterDailyLimitFailure(),
-            });
-          }
           const { type, message, status, response } = event.data.error;
           return yield* endExecution(state, turn, {
             status: "failed",
             failure: makeProviderFailure({
-              message: openRouterFreeError(
-                instanceId,
-                readableProviderErrorMessage(message, status, response?.body),
-                response?.body,
-              ),
+              message: readableProviderErrorMessage(message, status, response?.body),
               code: type,
               class: isUsageLimit(event.data.error) ? "usage_limit" : "provider_error",
               resetAt: claudeUsageLimit(message)?.resetAt ?? usageLimitResetAt(response?.body),
@@ -4005,7 +3956,6 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               DateTime.toEpochMillis(assistant.retry.at) -
                 DateTime.toEpochMillis(yield* DateTime.now),
             );
-            if (state.active !== turn) return undefined;
           } else if (
             turn.retry !== undefined &&
             assistant !== undefined &&
@@ -4530,12 +4480,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         policy,
         paths,
         policy.runtimeMode === "full-access" ? [] : thread.grants,
-        appThreadId === null
-          ? null
-          : yield* mcpServerNameFor(
-              appThreadId,
-              (yield* mcpSessions.read(ThreadId.make(appThreadId)))?.workPresentation,
-            ),
+        appThreadId === null ? null : yield* mcpServerNameFor(appThreadId),
         {
           mcpServers,
           staleMcpServers: registered
@@ -4837,7 +4782,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
     const promptText = Effect.fnUntraced(function* (
       turnInput: ProviderAdapter.ProviderAdapterTurnInput,
     ) {
-      const text = trimMessageText(
+      return trimMessageText(
         yield* providerMessageTextWithAttachmentPaths({
           text: turnInput.message.text,
           attachments: turnInput.message.attachments,
@@ -4845,9 +4790,6 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           resolveExtractedTextPath: host.resolveExtractedTextPath,
         }),
       );
-      return ProviderAdapter.prependAppContext(text, turnInput.appContext, {
-        rawText: turnInput.message.text,
-      });
     });
 
     const promptFiles = Effect.fnUntraced(function* (attachments: ReadonlyArray<ChatAttachment>) {
@@ -4981,7 +4923,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
     ) {
       const mcpSession = yield* mcpSessions.read(turnInput.threadId);
       const directory = turnInput.runtimePolicy.cwd ?? host.paths.cwd;
-      const name = yield* mcpServerNameFor(turnInput.threadId, mcpSession?.workPresentation);
+      const name = yield* mcpServerNameFor(turnInput.threadId);
       // An external server may not reach T3's MCP endpoint, as with 1.x.
       const wanted =
         mcpSession === undefined || connection.external
@@ -5032,8 +4974,6 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         buildRuntimeInstructions({
           agentFeedback: mcpAvailable ? (turnInput.agentFeedback ?? "off") : "off",
           harness: "OpenCode",
-          agentInstructions: mcpSession?.agentInstructions,
-          workPresentation: mcpSession?.workPresentation,
           model: turnInput.modelSelection.model,
           runtimePolicy: turnInput.runtimePolicy,
         }),
@@ -5041,13 +4981,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           mcpAvailable,
           mcpSession?.capabilities?.has("device") === true,
           mcpSession?.capabilities?.has("preview") === true,
-          mcpSession?.workPresentation,
-          !isNonGitWorkWorkspace(mcpSession?.workPresentation, turnInput.runtimePolicy),
         ),
         mcpAvailable
-          ? (mcpSession?.workPresentation ? workInstructionText : (text: string) => text)(
-              'To wait for a background shell you started (tests, a build), call `t3_background_wait` with `taskIds: ["<shellId>"]` before you end your turn. If it ends only after the user acts, such as approving a sign-in link you sent, also pass `needsUserAction: true`. Do not mark work you leave running, or PRs.',
-            )
+          ? 'To wait for a background shell you started (tests, a build), call `t3_background_wait` with `taskIds: ["<shellId>"]` before you end your turn. If it ends only after the user acts, such as approving a sign-in link you sent, also pass `needsUserAction: true`. Do not mark work you leave running, or PRs.'
           : undefined,
       ]
         .filter((part) => part !== undefined && part.length > 0)
@@ -5055,7 +4991,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       if (instructions !== state.instructions) {
         yield* client.session.instructions.entry.put({
           sessionID: Session.ID.make(sessionId),
-          key: mcpSession?.workPresentation ? "atum-work" : INSTRUCTIONS_KEY,
+          key: INSTRUCTIONS_KEY,
           value: instructions,
         });
         state.instructions = instructions;
@@ -5814,17 +5750,13 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           };
           const { files, messageText, skills } = yield* Effect.gen(function* () {
             const files = yield* promptFiles(steerInput.message.attachments);
-            const messageText = ProviderAdapter.prependAppContext(
-              trimMessageText(
-                yield* providerMessageTextWithAttachmentPaths({
-                  text: steerInput.message.text,
-                  attachments: steerInput.message.attachments,
-                  resolveAttachmentPath: host.resolveAttachmentPath,
-                  resolveExtractedTextPath: host.resolveExtractedTextPath,
-                }),
-              ),
-              steerInput.appContext,
-              { rawText: steerInput.message.text },
+            const messageText = trimMessageText(
+              yield* providerMessageTextWithAttachmentPaths({
+                text: steerInput.message.text,
+                attachments: steerInput.message.attachments,
+                resolveAttachmentPath: host.resolveAttachmentPath,
+                resolveExtractedTextPath: host.resolveExtractedTextPath,
+              }),
             );
             const skills = yield* skillsMentioned(
               { directory: directoryOf(turn.input.runtimePolicy.cwd) },

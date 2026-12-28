@@ -27,6 +27,30 @@
       "types": "./src/workInstructions.ts",
       "import": "./src/workInstructions.ts"
     },
+    "./workRpc": {
+      "types": "./src/workRpc.ts",
+      "import": "./src/workRpc.ts"
+    },
+    "./atumServerSettings": {
+      "types": "./src/atumServerSettings.ts",
+      "import": "./src/atumServerSettings.ts"
+    },
+    "./atumT3McpToolPresentation": {
+      "types": "./src/atumT3McpToolPresentation.ts",
+      "import": "./src/atumT3McpToolPresentation.ts"
+    },
+    "./atumClientRpcPermissions": {
+      "types": "./src/atumClientRpcPermissions.ts",
+      "import": "./src/atumClientRpcPermissions.ts"
+    },
+    "./atumOrchestratorMcp": {
+      "types": "./src/atumOrchestratorMcp.ts",
+      "import": "./src/atumOrchestratorMcp.ts"
+    },
+    "./workMcpSession": {
+      "types": "./src/workMcpSession.ts",
+      "import": "./src/workMcpSession.ts"
+    },
     "./directoryEntries": "./src/directoryEntries.ts",
     "./read-aloud": "./src/readAloud.ts",
     "./formatBytes": {
@@ -255,8 +279,8 @@
       "import": "./src/notebookOutput.ts"
     },
     "./toolOutput": {
-      "types": "./src/toolOutput.ts",
-      "import": "./src/toolOutput.ts"
+      "types": "./src/atumToolOutput.ts",
+      "import": "./src/atumToolOutput.ts"
     },
     "./appLinks": {
       "types": "./src/appLinks.ts",
@@ -275,8 +299,8 @@
       "import": "./src/Struct.ts"
     },
     "./serverSettings": {
-      "types": "./src/serverSettings.ts",
-      "import": "./src/serverSettings.ts"
+      "types": "./src/atumServerSettings.ts",
+      "import": "./src/atumServerSettings.ts"
     },
     "./agentTools": {
       "types": "./src/agentTools.ts",
@@ -603,8 +627,8 @@
       "import": "./src/orchestrationV2Timeline.ts"
     },
     "./t3McpToolPresentation": {
-      "types": "./src/t3McpToolPresentation.ts",
-      "import": "./src/t3McpToolPresentation.ts"
+      "types": "./src/atumT3McpToolPresentation.ts",
+      "import": "./src/atumT3McpToolPresentation.ts"
     },
     "./t3McpToolPresentationCopy": {
       "types": "./src/t3McpToolPresentationCopy.ts",
@@ -615,8 +639,8 @@
       "import": "./src/Array.ts"
     },
     "./orchestrationV2PendingBackgroundWork": {
-      "types": "./src/orchestrationV2PendingBackgroundWork.ts",
-      "import": "./src/orchestrationV2PendingBackgroundWork.ts"
+      "types": "./src/atumOrchestrationV2PendingBackgroundWork.ts",
+      "import": "./src/atumOrchestrationV2PendingBackgroundWork.ts"
     },
     "./orchestrationV2ManualContinuation": {
       "types": "./src/orchestrationV2ManualContinuation.ts",

@@ -43,8 +43,8 @@ describe("workProviderReadiness", () => {
     const preDiscoveryAtum = makeProvider({
       instanceId: ATUM_MANAGED_INSTANCE_ID,
       status: "ready",
-      freshness: "live",
       models: [],
+      ...({ freshness: "live" } as Partial<ServerProvider>),
     });
     const warningAtum = makeProvider({
       instanceId: ATUM_MANAGED_INSTANCE_ID,
@@ -95,8 +95,8 @@ describe("workProviderReadiness", () => {
           instanceId: "claudeAgent",
           driver: ProviderDriverKind.make("claudeAgent"),
           installed: false,
-          freshness: "live",
           status: "error",
+          ...({ freshness: "live" } as Partial<ServerProvider>),
         }),
       ),
     ).toBe(false);

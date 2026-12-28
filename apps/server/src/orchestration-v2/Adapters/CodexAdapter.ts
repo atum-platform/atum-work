@@ -1,4 +1,12 @@
 import * as NodeUtil from "node:util";
+import {
+  readAtumMcpSessionMeta,
+  readManagedServerGroupsForThread,
+  readManagedServersForThread,
+  workMcpServerName,
+  type AtumOpenSessionFlags,
+  type ManagedMcpServer,
+} from "@t3tools/shared/workMcpSession";
 import * as CodexSampleUsage from "../../usage/CodexSampleUsage.ts";
 import {
   recordCodexSteers,
@@ -1969,7 +1977,7 @@ function codexThreadRuntimeParams(input: {
   readonly threadId: ThreadId | null;
   readonly unattended?: true;
   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
-  readonly managedMcpServers: ReadonlyArray<McpProviderSession.ManagedMcpServer>;
+  readonly managedMcpServers: ReadonlyArray<ManagedMcpServer>;
   readonly mcpServerNames?: CodexMcpServerNames;
   readonly modelSelection?: { readonly model: string };
   readonly runtimePolicy?: ProviderAdapter.ProviderAdapterRuntimePolicy;
@@ -2016,9 +2024,9 @@ function codexThreadRuntimeParams(input: {
     };
   }
   const { mcpSession } = input;
-  const serverName = McpProviderSession.workMcpServerName(mcpSession);
+  const serverName = workMcpServerName(mcpSession);
   const directOnly =
-    mcpSession?.workPresentation === true
+    readAtumMcpSessionMeta(mcpSession).workPresentation === true
       ? CODEX_DIRECT_ONLY_T3_TOOLS.map(workToolName)
       : CODEX_DIRECT_ONLY_T3_TOOLS;
   const t3Server =
@@ -2615,7 +2623,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
       return Effect.succeed(turnScopedSelectionTransition());
     }),
     openSession: Effect.fn("CodexAdapter.openSession")(
-      function* (input) {
+      function* (rawInput) {
+        const input = rawInput as ProviderAdapter.ProviderAdapterOpenSessionInput &
+          AtumOpenSessionFlags;
         const usageLogin = adapterOptions.usageLogin?.();
         const isUsageLoginCurrent = (retryLogin?: ServerProviderAuth) => {
           const current = adapterOptions.usageLogin?.();
@@ -2929,7 +2939,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 assertUnattendedNoInheritedMcpServers(params.runtimePolicy?.cwd),
                 params.threadId === null
                   ? Effect.succeed({ host: [], relay: [] })
-                  : mcpSessions.readManagedServerGroupsForThread(params.threadId),
+                  : readManagedServerGroupsForThread(mcpSessions, params.threadId),
               ]);
               const managedMcpServers = relay.filter((server) => server.unattendedAgentTools);
               if (params.threadId !== null) {
@@ -2947,7 +2957,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             }
             return codexThreadRuntimeParams({
               ...params,
-              managedMcpServers: yield* mcpSessions.readManagedServersForThread(params.threadId),
+              managedMcpServers: yield* readManagedServersForThread(mcpSessions, params.threadId),
             });
           },
         );
@@ -9528,8 +9538,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 : {}),
               hasT3Mcp: mcpSession !== undefined,
               agentFeedback: unattended ? "off" : (turnInput.agentFeedback ?? "off"),
-              agentInstructions: unattended ? undefined : mcpSession?.agentInstructions,
-              workPresentation: unattended ? undefined : mcpSession?.workPresentation,
+              agentInstructions: unattended
+                ? undefined
+                : readAtumMcpSessionMeta(mcpSession).agentInstructions,
+              workPresentation: unattended
+                ? undefined
+                : readAtumMcpSessionMeta(mcpSession).workPresentation,
               browserToolsAvailable: unattended
                 ? false
                 : (mcpSession?.browserToolsAvailable ?? true),

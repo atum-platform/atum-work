@@ -46,8 +46,10 @@ export interface AtumThreadLaunchInitialMessage
   readonly activePanelContext?: ActivePanelContext | undefined;
 }
 
-export interface AtumThreadLaunchInput
-  extends Omit<ThreadLaunchService.ThreadLaunchInput, "initialMessage"> {
+export interface AtumThreadLaunchInput extends Omit<
+  ThreadLaunchService.ThreadLaunchInput,
+  "initialMessage"
+> {
   readonly hidden?: boolean;
   readonly unattended?: true;
   readonly cloudBrowserRelay?: true;
@@ -64,10 +66,10 @@ export interface AtumThreadLaunchResult extends ThreadLaunchService.ThreadLaunch
  * (`hidden`, `unattended`, `cloudBrowserRelay`, `workFormat`, `activePanelContext`) via Effect
  * context so upstream `ThreadLaunchService.ts` stays byte-identical to `v0.1.17`.
  */
-export const launchAtumThread = (
+export const launchAtumThread = Effect.fn("workThreadLaunch.launchAtumThread")(function* (
   service: ThreadLaunchService.ThreadLaunchService["Service"],
   input: AtumThreadLaunchInput,
-) => {
+) {
   const { hidden, unattended, cloudBrowserRelay, workFormat, initialMessage, ...rest } = input;
   const activePanelContext = initialMessage?.activePanelContext;
   const upstreamInput: ThreadLaunchService.ThreadLaunchInput = {
@@ -103,76 +105,80 @@ export const launchAtumThread = (
     ...(workFormat === undefined ? {} : { workFormat }),
   };
   const starterResultRef: { workStarter?: WorkStarterFile } = {};
-  return service
+  const result = yield* service
     .launch(upstreamInput)
     .pipe(
       Effect.provideService(AtumPendingLaunchContext, flags),
       Effect.provideService(AtumLaunchStarterCapture, starterResultRef),
-      Effect.map((result): AtumThreadLaunchResult => ({
-        ...result,
-        ...(starterResultRef.workStarter === undefined
-          ? {}
-          : { workStarter: starterResultRef.workStarter }),
-      })),
     );
-};
+  return {
+    ...result,
+    ...(starterResultRef.workStarter === undefined
+      ? {}
+      : { workStarter: starterResultRef.workStarter }),
+  } satisfies AtumThreadLaunchResult;
+});
 
 /**
  * Like `launchAtumThread`, routing through `ThreadMessageIntake.launchThread` so pending
  * attachment uploads are validated and claimed before launch.
  */
-export const launchAtumThreadIntake = (input: AtumThreadLaunchInput) => {
-  const { hidden, unattended, cloudBrowserRelay, workFormat, initialMessage, ...rest } = input;
-  const activePanelContext = initialMessage?.activePanelContext;
-  const upstreamInput: ThreadLaunchService.ThreadLaunchInput = {
-    ...rest,
-    ...(workFormat === undefined ? {} : { title: UNTITLED_THREAD_TITLE }),
-    ...(initialMessage === undefined
-      ? {}
-      : {
-          initialMessage: {
-            ...(initialMessage.messageId === undefined ? {} : { messageId: initialMessage.messageId }),
-            ...(initialMessage.senderThreadId === undefined
-              ? {}
-              : { senderThreadId: initialMessage.senderThreadId }),
-            text: initialMessage.text,
-            attachments: initialMessage.attachments,
-            ...(initialMessage.context === undefined ? {} : { context: initialMessage.context }),
-            ...(initialMessage.outputSchema === undefined
-              ? {}
-              : { outputSchema: initialMessage.outputSchema }),
-            ...(initialMessage.linkedSender === undefined
-              ? {}
-              : { linkedSender: initialMessage.linkedSender }),
-          },
-        }),
-  };
-  const flags: AtumPendingLaunchFlags = {
-    ...(hidden === true ? { hidden: true } : {}),
-    ...(unattended === true ? { unattended: true } : {}),
-    ...(cloudBrowserRelay === true ? { cloudBrowserRelay: true } : {}),
-    ...(activePanelContext === undefined ? {} : { activePanelContext }),
-    ...(workFormat === undefined ? {} : { workFormat }),
-  };
-  const starterResultRef: { workStarter?: WorkStarterFile } = {};
-  const runtimeInput = {
-    ...upstreamInput,
-    ...(hidden === true ? { hidden: true } : {}),
-    ...(unattended === true ? { unattended: true as const } : {}),
-    ...(cloudBrowserRelay === true ? { cloudBrowserRelay: true as const } : {}),
-    ...(workFormat === undefined ? {} : { workFormat }),
-  } as ThreadLaunchService.ThreadLaunchInput;
-  return ThreadMessageIntake.launchThread(runtimeInput).pipe(
-    Effect.provideService(AtumPendingLaunchContext, flags),
-    Effect.provideService(AtumLaunchStarterCapture, starterResultRef),
-    Effect.map((result): AtumThreadLaunchResult => ({
+export const launchAtumThreadIntake = Effect.fn("workThreadLaunch.launchAtumThreadIntake")(
+  function* (input: AtumThreadLaunchInput) {
+    const { hidden, unattended, cloudBrowserRelay, workFormat, initialMessage, ...rest } = input;
+    const activePanelContext = initialMessage?.activePanelContext;
+    const upstreamInput: ThreadLaunchService.ThreadLaunchInput = {
+      ...rest,
+      ...(workFormat === undefined ? {} : { title: UNTITLED_THREAD_TITLE }),
+      ...(initialMessage === undefined
+        ? {}
+        : {
+            initialMessage: {
+              ...(initialMessage.messageId === undefined
+                ? {}
+                : { messageId: initialMessage.messageId }),
+              ...(initialMessage.senderThreadId === undefined
+                ? {}
+                : { senderThreadId: initialMessage.senderThreadId }),
+              text: initialMessage.text,
+              attachments: initialMessage.attachments,
+              ...(initialMessage.context === undefined ? {} : { context: initialMessage.context }),
+              ...(initialMessage.outputSchema === undefined
+                ? {}
+                : { outputSchema: initialMessage.outputSchema }),
+              ...(initialMessage.linkedSender === undefined
+                ? {}
+                : { linkedSender: initialMessage.linkedSender }),
+            },
+          }),
+    };
+    const flags: AtumPendingLaunchFlags = {
+      ...(hidden === true ? { hidden: true } : {}),
+      ...(unattended === true ? { unattended: true } : {}),
+      ...(cloudBrowserRelay === true ? { cloudBrowserRelay: true } : {}),
+      ...(activePanelContext === undefined ? {} : { activePanelContext }),
+      ...(workFormat === undefined ? {} : { workFormat }),
+    };
+    const starterResultRef: { workStarter?: WorkStarterFile } = {};
+    const runtimeInput = {
+      ...upstreamInput,
+      ...(hidden === true ? { hidden: true } : {}),
+      ...(unattended === true ? { unattended: true as const } : {}),
+      ...(cloudBrowserRelay === true ? { cloudBrowserRelay: true as const } : {}),
+      ...(workFormat === undefined ? {} : { workFormat }),
+    } as ThreadLaunchService.ThreadLaunchInput;
+    const result = yield* ThreadMessageIntake.launchThread(runtimeInput).pipe(
+      Effect.provideService(AtumPendingLaunchContext, flags),
+      Effect.provideService(AtumLaunchStarterCapture, starterResultRef),
+    );
+    return {
       ...result,
       ...(starterResultRef.workStarter === undefined
         ? {}
         : { workStarter: starterResultRef.workStarter }),
-    })),
-  );
-};
+    } satisfies AtumThreadLaunchResult;
+  },
+);
 
 const AtumLaunchStarterCapture = Context.Reference<{ workStarter?: WorkStarterFile } | undefined>(
   "t3/atum/AtumLaunchStarterCapture",
@@ -238,7 +244,10 @@ export const wrapThreadLaunchServiceForAtum = <E, R>(
             );
           }
           // Fresh realpath check on every candidate worktree path (Wave 5 safety invariant).
-          if (request.workspaceStrategy.type === "worktree" && "path" in request.workspaceStrategy) {
+          if (
+            request.workspaceStrategy.type === "worktree" &&
+            "path" in request.workspaceStrategy
+          ) {
             const candidate = (request.workspaceStrategy as { readonly path?: unknown }).path;
             if (typeof candidate === "string") {
               yield* assertPathInsideCompanyRoot(
@@ -301,9 +310,28 @@ export const wrapThreadLaunchServiceForAtum = <E, R>(
             }
             yield* prepareWorkStarter(worktreePath, workStarter.format).pipe(
               Effect.provideContext(workStarterServices),
+              Effect.tapError((cause) =>
+                Effect.logWarning("Work starter creation failed", {
+                  threadId: result.threadId,
+                  workFormat: workStarter.format,
+                  cause,
+                }),
+              ),
               Effect.mapError(mapError(request, "provision-worktree", result.threadId)),
             );
           }
+          if (result.resumed) {
+            const folder = committedThread.worktreePath;
+            if (folder === null) return result;
+            const fs = Context.get(workStarterServices, FileSystem.FileSystem);
+            const path = Context.get(workStarterServices, Path.Path);
+            const exists = yield* fs
+              .exists(path.join(folder, workStarter.relativePath))
+              .pipe(Effect.mapError(mapError(request, "provision-worktree", result.threadId)));
+            if (!exists) return result;
+          }
+          // Capture starter metadata strictly after atomic starter creation succeeds so failed
+          // launches never emit dangling panel open requests.
           if (starterCapture !== undefined) {
             starterCapture.workStarter = workStarter;
           }
@@ -314,12 +342,12 @@ export const wrapThreadLaunchServiceForAtum = <E, R>(
 
       return ThreadLaunchService.ThreadLaunchService.of({
         ...base,
-        launch: (input) =>
-          Effect.flatMap(AtumPendingLaunchContext, (flags) =>
-            flags?.workFormat === undefined
-              ? runLaunch(input)
-              : workLaunchLock.withPermit(runLaunch(input)),
-          ),
+        launch: Effect.fn("ThreadLaunchService.atum.launchDispatch")(function* (input) {
+          const flags = yield* AtumPendingLaunchContext;
+          return yield* flags?.workFormat === undefined
+            ? runLaunch(input)
+            : workLaunchLock.withPermit(runLaunch(input));
+        }),
       });
     }),
   ).pipe(Layer.provide(baseLayer));

@@ -58,7 +58,7 @@ it("hides an enabled delegated provider from tabs and model search", async () =>
       settings,
       null,
     ),
-    { providerInstances: { [delegated]: { driver, showInPicker: false } } },
+    { providerInstances: { [delegated]: { driver, config: { showInPicker: false } } } },
   );
   expect(entries.find((entry) => entry.instanceId === delegated)?.enabled).toBe(true);
   await using screen = await render(

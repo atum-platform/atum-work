@@ -36,6 +36,10 @@ import * as ConnectHttp from "../cloud/http.ts";
 import * as ConnectReachability from "../cloud/ConnectReachability.ts";
 import * as EnvironmentKeys from "../cloud/environmentKeys.ts";
 import * as ManagedEndpointRuntime from "../cloud/ManagedEndpointRuntime.ts";
+import {
+  DESKTOP_BOOTSTRAP_LOOPBACK_SUBJECT,
+  wrapEnvironmentAuthForAtum,
+} from "../atum/environmentAuthWrapper.ts";
 import * as EnvironmentAuth from "./EnvironmentAuth.ts";
 import * as AuthHttp from "./http.ts";
 import { layerAtumRpcAuthorization } from "../atum/rpcAuthorizationWrapper.ts";
@@ -97,7 +101,7 @@ const makeBaseAuthDependencies = (overrides: {
       // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Exercise the real auth routes without launching cloud or relay services.
       Layer.mock(ConnectReachability.ConnectReachability)({ latest: () => Effect.succeedNone }),
     ),
-    Layer.provideMerge(EnvironmentAuth.layer),
+    Layer.provideMerge(wrapEnvironmentAuthForAtum()),
     Layer.provide([
       ManagedPolicy.layerTest(),
       SqlitePersistence.layerMemory,
@@ -109,7 +113,7 @@ const makeBaseAuthDependencies = (overrides: {
           label: "Desktop Mac",
           platform: { os: "darwin", arch: "arm64" },
           serverVersion: "0.0.0-test",
-          capabilities: { repositoryIdentity: true, loopbackBootstrapAuth: true },
+          capabilities: { repositoryIdentity: true },
         }),
       }),
       // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Exercise the real auth routes without launching cloud or relay services.
@@ -272,7 +276,7 @@ describe("Loopback desktopBootstrapToken auth for Desktop Main", () => {
             remoteAddress: "127.0.0.1",
           });
           const rpcSession = yield* auth.authenticateWebSocketUpgrade(loopbackRpcReq, "rpc");
-          expect(rpcSession.subject).toBe(EnvironmentAuth.DESKTOP_BOOTSTRAP_LOOPBACK_SUBJECT);
+          expect(rpcSession.subject).toBe(DESKTOP_BOOTSTRAP_LOOPBACK_SUBJECT);
 
           // P1-1: Non-allowlisted raw HTTP routes (preview download, attachments, POST) fail at authenticateHttpRequest
           for (const deniedReq of [
@@ -410,7 +414,7 @@ describe("Loopback desktopBootstrapToken auth for Desktop Main", () => {
       const middleware = yield* RpcScopeAuthorization.pipe(
         Effect.provide(
           layerAtumRpcAuthorization(["orchestration:read", "relay:read", "access:read"], undefined, {
-            subject: EnvironmentAuth.DESKTOP_BOOTSTRAP_LOOPBACK_SUBJECT,
+            subject: DESKTOP_BOOTSTRAP_LOOPBACK_SUBJECT,
           }),
         ),
       );

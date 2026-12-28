@@ -8,7 +8,11 @@ import * as Layer from "effect/Layer";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
-import { wrapSessionStoreForAtum } from "../atum/desktopPeer/sessionStoreWrapper.ts";
+import {
+  AtumPendingNativeForwardConsent,
+  wrapSessionStoreForAtum,
+  type AuthClientMetadataWithConsent,
+} from "../atum/desktopPeer/sessionStoreWrapper.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
 import * as SessionStore from "./SessionStore.ts";
 
@@ -33,11 +37,16 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         Effect.gen(function* () {
           const sessions = yield* SessionStore.SessionStore;
           const consent = "decoy-native-consent";
-          const issued = yield* sessions.issue({
-            subject: "mcp-client",
-            client: { deviceType: "bot", nativeForwardConsent: consent },
-          });
-          expect((yield* sessions.verify(issued.token)).client.nativeForwardConsent).toBe(consent);
+          const issued = yield* sessions
+            .issue({
+              subject: "mcp-client",
+              client: { deviceType: "bot" },
+            })
+            .pipe(Effect.provideService(AtumPendingNativeForwardConsent, consent));
+          const verified = yield* sessions.verify(issued.token);
+          expect((verified.client as AuthClientMetadataWithConsent).nativeForwardConsent).toBe(
+            consent,
+          );
           yield* sessions.revoke(issued.sessionId);
           expect((yield* Effect.flip(sessions.verify(issued.token)))._tag).toBeDefined();
         }).pipe(Effect.provide(layerSessionStore())),

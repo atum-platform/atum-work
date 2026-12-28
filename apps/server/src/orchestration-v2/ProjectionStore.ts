@@ -13446,7 +13446,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           row.settled_override === "settled" || row.settled_override === "active"
             ? row.settled_override
             : null,
-        settledAt: row.settled_at === null ? null : DateTime.makeUnsafe(row.settled_at),
+        settledAt:
+          row.hidden === 1 || row.settled_at === null ? null : DateTime.makeUnsafe(row.settled_at),
         pinnedAt: row.pinned_at === null ? null : DateTime.makeUnsafe(row.pinned_at),
         pinOrderKey: row.pin_order_key,
         snoozedUntil: row.snoozed_until === null ? null : DateTime.makeUnsafe(row.snoozed_until),

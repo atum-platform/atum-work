@@ -23,7 +23,6 @@ import {
   type ProjectTrackedFolder,
   type ProviderApprovalDecision,
   type ProviderInteractionMode,
-  type ProviderInstanceId,
   type ProviderUserInputAnswers,
   type RunId,
   type RuntimeMode,
@@ -158,7 +157,6 @@ export interface VisitThreadInput extends ThreadCommandInput {
 export type MarkThreadUnreadInput = ThreadCommandInput;
 
 export interface UpdateThreadMetadataInput extends ThreadCommandInput {
-  readonly providerFallbackOrder?: ReadonlyArray<ProviderInstanceId> | null;
   readonly limitRecovery?: import("@t3tools/contracts").OrchestrationV2LimitRecoveryUpdate | null;
   readonly title?: string;
   readonly modelSelection?: ModelSelection;
@@ -229,7 +227,6 @@ export interface StartThreadTurnInput extends ThreadCommandInput {
     readonly text: string;
     readonly attachments: ReadonlyArray<ChatAttachment | UploadChatAttachment>;
     readonly context?: import("@t3tools/contracts").OrchestrationMessageContext;
-    readonly activePanelContext?: import("@t3tools/contracts").ActivePanelContext;
     readonly idleCompaction?: import("@t3tools/contracts").OrchestrationV2IdleCompaction;
   };
   readonly modelSelection?: ModelSelection;
@@ -802,14 +799,10 @@ export const updateThreadMetadata = Effect.fn("EnvironmentCommands.updateThreadM
       input.worktreePath !== undefined ||
       input.regenerateTitle !== undefined ||
       input.linkedPullRequest !== undefined ||
-      input.providerFallbackOrder !== undefined ||
       input.limitRecovery !== undefined
     ) {
       result = yield* dispatch({
         type: "thread.metadata.update",
-        ...(input.providerFallbackOrder === undefined
-          ? {}
-          : { providerFallbackOrder: input.providerFallbackOrder }),
         ...(input.limitRecovery === undefined ? {} : { limitRecovery: input.limitRecovery }),
         commandId,
         threadId: input.threadId,
@@ -956,9 +949,6 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
         messageId: input.message.messageId,
         text: input.message.text,
         ...(context ? { context } : {}),
-        ...(input.message.activePanelContext === undefined
-          ? {}
-          : { activePanelContext: input.message.activePanelContext }),
         attachments,
       },
     });
@@ -985,9 +975,6 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
             ? MANUAL_CONTINUATION_FALLBACK_TEXT
             : input.message.text,
         ...(context ? { context } : {}),
-        ...(input.message.activePanelContext === undefined
-          ? {}
-          : { activePanelContext: input.message.activePanelContext }),
         ...(input.message.idleCompaction === undefined
           ? {}
           : { idleCompaction: input.message.idleCompaction }),
@@ -1019,9 +1006,6 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       messageId: input.message.messageId,
       text: input.message.text,
       ...(context ? { context } : {}),
-      ...(input.message.activePanelContext === undefined
-        ? {}
-        : { activePanelContext: input.message.activePanelContext }),
       ...(input.message.idleCompaction === undefined
         ? {}
         : { idleCompaction: input.message.idleCompaction }),

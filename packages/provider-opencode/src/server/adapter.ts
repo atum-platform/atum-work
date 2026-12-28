@@ -62,7 +62,6 @@ import * as Stream from "effect/Stream";
 import { brokenVersionDetail } from "@t3tools/provider-core/server/compatibility";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { mcpToolPresentation } from "@t3tools/provider-core/server/mcpToolPresentation";
-import { workMcpServerName } from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import {
@@ -70,11 +69,8 @@ import {
   summarizeNativeProtocolPayload,
 } from "@t3tools/provider-core/server/nativeProtocolLogging";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
-import {
-  atumOrchestrationSystemPrompt as t3OrchestrationSystemPrompt,
-  buildAtumRuntimeInstructions as buildRuntimeInstructions,
-  isNonGitWorkWorkspace,
-} from "@t3tools/shared/workInstructions";
+import { t3OrchestrationSystemPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
+import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
 import { readableProviderErrorMessage } from "./providerErrorMessage.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -1238,13 +1234,11 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
           hasT3Mcp,
           mcpSession?.capabilities?.has("device") === true,
           mcpSession?.capabilities?.has("preview") === true,
-          mcpSession?.workPresentation,
-          !isNonGitWorkWorkspace(mcpSession?.workPresentation, input.runtimePolicy),
         );
         if (hasT3Mcp) {
           yield* OpenCodeRuntime.runOpenCodeSdk("mcp.add", () =>
             client.mcp.add({
-              name: workMcpServerName(mcpSession),
+              name: "t3-code",
               config: {
                 type: "remote",
                 url: mcpSession.endpoint,
@@ -3671,7 +3665,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
           turnInput: ProviderAdapter.ProviderAdapterTurnInput,
         ) {
           if (turnInput.resume) return [];
-          const messageText = trimMessageText(
+          const text = trimMessageText(
             yield* providerMessageTextWithAttachmentPaths({
               text: turnInput.message.text,
               attachments: turnInput.message.attachments,
@@ -3684,12 +3678,9 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
             resolveAttachmentPath: host.resolveAttachmentPath,
             fileSystem,
           });
-          if (messageText.length === 0 && files.length === 0) {
+          if (text.length === 0 && files.length === 0) {
             throw protocolError("OpenCode turns require text or at least one valid attachment");
           }
-          const text = ProviderAdapter.prependAppContext(messageText, turnInput.appContext, {
-            rawText: turnInput.message.text,
-          });
           return [...(text.length === 0 ? [] : [{ type: "text" as const, text }]), ...files];
         });
 
@@ -3780,8 +3771,6 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 model: turn.modelSelection.model,
                 agentFeedback: hasT3Mcp ? turn.agentFeedback : "off",
                 runtimePolicy: turn.runtimePolicy,
-                agentInstructions: mcpSession?.agentInstructions,
-                workPresentation: mcpSession?.workPresentation,
               }),
             ]
               .filter(Boolean)
@@ -4959,7 +4948,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                   `OpenCode model '${turn.modelSelection.model}' must use provider/model format`,
                 );
               }
-              const messageText = trimMessageText(
+              const text = trimMessageText(
                 yield* providerMessageTextWithAttachmentPaths({
                   text: steerInput.message.text,
                   attachments: steerInput.message.attachments,
@@ -4977,12 +4966,9 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 resolveAttachmentPath: host.resolveAttachmentPath,
                 fileSystem,
               });
-              if (messageText.length === 0 && files.length === 0) {
+              if (text.length === 0 && files.length === 0) {
                 return yield* protocolError("OpenCode steering requires text or an attachment");
               }
-              const text = ProviderAdapter.prependAppContext(messageText, steerInput.appContext, {
-                rawText: steerInput.message.text,
-              });
               const parts = [
                 ...(text.length === 0 ? [] : [{ type: "text" as const, text }]),
                 ...files,

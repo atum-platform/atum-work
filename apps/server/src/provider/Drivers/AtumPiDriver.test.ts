@@ -33,7 +33,7 @@ const baseMcpSession: McpProviderSessionConfig = {
   browserToolsAvailable: false,
   agentInstructions: "Atum orientation",
   workPresentation: true,
-};
+} as McpProviderSessionConfig;
 
 describe("AtumPiDriver", () => {
   it("sets ATUM_WORK_NON_GIT only for non-Git Work sessions and strips stale inherited values", () => {
@@ -54,7 +54,7 @@ describe("AtumPiDriver", () => {
 
     const codeNonGit = computeAtumPiSessionEnv({
       baseEnv: { [ATUM_WORK_NON_GIT_ENV]: Redacted.make("1") },
-      mcpSession: { ...baseMcpSession, workPresentation: false },
+      mcpSession: { ...baseMcpSession, workPresentation: false } as McpProviderSessionConfig,
       runtimePolicy: { isGitRepository: false },
     });
     assert.isUndefined(codeNonGit[ATUM_WORK_NON_GIT_ENV]);

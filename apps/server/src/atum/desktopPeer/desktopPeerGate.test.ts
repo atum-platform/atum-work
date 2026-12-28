@@ -11,7 +11,6 @@ import {
   ORCHESTRATION_PROTOCOL_QUERY_PARAM,
   ORCHESTRATION_PROTOCOL_VERSION,
   ORCHESTRATION_V2_WS_METHODS,
-  AuthDesktopPeerClientScopes,
   ThreadId,
   WS_METHODS,
   WsRpcGroup,
@@ -47,6 +46,7 @@ import * as Ws from "../../ws.ts";
 import * as DesktopPeerAuthority from "./authority.ts";
 import { CurrentDesktopPeerSession } from "./gate.ts";
 import { mintDesktopPeerBootstrap } from "./http.ts";
+import { AuthDesktopPeerClientScopes } from "./protocol.ts";
 import { layerAuth, makeBinding, makeFakeDesktop } from "./testkit.ts";
 
 const layerPlatform = Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer);

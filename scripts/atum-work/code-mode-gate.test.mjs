@@ -45,7 +45,7 @@ WorkTest.test(
 
 WorkTest.test("verifyUpstreamPinnedSuites rejects fork-modified upstream test files", () => {
   NodeAssert.throws(
-    () => verifyUpstreamPinnedSuites({ suites: ["src/components/ChatView.tsx"] }),
+    () => verifyUpstreamPinnedSuites({ suites: ["vite.config.ts"] }),
     /differs from pinned v0\.1\.17/u,
   );
 });

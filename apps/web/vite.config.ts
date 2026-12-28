@@ -5,6 +5,11 @@ import { atumClerkPlugin } from "./vite/atumClerk.mjs";
 import { atumI18nPlugin } from "./vite/atumI18n.mjs";
 import { atumSlimAssetsPlugin, atumSlimAssetsWorkerPlugin } from "./vite/atumSlimAssets.mjs";
 import { atumWorkOverridesPlugin } from "./vite/atumWorkOverrides.mjs";
+import {
+  atumBrowserOptimizeDepsInclude,
+  atumBrowserTestCommands,
+  atumPresentationWorkerPlugin,
+} from "./vite/atumBrowserTestCommands.mjs";
 import react from "@vitejs/plugin-react";
 import { tanstackRouter } from "@tanstack/router-plugin/vite";
 import compression from "compression";
@@ -120,17 +125,6 @@ const namesUnitTest = namedTestFiles?.some((file) => !/\.browser\.test\.tsx?$/.t
 // Stay below ephemeral ranges: Windows reserves Hyper-V/WSL blocks there and EACCES is not skipped.
 const browserTestApiPort = 20_000 + ((Hash.string(import.meta.dirname) >>> 0) % 4_000);
 
-// Requests the Docs studio browser test refused (see `blockExternalNetwork`).
-// One guard per browser context: test files run side by side in separate contexts.
-const networkGuards = new WeakMap<object, { external: string[]; local: string[] }>();
-// The design studio's test "server": per-context responses for `/__design/**` (see `designServe`).
-interface DesignTestResponse {
-  readonly status: number;
-  readonly headers: Record<string, string>;
-  readonly bodyBase64: string;
-}
-const designRoutes = new WeakMap<object, Map<string, DesignTestResponse>>();
-
 // Requests under this path never answer, so a test can hold a download open without CDP Fetch
 // interception (Fetch.enable can reply before the test frame's requests pass through it).
 function pendingResponsePlugin(): Plugin {
@@ -144,18 +138,7 @@ function pendingResponsePlugin(): Plugin {
 
 const browserTestProject = {
   extends: true,
-  plugins: [
-    pendingResponsePlugin(),
-    {
-      name: "atum-presentation-worker-test-imports",
-      transform(code, id) {
-        if (!id.includes("/office/presentation.worker.ts?")) return;
-        // Vitest installs this helper in the worker body. Static dependencies already use
-        // dynamic imports during initialization, so it must run before those imports.
-        return `import "data:text/javascript,globalThis.__vitest_browser_runner__={wrapDynamicImport:(f,s)=>f(s)}";\n${code}`;
-      },
-    },
-  ],
+  plugins: [pendingResponsePlugin(), atumPresentationWorkerPlugin],
   // Pre-bundle lazy browser and worker dependencies to avoid mid-run reloads.
   optimizeDeps: {
     include: [
@@ -164,33 +147,7 @@ const browserTestProject = {
       "@effect/vitest",
       "@pierre/diffs/ssr",
       "effect/testing",
-      "saxes",
-      "@noble/ciphers/aes.js",
-      "@noble/hashes/hmac.js",
-      "@noble/hashes/legacy.js",
-      "@noble/hashes/pbkdf2.js",
-      "@noble/hashes/sha2.js",
-      "@noble/hashes/utils.js",
-      "@betteroffice/docx/editor",
-      "@betteroffice/docx-react",
-      "@betteroffice/docx/layout",
-      "@betteroffice/docx/layout/render",
-      "@betteroffice/docx/yrs",
-      "@betteroffice/fonts",
-      "@betteroffice/pptx",
-      "@betteroffice/pptx-i18n",
-      "@betteroffice/pptx-react",
-      "@betteroffice/xlsx",
-      "@betteroffice/xlsx/headless",
-      "@betteroffice/xlsx-react",
-      "fast-xml-parser",
-      "parse5",
-      "entities",
-      "dompurify",
-      "jszip",
-      "pdfjs-dist",
-      "sql.js",
-      "tiff",
+      ...atumBrowserOptimizeDepsInclude,
     ],
   },
   test: {
@@ -219,180 +176,7 @@ const browserTestProject = {
         pointerUp: async ({ page }) => {
           await page.mouse.up();
         },
-        // A pointer drag in steps, for canvas gestures (moving a slide shape).
-        pointerMove: async ({ page }, x: number, y: number) => {
-          await page.mouse.move(x, y, { steps: 8 });
-        },
-        // Work studio offline proof (plan 6.1 BO-3): refuses every request that would leave the
-        // test server, workers included, and lists what was refused. The lists only grow: test
-        // files run side by side, so one file's guard must not erase another's evidence.
-        blockExternalNetwork: async ({ page }) => {
-          const origin = new URL(page.url()).origin;
-          const context = page.context();
-          // Vitest reuses contexts between files when there are fewer workers than suites.
-          // Keep the route installed, but start a fresh request log for each guarded test.
-          const existing = networkGuards.get(context);
-          if (existing) {
-            existing.external.length = 0;
-            existing.local.length = 0;
-            return;
-          }
-          const guard = { external: [] as string[], local: [] as string[] };
-          networkGuards.set(context, guard);
-          await context.route("**/*", (route) => {
-            const url = route.request().url();
-            if (new URL(url).origin === origin || /^(data|blob):/u.test(url)) {
-              guard.local.push(url.slice(origin.length));
-              return route.fallback();
-            }
-            guard.external.push(url);
-            return route.abort("blockedbyclient");
-          });
-        },
-        externalNetworkRequests: async ({ page }) => [
-          ...(networkGuards.get(page.context())?.external ?? []),
-        ],
-        localNetworkRequests: async ({ page }) => [
-          ...(networkGuards.get(page.context())?.local ?? []),
-        ],
-        // The engine behind BetterOffice's `office_verify`, run on bytes the browser saved.
-        officeVerifyDocx: async (_context, base64: string) => {
-          const { createRequire } = await import("node:module");
-          const { pathToFileURL } = await import("node:url");
-          const serverRequire = createRequire(new URL("../server/package.json", import.meta.url));
-          const agents = (await import(
-            pathToFileURL(serverRequire.resolve("@betteroffice/agents")).href
-          )) as {
-            openDocx: (bytes: Uint8Array) => Promise<{
-              verify: () => Promise<unknown>;
-              read: (options?: unknown) => Promise<unknown>;
-            }>;
-          };
-          const document = await agents.openDocx(new Uint8Array(Buffer.from(base64, "base64")));
-          return JSON.parse(JSON.stringify(await document.verify())) as unknown;
-        },
-        // The same engine for a workbook the Sheets studio saved: verify, and read ranges back.
-        officeVerifyXlsx: async (
-          _context,
-          base64: string,
-          refs: ReadonlyArray<{ readonly sheet: string; readonly range: string }> = [],
-        ) => {
-          const { createRequire } = await import("node:module");
-          const { pathToFileURL } = await import("node:url");
-          const serverRequire = createRequire(new URL("../server/package.json", import.meta.url));
-          const agents = (await import(
-            pathToFileURL(serverRequire.resolve("@betteroffice/agents")).href
-          )) as {
-            openXlsx: (bytes: Uint8Array) => Promise<{
-              verify: () => Promise<unknown>;
-              readCells: (ref: { sheet: string; range: string }) => unknown;
-              list: () => unknown;
-            }>;
-          };
-          const workbook = await agents.openXlsx(new Uint8Array(Buffer.from(base64, "base64")));
-          return JSON.parse(
-            JSON.stringify({
-              verify: await workbook.verify(),
-              sheets: workbook.list(),
-              reads: refs.map((ref) => workbook.readCells(ref)),
-            }),
-          ) as unknown;
-        },
-        // The same engine for a deck the Slides studio saved: verify (save and reopen), the
-        // outline of every slide, and the slide count after an exported copy reopens.
-        officeVerifyPptx: async (_context, base64: string) => {
-          const { createRequire } = await import("node:module");
-          const { pathToFileURL } = await import("node:url");
-          const serverRequire = createRequire(new URL("../server/package.json", import.meta.url));
-          const agents = (await import(
-            pathToFileURL(serverRequire.resolve("@betteroffice/agents")).href
-          )) as {
-            openPptx: (bytes: Uint8Array) => Promise<{
-              verify?: () => Promise<unknown>;
-              overview: () => { slides: number };
-              outline: (options?: unknown) => unknown;
-              export: () => Promise<Uint8Array>;
-            }>;
-          };
-          const deck = await agents.openPptx(new Uint8Array(Buffer.from(base64, "base64")));
-          const reopened = await agents.openPptx(await deck.export());
-          return JSON.parse(
-            JSON.stringify({
-              verify: typeof deck.verify === "function" ? await deck.verify() : null,
-              slides: deck.overview().slides,
-              outline: deck.outline(),
-              reopenedSlides: reopened.overview().slides,
-            }),
-          ) as unknown;
-        },
-        // Serves the design studio's signed-URL stand-ins (`/__design/<token>/<file>[?…]`) with the
-        // exact bytes and headers the test built, so the frame's CSP and sandbox are real.
-        designServe: async ({ page }, routes: Record<string, DesignTestResponse>) => {
-          const context = page.context();
-          let table = designRoutes.get(context);
-          if (!table) {
-            table = new Map();
-            designRoutes.set(context, table);
-            const served = table;
-            await context.route("**/__design/**", (route) => {
-              const url = new URL(route.request().url());
-              const response = served.get(url.pathname + url.search) ?? served.get(url.pathname);
-              if (!response) return route.fulfill({ status: 404, body: "" });
-              return route.fulfill({
-                status: response.status,
-                headers: response.headers,
-                body: Buffer.from(response.bodyBase64, "base64"),
-              });
-            });
-          }
-          table.clear();
-          for (const [path, response] of Object.entries(routes)) table.set(path, response);
-        },
-        // Acts inside the (cross-origin, sandboxed) design frame whose URL contains `match`.
-        designFrame: async (
-          { page },
-          match: string,
-          action:
-            | { readonly kind: "click"; readonly selector: string }
-            | { readonly kind: "press"; readonly key: string }
-            | { readonly kind: "evaluate"; readonly expression: string },
-        ) => {
-          const frame = page.frames().find((candidate) => candidate.url().includes(match));
-          if (!frame) throw new Error(`No frame matches ${match}`);
-          if (action.kind === "click") {
-            await frame.click(action.selector);
-            return null;
-          }
-          if (action.kind === "press") {
-            await page.keyboard.press(action.key);
-            return null;
-          }
-          return (await frame.evaluate(action.expression)) as unknown;
-        },
-        designFrameUrls: async ({ page }) => page.frames().map((frame) => frame.url()),
-        // Desktop's HTML/SVG settlement markup gate (verbatim copy in test/fixtures/design).
-        desktopDesignGate: async (_context, base64: string, format: "html" | "svg") => {
-          const { execFileSync } = await import("node:child_process");
-          const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
-          const { tmpdir } = await import("node:os");
-          const { join } = await import("node:path");
-          const { fileURLToPath } = await import("node:url");
-          const dir = mkdtempSync(join(tmpdir(), "work-design-gate-"));
-          try {
-            const file = join(dir, `Design.${format}`);
-            writeFileSync(file, Buffer.from(base64, "base64"));
-            const runner = fileURLToPath(
-              new URL("./test/fixtures/design/run-desktop-gate.py", import.meta.url),
-            );
-            return execFileSync("python3", [runner, file, format], { encoding: "utf8" }).trim();
-          } finally {
-            rmSync(dir, { recursive: true, force: true });
-          }
-        },
-        // Types text as an input method would (the grid's cell editor takes composed text).
-        insertText: async ({ page }, text: string) => {
-          await page.keyboard.insertText(text);
-        },
+        ...atumBrowserTestCommands,
       },
     },
   },

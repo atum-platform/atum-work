@@ -1,7 +1,5 @@
-import {
-  RpcScopeAuthorization,
-  WorkWsRpcGroup,
-} from "@t3tools/contracts";
+import { RpcScopeAuthorization } from "@t3tools/contracts";
+import { WorkWsRpcGroup } from "@t3tools/shared/workRpc";
 
 import { WsRpcClientGroup as UpstreamWsRpcClientGroup } from "./clientGroup.ts";
 

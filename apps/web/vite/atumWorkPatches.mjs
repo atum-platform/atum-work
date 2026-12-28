@@ -1,5 +1,10 @@
 import { TRANSFORM_PATCHES_WAVE4 } from "./atumWorkPatchesWave4.mjs";
 import { TRANSFORM_PATCHES_WAVE5 } from "./atumWorkPatchesWave5.mjs";
+import { TRANSFORM_PATCHES_WAVE7, TRANSFORM_REPO_PATCHES_WAVE7 } from "./atumWorkPatchesWave7.mjs";
+
+export const TRANSFORM_REPO_PATCHES = {
+  ...TRANSFORM_REPO_PATCHES_WAVE7,
+};
 
 /**
  * Strict anchor-verified seam patches for upstream `apps/web/src/*` files whose exported TypeScript
@@ -9,6 +14,7 @@ import { TRANSFORM_PATCHES_WAVE5 } from "./atumWorkPatchesWave5.mjs";
 export const TRANSFORM_PATCHES = {
   ...TRANSFORM_PATCHES_WAVE4,
   ...TRANSFORM_PATCHES_WAVE5,
+  ...TRANSFORM_PATCHES_WAVE7,
   "cloud/managedAuth.tsx": [
     [
       `  setManagedRelaySession(appAtomRegistry, {

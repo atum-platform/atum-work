@@ -73,6 +73,12 @@ import {
 } from "../telemetry/ProviderDimensions.ts";
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
 import * as McpClientInput from "./McpClientInput.ts";
+import { isAnyOrchestratorMcpFailure } from "@t3tools/shared/atumOrchestratorMcp";
+import {
+  asAtumMcpScope,
+  toolPermitted,
+  type AtumMcpInvocationScope,
+} from "../atum/mcpInvocationHelpers.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
 import * as McpToolExposure from "./McpToolExposure.ts";
@@ -94,6 +100,8 @@ import {
   MCP_TOOL_EXPOSURE_HEADER,
   parseMcpToolExposureMode,
 } from "@t3tools/provider-core/server/mcpSession";
+import { wrapOrchestratorMcpServiceForAtum } from "../atum/orchestratorMcpWrapper.ts";
+import { atumThreadLaunchHandlerLayer } from "../atum/workThreadLaunchMcpHandler.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import {
   AtumAdvertiseProgrammaticMcpFields,
@@ -568,15 +576,19 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
         offerOAuth: Option.isSome(clients) && !looksLikeProviderToken(token),
       });
     }
-    if (invocation.client?.nativeForwardConsent !== undefined) {
+    const atumInvocation = asAtumMcpScope(invocation);
+    if (atumInvocation?.client?.nativeForwardConsent !== undefined) {
       if (!forwardGrantsFile) return HttpServerResponse.empty({ status: 403 });
       const nativeConsent = yield* admitForwardConsent(
         forwardGrantsFile,
-        invocation.client.nativeForwardConsent,
+        atumInvocation.client.nativeForwardConsent,
         "pre",
       );
       if (HttpServerResponse.isHttpServerResponse(nativeConsent)) return nativeConsent;
-      invocation = { ...invocation, client: { ...invocation.client, nativeConsent } };
+      invocation = {
+        ...invocation,
+        client: { ...invocation.client!, nativeConsent },
+      } as McpInvocationContext.McpInvocationScope;
     }
     const asked = withModeLimit(
       withLinkLabel(withSenderThread(invocation, request), request),
@@ -584,6 +596,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     );
     if (asked === undefined) return invalidModeLimit;
     const limited = McpInvocationContext.withRuntimeModeCeiling(asked, runtimeModeCeiling);
+    const limitedAtum = asAtumMcpScope(limited);
     const { agentFeedback, workflows, threadGroups } = yield* settingsFlags;
     if (limited.client?.linked === true && linksDisabled !== undefined) {
       return linkedEnvironmentsOff;
@@ -592,11 +605,11 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     const forge =
       limited.thread === undefined ? undefined : yield* lookupForge(limited.thread.threadId);
     const isGitWorkspace =
-      limited.isGitWorkspace !== undefined
-        ? limited.isGitWorkspace
-        : limited.thread?.workPresentation !== true
+      limitedAtum?.isGitWorkspace !== undefined
+        ? limitedAtum.isGitWorkspace
+        : limitedAtum?.thread?.workPresentation !== true
           ? undefined
-          : yield* Cache.get(isGitWorkspaceOfThread, limited.thread.threadId);
+          : yield* Cache.get(isGitWorkspaceOfThread, limited.thread!.threadId);
     const threadMcpAuthorization =
       limited.client === undefined
         ? undefined
@@ -637,9 +650,10 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     if (request.headers.origin !== undefined) return HttpServerResponse.empty({ status: 403 });
     const admitted = yield* authenticateRequest(request);
     if (HttpServerResponse.isHttpServerResponse(admitted)) return admitted;
+    const admittedAtum = asAtumMcpScope(admitted);
     if (
       request.url.split("?", 1)[0] === WORK_AGENT_MCP_PATH &&
-      admitted.thread?.workPresentation !== true
+      admittedAtum?.thread?.workPresentation !== true
     )
       return HttpServerResponse.empty({ status: 403 });
     if (yield* isUndefinedNotification(request)) return HttpServerResponse.empty({ status: 202 });
@@ -648,11 +662,11 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       Effect.provideService(McpInvocationContext.McpInvocationContext, admitted),
       Effect.flatMap((response) =>
         Effect.gen(function* () {
-          if (admitted.client?.nativeForwardConsent !== undefined) {
+          if (admittedAtum?.client?.nativeForwardConsent !== undefined) {
             if (!forwardGrantsFile) return HttpServerResponse.empty({ status: 403 });
             const postConsent = yield* admitForwardConsent(
               forwardGrantsFile,
-              admitted.client.nativeForwardConsent,
+              admittedAtum.client.nativeForwardConsent,
               "post",
             );
             if (HttpServerResponse.isHttpServerResponse(postConsent)) return postConsent;
@@ -1252,7 +1266,7 @@ const registerDeviceScreenshot = Effect.fn("McpHttpServer.registerDeviceScreensh
   );
 });
 
-const isOrchestratorMcpFailure = Schema.is(OrchestratorMcpFailure);
+const isOrchestratorMcpFailure = isAnyOrchestratorMcpFailure;
 const isDeviceToolError = Schema.is(DeviceToolError);
 
 const registerHtmlPreview = Effect.fn("McpHttpServer.registerHtmlPreview")(function* () {
@@ -1546,7 +1560,7 @@ const withToolAllowList = Effect.fn("McpHttpServer.withToolAllowList")(function*
         ...options,
         handle: (payload) =>
           Effect.flatMap(Effect.serviceOption(McpInvocationContext.McpInvocationContext), (scope) =>
-            McpInvocationContext.toolPermitted(Option.getOrUndefined(scope), name)
+            toolPermitted(Option.getOrUndefined(scope), name)
               ? options.handle(payload)
               : Effect.succeed(
                   new McpSchema.CallToolResult({
@@ -1555,7 +1569,8 @@ const withToolAllowList = Effect.fn("McpHttpServer.withToolAllowList")(function*
                       error: {
                         _tag: "McpToolNotAllowed",
                         tool:
-                          Option.getOrUndefined(scope)?.thread?.workPresentation === true
+                          asAtumMcpScope(Option.getOrUndefined(scope))?.thread?.workPresentation ===
+                          true
                             ? workToolName(name)
                             : name,
                       },
@@ -1814,7 +1829,19 @@ export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, 
     ),
     Layer.provide(McpServer.McpServer.layer),
     Layer.provide(
-      guardAtumHandlersLayer(effectiveToolkit, McpToolAccess.HandlersLayer.layer(handlers)),
+      guardAtumHandlersLayer(
+        effectiveToolkit,
+        "t3_thread_launch" in effectiveToolkit.tools
+          ? Layer.merge(
+              McpToolAccess.HandlersLayer.layer(handlers),
+              McpToolAccess.HandlersLayer.layer(atumThreadLaunchHandlerLayer) as unknown as Layer.Layer<
+                never,
+                never,
+                never
+              >,
+            )
+          : McpToolAccess.HandlersLayer.layer(handlers),
+      ),
     ),
   );
 };
@@ -1865,7 +1892,7 @@ export const layerOrchestratorToolkit = servedToolkitRegistration(
   OrchestratorHandlers.layer,
 ).pipe(
   Layer.provide(layerOptionalPeerLinksFallback),
-  Layer.provide(OrchestratorMcpService.layer),
+  Layer.provide(wrapOrchestratorMcpServiceForAtum(OrchestratorMcpService.layer)),
   Layer.provide(ThreadMetadataMcpService.layer),
 );
 
@@ -2093,7 +2120,7 @@ const layerToolExposure = Layer.effect(
           description: tool.description ?? "",
           inputSchema: tool.inputSchema,
           isEnabled: () =>
-            (!workPresentation || isWorkToolVisible(tool.name, scope)) &&
+            (!workPresentation || isWorkToolVisible(tool.name, asAtumMcpScope(scope))) &&
             isToolRegistrationEnabled(annotations),
         }));
       },
@@ -2267,15 +2294,16 @@ const layerDeferredListing = McpServer.visibility(
       const scope = Option.getOrUndefined(
         yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext),
       );
+      const atumScope = asAtumMcpScope(scope);
       // A credential with a tool allow-list is shown those tools and nothing else, `tool_search`
       // included, and shown them outright: there is nothing left to defer.
-      if (scope?.toolAllowList !== undefined) {
-        return McpInvocationContext.toolPermitted(
-          scope,
+      if (atumScope?.toolAllowList !== undefined) {
+        return toolPermitted(
+          atumScope,
           workPresentation ? canonicalWorkToolName(target) : target,
         );
       }
-      if (workPresentation && !isWorkToolVisible(target, scope)) {
+      if (workPresentation && !isWorkToolVisible(target, atumScope)) {
         return false;
       }
       const providerSessionId = scope?.thread?.providerSessionId;

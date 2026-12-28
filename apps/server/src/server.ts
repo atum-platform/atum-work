@@ -95,6 +95,7 @@ import {
   wrapAuthenticatedAuthForAtum,
 } from "./atum/desktopBootstrapHttp.ts";
 import { wrapMcpSessionRegistryForAtum } from "./atum/mcpSessionRegistryWrapper.ts";
+import { wrapEnvironmentAuthForAtum } from "./atum/environmentAuthWrapper.ts";
 import { wrapKeybindingsForAtum } from "./atum/keybindingsWrapper.ts";
 import {
   layerAtumMcpClientAuthenticator,
@@ -104,6 +105,7 @@ import { layerAtumInstallationGate } from "./atum/providerInstallationGateWrappe
 import { wrapServerEnvironmentForAtum } from "./atum/serverEnvironmentWrapper.ts";
 import { wrapServerSettingsForAtum } from "./atum/serverSettingsWrapper.ts";
 import { wrapTextGenerationForAtum } from "./atum/textGenerationWrapper.ts";
+import { wrapThreadSearchForAtum } from "./atum/threadSearchWrapper.ts";
 import {
   layerWorkBrowserApiCors,
   layerWorkDesignEditMiddleware,
@@ -132,7 +134,9 @@ import * as ProviderInstanceRegistryHydration from "./provider/ProviderInstanceR
 import { BUILT_IN_DRIVERS } from "./provider/builtInDrivers.ts";
 import { installAtumAcpRegistryDriver } from "./provider/Drivers/AtumAcpRegistryDriver.ts";
 import { installAtumAntigravityDriver } from "./provider/Drivers/AtumAntigravityDriver.ts";
+import { installAtumCursorDriver } from "./provider/Drivers/AtumCursorDriver.ts";
 import { installAtumKiroDriver } from "./provider/Drivers/AtumKiroDriver.ts";
+import { installAtumMuseDriver } from "./provider/Drivers/AtumMuseDriver.ts";
 import { installAtumOpenCodeDriver } from "./provider/Drivers/AtumOpenCodeDriver.ts";
 import { installAtumPiDriver } from "./provider/Drivers/AtumPiDriver.ts";
 import * as ProviderHostPathWatcher from "./provider/ProviderHostPathWatcher.ts";
@@ -707,7 +711,7 @@ const layerServerEnvironment = wrapServerEnvironmentForAtum(ServerEnvironment.la
   Layer.provide(layerServerSettings),
 );
 
-const layerAuth = EnvironmentAuth.layer.pipe(
+const layerAuth = wrapEnvironmentAuthForAtum(EnvironmentAuth.layer).pipe(
   Layer.provideMerge(layerPersistence),
   Layer.provide(layerServerEnvironment),
   Layer.provide(ServerSecretStore.layer),
@@ -943,7 +947,11 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   Layer.provideMerge(RuntimeLayer.layerEventInfrastructure),
   // Settlement registers queued settle scripts in PendingSettleScripts; storage cleanup reads them.
   Layer.provideMerge(
-    Layer.mergeAll(ProjectStore.layer, ThreadSearch.layer, PendingSettleScripts.layer),
+    Layer.mergeAll(
+      ProjectStore.layer,
+      wrapThreadSearchForAtum(ThreadSearch.layer),
+      PendingSettleScripts.layer,
+    ),
   ),
   Layer.provideMerge(SecretCheck.layer),
   Layer.provideMerge(SecretResolver.layer),
@@ -967,6 +975,8 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
             installAtumKiroDriver(BUILT_IN_DRIVERS);
             installAtumAntigravityDriver(BUILT_IN_DRIVERS);
             installAtumAcpRegistryDriver(BUILT_IN_DRIVERS);
+            installAtumCursorDriver(BUILT_IN_DRIVERS);
+            installAtumMuseDriver(BUILT_IN_DRIVERS);
             installAtumOpenCodeDriver(BUILT_IN_DRIVERS);
             installAtumPiDriver(BUILT_IN_DRIVERS);
             const companyMode = yield* CompanyMode.CompanyMode;

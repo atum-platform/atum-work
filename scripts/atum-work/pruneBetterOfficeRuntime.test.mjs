@@ -459,3 +459,111 @@ test("macOS arch-aware pruning removes foreign node-pty prebuilds and koffi buil
     await NodeFSP.rm(root, { recursive: true, force: true });
   }
 });
+
+test("Wave 7 pruning removes foreign koffi/build/koffi/*, playwright-core non-runtime subtrees, .ts sources, and package test/docs dirs", async () => {
+  const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "atum-wave7-prune-"));
+  try {
+    const nm = NodePath.join(root, "node_modules");
+    const write = async (rel, content) => {
+      const full = NodePath.join(nm, rel);
+      await NodeFSP.mkdir(NodePath.dirname(full), { recursive: true });
+      await NodeFSP.writeFile(full, content);
+    };
+
+    // Koffi multi-platform prebuilt binaries inside single package
+    await write("koffi/build/koffi/darwin_arm64/koffi.node", "keep-arm64");
+    await write("koffi/build/koffi/darwin_x64/koffi.node", "drop-x64");
+    await write("koffi/build/koffi/linux_x64/koffi.node", "drop-linux");
+    await write("koffi/build/koffi/win32_x64/koffi.node", "drop-win");
+    await write("koffi/src/koffi/index.js", "keep-koffi-src");
+
+    // Foreign scoped native bindings
+    await write("@cursor/sdk-darwin-arm64/cursor.node", "keep-cursor-arm64");
+    await write("@cursor/sdk-linux-x64/cursor.node", "drop-cursor-linux");
+    await write("@transcribe-cpp/darwin-arm64-metal/transcribe.node", "keep-transcribe");
+    await write("@transcribe-cpp/linux-x64/transcribe.node", "drop-transcribe");
+    await write("@ff-labs/fff-bin-darwin-arm64/fff.node", "keep-fff");
+    await write("@ff-labs/fff-bin-win32-x64-msvc/fff.node", "drop-fff");
+    await write("@napi-rs/keyring-darwin-arm64/keyring.node", "keep-keyring");
+    await write("@napi-rs/keyring-darwin-x64/keyring.node", "drop-keyring");
+
+    // An incomplete target prebuild must not displace the usable native build.
+    await write("node-pty/prebuilds/darwin-arm64/pty.node", "target");
+    await write("node-pty/build/Release/spawn-helper", "only-helper");
+    await write("playwright-core/lib/third_party/runtime.js", "keep-js");
+    // Playwright-core prunable vs protected paths
+    await write("playwright-core/bin/reinstall_chrome_beta_mac.sh", "#!/bin/sh");
+    await write("playwright-core/types/types.d.ts", "export {};");
+    await write("playwright-core/lib/third_party/README.md", "# third party");
+    await write("playwright-core/lib/coreBundle.js", "keep-core");
+    await write("playwright-core/lib/utilsBundle.js", "keep-utils");
+    await write("playwright-core/browsers.json", "{}");
+    await write("playwright-core/lib/tools/skills/playwright-cli/SKILL.md", "keep-skill");
+
+    // Build-only node-addon-api, raw .ts sources, and package-level test/docs/examples dirs
+    await write("node-addon-api/index.js", "module.exports = {};");
+    await write("@bufbuild/protobuf/src/message.ts", "export const x = 1;");
+    await write("@bufbuild/protobuf/dist/esm/message.js", "export const x = 1;");
+    await write("some-pkg/test/unit.js", "test");
+    await write("some-pkg/tests/spec.js", "test");
+    await write("some-pkg/__tests__/foo.js", "test");
+    await write("some-pkg/docs/guide.md", "docs");
+    await write("some-pkg/examples/demo.js", "demo");
+    await write("some-pkg/dist/index.js", "keep-runtime");
+
+    await pruneBetterOfficeServerDuplicates(nm, {
+      linkClientFonts: false,
+      platform: "mac",
+      arch: "arm64",
+      atumWorkSlim: true,
+    });
+
+    const exists = async (rel) =>
+      NodeFSP.access(NodePath.join(nm, rel)).then(
+        () => true,
+        () => false,
+      );
+
+    for (const keep of [
+      "node-pty/build/Release/spawn-helper",
+      "playwright-core/lib/third_party/runtime.js",
+      "koffi/build/koffi/darwin_arm64/koffi.node",
+      "koffi/src/koffi/index.js",
+      "@cursor/sdk-darwin-arm64/cursor.node",
+      "@transcribe-cpp/darwin-arm64-metal/transcribe.node",
+      "@ff-labs/fff-bin-darwin-arm64/fff.node",
+      "@napi-rs/keyring-darwin-arm64/keyring.node",
+      "playwright-core/lib/coreBundle.js",
+      "playwright-core/lib/utilsBundle.js",
+      "playwright-core/browsers.json",
+      "playwright-core/lib/tools/skills/playwright-cli/SKILL.md",
+      "@bufbuild/protobuf/dist/esm/message.js",
+      "some-pkg/dist/index.js",
+    ]) {
+      NodeAssert.equal(await exists(keep), true, `must keep: ${keep}`);
+    }
+
+    for (const gone of [
+      "koffi/build/koffi/darwin_x64",
+      "koffi/build/koffi/linux_x64",
+      "koffi/build/koffi/win32_x64",
+      "@cursor/sdk-linux-x64",
+      "@transcribe-cpp/linux-x64",
+      "@ff-labs/fff-bin-win32-x64-msvc",
+      "@napi-rs/keyring-darwin-x64",
+      "playwright-core/bin",
+      "playwright-core/types",
+      "node-addon-api",
+      "@bufbuild/protobuf/src/message.ts",
+      "some-pkg/test",
+      "some-pkg/tests",
+      "some-pkg/__tests__",
+      "some-pkg/docs",
+      "some-pkg/examples",
+    ]) {
+      NodeAssert.equal(await exists(gone), false, `must prune: ${gone}`);
+    }
+  } finally {
+    await NodeFSP.rm(root, { recursive: true, force: true });
+  }
+});

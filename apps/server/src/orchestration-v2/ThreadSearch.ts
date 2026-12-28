@@ -418,7 +418,6 @@ export const olderSettledTitleCandidatesQuery = (
     AND (CASE WHEN json_valid(threads.payload_json) THEN json_extract(threads.payload_json, '$.settledAt') END) < ${before}
     AND ${searchableThreadCondition(sql, "threads")}
     AND projects.deleted_at IS NULL
-    AND json_extract(threads.payload_json, '$.hidden') IS NOT 1
     ${projectIds === null ? sql`` : sql`AND threads.project_id IN (SELECT value FROM json_each(${projectIds}))`}
 `;
 
@@ -452,7 +451,6 @@ export const messageHitsQuery = (
         AND projects.deleted_at IS NULL
         ${projectIds === null ? sql`` : sql`AND threads.project_id IN (SELECT value FROM json_each(${projectIds}))`}
         AND threads.thread_id NOT IN (SELECT value FROM json_each(${excludedThreadIds}))
-        AND json_extract(threads.payload_json, '$.hidden') IS NOT 1
     )${
       indexMatch === null
         ? sql`
@@ -700,7 +698,6 @@ export const make = Effect.gen(function* () {
         ON projects.project_id = threads.project_id
       WHERE ${searchableThreadCondition(sql, "threads")}
         AND projects.deleted_at IS NULL
-        AND json_extract(threads.payload_json, '$.hidden') IS NOT 1
         ${projectId === null ? sql`` : sql`AND threads.project_id = ${projectId}`}
     `,
   });
@@ -728,7 +725,6 @@ export const make = Effect.gen(function* () {
         AND (CASE WHEN json_valid(threads.payload_json) THEN json_extract(threads.payload_json, '$.settledOverride') END) = 'settled'
         AND (CASE WHEN json_valid(threads.payload_json) THEN json_extract(threads.payload_json, '$.settledAt') END) < ${before}
         AND ${searchableThreadCondition(sql, "threads")}
-        AND json_extract(threads.payload_json, '$.hidden') IS NOT 1
         AND (${projectIds} IS NULL
           OR threads.project_id IN (SELECT value FROM json_each(${projectIds})))
     `,

@@ -20,6 +20,10 @@ import * as Schema from "effect/Schema";
 
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
+import {
+  hiddenOutsideWorkThreads,
+  toolPermitted,
+} from "../../../atum/mcpInvocationHelpers.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import betterOfficeCatalogJson from "./betterOfficeCatalog.json" with { type: "json" };
 
@@ -343,13 +347,13 @@ export const admitBetterOfficeWorkCaller = Effect.fn("BetterOfficeMcp.admitCalle
 ) {
   const scope = yield* McpInvocationContext.McpInvocationContext;
   const threadScope = yield* McpInvocationContext.requireThreadScope(scope, toolName);
-  if (threadScope.thread.workPresentation !== true) {
+  if ((threadScope.thread as { readonly workPresentation?: boolean }).workPresentation !== true) {
     return yield* new OrchestratorMcpFailure({
       code: "capability_denied",
       message: `${toolName} is only available inside Atum Work sessions.`,
     });
   }
-  if (!McpInvocationContext.toolPermitted(scope, toolName)) {
+  if (!toolPermitted(scope, toolName)) {
     return yield* new OrchestratorMcpFailure({
       code: "capability_denied",
       message: `${toolName} is not permitted for this credential.`,
@@ -556,7 +560,7 @@ export const layerBetterOfficeToolkit = Layer.effectDiscard(
 
     const annotations = Context.make(
       McpSchema.EnabledWhen,
-      McpInvocationContext.hiddenOutsideWorkThreads,
+      hiddenOutsideWorkThreads,
     );
 
     for (const descriptor of catalog) {

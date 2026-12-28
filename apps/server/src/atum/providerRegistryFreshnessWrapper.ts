@@ -1,9 +1,27 @@
 import type { ProviderInstanceId, ServerProvider } from "@t3tools/contracts";
+import type { ServerProviderFreshness } from "@t3tools/shared/workRpc";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
+
+export type AtumServerProvider = ServerProvider & {
+  readonly freshness?: ServerProviderFreshness | undefined;
+};
+
+export function readProviderFreshnessMap(
+  providers: ReadonlyArray<ServerProvider>,
+): Record<ProviderInstanceId, ServerProviderFreshness> {
+  const result: Record<string, ServerProviderFreshness> = {};
+  for (const provider of providers) {
+    const freshness = (provider as AtumServerProvider).freshness;
+    if (freshness === "cached" || freshness === "live") {
+      result[provider.instanceId] = freshness;
+    }
+  }
+  return result as Record<ProviderInstanceId, ServerProviderFreshness>;
+}
 
 import * as ServerConfig from "../config.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
@@ -49,16 +67,16 @@ export const wrapProviderRegistryFreshness = <E, R>(
 
       const tagProvider = (provider: ServerProvider): ServerProvider => {
         if (liveInstances.has(provider.instanceId)) {
-          return { ...provider, freshness: "live" };
+          return { ...provider, freshness: "live" } as AtumServerProvider;
         }
         const cachedCheckedAt = cachedCheckedAtByInstance.get(provider.instanceId);
         if (cachedCheckedAt !== undefined && provider.checkedAt === cachedCheckedAt) {
-          return { ...provider, freshness: "cached" };
+          return { ...provider, freshness: "cached" } as AtumServerProvider;
         }
         if (cachedCheckedAt !== undefined && provider.checkedAt !== cachedCheckedAt) {
           cachedCheckedAtByInstance.delete(provider.instanceId);
           liveInstances.add(provider.instanceId);
-          return { ...provider, freshness: "live" };
+          return { ...provider, freshness: "live" } as AtumServerProvider;
         }
         return provider;
       };
@@ -67,7 +85,7 @@ export const wrapProviderRegistryFreshness = <E, R>(
         providers.map((provider) => {
           cachedCheckedAtByInstance.delete(provider.instanceId);
           liveInstances.add(provider.instanceId);
-          return { ...provider, freshness: "live" };
+          return { ...provider, freshness: "live" } as AtumServerProvider;
         });
 
       return ProviderRegistry.ProviderRegistry.of({
@@ -82,7 +100,7 @@ export const wrapProviderRegistryFreshness = <E, R>(
                     if (provider.driver === targetProvider) {
                       cachedCheckedAtByInstance.delete(provider.instanceId);
                       liveInstances.add(provider.instanceId);
-                      return { ...provider, freshness: "live" };
+                      return { ...provider, freshness: "live" } as AtumServerProvider;
                     }
                     return tagProvider(provider);
                   }),
@@ -97,7 +115,7 @@ export const wrapProviderRegistryFreshness = <E, R>(
                   if (provider.instanceId === instanceId) {
                     cachedCheckedAtByInstance.delete(provider.instanceId);
                     liveInstances.add(provider.instanceId);
-                    return { ...provider, freshness: "live" };
+                    return { ...provider, freshness: "live" } as AtumServerProvider;
                   }
                   return tagProvider(provider);
                 }),

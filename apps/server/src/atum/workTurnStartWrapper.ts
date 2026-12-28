@@ -15,6 +15,7 @@ import * as ProviderTurnStartService from "../orchestration-v2/ProviderTurnStart
 import * as RuntimePolicy from "../orchestration-v2/RuntimePolicy.ts";
 import { unavailableSelection, withWorkspaceModels } from "../provider/advertisedSelection.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as ProviderUsageAnalytics from "../telemetry/ProviderUsageAnalytics.ts";
 import {
   AtumPendingSessionFlagsRef,
   type AtumPendingSessionFlags,
@@ -41,12 +42,13 @@ export const wrapProviderTurnStartForAtum = <E, R>(
       const events = yield* EventSink.EventSinkV2;
       const idAllocator = yield* IdAllocator.IdAllocatorV2;
       const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
+      const turnAnalytics = yield* Effect.serviceOption(ProviderUsageAnalytics.ProviderTurnAnalytics);
 
       return ProviderTurnStartService.ProviderTurnStartServiceV2.of({
         ...base,
         start: Effect.fn("ProviderTurnStartService.atum.start")(function* (input) {
           const projection = yield* projections
-            .getThreadRecords(input.threadId, ["runs", "attempts", "messages"])
+            .getThreadRecords(input.threadId, ["runs", "attempts", "messages", "nodes"])
             .pipe(Effect.orElseSucceed(() => undefined));
 
           if (projection === undefined) {
@@ -87,12 +89,16 @@ export const wrapProviderTurnStartForAtum = <E, R>(
             const problem = unavailableSelection(provider, run.modelSelection);
             if (problem && run.rootNodeId !== null) {
               const rootNodeId = run.rootNodeId;
+              const rootNode = projection.nodes.find((candidate) => candidate.id === rootNodeId);
               yield* Effect.gen(function* () {
                 const now = yield* DateTime.now;
                 const eventIds = yield* Effect.all([
                   idAllocator.allocate.event({ threadId: input.threadId }),
                   idAllocator.allocate.event({ threadId: input.threadId }),
                   idAllocator.allocate.event({ threadId: input.threadId }),
+                  ...(rootNode !== undefined
+                    ? [idAllocator.allocate.event({ threadId: input.threadId })]
+                    : []),
                 ]);
                 const failureItem: OrchestrationV2TurnItem = {
                   id: TurnItemId.make(`turn-item:model-unavailable:${attempt.id}`),
@@ -119,7 +125,7 @@ export const wrapProviderTurnStartForAtum = <E, R>(
                 };
                 const failureEvents: ReadonlyArray<OrchestrationV2DomainEvent> = [
                   {
-                    id: eventIds[0],
+                    id: eventIds[0]!,
                     type: "run-attempt.updated",
                     threadId: input.threadId,
                     runId: run.id,
@@ -133,7 +139,7 @@ export const wrapProviderTurnStartForAtum = <E, R>(
                     },
                   },
                   {
-                    id: eventIds[1],
+                    id: eventIds[1]!,
                     type: "run.updated",
                     threadId: input.threadId,
                     runId: run.id,
@@ -147,7 +153,7 @@ export const wrapProviderTurnStartForAtum = <E, R>(
                     },
                   },
                   {
-                    id: eventIds[2],
+                    id: eventIds[2]!,
                     type: "turn-item.updated",
                     threadId: input.threadId,
                     runId: run.id,
@@ -156,14 +162,40 @@ export const wrapProviderTurnStartForAtum = <E, R>(
                     occurredAt: now,
                     payload: failureItem,
                   },
+                  ...(rootNode !== undefined
+                    ? [
+                        {
+                          id: eventIds[3]!,
+                          type: "node.updated" as const,
+                          threadId: input.threadId,
+                          runId: run.id,
+                          nodeId: rootNodeId,
+                          providerInstanceId: run.providerInstanceId,
+                          occurredAt: now,
+                          payload: {
+                            ...rootNode,
+                            status: "failed" as const,
+                            completedAt: now,
+                          },
+                        },
+                      ]
+                    : []),
                 ];
-                yield* events.writeIfRunCurrent({
+                const written = yield* events.writeIfRunCurrent({
                   threadId: input.threadId,
                   runId: run.id,
                   activeAttemptId: attempt.id,
                   expectedStatus: "starting",
                   events: failureEvents,
                 });
+                if (written.committed && Option.isSome(turnAnalytics)) {
+                  yield* turnAnalytics.value.runSettled({
+                    runId: run.id,
+                    status: "failed",
+                    completedAt: now,
+                    childrenRunning: false,
+                  });
+                }
               }).pipe(Effect.ignore);
               return;
             }

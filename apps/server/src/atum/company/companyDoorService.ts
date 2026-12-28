@@ -1465,8 +1465,21 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
         .pipe(
           Stream.take(1),
           Stream.runCollect,
-          Effect.map((chunk): ReadonlyArray<OrchestrationV2StoredEvent> => Array.from(chunk)),
-          Effect.orElseSucceed(() => [] as ReadonlyArray<OrchestrationV2StoredEvent>),
+          Effect.map((chunk) => ({
+            ok: true as const,
+            events: Array.from(chunk) as ReadonlyArray<OrchestrationV2StoredEvent>,
+          })),
+          Effect.catch((error) =>
+            Effect.logWarning("Company Door /events live stream failed", {
+              threadId: typedThreadId,
+              error,
+            }).pipe(
+              Effect.as({
+                ok: false as const,
+                events: [] as ReadonlyArray<OrchestrationV2StoredEvent>,
+              }),
+            ),
+          ),
         ),
     });
 
@@ -1480,8 +1493,46 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
       return refusal("view_changed");
     }
 
-    const liveEvents = waitOutcome.kind === "result" ? waitOutcome.value : [];
-    const { wireEvents } =
+    if (waitOutcome.kind === "result" && !waitOutcome.value.ok) {
+      return refusal("visibility_unavailable");
+    }
+
+    let liveEvents: ReadonlyArray<OrchestrationV2StoredEvent> =
+      waitOutcome.kind === "result" ? waitOutcome.value.events : [];
+    // After waking on the first live event, batch-drain any additional stored events already committed
+    // so bursts deliver in a single response without extra round trips.
+    if (liveEvents.length > 0) {
+      const wokenSeq = liveEvents.at(-1)?.sequence ?? afterSequence;
+      const latestSeq = yield* deps.applicationEvents
+        .latestAgentSequence(typedThreadId)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (latestSeq === null) return refusal("visibility_unavailable");
+      if (latestSeq > wokenSeq) {
+        const remainingLimit = Math.max(
+          1,
+          COMPANY_WORK_LIMITS.eventsReplayMaxEvents - liveEvents.length + 1,
+        );
+        const drained = yield* deps.applicationEvents
+          .readAgentEvents({
+            threadId: typedThreadId,
+            afterSequence: wokenSeq,
+            throughSequence: latestSeq,
+            limit: remainingLimit,
+            skipUnknownEventTypes: true,
+          })
+          .pipe(
+            Stream.runCollect,
+            Effect.map((chunk): ReadonlyArray<OrchestrationV2StoredEvent> => Array.from(chunk)),
+            Effect.orElseSucceed(() => null),
+          );
+        if (drained === null) return refusal("visibility_unavailable");
+        if (liveEvents.length + drained.length > COMPANY_WORK_LIMITS.eventsReplayMaxEvents) {
+          return { status: 200, body: { replaced: true } };
+        }
+        liveEvents = [...liveEvents, ...drained];
+      }
+    }
+    const { wireEvents, totalBytes } =
       liveEvents.length > 0
         ? yield* projectStoredEventsForCompany(
             admitted,
@@ -1489,7 +1540,10 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
             initial.projectName,
             liveEvents,
           )
-        : { wireEvents: [] as Array<WireCompanyEvent> };
+        : { wireEvents: [] as Array<WireCompanyEvent>, totalBytes: 0 };
+    if (totalBytes > COMPANY_WORK_LIMITS.eventsMaxReplayBytes) {
+      return { status: 200, body: { replaced: true } };
+    }
     const recheck = yield* checkCompanyThreadEligibility(typedThreadId, admitted);
     if (!recheck.ok) return refusal("not_available");
     if (!companyViewsEqual(initial.view, recheck.view)) return refusal("view_changed");
@@ -1824,9 +1878,9 @@ export const makeCompanyDoorService = Effect.fn("companyDoor.makeCompanyDoorServ
             creationSource: "mobile",
             companyActor,
           }).pipe(
-              Effect.map((value) => ({ ok: true as const, value })),
-              Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
-            );
+            Effect.map((value) => ({ ok: true as const, value })),
+            Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
+          );
 
           if (!sendResult.ok) {
             if (isQueueFullFailure(sendResult.error)) {

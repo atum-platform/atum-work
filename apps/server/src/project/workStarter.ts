@@ -1,5 +1,6 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Read the host-staged skill from the sidecar environment.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Read the host-staged skill from the sidecar environment.
 import * as NodeFSP from "node:fs/promises";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Resolve absolute host-staged skill paths.
 import * as NodePath from "node:path";
 import type { WorkDocumentFormat, WorkStarterFile } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -108,9 +109,19 @@ export const prepareWorkStarter = Effect.fn("Work.prepareStarter")(function* (
     format === "svg" ? `Read .claude/skills/${starter.skill}/SKILL.md before authoring.\n\n` : "";
   yield* fs.writeFileString(path.join(folder, "AGENTS.md"), agentGuide + body + "\n", exclusive);
   const file = path.join(folder, starter.name);
-  if (format === "svg") {
-    yield* fs.writeFileString(file, blankDesign, exclusive);
-  } else {
-    yield* fs.writeFile(file, Buffer.from(officeStarters[format], "base64"), exclusive);
-  }
+  // Publish a fully written file without replacing an existing user document. A
+  // same-volume hard link is atomic and fails with EEXIST even on a concurrent create.
+  yield* Effect.scoped(
+    Effect.gen(function* () {
+      const staging = yield* fs.makeTempDirectoryScoped({
+        directory: folder,
+        prefix: ".atum-starter-",
+      });
+      const tempFile = path.join(staging, starter.name);
+      yield* format === "svg"
+        ? fs.writeFileString(tempFile, blankDesign, exclusive)
+        : fs.writeFile(tempFile, Buffer.from(officeStarters[format], "base64"), exclusive);
+      yield* fs.link(tempFile, file);
+    }),
+  );
 });

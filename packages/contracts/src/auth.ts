@@ -172,21 +172,6 @@ export const AuthStandardClientScopes = [
   AuthRelayWriteScope,
 ] as const;
 
-/**
- * What another of the owner's devices may do through an Atum Desktop peer session: work in threads,
- * files, terminals and previews. It cannot hand out access, reach the relay or change settings.
- */
-export const AuthDesktopPeerClientScopes = [
-  AuthOrchestrationReadScope,
-  AuthOrchestrationOperateScope,
-  AuthPreviewOperateScope,
-  AuthTerminalReadScope,
-  AuthTerminalOperateScope,
-  AuthSourceControlWriteScope,
-  AuthFilesystemReadScope,
-  AuthFilesystemWriteScope,
-] as const;
-
 export const AuthAdministrativeClientScopes = [
   ...AuthStandardClientScopes,
   AuthRelayConfigureScope,
@@ -365,8 +350,6 @@ export function connectDeviceVerificationCode(proofKeyThumbprint: string): strin
 }
 
 export const AuthClientMetadata = Schema.Struct({
-  /** Trusted Atum consent snapshot, set only by the local OAuth issuer. */
-  nativeForwardConsent: Schema.optionalKey(Schema.String),
   label: Schema.optionalKey(TrimmedNonEmptyString),
   ipAddress: Schema.optionalKey(TrimmedNonEmptyString),
   userAgent: Schema.optionalKey(TrimmedNonEmptyString),

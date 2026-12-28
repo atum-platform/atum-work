@@ -1,24 +1,4 @@
 import {
-  WorkDesignEditError,
-  WorkDesignEditGrantInput,
-  WorkDesignEditGrantResult,
-  WorkFilesHistoryError,
-  WorkFilesListHistoryInput,
-  WorkFilesListHistoryResult,
-  WorkFilesRestoreHistoryInput,
-  WorkFilesRestoreHistoryResult,
-  WorkPanelBrokerConnectInput,
-  WorkPanelBrokerRespondInput,
-  WorkPanelBrokerRpcError,
-  WorkPanelBrokerServerEvent,
-  WorkPanelBrokerUpdateOpenFilesInput,
-  WorkPanelReportError,
-  WorkPanelReportInput,
-  WorkPanelReportResult,
-  WorkPanelStreamEvent,
-  WorkPanelSubscribeInput,
-} from "./workPanel.ts";
-import {
   OrchestrationV2SearchThreadError,
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
@@ -836,14 +816,6 @@ export const WS_METHODS = {
   subscribeServerLifecycle: "subscribeServerLifecycle",
   subscribeAuthAccess: "subscribeAuthAccess",
   subscribeResourceTelemetry: "subscribeResourceTelemetry",
-  workPanelReport: "work.panel.report",
-  workPanelSubscribe: "work.panel.subscribe",
-  workPanelBrokerConnect: "work.panel.broker.connect",
-  workPanelBrokerUpdateOpenFiles: "work.panel.broker.updateOpenFiles",
-  workPanelBrokerRespond: "work.panel.broker.respond",
-  workFilesListHistory: "work.files.listHistory",
-  workFilesRestoreHistory: "work.files.restoreHistory",
-  workDesignEditGrant: "work.design.editGrant",
 } as const;
 
 const WsServerUpsertKeybindingRpc = Rpc.make(WS_METHODS.serverUpsertKeybinding, {
@@ -2793,56 +2765,6 @@ const WsSubscribeResourceTelemetryRpc = Rpc.make(WS_METHODS.subscribeResourceTel
   stream: true,
 });
 
-const WsWorkPanelReportRpc = Rpc.make(WS_METHODS.workPanelReport, {
-  payload: WorkPanelReportInput,
-  success: WorkPanelReportResult,
-  error: Schema.Union([WorkPanelReportError, EnvironmentAuthorizationError]),
-});
-
-const WsWorkPanelSubscribeRpc = Rpc.make(WS_METHODS.workPanelSubscribe, {
-  payload: WorkPanelSubscribeInput,
-  success: WorkPanelStreamEvent,
-  error: Schema.Union([WorkPanelReportError, EnvironmentAuthorizationError]),
-  stream: true,
-});
-
-const WsWorkPanelBrokerConnectRpc = Rpc.make(WS_METHODS.workPanelBrokerConnect, {
-  payload: WorkPanelBrokerConnectInput,
-  success: WorkPanelBrokerServerEvent,
-  error: Schema.Union([WorkPanelBrokerRpcError, EnvironmentAuthorizationError]),
-  stream: true,
-});
-
-const WsWorkPanelBrokerUpdateOpenFilesRpc = Rpc.make(WS_METHODS.workPanelBrokerUpdateOpenFiles, {
-  payload: WorkPanelBrokerUpdateOpenFilesInput,
-  success: Schema.Void,
-  error: Schema.Union([WorkPanelBrokerRpcError, EnvironmentAuthorizationError]),
-});
-
-const WsWorkPanelBrokerRespondRpc = Rpc.make(WS_METHODS.workPanelBrokerRespond, {
-  payload: WorkPanelBrokerRespondInput,
-  success: Schema.Void,
-  error: Schema.Union([WorkPanelBrokerRpcError, EnvironmentAuthorizationError]),
-});
-
-const WsWorkFilesListHistoryRpc = Rpc.make(WS_METHODS.workFilesListHistory, {
-  payload: WorkFilesListHistoryInput,
-  success: WorkFilesListHistoryResult,
-  error: Schema.Union([WorkFilesHistoryError, EnvironmentAuthorizationError]),
-});
-
-const WsWorkFilesRestoreHistoryRpc = Rpc.make(WS_METHODS.workFilesRestoreHistory, {
-  payload: WorkFilesRestoreHistoryInput,
-  success: WorkFilesRestoreHistoryResult,
-  error: Schema.Union([WorkFilesHistoryError, EnvironmentAuthorizationError]),
-});
-
-const WsWorkDesignEditGrantRpc = Rpc.make(WS_METHODS.workDesignEditGrant, {
-  payload: WorkDesignEditGrantInput,
-  success: WorkDesignEditGrantResult,
-  error: Schema.Union([WorkDesignEditError, EnvironmentAuthorizationError]),
-});
-
 export class RpcScopeAuthorization extends RpcMiddleware.Service<RpcScopeAuthorization>()(
   "t3/contracts/RpcScopeAuthorization",
   { error: EnvironmentAuthorizationError },
@@ -3131,16 +3053,3 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2SubscribeCommandOutputRpc,
   WsOrchestrationV2SubscribePromptSuggestionRpc,
 ).middleware(RpcScopeAuthorization);
-
-export const WorkWsRpcGroup = RpcGroup.make(
-  WsWorkPanelReportRpc,
-  WsWorkPanelSubscribeRpc,
-  WsWorkPanelBrokerConnectRpc,
-  WsWorkPanelBrokerUpdateOpenFilesRpc,
-  WsWorkPanelBrokerRespondRpc,
-  WsWorkFilesListHistoryRpc,
-  WsWorkFilesRestoreHistoryRpc,
-  WsWorkDesignEditGrantRpc,
-).middleware(RpcScopeAuthorization);
-
-export const AtumWsRpcGroup = WsRpcGroup.merge(WorkWsRpcGroup).middleware(RpcScopeAuthorization);

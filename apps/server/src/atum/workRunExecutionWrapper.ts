@@ -5,6 +5,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderAdapterAppContextEntry } from "@t3tools/shared/workInstructions";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -257,7 +258,7 @@ export const wrapRunExecutionServiceForAtum = <E, R>(
                 }).pipe(Effect.orElseSucceed(() => undefined))
               : undefined;
 
-          const extraAppContext: Array<ProviderAdapter.ProviderAdapterAppContextEntry> = [
+          const extraAppContext: Array<ProviderAdapterAppContextEntry> = [
             ...(activePanelAppContext === undefined ? [] : [activePanelAppContext]),
             ...(workOutput === undefined ? [] : [workOutput.context]),
             ...(workAuthoringContext === undefined ? [] : [workAuthoringContext]),

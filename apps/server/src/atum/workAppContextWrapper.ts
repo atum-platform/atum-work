@@ -1,4 +1,4 @@
-import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderAdapterAppContextEntry } from "@t3tools/shared/workInstructions";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -20,7 +20,7 @@ import { isActiveMcpWorkPresentation } from "./mcpSessionRegistryWrapper.ts";
  * `ProviderTurnControlService.ts` and `RunExecutionService.ts` stay byte-identical to `v0.1.17`.
  */
 export const AtumTurnExtraAppContext = Context.Reference<
-  ReadonlyArray<ProviderAdapter.ProviderAdapterAppContextEntry>
+  ReadonlyArray<ProviderAdapterAppContextEntry>
 >("t3/atum/AtumTurnExtraAppContext", {
   defaultValue: () => [],
 });
@@ -48,7 +48,7 @@ export const wrapProviderTurnControlForWork = <E, R>(
           const workPanelService = Option.isSome(builtWorkPanel)
             ? builtWorkPanel
             : yield* Effect.serviceOption(WorkPanelService.WorkPanelService);
-          const extraEntries: Array<ProviderAdapter.ProviderAdapterAppContextEntry> = [];
+          const extraEntries: Array<ProviderAdapterAppContextEntry> = [];
           yield* Effect.gen(function* () {
             const context = yield* projections.getProviderControlContext(input.threadId, input);
             const storedMessage = context.message;

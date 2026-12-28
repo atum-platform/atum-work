@@ -79,8 +79,6 @@ export const ProviderAdapterRuntimePolicy = Schema.Struct({
    */
   maxRuntimeMode: Schema.optional(RuntimeMode),
   workspace: Schema.optional(ProviderAdapterRuntimeWorkspace),
-  /** Whether the thread's workspace (cwd or tracked folders) is a Git repository. */
-  isGitRepository: Schema.optional(Schema.Boolean),
   /**
    * Variables the workspace adds to the agent's processes, such as `GH_TOKEN` for the GitHub
    * login Settings chose for its repository. Secret until the adapter hands them to a process.
@@ -627,8 +625,6 @@ export interface ProviderAdapterOpenSessionInput {
   readonly providerSessionId: ProviderSessionId;
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapterRuntimePolicy;
-  readonly unattended?: true;
-  readonly cloudBrowserRelay?: true;
   /** Labs flag, read live: emit `prompt_suggestion.updated` after completed turns, where the provider can. */
   readonly promptSuggestions?: Effect.Effect<boolean>;
   /** Labs flag, read live: compact a thread's context beside the turn, where the provider can. */
@@ -646,30 +642,6 @@ export interface ProviderAdapterEnsureThreadInput {
   readonly providerSessionId?: ProviderSessionId;
   readonly existingProviderThread?: OrchestrationV2ProviderThread;
   readonly forceNewNativeThread?: boolean;
-}
-
-export interface ProviderAdapterAppContextEntry {
-  readonly key: string;
-  readonly text: string;
-  /** ISO time the note was last set, so a resent note reads as earlier state, not news. */
-  readonly updatedAt?: string;
-}
-
-export type ProviderAdapterV2AppContextEntry = ProviderAdapterAppContextEntry;
-
-export function formatAppContextEntry(entry: ProviderAdapterAppContextEntry): string {
-  return `<external_${entry.key}>${entry.text}</external_${entry.key}>`;
-}
-
-export function prependAppContext(
-  text: string,
-  appContext: ReadonlyArray<ProviderAdapterAppContextEntry> | undefined,
-  options?: { readonly rawText?: string },
-): string {
-  if (appContext === undefined || appContext.length === 0) return text;
-  if ((options?.rawText ?? text).trimStart().startsWith("/")) return text;
-  const formatted = appContext.map(formatAppContextEntry).join("\n");
-  return text.length > 0 ? `${formatted}\n\n${text}` : formatted;
 }
 
 export interface ProviderAdapterTurnInput {
@@ -690,7 +662,12 @@ export interface ProviderAdapterTurnInput {
   readonly inlineContextLength?: number;
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapterRuntimePolicy;
-  readonly appContext?: ReadonlyArray<ProviderAdapterAppContextEntry>;
+  readonly appContext?: ReadonlyArray<{
+    readonly key: string;
+    readonly text: string;
+    /** ISO time the note was last set, so a resent note reads as earlier state, not news. */
+    readonly updatedAt?: string;
+  }>;
   /** The highest stored turn ordinal of a provider thread in an app thread, or 0. */
   readonly readLatestProviderTurnOrdinal?: (input: {
     readonly threadId: ThreadId;

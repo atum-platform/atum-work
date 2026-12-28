@@ -32,6 +32,62 @@ Link each PR you create, take over, or push to: link_pull_request, or link_pull_
 If available, call link_issue for each issue you take on or file, even via CLI; skip issues you only read.
 </pull_request_linking>`;
 
+export interface ProviderAdapterAppContextEntry {
+  readonly key: string;
+  readonly text: string;
+  /** ISO time the note was last set, so a resent note reads as earlier state, not news. */
+  readonly updatedAt?: string;
+}
+
+export type ProviderAdapterV2AppContextEntry = ProviderAdapterAppContextEntry;
+
+export function formatAppContextEntry(entry: ProviderAdapterAppContextEntry): string {
+  return `<external_${entry.key}>${entry.text}</external_${entry.key}>`;
+}
+
+export function prependAppContext(
+  text: string,
+  appContext: ReadonlyArray<ProviderAdapterAppContextEntry> | undefined,
+  options?: { readonly rawText?: string },
+): string {
+  if (appContext === undefined || appContext.length === 0) return text;
+  if ((options?.rawText ?? text).trimStart().startsWith("/")) return text;
+  const formatted = appContext.map(formatAppContextEntry).join("\n");
+  return text.length > 0 ? `${formatted}\n\n${text}` : formatted;
+}
+
+const runtimePolicyIsGitMap = new WeakMap<object, boolean>();
+
+export function tagAtumRuntimePolicyGitRepository<T extends object>(
+  policy: T,
+  isGitRepository: boolean,
+): T {
+  runtimePolicyIsGitMap.set(policy, isGitRepository);
+  return policy;
+}
+
+export function readAtumIsGitRepository(
+  runtimePolicy:
+    | {
+        readonly workspace?:
+          | { readonly folders: ReadonlyArray<{ readonly isGitRepository: boolean }> }
+          | undefined;
+        readonly isGitRepository?: boolean | undefined;
+      }
+    | null
+    | undefined,
+): boolean | undefined {
+  if (!runtimePolicy) return undefined;
+  const tagged = runtimePolicyIsGitMap.get(runtimePolicy);
+  if (tagged !== undefined) return tagged;
+  if (runtimePolicy.isGitRepository !== undefined) return runtimePolicy.isGitRepository;
+  const folders = runtimePolicy.workspace?.folders;
+  if (folders !== undefined && folders.length > 0) {
+    return folders.some((folder) => folder.isGitRepository);
+  }
+  return undefined;
+}
+
 /** True when running in Atum Work against a workspace that is not a Git repository. */
 export function isNonGitWorkWorkspace(
   workPresentation: boolean | undefined,
@@ -45,12 +101,8 @@ export function isNonGitWorkWorkspace(
     | undefined,
 ): boolean {
   if (!workPresentation) return false;
-  if (runtimePolicy?.isGitRepository !== undefined) return !runtimePolicy.isGitRepository;
-  const folders = runtimePolicy?.workspace?.folders;
-  if (folders !== undefined && folders.length > 0) {
-    return !folders.some((folder) => folder.isGitRepository);
-  }
-  return false;
+  const isGit = readAtumIsGitRepository(runtimePolicy);
+  return isGit === false;
 }
 
 function toSingleLine(value: string): string {

@@ -43,6 +43,7 @@ import * as T3ProjectFileLoader from "../project/T3ProjectFileLoader.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import { OWN_THREAD_TOOL_ALLOW_LIST } from "../atum/mcpInvocationHelpers.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpGateway from "../mcp/McpGateway.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
@@ -73,6 +74,7 @@ import { layerRealGit } from "../../testkit/ProviderTurnStartFixtures.ts";
 import * as RuntimeLayer from "./runtimeLayer.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
+import { layerWithManagedServers } from "../atum/managedMcpServers.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -1767,7 +1769,8 @@ it.effect(
         const captured = (yield* Ref.get(mcpConfigs))[0];
         const token = captured?.authorizationHeader.replace(/^Bearer /, "");
         const resolved = token ? yield* registry.resolve(token) : undefined;
-        resolvedWorkPresentation = resolved?.thread.workPresentation;
+        resolvedWorkPresentation = (resolved?.thread as { readonly workPresentation?: boolean } | undefined)
+          ?.workPresentation;
       }).pipe(
         Effect.provide(
           layerTest({
@@ -1794,7 +1797,10 @@ it.effect(
 
       const captured = (yield* Ref.get(mcpConfigs))[0];
       assert.strictEqual(resolvedWorkPresentation, true);
-      assert.strictEqual(captured?.workPresentation, true);
+      assert.strictEqual(
+        (captured as { readonly workPresentation?: boolean } | undefined)?.workPresentation,
+        true,
+      );
       assert.deepEqual(captured?.tools?.servers, []);
       assert.deepEqual(captured?.tools?.disabledSkills, ["example-skill"]);
     }),
@@ -1917,7 +1923,7 @@ it.effect.each(["antigravity", "acp"] as const)(
             state,
             driver: ProviderDriverKind.make(driver),
             mcpConfigs,
-            mcpLayer: McpProviderSessions.layerWithManagedServers(Effect.succeed([]), () =>
+            mcpLayer: layerWithManagedServers(Effect.succeed([]), () =>
               Ref.get(attached).pipe(Effect.map((value) => (value ? [relay] : []))),
             ),
           }),
@@ -2606,13 +2612,13 @@ it.effect(
           const resolved = yield* registry.resolve(token);
           assert.isDefined(resolved);
           // The registry's scope and the config the provider adapter reads agree.
-          assert.deepEqual(
-            [...(config!.toolAllowList ?? [])],
-            [...(resolved!.toolAllowList ?? [])],
-          );
-          return resolved!.toolAllowList === undefined ? undefined : [...resolved!.toolAllowList];
+          const configAllowList = (config as { readonly toolAllowList?: ReadonlySet<string> }).toolAllowList;
+          const resolvedAllowList = (resolved as { readonly toolAllowList?: ReadonlySet<string> })
+            .toolAllowList;
+          assert.deepEqual([...(configAllowList ?? [])], [...(resolvedAllowList ?? [])]);
+          return resolvedAllowList === undefined ? undefined : [...resolvedAllowList];
         });
-        const ownThread = [...McpInvocationContext.OWN_THREAD_TOOL_ALLOW_LIST];
+        const ownThread = [...OWN_THREAD_TOOL_ALLOW_LIST];
 
         assert.deepEqual(yield* allowListOf(fenced), ownThread);
         // A subagent below fenced work cannot step outside it.

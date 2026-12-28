@@ -147,6 +147,8 @@ function decodeParam(raw: string | undefined): string {
   }
 }
 
+const BODY_TOO_LARGE_TAG = "CompanyDoorBodyTooLarge" as const;
+
 const readBoundedRequestBody = Effect.fn("companyDoorHttp.readBoundedRequestBody")(function* (
   request: HttpServerRequest.HttpServerRequest,
   maxBytes: number = COMPANY_WORK_LIMITS.maxRequestBodyBytes,
@@ -158,23 +160,33 @@ const readBoundedRequestBody = Effect.fn("companyDoorHttp.readBoundedRequestBody
       return { ok: false as const, code: "body_too_large" as const };
     }
   }
-  const collected = yield* request.stream.pipe(
-    Stream.runFold(
-      () => ({ chunks: [] as Array<Uint8Array>, total: 0, overflow: false }),
+  type CollectedBody =
+    | { readonly ok: true; readonly chunks: ReadonlyArray<Uint8Array> }
+    | { readonly ok: false; readonly code: "body_too_large" };
+  const collected: CollectedBody = yield* request.stream.pipe(
+    Stream.runFoldEffect(
+      () => ({ chunks: [] as Array<Uint8Array>, total: 0 }),
       (acc, chunk) => {
-        if (acc.overflow) return acc;
         const nextTotal = acc.total + chunk.byteLength;
         if (nextTotal > maxBytes) {
-          return { chunks: [], total: nextTotal, overflow: true };
+          return Effect.fail({ _tag: BODY_TOO_LARGE_TAG } as const);
         }
         acc.chunks.push(chunk);
-        return { chunks: acc.chunks, total: nextTotal, overflow: false };
+        return Effect.succeed({ chunks: acc.chunks, total: nextTotal });
       },
     ),
-    Effect.orElseSucceed(() => ({ chunks: [] as Array<Uint8Array>, total: 0, overflow: false })),
+    Effect.map((acc): CollectedBody => ({ ok: true, chunks: acc.chunks })),
+    Effect.catch((error): Effect.Effect<CollectedBody> =>
+      typeof error === "object" &&
+      error !== null &&
+      "_tag" in error &&
+      error._tag === BODY_TOO_LARGE_TAG
+        ? Effect.succeed({ ok: false, code: "body_too_large" })
+        : Effect.succeed({ ok: true, chunks: [] }),
+    ),
   );
-  if (collected.overflow) {
-    return { ok: false as const, code: "body_too_large" as const };
+  if (!collected.ok) {
+    return collected;
   }
   const rawText = Buffer.concat(collected.chunks).toString("utf8");
   if (rawText.trim().length === 0) {
@@ -548,7 +560,8 @@ export function makeCompanyDoorRawHandler(door: CompanyDoorServiceShape): Compan
     }
     const chunks: Array<Buffer> = [];
     let total = 0;
-    for await (const chunk of req) {
+    // Exiting the default async iterator destroys the socket before Node can send 413.
+    for await (const chunk of req.iterator({ destroyOnReturn: false })) {
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string);
       total += buf.byteLength;
       if (total > COMPANY_WORK_LIMITS.maxRequestBodyBytes) {
@@ -563,208 +576,173 @@ export function makeCompanyDoorRawHandler(door: CompanyDoorServiceShape): Compan
   };
 
   return async (req, res, pathname) => {
-    if (isCompanyLoopbackOnlyPath(pathname)) {
-      res.statusCode = 404;
-      res.setHeader("content-type", "text/plain; charset=utf-8");
-      res.end("Not Found");
-      return;
-    }
-    if (!hasValidCompanyContractHeader(req.headers[COMPANY_WORK_CONTRACT_HEADER])) {
-      sendJson(res, {
-        status: COMPANY_WORK_DOOR_REFUSAL_STATUS.contract_unsupported,
-        body: { error: "contract_unsupported" },
-      });
-      return;
-    }
-    const assertion = extractCompanyAssertion(req.headers.authorization);
-    if (assertion === null) {
-      sendJson(res, {
-        status: COMPANY_WORK_DOOR_REFUSAL_STATUS.authority_changed,
-        body: { error: "authority_changed" },
-      });
-      return;
-    }
-
-    const admittedOutcome = await Effect.runPromise(door.admit({ assertion }));
-    if (!admittedOutcome.ok) {
-      sendJson(res, { status: admittedOutcome.status, body: { error: admittedOutcome.code } });
-      return;
-    }
-    const admitted = admittedOutcome.admitted;
-    const method = (req.method ?? "GET").toUpperCase();
-    const { searchParams } = parseUrlParts(req.url ?? pathname);
-
-    if (method === "GET" && pathname === `${COMPANY_WORK_DOOR_PREFIX}/status`) {
-      sendJson(res, await Effect.runPromise(door.getStatus(admitted)));
-      return;
-    }
-    if (method === "GET" && pathname === `${COMPANY_WORK_DOOR_PREFIX}/threads`) {
-      const extraQueryKeys: Array<string> = [];
-      for (const key of searchParams.keys()) {
-        if (key !== "group" && key !== "cursor") extraQueryKeys.push(key);
+    try {
+      if (isCompanyLoopbackOnlyPath(pathname)) {
+        if (res.writableEnded || res.destroyed) return;
+        res.statusCode = 404;
+        res.setHeader("content-type", "text/plain; charset=utf-8");
+        res.end("Not Found");
+        return;
       }
-      sendJson(
-        res,
-        await Effect.runPromise(
-          door.listThreads({
-            admitted,
-            group: searchParams.get("group"),
-            cursor: searchParams.get("cursor"),
-            extraQueryKeys,
-          }),
-        ),
-      );
-      return;
-    }
-
-    const rel = pathname.slice(`${COMPANY_WORK_DOOR_PREFIX}/`.length);
-    const parts = rel.split("/");
-
-    if (parts[0] === "threads" && parts.length === 2 && method === "GET") {
-      sendJson(
-        res,
-        await Effect.runPromise(
-          door.getThreadDetail({ admitted, threadId: decodeParam(parts[1]) }),
-        ),
-      );
-      return;
-    }
-    if (
-      parts[0] === "threads" &&
-      parts.length === 3 &&
-      parts[2] === "history" &&
-      method === "GET"
-    ) {
-      sendJson(
-        res,
-        await Effect.runPromise(
-          door.getThreadHistory({
-            admitted,
-            threadId: decodeParam(parts[1]),
-            cursor: searchParams.get("cursor"),
-          }),
-        ),
-      );
-      return;
-    }
-    if (parts[0] === "threads" && parts.length === 3 && parts[2] === "events" && method === "GET") {
-      const waitRaw = searchParams.get("wait");
-      let waitSeconds = 0;
-      if (waitRaw !== null) {
-        if (!/^[0-9]{1,2}$/u.test(waitRaw)) {
-          sendJson(res, { status: 400, body: { error: "bad_signature" } });
-          return;
-        }
-        waitSeconds = Number(waitRaw);
-        if (
-          !Number.isInteger(waitSeconds) ||
-          waitSeconds < 0 ||
-          waitSeconds > COMPANY_WORK_LIMITS.eventsWaitMaxSeconds
-        ) {
-          sendJson(res, { status: 400, body: { error: "bad_signature" } });
-          return;
-        }
+      if (!hasValidCompanyContractHeader(req.headers[COMPANY_WORK_CONTRACT_HEADER])) {
+        sendJson(res, {
+          status: COMPANY_WORK_DOOR_REFUSAL_STATUS.contract_unsupported,
+          body: { error: "contract_unsupported" },
+        });
+        return;
       }
-      // A drained IncomingMessage also emits close while its response is still live.
-      if (res.writableEnded || res.destroyed || (req.destroyed && !req.complete)) return;
-      const ac = new AbortController();
-      const onRequestClose = () => {
-        if (!req.complete) ac.abort();
-      };
-      const onResponseClose = () => ac.abort();
-      req.on("close", onRequestClose);
-      res.on("close", onResponseClose);
-      try {
-        const response = await Effect.runPromise(
-          door.pollThreadEvents({
-            admitted,
-            threadId: decodeParam(parts[1]),
-            after: searchParams.get("after"),
-            waitSeconds,
-          }),
-          { signal: ac.signal },
+      const assertion = extractCompanyAssertion(req.headers.authorization);
+      if (assertion === null) {
+        sendJson(res, {
+          status: COMPANY_WORK_DOOR_REFUSAL_STATUS.authority_changed,
+          body: { error: "authority_changed" },
+        });
+        return;
+      }
+
+      const admittedOutcome = await Effect.runPromise(door.admit({ assertion }));
+      if (!admittedOutcome.ok) {
+        sendJson(res, { status: admittedOutcome.status, body: { error: admittedOutcome.code } });
+        return;
+      }
+      const admitted = admittedOutcome.admitted;
+      const method = (req.method ?? "GET").toUpperCase();
+      const { searchParams } = parseUrlParts(req.url ?? pathname);
+
+      if (method === "GET" && pathname === `${COMPANY_WORK_DOOR_PREFIX}/status`) {
+        sendJson(res, await Effect.runPromise(door.getStatus(admitted)));
+        return;
+      }
+      if (method === "GET" && pathname === `${COMPANY_WORK_DOOR_PREFIX}/threads`) {
+        const extraQueryKeys: Array<string> = [];
+        for (const key of searchParams.keys()) {
+          if (key !== "group" && key !== "cursor") extraQueryKeys.push(key);
+        }
+        sendJson(
+          res,
+          await Effect.runPromise(
+            door.listThreads({
+              admitted,
+              group: searchParams.get("group"),
+              cursor: searchParams.get("cursor"),
+              extraQueryKeys,
+            }),
+          ),
         );
-        if (!ac.signal.aborted) sendJson(res, response);
-      } catch (error) {
-        if (!ac.signal.aborted) {
-          throw error;
-        }
-      } finally {
-        req.off("close", onRequestClose);
-        res.off("close", onResponseClose);
-      }
-      return;
-    }
-    if (
-      parts[0] === "threads" &&
-      parts.length === 5 &&
-      parts[2] === "turns" &&
-      parts[4] === "diff" &&
-      method === "GET"
-    ) {
-      sendJson(
-        res,
-        await Effect.runPromise(
-          door.getTurnDiff({
-            admitted,
-            threadId: decodeParam(parts[1]),
-            ordinalRaw: decodeParam(parts[3]),
-          }),
-        ),
-      );
-      return;
-    }
-    if (parts[0] === "threads" && parts.length === 3 && parts[2] === "reply" && method === "POST") {
-      const body = await readNodeJsonBody(req);
-      if (!body.ok) {
-        sendJson(res, {
-          status: COMPANY_WORK_DOOR_REFUSAL_STATUS[body.code],
-          body: { error: body.code },
-        });
         return;
       }
-      sendJson(
-        res,
-        await Effect.runPromise(
-          door.postReply({ admitted, threadId: decodeParam(parts[1]), body: body.parsed }),
-        ),
-      );
-      return;
-    }
-    if (parts[0] === "threads" && parts.length === 3 && parts[2] === "stop" && method === "POST") {
-      const body = await readNodeJsonBody(req);
-      if (!body.ok) {
-        sendJson(res, {
-          status: COMPANY_WORK_DOOR_REFUSAL_STATUS[body.code],
-          body: { error: body.code },
-        });
+
+      const rel = pathname.slice(`${COMPANY_WORK_DOOR_PREFIX}/`.length);
+      const parts = rel.split("/");
+
+      if (parts[0] === "threads" && parts.length === 2 && method === "GET") {
+        sendJson(
+          res,
+          await Effect.runPromise(
+            door.getThreadDetail({ admitted, threadId: decodeParam(parts[1]) }),
+          ),
+        );
         return;
       }
-      sendJson(
-        res,
-        await Effect.runPromise(
-          door.postStop({ admitted, threadId: decodeParam(parts[1]), body: body.parsed }),
-        ),
-      );
-      return;
-    }
-    if (
-      parts[0] === "threads" &&
-      parts.length === 5 &&
-      parts[2] === "requests" &&
-      method === "POST"
-    ) {
-      const actionSegment = parts[4];
       if (
-        actionSegment === "allow" ||
-        actionSegment === "allow-once" ||
-        actionSegment === "answer" ||
-        actionSegment === "challenge"
+        parts[0] === "threads" &&
+        parts.length === 3 &&
+        parts[2] === "history" &&
+        method === "GET"
       ) {
-        sendJson(res, await Effect.runPromise(door.refuseReservedKind()));
+        sendJson(
+          res,
+          await Effect.runPromise(
+            door.getThreadHistory({
+              admitted,
+              threadId: decodeParam(parts[1]),
+              cursor: searchParams.get("cursor"),
+            }),
+          ),
+        );
         return;
       }
-      if (actionSegment === "deny" || actionSegment === "decision") {
+      if (
+        parts[0] === "threads" &&
+        parts.length === 3 &&
+        parts[2] === "events" &&
+        method === "GET"
+      ) {
+        const waitRaw = searchParams.get("wait");
+        let waitSeconds = 0;
+        if (waitRaw !== null) {
+          if (!/^[0-9]{1,2}$/u.test(waitRaw)) {
+            sendJson(res, { status: 400, body: { error: "bad_signature" } });
+            return;
+          }
+          waitSeconds = Number(waitRaw);
+          if (
+            !Number.isInteger(waitSeconds) ||
+            waitSeconds < 0 ||
+            waitSeconds > COMPANY_WORK_LIMITS.eventsWaitMaxSeconds
+          ) {
+            sendJson(res, { status: 400, body: { error: "bad_signature" } });
+            return;
+          }
+        }
+        // A drained IncomingMessage also emits close while its response is still live.
+        if (res.writableEnded || res.destroyed || (req.destroyed && !req.complete)) return;
+        const ac = new AbortController();
+        const onRequestClose = () => {
+          if (!req.complete) ac.abort();
+        };
+        const onResponseClose = () => ac.abort();
+        req.on("close", onRequestClose);
+        res.on("close", onResponseClose);
+        try {
+          const response = await Effect.runPromise(
+            door.pollThreadEvents({
+              admitted,
+              threadId: decodeParam(parts[1]),
+              after: searchParams.get("after"),
+              waitSeconds,
+            }),
+            { signal: ac.signal },
+          );
+          if (!ac.signal.aborted) sendJson(res, response);
+        } catch (error) {
+          if (!ac.signal.aborted) {
+            await Effect.runPromise(
+              Effect.logWarning("Company Door tunnel /events handler failed", { pathname, error }),
+            );
+            sendJson(res, { status: 500, body: { error: "internal_error" } });
+          }
+        } finally {
+          req.off("close", onRequestClose);
+          res.off("close", onResponseClose);
+        }
+        return;
+      }
+      if (
+        parts[0] === "threads" &&
+        parts.length === 5 &&
+        parts[2] === "turns" &&
+        parts[4] === "diff" &&
+        method === "GET"
+      ) {
+        sendJson(
+          res,
+          await Effect.runPromise(
+            door.getTurnDiff({
+              admitted,
+              threadId: decodeParam(parts[1]),
+              ordinalRaw: decodeParam(parts[3]),
+            }),
+          ),
+        );
+        return;
+      }
+      if (
+        parts[0] === "threads" &&
+        parts.length === 3 &&
+        parts[2] === "reply" &&
+        method === "POST"
+      ) {
         const body = await readNodeJsonBody(req);
         if (!body.ok) {
           sendJson(res, {
@@ -776,19 +754,80 @@ export function makeCompanyDoorRawHandler(door: CompanyDoorServiceShape): Compan
         sendJson(
           res,
           await Effect.runPromise(
-            door.postDeny({
-              admitted,
-              threadId: decodeParam(parts[1]),
-              requestId: decodeParam(parts[3]),
-              body: body.parsed,
-            }),
+            door.postReply({ admitted, threadId: decodeParam(parts[1]), body: body.parsed }),
           ),
         );
         return;
       }
-    }
+      if (
+        parts[0] === "threads" &&
+        parts.length === 3 &&
+        parts[2] === "stop" &&
+        method === "POST"
+      ) {
+        const body = await readNodeJsonBody(req);
+        if (!body.ok) {
+          sendJson(res, {
+            status: COMPANY_WORK_DOOR_REFUSAL_STATUS[body.code],
+            body: { error: body.code },
+          });
+          return;
+        }
+        sendJson(
+          res,
+          await Effect.runPromise(
+            door.postStop({ admitted, threadId: decodeParam(parts[1]), body: body.parsed }),
+          ),
+        );
+        return;
+      }
+      if (
+        parts[0] === "threads" &&
+        parts.length === 5 &&
+        parts[2] === "requests" &&
+        method === "POST"
+      ) {
+        const actionSegment = parts[4];
+        if (
+          actionSegment === "allow" ||
+          actionSegment === "allow-once" ||
+          actionSegment === "answer" ||
+          actionSegment === "challenge"
+        ) {
+          sendJson(res, await Effect.runPromise(door.refuseReservedKind()));
+          return;
+        }
+        if (actionSegment === "deny" || actionSegment === "decision") {
+          const body = await readNodeJsonBody(req);
+          if (!body.ok) {
+            sendJson(res, {
+              status: COMPANY_WORK_DOOR_REFUSAL_STATUS[body.code],
+              body: { error: body.code },
+            });
+            return;
+          }
+          sendJson(
+            res,
+            await Effect.runPromise(
+              door.postDeny({
+                admitted,
+                threadId: decodeParam(parts[1]),
+                requestId: decodeParam(parts[3]),
+                body: body.parsed,
+              }),
+            ),
+          );
+          return;
+        }
+      }
 
-    sendJson(res, { status: 404, body: { error: "not_available" } });
+      sendJson(res, { status: 404, body: { error: "not_available" } });
+    } catch (error) {
+      await Effect.runPromise(
+        Effect.logWarning("Company Door tunnel handler failed", { pathname, error }),
+      );
+      sendJson(res, { status: 500, body: { error: "internal_error" } });
+    }
   };
 }
 

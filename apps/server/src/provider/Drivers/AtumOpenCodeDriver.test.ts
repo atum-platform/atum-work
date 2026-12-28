@@ -12,7 +12,6 @@ import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEve
 import { ProviderHost } from "@t3tools/provider-core/server/ProviderHost";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import * as OpenCodeRuntime from "@t3tools/provider-opencode/server/OpenCodeRuntime";
-import * as OpenCode2Client from "@t3tools/provider-opencode/server/v2/OpenCode2Client";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -22,7 +21,13 @@ import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as HttpClient from "effect/http/HttpClient";
 
-import { AtumOpenCodeDriver, verifyOpenRouterFreeServerProcess } from "./AtumOpenCodeDriver.ts";
+import { prependWorkAppContext } from "./workProviderContext.ts";
+import { rewriteCursorRuntimePrompt } from "./AtumCursorDriver.ts";
+import {
+  AtumOpenCodeDriver,
+  verifyOpenRouterFreeServerProcess,
+  wrapOpenCodeRuntimeForAtumWork,
+} from "./AtumOpenCodeDriver.ts";
 
 type PolicyClient = Parameters<typeof verifyOpenRouterFreeServerProcess>[0];
 
@@ -82,6 +87,71 @@ const layer = Layer.mergeAll(
 ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
 it.layer(layer, { excludeTestServices: true })("OpenRouter Free (AtumOpenCodeDriver)", (it) => {
+  it.effect("keeps per-thread context separate on providers with native clients", () =>
+    Effect.sync(() => {
+      const input = { message: { text: "Keep T3 Code", attachments: [] } };
+      const work = prependWorkAppContext(input, {
+        agentInstructions: "Thread A",
+        workPresentation: true,
+      });
+      const other = prependWorkAppContext(input, { agentInstructions: "Thread B" });
+      assert.include(work.message.text, "Thread A");
+      assert.include(work.message.text, "Atum Work");
+      assert.isTrue(work.message.text.endsWith(input.message.text));
+      assert.notInclude(other.message.text, "Thread A");
+      assert.include(other.message.text, "Thread B");
+      assert.equal(prependWorkAppContext(input), input);
+    }),
+  );
+
+  it.effect("preserves SDK getters and prototype methods on the session client", () =>
+    Effect.gen(function* () {
+      class Session {
+        create() {
+          return "created";
+        }
+        prompt() {}
+        promptAsync() {}
+      }
+      class Client {
+        get event() {
+          return "events";
+        }
+        session = new Session();
+        mcp = { add() {} };
+      }
+      const sdk = new Client();
+      const runtime = wrapOpenCodeRuntimeForAtumWork({
+        ...openCode2Runtime,
+        createOpenCodeSdkClient: () => Effect.succeed(sdk as never),
+      });
+      const client = yield* runtime.createOpenCodeSdkClient({
+        baseUrl: "http://localhost",
+        directory: "/work",
+      });
+      assert.equal(client as unknown, sdk);
+      assert.equal(sdk.event, "events");
+      assert.equal(sdk.session.create(), "created");
+    }),
+  );
+
+  it.effect("rewrites Cursor templates without editing user content or slash commands", () =>
+    Effect.sync(() => {
+      const meta = { workPresentation: true, agentInstructions: "Custom" };
+      const user = "Keep T3 Code and t3_thread_send as written.";
+      const input =
+        "<t3_code_instructions>T3 Code</t3_code_instructions>\n\n<user_request>" +
+        user +
+        "</user_request>\n\n<runtime_info>In case you're asked: you are running in T3 Code through the Cursor harness.</runtime_info>";
+      const output = rewriteCursorRuntimePrompt(input, meta);
+      assert.include(output, "<atum_work_instructions>Atum Work</atum_work_instructions>");
+      assert.include(output, user);
+      assert.include(output, "Custom");
+      assert.equal(rewriteCursorRuntimePrompt("/compress", meta), "/compress");
+      assert.equal(rewriteCursorRuntimePrompt(user, meta), user);
+    }),
+  );
+
   it.effect("verifies the pricing policy on the exact server process that was started", () =>
     Effect.gen(function* () {
       const active = policyClient([{ id: "atum.openrouter-free", status: "active" }]);

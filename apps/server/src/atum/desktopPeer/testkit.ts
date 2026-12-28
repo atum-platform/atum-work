@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
+import { wrapEnvironmentAuthForAtum } from "../environmentAuthWrapper.ts";
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../../config.ts";
@@ -56,7 +57,7 @@ export const layerAuth = (
   connector: DesktopPeerConnector | null,
   options: { readonly baseDir?: string; readonly databasePath?: string } = {},
 ) =>
-  EnvironmentAuth.layer.pipe(
+  wrapEnvironmentAuthForAtum().pipe(
     Layer.provide(Layer.succeed(CurrentDesktopPeerConnector, connector)),
     Layer.provide(ManagedPolicy.layerTest()),
     Layer.provideMerge(

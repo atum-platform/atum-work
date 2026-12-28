@@ -22,6 +22,7 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
+import { OWN_THREAD_TOOL_ALLOW_LIST } from "../atum/mcpInvocationHelpers.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
@@ -55,7 +56,7 @@ it.effect.each([
             providerSessionId: token,
             providerInstanceId: ProviderInstanceId.make("codex"),
             workPresentation,
-          },
+          } as McpInvocationContext.McpThreadCaller,
           client: undefined,
           capabilities: new Set(["orchestration"]),
           issuedAt: 1,
@@ -255,7 +256,7 @@ it.effect.each([false, true])(
             providerSessionId: token,
             workPresentation,
             providerInstanceId: ProviderInstanceId.make("copilot"),
-          },
+          } as McpInvocationContext.McpThreadCaller,
           client: undefined,
           capabilities: new Set(["orchestration"]),
           issuedAt: 1,
@@ -405,7 +406,7 @@ it.effect.each([false, true])(
             providerSessionId: token,
             workPresentation,
             providerInstanceId: ProviderInstanceId.make("codex"),
-          },
+          } as McpInvocationContext.McpThreadCaller,
           client: undefined,
           capabilities: new Set(["orchestration", "worktree", "pull-requests", "issues"]),
           issuedAt: 1,
@@ -414,7 +415,7 @@ it.effect.each([false, true])(
         const scopes = new Map([
           [
             "limitedToken",
-            scopeFor("limitedToken", McpInvocationContext.OWN_THREAD_TOOL_ALLOW_LIST),
+            scopeFor("limitedToken", OWN_THREAD_TOOL_ALLOW_LIST),
           ],
           ["noToolsToken", scopeFor("noToolsToken", new Set())],
           ["fullToken", scopeFor("fullToken")],
@@ -608,7 +609,7 @@ it.effect(
             providerSessionId: token,
             workPresentation: true,
             providerInstanceId: ProviderInstanceId.make("codex"),
-          },
+          } as McpInvocationContext.McpThreadCaller,
           client: undefined,
           capabilities: new Set(["orchestration", "worktree", "pull-requests", "issues", "device"]),
           issuedAt: 1,

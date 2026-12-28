@@ -29,7 +29,9 @@ export interface AtumCodexRuntimeInfo {
   readonly modelName?: string | undefined;
   readonly reasoningEffort?: string | undefined;
   readonly runtimePolicy?:
-    | Pick<ProviderAdapterRuntimePolicy, "workspace" | "isGitRepository">
+    | (Pick<ProviderAdapterRuntimePolicy, "workspace"> & {
+        readonly isGitRepository?: boolean | undefined;
+      })
     | undefined;
 }
 

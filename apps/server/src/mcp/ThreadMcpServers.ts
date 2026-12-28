@@ -5,11 +5,13 @@ import * as NodeCrypto from "node:crypto";
 import {
   type CommandId,
   OrchestratorMcpFailure,
-  type OrchestratorMcpThreadServers,
   type ThreadId,
 } from "@t3tools/contracts";
-import type { ManagedMcpServer } from "@t3tools/provider-core/server/mcpSession";
-import { cloudBrowserRelayRequired } from "@t3tools/provider-core/server/McpProviderSessions";
+import {
+  makeAtumOrchestratorMcpFailure,
+  type OrchestratorMcpThreadServers,
+} from "@t3tools/shared/atumOrchestratorMcp";
+import { cloudBrowserRelayRequired, type ManagedMcpServer } from "@t3tools/shared/workMcpSession";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -19,6 +21,10 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
+import {
+  asAtumMcpScope,
+  type AtumMcpInvocationScope,
+} from "../atum/mcpInvocationHelpers.ts";
 import { sameLearningOwner } from "./toolkits/atum/forwardAdmission.ts";
 
 export { cloudBrowserRelayRequired };
@@ -26,12 +32,11 @@ export { cloudBrowserRelayRequired };
 // Effect redacts this header in HTTP traces by default.
 export const AUTHORIZATION_HEADER = "x-api-key";
 
-const attachmentDenied = () =>
-  new OrchestratorMcpFailure({
-    code: "thread_mcp_attachment_denied",
-    message:
-      "Thread MCP servers require an enabled relay origin and the OAuth session that launched the thread.",
-  });
+const attachmentDenied = (): OrchestratorMcpFailure =>
+  makeAtumOrchestratorMcpFailure(
+    "thread_mcp_attachment_denied",
+    "Thread MCP servers require an enabled relay origin and the OAuth session that launched the thread.",
+  );
 
 const invalid = () =>
   new OrchestratorMcpFailure({
@@ -49,9 +54,11 @@ interface Registration {
 interface ThreadRegistration {
   readonly ownerSessionId: string;
   readonly assistantConsent?: NonNullable<
-    NonNullable<McpInvocationScope["client"]>["nativeConsent"]
+    NonNullable<AtumMcpInvocationScope["client"]>["nativeConsent"]
   >;
-  readonly nativeConsent?: NonNullable<NonNullable<McpInvocationScope["client"]>["nativeConsent"]>;
+  readonly nativeConsent?: NonNullable<
+    NonNullable<AtumMcpInvocationScope["client"]>["nativeConsent"]
+  >;
   readonly servers: ReadonlyArray<Registration>;
   readonly accepted: Set<CommandId>;
 }
@@ -527,7 +534,8 @@ export const layer = (origins: ReadonlySet<string>) =>
             dispatch: Effect.Effect<A, E, R>,
             beforeUpdate?: (topologyChanged: boolean) => Effect.Effect<void, E, R>,
           ) => {
-            const { client, thread } = input.scope;
+            const { thread } = input.scope;
+            const client = asAtumMcpScope(input.scope)?.client;
             const consent = client?.nativeConsent;
             if (
               input.unattendedAgentTools &&
@@ -590,7 +598,7 @@ export const layer = (origins: ReadonlySet<string>) =>
                   (input.servers?.length !== 1 || input.servers[0]?.name !== ATUM_AGENT_TOOLS_NAME)
                 )
                   return yield* cloudBrowserRelayRequired();
-                const authorizations = input.scope.threadMcpAuthorization;
+                const authorizations = asAtumMcpScope(input.scope)?.threadMcpAuthorization;
                 const entries: Registration[] = [];
                 for (const { name, url, headersRef, toolTimeoutMs = 180_000 } of input.servers ??
                   []) {

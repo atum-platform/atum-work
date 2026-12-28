@@ -11,11 +11,12 @@ import {
   type OrchestrationV2Command,
   type OrchestrationV2ThreadLaunchInput,
 } from "@t3tools/contracts";
+import { WORK_WS_METHODS } from "@t3tools/shared/workRpc";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import type { SqlError } from "effect/sql/SqlError";
 
-import { DESKTOP_BOOTSTRAP_LOOPBACK_SUBJECT } from "../auth/EnvironmentAuth.ts";
+import { DESKTOP_BOOTSTRAP_LOOPBACK_SUBJECT } from "./environmentAuthWrapper.ts";
 import * as RpcAuthorization from "../auth/RpcAuthorization.ts";
 import { CurrentDesktopPeerSession } from "./desktopPeer/gate.ts";
 
@@ -65,14 +66,14 @@ const DESKTOP_PEER_REFUSED_COMMAND_PREFIXES = [
 ] as const;
 
 export const WORK_RPC_REQUIRED_SCOPES: Readonly<Record<string, AuthEnvironmentScope>> = {
-  [WS_METHODS.workPanelReport]: AuthOrchestrationOperateScope,
-  [WS_METHODS.workPanelSubscribe]: AuthOrchestrationOperateScope,
-  [WS_METHODS.workPanelBrokerConnect]: AuthOrchestrationOperateScope,
-  [WS_METHODS.workPanelBrokerUpdateOpenFiles]: AuthOrchestrationOperateScope,
-  [WS_METHODS.workPanelBrokerRespond]: AuthOrchestrationOperateScope,
-  [WS_METHODS.workFilesListHistory]: AuthFilesystemReadScope,
-  [WS_METHODS.workFilesRestoreHistory]: AuthFilesystemWriteScope,
-  [WS_METHODS.workDesignEditGrant]: AuthFilesystemReadScope,
+  [WORK_WS_METHODS.workPanelReport]: AuthOrchestrationOperateScope,
+  [WORK_WS_METHODS.workPanelSubscribe]: AuthOrchestrationOperateScope,
+  [WORK_WS_METHODS.workPanelBrokerConnect]: AuthOrchestrationOperateScope,
+  [WORK_WS_METHODS.workPanelBrokerUpdateOpenFiles]: AuthOrchestrationOperateScope,
+  [WORK_WS_METHODS.workPanelBrokerRespond]: AuthOrchestrationOperateScope,
+  [WORK_WS_METHODS.workFilesListHistory]: AuthFilesystemReadScope,
+  [WORK_WS_METHODS.workFilesRestoreHistory]: AuthFilesystemWriteScope,
+  [WORK_WS_METHODS.workDesignEditGrant]: AuthFilesystemReadScope,
 };
 
 /** Threads whose agents a call gives something to act on, or undefined when it may not run. */
@@ -132,6 +133,23 @@ export const layerAtumRpcAuthorization = (
         !DESKTOP_BOOTSTRAP_LOOPBACK_ALLOWED_RPC_METHODS.has(rpc._tag)
       ) {
         return Effect.fail(RpcAuthorization.rpcAuthorizationError(AuthOrchestrationOperateScope));
+      }
+
+      if (
+        rpc._tag === ORCHESTRATION_V2_WS_METHODS.launchThread &&
+        (payload as OrchestrationV2ThreadLaunchInput | undefined)?.workFormat !== undefined &&
+        !scopes.includes(AuthFilesystemWriteScope)
+      ) {
+        return Effect.fail(RpcAuthorization.rpcAuthorizationError(AuthFilesystemWriteScope));
+      }
+
+      if (
+        rpc._tag === WORK_WS_METHODS.workEnvironmentCapabilities ||
+        rpc._tag === WORK_WS_METHODS.workProvidersFreshness
+      ) {
+        return onAuthorized === undefined
+          ? effect
+          : Effect.tap(effect, () => onAuthorized(rpc._tag, payload));
       }
 
       const workScope = WORK_RPC_REQUIRED_SCOPES[rpc._tag];

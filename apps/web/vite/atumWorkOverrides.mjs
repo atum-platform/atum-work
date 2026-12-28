@@ -2,7 +2,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
-import { TRANSFORM_PATCHES } from "./atumWorkPatches.mjs";
+import { TRANSFORM_PATCHES, TRANSFORM_REPO_PATCHES } from "./atumWorkPatches.mjs";
 
 const webSrc = NodePath.resolve(NodeURL.fileURLToPath(new URL("../src", import.meta.url)));
 const repoRoot = NodePath.resolve(webSrc, "../../..");
@@ -16,7 +16,7 @@ const WORK_ONLY_RESOLVE_OVERRIDES = new Map([
 ]);
 
 /** Thin fork-owned wrappers & small-file overrides that handle both Work and standalone modes at runtime. */
-const RESOLVE_OVERRIDES = new Map([
+export const RESOLVE_OVERRIDES = new Map([
   [toSrcPath("appInit.tsx"), toSrcPath("atum/overrides/appInit.ts")],
   [toSrcPath("navigationHistory.ts"), toSrcPath("atum/overrides/navigationHistory.ts")],
   [
@@ -39,6 +39,30 @@ const RESOLVE_OVERRIDES = new Map([
   [
     toRepoPath("packages/shared/src/toolActivityCopy.ts"),
     toRepoPath("packages/shared/src/atumToolActivityCopy.ts"),
+  ],
+  [
+    toRepoPath("packages/shared/src/serverSettings.ts"),
+    toRepoPath("packages/shared/src/atumServerSettings.ts"),
+  ],
+  [
+    toRepoPath("packages/shared/src/t3McpToolPresentation.ts"),
+    toRepoPath("packages/shared/src/atumT3McpToolPresentation.ts"),
+  ],
+  [
+    toRepoPath("packages/shared/src/toolOutput.ts"),
+    toRepoPath("packages/shared/src/atumToolOutput.ts"),
+  ],
+  [
+    toRepoPath("packages/shared/src/orchestrationV2PendingBackgroundWork.ts"),
+    toRepoPath("packages/shared/src/atumOrchestrationV2PendingBackgroundWork.ts"),
+  ],
+  [
+    toRepoPath("packages/contracts/src/clientRpcPermissions.ts"),
+    toRepoPath("packages/shared/src/atumClientRpcPermissions.ts"),
+  ],
+  [
+    toRepoPath("packages/client-runtime/src/state/models.ts"),
+    toRepoPath("packages/client-runtime/src/state/atumModels.ts"),
   ],
   [
     toRepoPath("packages/client-runtime/src/rpc/clientGroup.ts"),
@@ -64,7 +88,7 @@ const RESOLVE_OVERRIDES = new Map([
 
 const toKebabCase = (name) => name.replace(/([a-z0-9])([A-Z])/gu, "$1-$2").toLowerCase();
 
-const BASENAME_HINTS = new Set(
+export const BASENAME_HINTS = new Set(
   [...WORK_ONLY_RESOLVE_OVERRIDES.keys(), ...RESOLVE_OVERRIDES.keys()].flatMap((filePath) => {
     const base = NodePath.basename(filePath, NodePath.extname(filePath));
     const kebab = toKebabCase(base);
@@ -72,9 +96,13 @@ const BASENAME_HINTS = new Set(
   }),
 );
 
-const TRANSFORM_BY_PATH = new Map(
-  Object.entries(TRANSFORM_PATCHES).map(([rel, edits]) => [toSrcPath(rel), { rel, edits }]),
-);
+const TRANSFORM_BY_PATH = new Map([
+  ...Object.entries(TRANSFORM_PATCHES).map(([rel, edits]) => [toSrcPath(rel), { rel, edits }]),
+  ...Object.entries(TRANSFORM_REPO_PATCHES).map(([rel, edits]) => [
+    toRepoPath(rel),
+    { rel, edits },
+  ]),
+]);
 
 const stripQuery = (id) => {
   const queryIndex = id.indexOf("?");

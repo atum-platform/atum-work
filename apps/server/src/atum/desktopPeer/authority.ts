@@ -137,8 +137,18 @@ const make = Effect.gen(function* () {
   const scope = yield* Effect.scope;
   // These are pending writes. Only successful persistence can retire a confirmed removal.
   const removed = new Map<string, DesktopPeerRevokeReason>();
-  // Notices that may still name an assertion verified before them and not yet bound.
-  let notices: ReadonlyArray<DesktopPeerRevocation> = [];
+  // Notices that may still name an assertion verified before them and not yet bound,
+  // deduplicated by target tuple and capped so repeated revocations stay bounded.
+  const MAX_RETAINED_NOTICES = 1024;
+  const notices = new Map<string, DesktopPeerRevocation>();
+  const noticeKey = (notice: DesktopPeerRevocation) =>
+    `${notice.owner}\0${notice.targetDeviceId}\0${notice.callerId ?? "*"}\0${notice.reason}`;
+  const noticeEndsBinding = (binding: DesktopPeerBinding) => {
+    for (const notice of notices.values()) {
+      if (revocationEnds(notice, binding)) return true;
+    }
+    return false;
+  };
   // CLI commands may run against pre-008 databases before server startup applies Atum migrations.
   // Cache positive table existence only so newly migrated tables become visible immediately.
   const presentTables = new Set<string>();
@@ -227,9 +237,15 @@ const make = Effect.gen(function* () {
           yield* Deferred.succeed(waiting, yield* askDesktop(ref, action));
           if (action === "emit") yield* Effect.sleep(DESKTOP_PEER_LIMITS.emitGroupMs);
         }
+        // Delete synchronously at loop exit while lane.next is undefined so a concurrent caller
+        // never attaches to a draining lane and receives a spurious `unavailable`.
+        if (lanes.get(key) === lane) {
+          lanes.delete(key);
+        }
       }).pipe(
         Effect.ensuring(
           Effect.suspend(() => {
+            if (lanes.get(key) !== lane) return Effect.void;
             lanes.delete(key);
             return lane.next === undefined
               ? Effect.void
@@ -240,6 +256,7 @@ const make = Effect.gen(function* () {
       return Effect.forkIn(drain, scope).pipe(Effect.andThen(Deferred.await(first)));
     });
 
+  const grantRevoked = Symbol("grantRevoked");
   const bindGrant = Effect.fn("DesktopPeerAuthority.bindGrant")(function* <
     A extends { readonly id: string },
     E,
@@ -252,10 +269,15 @@ const make = Effect.gen(function* () {
       const used = yield* sql`
         SELECT 1 FROM atum_desktop_peer_bindings WHERE assertion_id = ${binding.assertionId}
       `;
-      if (used.length > 0 || notices.some((notice) => revocationEnds(notice, binding))) {
+      if (used.length > 0 || removed.has(binding.assertionId) || noticeEndsBinding(binding)) {
         return Option.none();
       }
       const grant = yield* issueGrant;
+      // Re-check after issueGrant (which yields before INSERT) to close the revokeMatching TOCTOU window.
+      if (removed.has(binding.assertionId) || noticeEndsBinding(binding)) {
+        // A successful None here would commit the unbound pairing link.
+        return yield* Effect.fail(grantRevoked);
+      }
       yield* sql`
         INSERT INTO atum_desktop_peer_bindings ${sql.insert({
           assertion_id: binding.assertionId,
@@ -279,6 +301,10 @@ const make = Effect.gen(function* () {
       return Option.some(grant);
     }).pipe(
       sql.withTransaction,
+      Effect.catchIf(
+        (error): error is typeof grantRevoked => error === grantRevoked,
+        () => Effect.succeedNone,
+      ),
       Effect.tap((issued) =>
         Effect.sync(() => {
           if (Option.isSome(issued)) {
@@ -308,9 +334,10 @@ const make = Effect.gen(function* () {
     if (!(yield* hasTable("atum_desktop_peer_bindings"))) {
       return yield* new DesktopPeerBindingLostError({});
     }
+    const now = yield* Clock.currentTimeMillis;
     const bound = yield* sql`
       UPDATE atum_desktop_peer_bindings SET session_id = ${sessionId}
-      WHERE grant_id = ${grantId} AND session_id IS NULL AND revoked_at IS NULL
+      WHERE grant_id = ${grantId} AND session_id IS NULL AND revoked_at IS NULL AND expires_at > ${now}
       RETURNING assertion_id
     `;
     if (bound.length === 0) return yield* new DesktopPeerBindingLostError({});
@@ -358,7 +385,20 @@ const make = Effect.gen(function* () {
   )(function* (notice) {
     const keepAfter = (yield* Clock.currentTimeMillis) - DESKTOP_PEER_LIMITS.maxAssertionLifetimeMs;
     // Before the read, so a grant being issued now is either listed below or refused.
-    notices = [...notices.filter(({ issuedBefore }) => issuedBefore > keepAfter), notice];
+    for (const [key, existing] of notices) {
+      if (existing.issuedBefore <= keepAfter) {
+        notices.delete(key);
+      }
+    }
+    const key = noticeKey(notice);
+    const prev = notices.get(key);
+    notices.delete(key);
+    notices.set(key, prev !== undefined && prev.issuedBefore > notice.issuedBefore ? prev : notice);
+    while (notices.size > MAX_RETAINED_NOTICES) {
+      const oldest = notices.keys().next().value;
+      if (oldest === undefined) break;
+      notices.delete(oldest);
+    }
     if (!(yield* hasTable("atum_desktop_peer_bindings"))) {
       return [];
     }
@@ -471,9 +511,13 @@ const make = Effect.gen(function* () {
     );
   }).pipe(Effect.withSpan("DesktopPeerAuthority.liveRefs"));
 
+  let hasPeerThreads: boolean | undefined;
+  let peerThreadsRevision = 0;
+
   const markThreads: DesktopPeerAuthority["Service"]["markThreads"] = Effect.fn(
     "DesktopPeerAuthority.markThreads",
   )(function* (threadIds) {
+    if (threadIds.length === 0) return;
     if (!(yield* hasTable("atum_desktop_peer_threads"))) return;
     const now = yield* Clock.currentTimeMillis;
     for (const threadId of threadIds) {
@@ -482,12 +526,27 @@ const make = Effect.gen(function* () {
         VALUES (${threadId}, ${now})
       `;
     }
+    peerThreadsRevision++;
+    hasPeerThreads = true;
   });
 
   const drivesThread: DesktopPeerAuthority["Service"]["drivesThread"] = Effect.fn(
     "DesktopPeerAuthority.drivesThread",
   )(function* (threadId) {
-    if (!(yield* hasTable("atum_desktop_peer_threads"))) return false;
+    if (hasPeerThreads === false) return false;
+    const revision = peerThreadsRevision;
+    if (!(yield* hasTable("atum_desktop_peer_threads"))) {
+      if (revision === peerThreadsRevision) hasPeerThreads = false;
+      return false;
+    }
+    if (hasPeerThreads === undefined) {
+      const anyRow = yield* sql`SELECT 1 FROM atum_desktop_peer_threads LIMIT 1`;
+      if (anyRow.length === 0) {
+        if (revision === peerThreadsRevision) hasPeerThreads = false;
+        return false;
+      }
+      if (revision === peerThreadsRevision) hasPeerThreads = true;
+    }
     const rows = yield* sql`
       WITH RECURSIVE ancestors(thread_id, depth) AS (
         SELECT ${threadId}, 0

@@ -1,14 +1,14 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { createEnvironmentSubscriptionAtomFamily } from "@t3tools/client-runtime/state/runtime";
-import {
-  WS_METHODS,
-  type ScopedThreadRef,
-  type ThreadWorkspaceState,
-  type WorkPanelOpenRequest,
-  type WorkPanelRenamedEvent,
-  type WorkPanelStreamEvent,
-  type WorkPanelSubscribeInput,
+import type {
+  ScopedThreadRef,
+  ThreadWorkspaceState,
+  WorkPanelOpenRequest,
+  WorkPanelRenamedEvent,
+  WorkPanelStreamEvent,
+  WorkPanelSubscribeInput,
 } from "@t3tools/contracts";
+import { WORK_WS_METHODS } from "@t3tools/shared/workRpc";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 
@@ -23,88 +23,118 @@ export interface WorkPanelThreadStreamState {
   readonly streamLive: boolean;
 }
 
+interface DurableWorkPanelState {
+  readonly workPanelState?: ThreadWorkspaceState | undefined;
+  readonly streamLive: boolean;
+}
+
 interface ThreadEntry {
-  state: WorkPanelThreadStreamState;
+  state: DurableWorkPanelState;
   readonly listeners: Set<(state: WorkPanelThreadStreamState) => void>;
   readonly unmount: () => void;
 }
 
 const entries = new Map<string, ThreadEntry>();
 
-function applyWorkPanelStreamEvent(
-  current: WorkPanelThreadStreamState,
-  event: WorkPanelStreamEvent,
-): WorkPanelThreadStreamState {
-  if (event.kind === "synchronized") {
-    return current.streamLive ? current : { ...current, streamLive: true };
+function notifyEntry(entry: ThreadEntry, payload: WorkPanelThreadStreamState) {
+  for (const listener of entry.listeners) {
+    listener(payload);
   }
-  if (event.kind === "work-panel-open") {
-    return {
-      ...current,
-      streamLive: true,
-      latestWorkPanelOpenRequest: event.request,
-    };
-  }
-  if (event.kind === "work-panel-state") {
-    return {
-      ...current,
-      streamLive: true,
-      workPanelState:
-        current.workPanelState !== undefined &&
-        current.workPanelState.revision > event.state.revision
-          ? current.workPanelState
-          : event.state,
-    };
-  }
-  return {
-    ...current,
-    streamLive: true,
-    latestWorkPanelRenamedEvent: event.event,
-  };
 }
 
-function getOrCreateEntry(ref: ScopedThreadRef): ThreadEntry {
+function handleStreamEvent(key: string, event: WorkPanelStreamEvent) {
+  const entry = entries.get(key);
+  if (entry === undefined) return;
+  if (event.kind === "synchronized") {
+    if (!entry.state.streamLive) {
+      entry.state = { ...entry.state, streamLive: true };
+      notifyEntry(entry, entry.state);
+    }
+    return;
+  }
+  if (event.kind === "work-panel-state") {
+    const nextWorkPanelState =
+      entry.state.workPanelState !== undefined &&
+      entry.state.workPanelState.revision > event.state.revision
+        ? entry.state.workPanelState
+        : event.state;
+    entry.state = {
+      workPanelState: nextWorkPanelState,
+      streamLive: true,
+    };
+    notifyEntry(entry, entry.state);
+    return;
+  }
+  if (event.kind === "work-panel-open") {
+    if (!entry.state.streamLive) {
+      entry.state = { ...entry.state, streamLive: true };
+    }
+    // Deliver one-shot open requests only to live listeners; never retain them on entry.state so
+    // newly mounted listeners never replay stale historical open commands.
+    notifyEntry(entry, {
+      ...entry.state,
+      latestWorkPanelOpenRequest: event.request,
+    });
+    return;
+  }
+  if (!entry.state.streamLive) {
+    entry.state = { ...entry.state, streamLive: true };
+  }
+  notifyEntry(entry, {
+    ...entry.state,
+    latestWorkPanelRenamedEvent: event.event,
+  });
+}
+
+function handleStreamClosed(key: string) {
+  const entry = entries.get(key);
+  if (entry === undefined || !entry.state.streamLive) return;
+  entry.state = { ...entry.state, streamLive: false };
+  notifyEntry(entry, entry.state);
+}
+
+const workPanelStreamAtomFamily = createEnvironmentSubscriptionAtomFamily(connectionAtomRuntime, {
+  label: "environment-data:work:panel-stream",
+  idleTtlMs: 0,
+  subscribe: (input: WorkPanelSubscribeInput, environmentId) => {
+    const key = scopedThreadKey({ environmentId, threadId: input.threadId });
+    return subscribeWorkRpc(WORK_WS_METHODS.workPanelSubscribe, input).pipe(
+      Stream.tap((event) =>
+        Effect.sync(() => {
+          handleStreamEvent(key, event);
+        }),
+      ),
+      Stream.ensuring(
+        Effect.sync(() => {
+          handleStreamClosed(key);
+        }),
+      ),
+    );
+  },
+});
+
+function getOrCreateEntry(
+  ref: ScopedThreadRef,
+  listener: (state: WorkPanelThreadStreamState) => void,
+): ThreadEntry {
   const key = scopedThreadKey(ref);
   const existing = entries.get(key);
-  if (existing !== undefined) return existing;
+  if (existing !== undefined) {
+    existing.listeners.add(listener);
+    return existing;
+  }
 
-  const listeners = new Set<(state: WorkPanelThreadStreamState) => void>();
+  // Mount may synchronously deliver a command. Install its listener first.
+  const listeners = new Set([listener]);
   const entry: ThreadEntry = {
     state: { streamLive: false },
     listeners,
     unmount: () => {},
   };
-
-  const notify = () => {
-    for (const listener of listeners) {
-      listener(entry.state);
-    }
-  };
-
-  const streamAtomFamily = createEnvironmentSubscriptionAtomFamily(connectionAtomRuntime, {
-    label: `environment-data:work:panel-stream:${key}`,
-    idleTtlMs: 0,
-    subscribe: (input: WorkPanelSubscribeInput) =>
-      subscribeWorkRpc(WS_METHODS.workPanelSubscribe, input).pipe(
-        Stream.tap((event) =>
-          Effect.sync(() => {
-            entry.state = applyWorkPanelStreamEvent(entry.state, event);
-            notify();
-          }),
-        ),
-        Stream.ensuring(
-          Effect.sync(() => {
-            if (entry.state.streamLive) {
-              entry.state = { ...entry.state, streamLive: false };
-              notify();
-            }
-          }),
-        ),
-      ),
-  });
+  entries.set(key, entry);
 
   const unmount = appAtomRegistry.mount(
-    streamAtomFamily({
+    workPanelStreamAtomFamily({
       environmentId: ref.environmentId,
       input: { threadId: ref.threadId },
     }),
@@ -132,16 +162,13 @@ export function subscribeWorkPanelStream(
   listener: (state: WorkPanelThreadStreamState) => void,
 ): () => void {
   const key = scopedThreadKey(ref);
-  const entry = getOrCreateEntry(ref);
-  entry.listeners.add(listener);
+  const entry = getOrCreateEntry(ref, listener);
   listener(entry.state);
   return () => {
     entry.listeners.delete(listener);
     if (entry.listeners.size === 0) {
+      entries.delete(key);
       entry.unmount();
-      if (entries.get(key) === entry) {
-        entries.delete(key);
-      }
     }
   };
 }

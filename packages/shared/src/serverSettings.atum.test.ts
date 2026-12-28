@@ -4,7 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   applyServerSettingsPatch,
   fallbackTextGenerationModelSelection,
-} from "./serverSettings.ts";
+} from "./atumServerSettings.ts";
 
 describe("serverSettings (Atum extensions)", () => {
   it("skips a driver default its catalog does not list for a preferred or listed model", () => {
