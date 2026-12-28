@@ -8,6 +8,7 @@ import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
+import * as NodeTimersPromises from "node:timers/promises";
 
 export interface ForwardGrant {
   clientId: string;
@@ -204,7 +205,9 @@ export async function lookupAtumClient(
   clientId: string,
   options?: NativeConsentOptions,
 ): Promise<boolean> {
-  if (policyOwner !== undefined) return includesClient(await signedConsent(path), clientId);
+  // Membership needs an authentic list, not live consent: with no grants (or after a revoke) an
+  // ordinary client must still read as ordinary, exactly as the connector's empty list did.
+  if (policyOwner !== undefined) return includesClient(await signedConsent(path, true), clientId);
   const connector = nativeConnector(options);
   try {
     if (includesClient(await privateJson(path), clientId)) return true;
@@ -254,7 +257,26 @@ async function privateJson(path: string, expectedStamp?: string): Promise<unknow
 // One pinned connector, owner and home for the lifetime of this server. Check both files on
 // every admission (including post-call); a cached grant must never mask revocation or key loss.
 let latestSequence = 0;
-async function signedConsent(path: string): Promise<unknown[]> {
+const CONSENT_REQUIRED = "Owner consent required";
+const SIGNED_CONSENT_REREAD_MS = [25, 50, 75] as const;
+// Desktop replaces the array and then its signature with two durable renames. A request landing
+// between them sees a torn pair: re-read briefly instead of answering a healthy Mac with 403.
+// A verified revocation is final at once, and nothing is admitted without a full verification.
+async function signedConsent(path: string, membership = false): Promise<unknown[]> {
+  if (!policyOwner || !connectorToken || !localMacId)
+    throw new Error("Missing private consent identity");
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await readSignedConsent(path, membership);
+    } catch (error) {
+      const wait = SIGNED_CONSENT_REREAD_MS[attempt];
+      if (wait === undefined || (error instanceof Error && error.message === CONSENT_REQUIRED))
+        throw error;
+      await NodeTimersPromises.setTimeout(wait);
+    }
+  }
+}
+async function readSignedConsent(path: string, membership: boolean): Promise<unknown[]> {
   if (!policyOwner || !connectorToken || !localMacId)
     throw new Error("Missing private consent identity");
   const [directory, file, signature] = await Promise.all([
@@ -313,8 +335,11 @@ async function signedConsent(path: string): Promise<unknown[]> {
   )
     throw new Error("Invalid signed consent");
   latestSequence = body.sequence;
-  if (body.revoked !== false || body.consentGranted !== true || body.expiresAt <= Date.now())
-    throw new Error("Owner consent required");
+  if (
+    !membership &&
+    (body.revoked !== false || body.consentGranted !== true || body.expiresAt <= Date.now())
+  )
+    throw new Error(CONSENT_REQUIRED);
   return rows;
 }
 

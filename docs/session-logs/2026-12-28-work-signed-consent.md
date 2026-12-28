@@ -28,3 +28,21 @@ throwing stub, never called in these suites. Web dependencies predate the lockfi
 (`gt-react` samsara.15 versus .21); the combined web check failed and the code-mode
 gate reported 265/285 on both stock and fork, zero regressions, no browser cases run.
 Repeat on the locked dependency set before release.
+
+## Review pass (same day, one stacked commit)
+
+Two defects in signed mode, both fixed in `forwardAdmission.ts`:
+
+- With no grants Desktop signs an empty, not-granted list. The membership lookup treated
+  that as an error, so OAuth approval for an ordinary (non-native) client answered 403 on
+  any Mac without a Connect grant. Membership now needs only an authentic list; a listed
+  client under a revoked signature is still refused, and nothing is admitted on it.
+- Desktop replaces the array and then its signature with two durable renames. A request
+  between them saw a torn pair and got 403, the same misclassification fixed for the
+  connector path in `6e1bb61bda`. The pair is now re-read after 25, 50 and 75 ms. A
+  verified revocation is never retried.
+
+`McpHttpServer.nativeConsent.test.ts` covers both; the torn-pair case fails on the
+previous commit (403) and passes here. Same offline limits as above: the missing
+`unicode-segmenter` import was resolved with a temporary untracked stub, removed after
+the run.
