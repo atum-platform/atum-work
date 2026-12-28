@@ -162,26 +162,29 @@ describe("ProviderRegistry boot freshness", () => {
         yield* Effect.gen(function* () {
           const registry = yield* ProviderRegistry.ProviderRegistry;
 
+          const readFreshness = (provider: unknown) =>
+            (provider as { readonly freshness?: string } | undefined)?.freshness;
+
           // Immediately after boot, cached snapshot is served with freshness: "cached"
           const booted = yield* registry.getProviders;
           expect(booted).toHaveLength(1);
           expect(booted[0]?.status).toBe("ready");
           expect(booted[0]?.version).toBe("1.2.3");
-          expect(booted[0]?.freshness).toBe("cached");
+          expect(readFreshness(booted[0])).toBe("cached");
 
           // After background refreshProviders completes, freshness transitions to "live"
           const refreshed = yield* registry.refresh();
           expect(refreshed).toHaveLength(1);
           expect(refreshed[0]?.version).toBe("1.2.4");
-          expect(refreshed[0]?.freshness).toBe("live");
+          expect(readFreshness(refreshed[0])).toBe("live");
 
           const afterRefresh = yield* registry.getProviders;
-          expect(afterRefresh[0]?.freshness).toBe("live");
+          expect(readFreshness(afterRefresh[0])).toBe("live");
 
           // Persisted disk cache strips freshness so on-disk format stays backward-compatible
           const persisted = yield* readProviderStatusCache(cachePath);
           expect(persisted?.version).toBe("1.2.4");
-          expect(persisted?.freshness).toBeUndefined();
+          expect(readFreshness(persisted)).toBeUndefined();
         }).pipe(Effect.provide(built));
       }).pipe(Effect.scoped),
   );

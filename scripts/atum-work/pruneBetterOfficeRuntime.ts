@@ -6,6 +6,7 @@ const NON_RUNTIME_NODE_MODULES_SUFFIXES = [
   ".d.ts",
   ".d.mts",
   ".d.cts",
+  ".ts",
   ".map",
   ".c",
   ".cc",
@@ -15,6 +16,8 @@ const NON_RUNTIME_NODE_MODULES_SUFFIXES = [
   ".gyp",
   ".gypi",
 ] as const;
+// Safe top-level package directories that never contain runtime code.
+const PRUNABLE_PACKAGE_TOP_DIRS = new Set(["test", "tests", "__tests__", "docs", "examples"]);
 // Playwright installs Markdown skills and references at runtime. Prune only known package docs.
 const NON_RUNTIME_DOC = /^(?:readme|changelog|history|contributing)\.(?:md|markdown)$/iu;
 
@@ -30,17 +33,24 @@ export const ATUM_WORK_SLIM_OMITTED_EXTERNALS = [
   "commander",
   "wicked-good-xpath",
   "@clerk/electron-passkeys",
+  "node-addon-api",
 ] as const;
 
 // macOS uses Koffi for speech and ffi-rs for CheckoutCloner's clonefile(2).
 const isForeignMacBinding = (name: string, arch?: "arm64" | "x64") => {
-  const koffiKeep = arch ? `@koromix/koffi-darwin-${arch}` : "@koromix/koffi-darwin-";
-  const ffiKeep = arch ? `@yuuang/ffi-rs-darwin-${arch}` : "@yuuang/ffi-rs-darwin-";
-  const matchesKeep = (prefix: string) => (arch ? name === prefix : name.startsWith(prefix));
-  return (
-    (name.startsWith("@koromix/koffi-") && !matchesKeep(koffiKeep)) ||
-    (name.startsWith("@yuuang/ffi-rs-") && !matchesKeep(ffiKeep))
-  );
+  const matchesTarget = (prefix: string) =>
+    arch
+      ? name === `${prefix}darwin-${arch}` || name.startsWith(`${prefix}darwin-${arch}-`)
+      : name.startsWith(`${prefix}darwin-`);
+  const prefixes = [
+    "@koromix/koffi-",
+    "@yuuang/ffi-rs-",
+    "@cursor/sdk-",
+    "@transcribe-cpp/",
+    "@ff-labs/fff-bin-",
+    "@napi-rs/keyring-",
+  ] as const;
+  return prefixes.some((prefix) => name.startsWith(prefix) && !matchesTarget(prefix));
 };
 
 export interface FilterAtumWorkExternalsOptions {
@@ -92,13 +102,18 @@ export interface PruneServerDuplicatesOptions {
 
 /** Non-runtime package subtrees pruned from every staged CLI runtime archive. */
 const PRUNABLE_SUBTREES: ReadonlyArray<string> = [
-  // Playwright UI/dev bundles; coreBundle.js, utilsBundle.js, browsers.json, and skills/** stay intact.
+  // Playwright UI/dev/type bundles; coreBundle.js, utilsBundle.js, browsers.json, and skills/** stay intact.
+  "playwright-core/bin",
+  "playwright-core/types",
+  "playwright-core/lib/third_party",
   "playwright-core/lib/vite/traceViewer",
   "playwright-core/lib/vite/dashboard",
   "playwright-core/lib/vite/recorder",
   "playwright-core/lib/vite/htmlReport",
   // TypeScript sources shipped alongside compiled JS in zod (zod/v3 and zod/v4/locales stay for @cursor/sdk and zod runtime).
   "zod/src",
+  // Pure C++ compile-time headers (never required at runtime).
+  "node-addon-api",
   // Koffi C/C++ build headers & docs. Runtime JS lives in koffi/index.* -> koffi/src/koffi/index.* -> src/static.*.
   "koffi/vendor",
   "koffi/doc",
@@ -280,13 +295,60 @@ export async function pruneBetterOfficeServerDuplicates(
         await removeTree("node-pty/build");
       }
     }
+    // Prune foreign koffi prebuilt binaries (koffi/build/koffi/*) keeping only matching darwin arch.
+    const koffiBuildDir = NodePath.join(nodeModulesDir, "koffi", "build", "koffi");
+    if (await isDirectory(koffiBuildDir)) {
+      const keepKoffi = options.arch ? `darwin_${options.arch}` : "darwin_";
+      for (const entry of await NodeFSP.readdir(koffiBuildDir)) {
+        const keep = options.arch ? entry === keepKoffi : entry.startsWith(keepKoffi);
+        if (!keep) {
+          await removeTree(NodePath.posix.join("koffi/build/koffi", entry));
+        }
+      }
+    }
     if (options.atumWorkSlim) {
-      for (const scope of ["@yuuang", "@koromix"]) {
+      for (const scope of [
+        "@yuuang",
+        "@koromix",
+        "@cursor",
+        "@transcribe-cpp",
+        "@ff-labs",
+        "@napi-rs",
+      ]) {
         const dir = NodePath.join(nodeModulesDir, scope);
         if (!(await isDirectory(dir))) continue;
         for (const pkg of await NodeFSP.readdir(dir)) {
           const name = `${scope}/${pkg}`;
           if (isForeignMacBinding(name, options.arch)) await removeTree(name);
+        }
+      }
+    }
+  }
+
+  // Prune safe top-level test/docs/examples directories on staged packages (excluding playwright-core & @betteroffice).
+  for (const topEntry of await NodeFSP.readdir(nodeModulesDir, { withFileTypes: true })) {
+    if (!topEntry.isDirectory() || topEntry.isSymbolicLink()) continue;
+    const pkgRoots: Array<string> = [];
+    if (topEntry.name.startsWith("@")) {
+      if (topEntry.name === "@betteroffice") continue;
+      const scopePath = NodePath.join(nodeModulesDir, topEntry.name);
+      for (const scoped of await NodeFSP.readdir(scopePath, { withFileTypes: true })) {
+        if (scoped.isDirectory() && !scoped.isSymbolicLink()) {
+          pkgRoots.push(NodePath.posix.join(topEntry.name, scoped.name));
+        }
+      }
+    } else if (topEntry.name !== "playwright-core" && !topEntry.name.startsWith(".")) {
+      pkgRoots.push(topEntry.name);
+    }
+    for (const pkgRel of pkgRoots) {
+      const pkgDir = NodePath.join(nodeModulesDir, pkgRel);
+      for (const sub of await NodeFSP.readdir(pkgDir, { withFileTypes: true })) {
+        if (
+          sub.isDirectory() &&
+          !sub.isSymbolicLink() &&
+          PRUNABLE_PACKAGE_TOP_DIRS.has(sub.name.toLowerCase())
+        ) {
+          await removeTree(NodePath.posix.join(pkgRel, sub.name));
         }
       }
     }

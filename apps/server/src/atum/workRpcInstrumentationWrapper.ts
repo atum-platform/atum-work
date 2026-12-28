@@ -1,4 +1,4 @@
-import { WS_METHODS } from "@t3tools/contracts";
+import { WORK_WS_METHODS } from "@t3tools/shared/workRpc";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -7,14 +7,16 @@ import { rpcRequestDuration, rpcRequestsTotal, withMetrics } from "../observabil
 import * as RpcInstrumentation from "../observability/RpcInstrumentation.ts";
 
 export const WORK_RPC_AGGREGATES: Readonly<Record<string, string>> = {
-  [WS_METHODS.workPanelReport]: "orchestrationV2",
-  [WS_METHODS.workPanelSubscribe]: "orchestrationV2",
-  [WS_METHODS.workPanelBrokerConnect]: "orchestrationV2",
-  [WS_METHODS.workPanelBrokerUpdateOpenFiles]: "orchestrationV2",
-  [WS_METHODS.workPanelBrokerRespond]: "orchestrationV2",
-  [WS_METHODS.workFilesListHistory]: "workspace",
-  [WS_METHODS.workFilesRestoreHistory]: "workspace",
-  [WS_METHODS.workDesignEditGrant]: "workspace",
+  [WORK_WS_METHODS.workPanelReport]: "orchestrationV2",
+  [WORK_WS_METHODS.workPanelSubscribe]: "orchestrationV2",
+  [WORK_WS_METHODS.workPanelBrokerConnect]: "orchestrationV2",
+  [WORK_WS_METHODS.workPanelBrokerUpdateOpenFiles]: "orchestrationV2",
+  [WORK_WS_METHODS.workPanelBrokerRespond]: "orchestrationV2",
+  [WORK_WS_METHODS.workFilesListHistory]: "workspace",
+  [WORK_WS_METHODS.workFilesRestoreHistory]: "workspace",
+  [WORK_WS_METHODS.workDesignEditGrant]: "workspace",
+  [WORK_WS_METHODS.workEnvironmentCapabilities]: "server",
+  [WORK_WS_METHODS.workProvidersFreshness]: "server",
 };
 
 const RPC_SPAN_PREFIX = "ws.rpc";

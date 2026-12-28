@@ -33,6 +33,7 @@ import * as WorkPanelBroker from "../../../project/WorkPanelBroker.ts";
 import * as WorkPanelService from "../../../project/WorkPanelService.ts";
 import { sha256Hex } from "../../../project/workFilePaths.ts";
 import * as McpHttpServer from "../../McpHttpServer.ts";
+import { hiddenOutsideWorkThreads } from "../../../atum/mcpInvocationHelpers.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
 import { WorkToolView } from "../../WorkToolView.ts";
@@ -56,7 +57,7 @@ const makeScope = (
     providerSessionId: "provider-session-live-edit",
     providerInstanceId: ProviderInstanceId.make("codex"),
     workPresentation: true,
-  },
+  } as McpInvocationContext.McpThreadCaller,
   client: undefined,
   capabilities: new Set(["orchestration"]),
   issuedAt: 1,
@@ -349,10 +350,10 @@ describe("work_live_edit MCP bridge (W3a Docs studio)", () => {
 
           // EnabledWhen predicate must hide work_live_edit in Code-mode threads and reveal it in Work threads.
           const enabledWhen = Context.getOrUndefined(entry!.annotations, McpSchema.EnabledWhen);
-          expect(enabledWhen).toBe(McpInvocationContext.hiddenOutsideWorkThreads);
+          expect(enabledWhen).toBe(hiddenOutsideWorkThreads);
 
           const enabledInCode = yield* Effect.sync(() =>
-            McpInvocationContext.hiddenOutsideWorkThreads(),
+            hiddenOutsideWorkThreads(),
           ).pipe(
             Effect.provideService(
               McpInvocationContext.McpInvocationContext,
@@ -362,14 +363,14 @@ describe("work_live_edit MCP bridge (W3a Docs studio)", () => {
                   providerSessionId: "code-session",
                   providerInstanceId: ProviderInstanceId.make("codex"),
                   workPresentation: false,
-                },
+                } as McpInvocationContext.McpThreadCaller,
               }),
             ),
           );
           expect(enabledInCode).toBe(false);
 
           const enabledInWork = yield* Effect.sync(() =>
-            McpInvocationContext.hiddenOutsideWorkThreads(),
+            hiddenOutsideWorkThreads(),
           ).pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, makeScope()));
           expect(enabledInWork).toBe(true);
 
@@ -388,7 +389,7 @@ describe("work_live_edit MCP bridge (W3a Docs studio)", () => {
                     providerSessionId: "code-session",
                     providerInstanceId: ProviderInstanceId.make("codex"),
                     workPresentation: false,
-                  },
+                  } as McpInvocationContext.McpThreadCaller,
                 }),
               ),
               Effect.flip,

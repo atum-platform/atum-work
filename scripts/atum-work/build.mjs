@@ -185,7 +185,7 @@ try {
   assertProviderIdentity(repo);
 
   run(process.execPath, [
-    "scripts/build-cli-archive.ts",
+    "scripts/atum-work/build-work-archive.ts",
     "--platform",
     "mac",
     "--arch",

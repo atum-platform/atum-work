@@ -22,6 +22,7 @@ import * as EventSink from "../../../orchestration-v2/EventSink.ts";
 import * as ProjectStore from "../../../orchestration-v2/ProjectStore.ts";
 import * as HostResources from "../../../resourceTelemetry/HostResources.ts";
 import * as NativeTelemetryClient from "../../../resourceTelemetry/NativeTelemetryClient.ts";
+import { hiddenFromWorkThreads } from "../../../atum/mcpInvocationHelpers.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpSignInNotices from "../../McpSignInNotices.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -159,7 +160,7 @@ const layerEnvironment = (
 
 it.effect("t3_mcp_server_update denies live full-access Work threads and hides the tool", () =>
   Effect.gen(function* () {
-    expect(McpInvocationContext.hiddenFromWorkThreads()).toBe(false);
+    expect(hiddenFromWorkThreads()).toBe(false);
     const toolkit = yield* EnvironmentToolkit;
     const globalResult = yield* toolkit
       .handle("t3_mcp_server_update", {
@@ -188,7 +189,7 @@ it.effect("t3_mcp_server_update denies live full-access Work threads and hides t
 
 it.effect("t3_mcp_server_update denies managedWork sessions even without workPresentation", () =>
   Effect.gen(function* () {
-    expect(McpInvocationContext.hiddenFromWorkThreads()).toBe(false);
+    expect(hiddenFromWorkThreads()).toBe(false);
     const toolkit = yield* EnvironmentToolkit;
     const result = yield* toolkit
       .handle("t3_mcp_server_update", {

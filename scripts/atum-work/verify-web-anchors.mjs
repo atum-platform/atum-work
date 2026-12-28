@@ -4,7 +4,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import { TRANSFORM_PATCHES } from "../../apps/web/vite/atumWorkPatches.mjs";
+import { TRANSFORM_PATCHES, TRANSFORM_REPO_PATCHES } from "../../apps/web/vite/atumWorkPatches.mjs";
 import { planBrand, readBrandMap } from "./brand.mjs";
 
 const repo = NodePath.resolve(import.meta.dirname, "../..");
@@ -61,10 +61,22 @@ const failures = [];
 let totalFiles = 0;
 let totalAnchors = 0;
 
-for (const [relFile, patches] of Object.entries(TRANSFORM_PATCHES)) {
+const allPatchEntries = [
+  ...Object.entries(TRANSFORM_PATCHES).map(([relFile, patches]) => ({
+    label: relFile,
+    repoRelPath: `apps/web/src/${relFile}`,
+    patches,
+  })),
+  ...Object.entries(TRANSFORM_REPO_PATCHES).map(([repoRelPath, patches]) => ({
+    label: repoRelPath,
+    repoRelPath,
+    patches,
+  })),
+];
+
+for (const { label: relFile, repoRelPath, patches } of allPatchEntries) {
   totalFiles += 1;
   totalAnchors += patches.length;
-  const repoRelPath = `apps/web/src/${relFile}`;
   const absPath = NodePath.join(repo, repoRelPath);
 
   let stockContent;

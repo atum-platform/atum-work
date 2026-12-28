@@ -1,11 +1,8 @@
 import {
-  AuthAccessReadScope,
   AuthAccessTokenType,
   AuthAccessWriteScope,
   AuthMcpClientAccess,
   AuthOrchestrationOperateScope,
-  AuthOrchestrationReadScope,
-  AuthRelayReadScope,
   AuthAdministrativeClientScopes,
   AuthStandardClientScopes,
   type AuthAccessTokenResult,
@@ -17,7 +14,7 @@ import {
   type AuthEnvironmentScope,
   type AuthPairingLink,
   type AuthPairingCredentialResult,
-  AuthSessionId,
+  type AuthSessionId,
   type AuthSessionState,
   authScopeResponse,
   type ServerAuthDescriptor,
@@ -30,13 +27,10 @@ import {
   type EnvironmentAuthCredentialFailureReason as EnvironmentAuthCredentialFailureReasonType,
   mcpClientScopes,
 } from "@t3tools/contracts";
-import { isValidDesktopBootstrapToken } from "@t3tools/shared/desktopBootstrapToken";
 import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
 import { encodeOAuthScope } from "@t3tools/shared/oauthScope";
-import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
-import * as Mac from "effect/crypto/Mac";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -60,52 +54,16 @@ import { DESKTOP_RENDERER_ORIGINS } from "../httpCors.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedLimits from "../policy/managedLimits.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
-import { getActiveCompanyMode } from "../atum/company/companyMode.ts";
-import * as DesktopPeerAuthority from "../atum/desktopPeer/authority.ts";
-import { fenceRequest } from "../atum/desktopPeer/gate.ts";
-import {
-  DESKTOP_PEER_PAIRING_SUBJECT,
-  DesktopPeerUnavailableError,
-  type DesktopPeerAction,
-} from "../atum/desktopPeer/protocol.ts";
-import {
-  AtumPendingDesktopPeerGrantId,
-  DesktopPeerSessionManager,
-  wrapSessionStoreForAtum,
-} from "../atum/desktopPeer/sessionStoreWrapper.ts";
-import { AtumMcpExchangeConsentHook } from "../atum/mcpOAuthConsentWrapper.ts";
-import {
-  isCompanyDisallowedRemoteSubject,
-  isCompanyLocalLoopbackHttpRequest,
-} from "../atum/company/companyRemoteSurface.ts";
 import {
   MCP_APPROVAL_SUBJECT_PREFIX,
   PEER_LINK_PAIRING_SUBJECT_PREFIX,
 } from "../persistence/AuthPairingLinks.ts";
 import { requestUrl } from "../requestUrl.ts";
-import { isDirectLoopbackRequest } from "../atum/directLoopback.ts";
 
 const DEFAULT_SESSION_SUBJECT = "cli-issued-session";
 export const INTERNAL_ADMINISTRATIVE_BOOTSTRAP_SUBJECT = "administrative-bootstrap";
 /** Sessions and pairing links T3 Connect minted for a device signed in to the linked account. */
 export const CLOUD_CONNECT_SUBJECT = "cloud-connect";
-/** Direct loopback Desktop Main principal authenticated via desktopBootstrapToken/Secret. */
-export const DESKTOP_BOOTSTRAP_LOOPBACK_SUBJECT = "desktop-bootstrap-loopback";
-const DESKTOP_BOOTSTRAP_LOOPBACK_SESSION_ID = AuthSessionId.make("desktop-bootstrap-loopback");
-const DESKTOP_BOOTSTRAP_LOOPBACK_SCOPES: ReadonlyArray<AuthEnvironmentScope> = [
-  AuthOrchestrationReadScope,
-  AuthRelayReadScope,
-  AuthAccessReadScope,
-];
-
-// Company sockets represent the local host. A loopback address alone cannot establish
-// that provenance for a paired device, a CLI-issued token or an unfamiliar subject.
-export const isCompanyHostSessionSubject = (subject: string): boolean =>
-  subject === "desktop-bootstrap" ||
-  subject === DESKTOP_BOOTSTRAP_LOOPBACK_SUBJECT ||
-  subject === INTERNAL_ADMINISTRATIVE_BOOTSTRAP_SUBJECT ||
-  subject === "reusable-dev-token" ||
-  subject === "reusable-dev-token-child";
 
 export interface IssuedPairingLink {
   readonly id: string;
@@ -141,7 +99,6 @@ const RENEWABLE_SESSION_WINDOW = Duration.days(30);
 const PAIRING_LINK_SUBJECT = "one-time-token";
 
 export interface McpClientSession {
-  readonly nativeForwardConsent?: string;
   readonly sessionId: AuthSessionId;
   readonly label: string;
   readonly access: AuthMcpClientAccess;
@@ -901,92 +858,12 @@ export const make = Effect.gen(function* () {
   const policy = yield* EnvironmentAuthPolicy.EnvironmentAuthPolicy;
   const bootstrapCredentials = yield* PairingGrantStore.PairingGrantStore;
   const sessions = yield* SessionStore.SessionStore;
-  const desktopPeerSessions = yield* DesktopPeerSessionManager;
-  const desktopPeers = yield* DesktopPeerAuthority.DesktopPeerAuthority;
   const secretStore = yield* ServerSecretStore.ServerSecretStore;
   const digest = yield* Digest.Digest;
-  const mac = yield* Mac.Mac;
   const descriptor = yield* policy.getDescriptor();
   const config = yield* ServerConfig.ServerConfig;
   const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
-  const companyModeActive = yield* getActiveCompanyMode;
   const devAuth = resolveReusableDevAuth(config);
-
-  const utf8Encoder = new TextEncoder();
-  const isValidLoopbackDesktopBootstrap = (
-    request: HttpServerRequest.HttpServerRequest,
-    presentedToken: string,
-  ): Effect.Effect<boolean> => {
-    if (!isDirectLoopbackRequest(request) || presentedToken.length === 0) {
-      return Effect.succeed(false);
-    }
-    const secret = config.desktopBootstrapSecret;
-    if (secret !== undefined) {
-      return Clock.currentTimeMillis.pipe(
-        Effect.flatMap((nowMs) =>
-          isValidDesktopBootstrapToken(secret, presentedToken, nowMs).pipe(
-            Effect.provideService(Mac.Mac, mac),
-          ),
-        ),
-      );
-    }
-    const staticToken = config.desktopBootstrapToken;
-    if (staticToken === undefined || staticToken.length === 0) {
-      return Effect.succeed(false);
-    }
-    return Effect.succeed(
-      Mac.timingSafeEqual(utf8Encoder.encode(staticToken), utf8Encoder.encode(presentedToken)),
-    );
-  };
-
-  const requireDesktopPeer = Effect.fnUntraced(function* (
-    ref: DesktopPeerAuthority.DesktopPeerRef,
-    action: DesktopPeerAction,
-  ) {
-    const admission = yield* desktopPeerSessions.admitDesktopPeer(ref, action);
-    switch (admission.status) {
-      case "current":
-        return;
-      case "revoked":
-        return yield* new ServerAuthInvalidCredentialError({
-          diagnostic: `Desktop peer access was removed (${admission.reason}).`,
-          credentialFailureReason: "session_revoked",
-        });
-      case "denied":
-        return yield* new ServerAuthInvalidCredentialError({
-          diagnostic: "This Mac's Desktop does not let this peer in.",
-        });
-      // An outage has removed nobody, so the peer keeps its session and may try again.
-      case "unavailable":
-        return yield* new ServerAuthSessionCredentialValidationError({
-          cause: new DesktopPeerUnavailableError({}),
-        });
-    }
-  });
-
-  /** Asks Desktop before a peer's request runs, then gates what the request sends back. */
-  const gateDesktopPeer = Effect.fnUntraced(function* <S extends AuthenticatedSession>(
-    session: S,
-    request: HttpServerRequest.HttpServerRequest,
-    action: "http" | "ws",
-  ) {
-    if (session.subject !== DESKTOP_PEER_PAIRING_SUBJECT) return session;
-    const ref = { sessionId: session.sessionId };
-    yield* requireDesktopPeer(ref, action);
-    yield* fenceRequest(request, (next) => desktopPeerSessions.admitDesktopPeer(ref, next));
-    return session;
-  });
-
-  /** The peer grant about to be spent, once Desktop still stands by it. */
-  const admitDesktopPeerGrant = Effect.fnUntraced(function* (credential: string) {
-    const grantId = yield* desktopPeers
-      .grantOfCredential(credential)
-      .pipe(
-        Effect.mapError((cause) => new ServerAuthBootstrapCredentialValidationError({ cause })),
-      );
-    if (grantId !== undefined) yield* requireDesktopPeer({ grantId }, "redeem");
-    return grantId;
-  });
 
   const authenticateToken = (
     token: string,
@@ -1006,22 +883,6 @@ export const make = Effect.gen(function* () {
       ),
       mapSessionVerificationErrors,
       Effect.flatMap(rejectMcpClientAudience),
-      Effect.flatMap((session) => {
-        if (companyModeActive !== null) {
-          if (
-            isCompanyDisallowedRemoteSubject(session.subject) ||
-            (session.client.ipAddress !== undefined &&
-              !isLocalLoopbackHost(session.client.ipAddress))
-          ) {
-            return Effect.fail(
-              new ServerAuthInvalidCredentialError({
-                diagnostic: "Remote client sessions are not accepted in company mode.",
-              }),
-            );
-          }
-        }
-        return Effect.succeed(session);
-      }),
       Effect.map((session) => ({
         sessionId: session.sessionId,
         subject: session.subject,
@@ -1055,30 +916,9 @@ export const make = Effect.gen(function* () {
     ...config.devAllowedOrigins,
   ]);
 
-  const isLoopbackDesktopBootstrapAllowedHttpRoute = (
-    request: HttpServerRequest.HttpServerRequest,
-  ): boolean => {
-    if (request.method !== "GET") return false;
-    const url = requestUrl(request);
-    if (Option.isNone(url)) return false;
-    return (
-      url.value.pathname === "/api/connect/link-state" ||
-      url.value.pathname === "/api/auth/sessions"
-    );
-  };
-
   const authenticateRequest = (
     request: HttpServerRequest.HttpServerRequest,
-    options?: { readonly allowLoopbackBootstrap?: boolean },
   ): Effect.Effect<AuthenticatedSession, ServerAuthCredentialError | ServerAuthInternalError> => {
-    if (companyModeActive !== null && !isCompanyLocalLoopbackHttpRequest(request)) {
-      return Effect.fail(
-        new ServerAuthInvalidCredentialError({
-          diagnostic: "Remote native sessions are not accepted in company mode.",
-        }),
-      );
-    }
-    const allowLoopbackBootstrap = options?.allowLoopbackBootstrap === true;
     const dpopToken = parseDpopToken(request);
     const credential = resolveRequestCredential(request);
     if (!credential?.token) {
@@ -1095,23 +935,6 @@ export const make = Effect.gen(function* () {
       );
     }
     return authenticateToken(credential.token).pipe(
-      Effect.catchTags({
-        ServerAuthInvalidCredentialError: (error) =>
-          allowLoopbackBootstrap && credential.source === "bearer" && dpopToken === null
-            ? isValidLoopbackDesktopBootstrap(request, credential.token).pipe(
-                Effect.flatMap((matched) =>
-                  matched
-                    ? Effect.succeed<AuthenticatedSession>({
-                        sessionId: DESKTOP_BOOTSTRAP_LOOPBACK_SESSION_ID,
-                        subject: DESKTOP_BOOTSTRAP_LOOPBACK_SUBJECT,
-                        method: "bearer-access-token",
-                        scopes: DESKTOP_BOOTSTRAP_LOOPBACK_SCOPES,
-                      })
-                    : Effect.fail(error),
-                ),
-              )
-            : Effect.fail(error),
-      }),
       Effect.flatMap((session) => {
         if (session.proofKeyThumbprint) {
           if (!dpopToken || dpopToken !== credential.token) {
@@ -1147,7 +970,6 @@ export const make = Effect.gen(function* () {
 
   const getSessionState: EnvironmentAuth["Service"]["getSessionState"] = (request) =>
     authenticateRequest(request).pipe(
-      Effect.flatMap((session) => gateDesktopPeer(session, request, "http")),
       Effect.map(
         (session) =>
           ({
@@ -1223,20 +1045,9 @@ export const make = Effect.gen(function* () {
             Effect.catchIf(SessionStore.isSessionCredentialInvalidError, () => Effect.void),
             Effect.mapError((cause) => new ServerAuthSessionCredentialValidationError({ cause })),
           );
-    const desktopPeerGrantId = yield* admitDesktopPeerGrant(credential);
     const grant = yield* bootstrapCredentials
       .consume(credential)
       .pipe(Effect.mapError(toBootstrapExchangeError));
-    if (
-      companyModeActive !== null &&
-      (isCompanyDisallowedRemoteSubject(grant.subject) ||
-        (requestMetadata.ipAddress !== undefined &&
-          !isLocalLoopbackHost(requestMetadata.ipAddress)))
-    ) {
-      return yield* new ServerAuthInvalidCredentialError({
-        diagnostic: "Remote client sessions cannot be minted in company mode.",
-      });
-    }
     const session = yield* issueUnlessOthersRevokedSince(
       revocationsAtStart,
       sessions
@@ -1252,10 +1063,7 @@ export const make = Effect.gen(function* () {
             ...(grant.label ? { label: grant.label } : {}),
           },
         })
-        .pipe(
-          Effect.provideService(AtumPendingDesktopPeerGrantId, desktopPeerGrantId),
-          Effect.mapError((cause) => new ServerAuthAuthenticatedSessionIssueError({ cause })),
-        ),
+        .pipe(Effect.mapError((cause) => new ServerAuthAuthenticatedSessionIssueError({ cause }))),
     );
     return {
       response: {
@@ -1367,7 +1175,7 @@ export const make = Effect.gen(function* () {
 
   const exchangeBootstrapCredentialForAccessToken: EnvironmentAuth["Service"]["exchangeBootstrapCredentialForAccessToken"] =
     (credential, requestedScopes, requestMetadata, input) => {
-      const exchangeSince = (revocationsAtStart: number, desktopPeerGrantId: string | undefined) =>
+      const exchangeSince = (revocationsAtStart: number) =>
         resolveBootstrapGrant(credential, {
           ...input,
           requestMetadata,
@@ -1384,16 +1192,6 @@ export const make = Effect.gen(function* () {
           ),
           Effect.flatMap((grant) =>
             Effect.gen(function* () {
-              if (
-                companyModeActive !== null &&
-                (isCompanyDisallowedRemoteSubject(grant.subject) ||
-                  (requestMetadata.ipAddress !== undefined &&
-                    !isLocalLoopbackHost(requestMetadata.ipAddress)))
-              ) {
-                return yield* new ServerAuthInvalidCredentialError({
-                  diagnostic: "Remote client sessions cannot be minted in company mode.",
-                });
-              }
               const grantedScopes =
                 requestedScopes === undefined
                   ? grant.scopes
@@ -1401,14 +1199,12 @@ export const make = Effect.gen(function* () {
               if (grantedScopes.length === 0) {
                 return yield* new ServerAuthScopeNotGrantedError({});
               }
-              // Pairing links and Atum Desktop peer exchanges renew on a 30-day sliding window when
-              // bound to a DPoP key. T3 Connect, CLI, desktop and other peer sessions keep their
-              // own lifetimes, so unlinking Connect or rotating a credential still cuts off.
+              // Only plain pairing links renew. T3 Connect, CLI, desktop and peer sessions keep
+              // their own lifetimes, so unlinking Connect or rotating a credential still cuts off.
               const renewable =
                 input?.proofKeyThumbprint !== undefined &&
                 grant.method === "one-time-token" &&
-                (grant.subject === PAIRING_LINK_SUBJECT ||
-                  grant.subject === DESKTOP_PEER_PAIRING_SUBJECT);
+                grant.subject === PAIRING_LINK_SUBJECT;
               if (renewable && input?.consumeProof !== undefined) {
                 yield* input.consumeProof;
               }
@@ -1431,7 +1227,6 @@ export const make = Effect.gen(function* () {
                   },
                 })
                 .pipe(
-                  Effect.provideService(AtumPendingDesktopPeerGrantId, desktopPeerGrantId),
                   Effect.mapError(
                     (cause) => new ServerAuthAuthenticatedAccessTokenIssueError({ cause }),
                   ),
@@ -1447,12 +1242,7 @@ export const make = Effect.gen(function* () {
             input?.proofKeyThumbprint ? connectTrustLock.withPermits(1)(exchange) : exchange,
         );
       return Ref.get(otherSessionRevocations).pipe(
-        Effect.flatMap((revocationsAtStart) =>
-          // Asked before the exchange takes the trust lock, which a slow Desktop must not hold.
-          admitDesktopPeerGrant(credential).pipe(
-            Effect.flatMap((grantId) => exchangeSince(revocationsAtStart, grantId)),
-          ),
-        ),
+        Effect.flatMap(exchangeSince),
         Effect.withSpan("EnvironmentAuth.exchangeBootstrapCredentialForAccessToken"),
       );
     };
@@ -1494,10 +1284,7 @@ export const make = Effect.gen(function* () {
     "EnvironmentAuth.createPairingLink",
   )(function* (input) {
     // The startup link is for a browser on this machine; every other link lets a device pair.
-    if (
-      input?.purpose !== "startup" &&
-      (companyModeActive !== null || !ManagedLimits.allowsRemoteClients(managedPolicy))
-    ) {
+    if (input?.purpose !== "startup" && !ManagedLimits.allowsRemoteClients(managedPolicy)) {
       return yield* ManagedLimits.refuseRemoteClients(
         managedPolicy,
         "so this server cannot create pairing links",
@@ -1553,12 +1340,6 @@ export const make = Effect.gen(function* () {
     proofKeyThumbprint,
     requireApproval,
   }: Parameters<EnvironmentAuth["Service"]["issueConnectCredential"]>[0]) {
-    if (companyModeActive !== null) {
-      return yield* ManagedLimits.refuseRemoteClients(
-        managedPolicy,
-        "so this server cannot issue T3 Connect client credentials in company mode",
-      );
-    }
     const mustWait =
       requireApproval &&
       !(yield* bootstrapCredentials
@@ -1587,13 +1368,11 @@ export const make = Effect.gen(function* () {
   const approveConnectDevice: EnvironmentAuth["Service"]["approveConnectDevice"] = (
     pairingLinkId,
   ) =>
-    companyModeActive !== null
-      ? Effect.succeed(false)
-      : bootstrapCredentials.approveConnectRequest(pairingLinkId).pipe(
-          connectTrustLock.withPermits(1),
-          Effect.mapError((cause) => new ServerAuthConnectDevicesError({ cause })),
-          Effect.withSpan("EnvironmentAuth.approveConnectDevice"),
-        );
+    bootstrapCredentials.approveConnectRequest(pairingLinkId).pipe(
+      connectTrustLock.withPermits(1),
+      Effect.mapError((cause) => new ServerAuthConnectDevicesError({ cause })),
+      Effect.withSpan("EnvironmentAuth.approveConnectDevice"),
+    );
 
   const connectRequestsShowingCode: EnvironmentAuth["Service"]["connectRequestsShowingCode"] =
     Effect.fn("EnvironmentAuth.connectRequestsShowingCode")(function* (verificationCode) {
@@ -1842,20 +1621,10 @@ export const make = Effect.gen(function* () {
   const authenticateHttpRequest: EnvironmentAuth["Service"]["authenticateHttpRequest"] = (
     request,
   ) =>
-    authenticateRequest(request, {
-      allowLoopbackBootstrap: isLoopbackDesktopBootstrapAllowedHttpRoute(request),
-    }).pipe(
-      Effect.flatMap((session) => gateDesktopPeer(session, request, "http")),
-      Effect.withSpan("EnvironmentAuth.authenticateHttpRequest"),
-    );
+    authenticateRequest(request).pipe(Effect.withSpan("EnvironmentAuth.authenticateHttpRequest"));
 
   const authenticateWebSocketUpgrade: EnvironmentAuth["Service"]["authenticateWebSocketUpgrade"] =
     Effect.fn("EnvironmentAuth.authenticateWebSocketUpgrade")(function* (request, use) {
-      if (companyModeActive !== null && !isCompanyLocalLoopbackHttpRequest(request)) {
-        return yield* new ServerAuthInvalidCredentialError({
-          diagnostic: "Remote WebSocket sessions are not accepted in company mode.",
-        });
-      }
       const url = requestUrl(request);
       if (Option.isSome(url)) {
         const query = yield* decodeWebSocketUpgradeQuery(
@@ -1866,11 +1635,6 @@ export const make = Effect.gen(function* () {
           const session = yield* sessions
             .verifyWebSocketToken(websocketTicket)
             .pipe(mapSessionVerificationErrors, Effect.flatMap(rejectMcpClientAudience));
-          if (companyModeActive !== null && !isCompanyHostSessionSubject(session.subject)) {
-            return yield* new ServerAuthInvalidCredentialError({
-              diagnostic: "Remote client WebSocket sessions are not accepted in company mode.",
-            });
-          }
           if (session.audience !== undefined && session.audience !== use) {
             return yield* new ServerAuthInvalidCredentialError({
               diagnostic: `WebSocket ticket was issued for the ${session.audience} route.`,
@@ -1897,32 +1661,20 @@ export const make = Effect.gen(function* () {
               Effect.provideService(Digest.Digest, digest),
             );
           }
-          return yield* gateDesktopPeer(
-            {
-              sessionId: session.sessionId,
-              subject: session.subject,
-              method: session.method,
-              scopes: session.scopes,
-              ...(session.proofKeyThumbprint
-                ? { proofKeyThumbprint: session.proofKeyThumbprint }
-                : {}),
-              ...(session.expiresAt ? { expiresAt: session.expiresAt } : {}),
-            },
-            request,
-            "ws",
-          );
+          return {
+            sessionId: session.sessionId,
+            subject: session.subject,
+            method: session.method,
+            scopes: session.scopes,
+            ...(session.proofKeyThumbprint
+              ? { proofKeyThumbprint: session.proofKeyThumbprint }
+              : {}),
+            ...(session.expiresAt ? { expiresAt: session.expiresAt } : {}),
+          };
         }
       }
 
-      const session = yield* authenticateRequest(request, {
-        allowLoopbackBootstrap: use === "rpc",
-      });
-      if (companyModeActive !== null && !isCompanyHostSessionSubject(session.subject)) {
-        return yield* new ServerAuthInvalidCredentialError({
-          diagnostic: "Remote client WebSocket sessions are not accepted in company mode.",
-        });
-      }
-      return yield* gateDesktopPeer(session, request, "ws");
+      return yield* authenticateRequest(request);
     });
 
   /** The expiry of a verified peer link session, moved out when this use finds it a step short. */
@@ -1950,13 +1702,6 @@ export const make = Effect.gen(function* () {
   });
 
   const authenticateMcpClient: EnvironmentAuth["Service"]["authenticateMcpClient"] = (request) => {
-    if (companyModeActive !== null) {
-      return Effect.fail(
-        new ServerAuthInvalidCredentialError({
-          diagnostic: "MCP client sessions are not served in company mode.",
-        }),
-      );
-    }
     const token = parseBearerToken(request);
     if (token === null) return Effect.fail(new ServerAuthMissingCredentialError({}));
     return sessions.verify(token).pipe(
@@ -1971,9 +1716,6 @@ export const make = Effect.gen(function* () {
           const client = {
             sessionId: session.sessionId,
             label: session.client.label ?? "MCP client",
-            ...(session.client.nativeForwardConsent
-              ? { nativeForwardConsent: session.client.nativeForwardConsent }
-              : {}),
             access: session.scopes.includes(AuthOrchestrationOperateScope)
               ? (session.runtimeModeCeiling ?? "approval-required")
               : "read-only",
@@ -2008,90 +1750,61 @@ export const make = Effect.gen(function* () {
     return yield* revokeSession(session.value.sessionId);
   });
 
-  const issueMcpClientSession: EnvironmentAuth["Service"]["issueMcpClientSession"] = (input) =>
-    Effect.gen(function* () {
-      const consentHook = yield* AtumMcpExchangeConsentHook;
-      const hookConsent = consentHook === undefined ? undefined : yield* consentHook();
-      const nativeForwardConsent = input.client.nativeForwardConsent ?? hookConsent;
-      const issue = sessions
-        .issue({
-          subject: MCP_CLIENT_SUBJECT,
-          method: "bearer-access-token",
-          scopes: mcpClientScopes(input.access),
-          ttl: MCP_CLIENT_SESSION_TTL,
-          ...(input.access === "read-only" ? {} : { runtimeModeCeiling: input.access }),
-          peerLink: input.peerLink,
-          client: {
-            ...input.client,
-            ...(nativeForwardConsent ? { nativeForwardConsent } : {}),
-            label: input.label,
-            deviceType: "bot",
-          },
-        })
-        .pipe(
-          Effect.map((issued) => ({
-            sessionId: issued.sessionId,
-            token: issued.token,
-            expiresAt: issued.expiresAt,
-          })),
-          Effect.mapError((cause) => new ServerAuthSessionTokenIssueError({ cause })),
-        );
-      return yield* input.approvedAtRevocationCount === undefined
+  const issueMcpClientSession: EnvironmentAuth["Service"]["issueMcpClientSession"] = (input) => {
+    const issue = sessions
+      .issue({
+        subject: MCP_CLIENT_SUBJECT,
+        method: "bearer-access-token",
+        scopes: mcpClientScopes(input.access),
+        ttl: MCP_CLIENT_SESSION_TTL,
+        ...(input.access === "read-only" ? {} : { runtimeModeCeiling: input.access }),
+        peerLink: input.peerLink,
+        client: { ...input.client, label: input.label, deviceType: "bot" },
+      })
+      .pipe(
+        Effect.map((issued) => ({
+          sessionId: issued.sessionId,
+          token: issued.token,
+          expiresAt: issued.expiresAt,
+        })),
+        Effect.mapError((cause) => new ServerAuthSessionTokenIssueError({ cause })),
+      );
+    return (
+      input.approvedAtRevocationCount === undefined
         ? issue
-        : issueUnlessOthersRevokedSince(input.approvedAtRevocationCount, issue);
-    }).pipe(Effect.withSpan("EnvironmentAuth.issueMcpClientSession"));
+        : issueUnlessOthersRevokedSince(input.approvedAtRevocationCount, issue)
+    ).pipe(Effect.withSpan("EnvironmentAuth.issueMcpClientSession"));
+  };
 
   const consumeMcpApprovalCode: EnvironmentAuth["Service"]["consumeMcpApprovalCode"] = (
     code,
     access,
     peerLink = false,
   ) =>
-    companyModeActive !== null
-      ? Effect.fail(new ServerAuthMcpApprovalCodeError({ reason: "unknown_or_used" }))
-      : // An MCP token would outlive the peer's checks, so a peer's code cannot approve one.
-        desktopPeers.grantOfCredential(code.trim()).pipe(
-          Effect.mapError((cause) => new ServerAuthBootstrapCredentialValidationError({ cause })),
-          Effect.flatMap((peerGrantId) =>
-            peerGrantId === undefined
-              ? resolveBootstrapGrant(code.trim(), {
-                  requiredScopes: mcpClientScopes(access),
-                  allowedSubject: `${peerLink ? PEER_LINK_PAIRING_SUBJECT_PREFIX : MCP_APPROVAL_SUBJECT_PREFIX}${access}`,
-                })
-              : Effect.fail(new ServerAuthInvalidCredentialError({})),
-          ),
-          Effect.catchTags({
-            ServerAuthInvalidCredentialError: () =>
-              Effect.fail(new ServerAuthMcpApprovalCodeError({ reason: "unknown_or_used" })),
-            ServerAuthConnectApprovalPendingError: () =>
-              Effect.fail(new ServerAuthMcpApprovalCodeError({ reason: "unknown_or_used" })),
-            ServerAuthScopeNotGrantedError: () =>
-              Effect.fail(new ServerAuthMcpApprovalCodeError({ reason: "insufficient_scope" })),
-          }),
-          Effect.flatMap((grant) =>
-            grant.method !== "one-time-token" && grant.method !== "reusable-dev-token"
-              ? Effect.fail(new ServerAuthMcpApprovalCodeError({ reason: "not_a_pairing_code" }))
-              : Effect.succeed(mcpApprovalLevel(grant.subject) ?? access),
-          ),
-          Effect.withSpan("EnvironmentAuth.consumeMcpApprovalCode"),
-        );
+    resolveBootstrapGrant(code.trim(), {
+      requiredScopes: mcpClientScopes(access),
+      allowedSubject: `${peerLink ? PEER_LINK_PAIRING_SUBJECT_PREFIX : MCP_APPROVAL_SUBJECT_PREFIX}${access}`,
+    }).pipe(
+      Effect.catchTags({
+        ServerAuthInvalidCredentialError: () =>
+          Effect.fail(new ServerAuthMcpApprovalCodeError({ reason: "unknown_or_used" })),
+        ServerAuthConnectApprovalPendingError: () =>
+          Effect.fail(new ServerAuthMcpApprovalCodeError({ reason: "unknown_or_used" })),
+        ServerAuthScopeNotGrantedError: () =>
+          Effect.fail(new ServerAuthMcpApprovalCodeError({ reason: "insufficient_scope" })),
+      }),
+      Effect.flatMap((grant) =>
+        grant.method !== "one-time-token" && grant.method !== "reusable-dev-token"
+          ? Effect.fail(new ServerAuthMcpApprovalCodeError({ reason: "not_a_pairing_code" }))
+          : Effect.succeed(mcpApprovalLevel(grant.subject) ?? access),
+      ),
+      Effect.withSpan("EnvironmentAuth.consumeMcpApprovalCode"),
+    );
 
-  yield* revokePairedClientsThePolicyDisallows(
-    managedPolicy,
-    {
-      sessions,
-      pairingLinks: bootstrapCredentials,
-    },
-    { forceRevokeRemoteClients: companyModeActive !== null },
-  );
-  // Before anything is served: peers paired by an older version were never bound to a caller.
-  const unboundPeers = yield* desktopPeerSessions.revokeUnboundDesktopPeers({
-    all: companyModeActive !== null || managedPolicy.document !== undefined,
+  yield* revokePairedClientsThePolicyDisallows(managedPolicy, {
+    sessions,
+    pairingLinks: bootstrapCredentials,
   });
-  if (unboundPeers > 0) {
-    yield* Effect.logInfo("Ended desktop peer sessions without a verified binding.", {
-      sessions: unboundPeers,
-    });
-  }
 
   return EnvironmentAuth.of({
     getDescriptor: Effect.fn("EnvironmentAuth.getDescriptor")(function () {
@@ -2158,23 +1871,15 @@ const revokePairedClientsThePolicyDisallows = Effect.fn(
     readonly sessions: SessionStore.SessionStore["Service"];
     readonly pairingLinks: PairingGrantStore.PairingGrantStore["Service"];
   },
-  options?: { readonly forceRevokeRemoteClients?: boolean },
 ) {
-  const forceRemoteRevoke = options?.forceRevokeRemoteClients === true;
-  const remoteAllowed = !forceRemoteRevoke && ManagedLimits.allowsRemoteClients(policy);
+  const remoteAllowed = ManagedLimits.allowsRemoteClients(policy);
   const disallowed = new Set<string>();
   if (!remoteAllowed) disallowed.add(LINK_PAIRED_SUBJECTS.link);
-  if (forceRemoteRevoke || !ManagedLimits.allowsConnect(policy)) {
-    disallowed.add(LINK_PAIRED_SUBJECTS.connect);
-  }
+  if (!ManagedLimits.allowsConnect(policy)) disallowed.add(LINK_PAIRED_SUBJECTS.connect);
   if (disallowed.size === 0) return;
   const sessions = (yield* stores.sessions.listActive()).filter(
     (session) =>
       disallowed.has(session.subject) ||
-      (forceRemoteRevoke && isCompanyDisallowedRemoteSubject(session.subject)) ||
-      (forceRemoteRevoke &&
-        session.client.ipAddress !== undefined &&
-        !isLocalLoopbackHost(session.client.ipAddress)) ||
       // The startup link also pairs browsers on this machine; only a device elsewhere goes.
       (!remoteAllowed &&
         session.subject === INTERNAL_ADMINISTRATIVE_BOOTSTRAP_SUBJECT &&
@@ -2184,7 +1889,6 @@ const revokePairedClientsThePolicyDisallows = Effect.fn(
   const links = (yield* stores.pairingLinks.listActive()).filter(
     (link) =>
       disallowed.has(link.subject) ||
-      (forceRemoteRevoke && isCompanyDisallowedRemoteSubject(link.subject)) ||
       // Approval codes let an agent elsewhere sign in, as plain codes do.
       (!remoteAllowed && link.subject.startsWith(MCP_APPROVAL_SUBJECT_PREFIX)),
   );
@@ -2192,9 +1896,6 @@ const revokePairedClientsThePolicyDisallows = Effect.fn(
     discard: true,
   });
   yield* Effect.forEach(links, (link) => stores.pairingLinks.revoke(link.id), { discard: true });
-  if (forceRemoteRevoke) {
-    yield* stores.pairingLinks.revokeConnectDevicesExcept(null).pipe(Effect.ignore);
-  }
   if (sessions.length > 0 || links.length > 0) {
     yield* Effect.logInfo("Revoked clients the managed policy does not allow.", {
       sessions: sessions.length,
@@ -2205,7 +1906,7 @@ const revokePairedClientsThePolicyDisallows = Effect.fn(
 
 export const layer = Layer.effect(EnvironmentAuth, make).pipe(
   Layer.provideMerge(PairingGrantStore.layer),
-  Layer.provideMerge(wrapSessionStoreForAtum(SessionStore.layer)),
+  Layer.provideMerge(SessionStore.layer),
   Layer.provideMerge(EnvironmentAuthPolicy.layer),
 );
 

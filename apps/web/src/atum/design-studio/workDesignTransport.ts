@@ -3,7 +3,8 @@
  * with the exact bytes (and their hash) every edit is bound to (plan 6.3 G-2, G-5).
  */
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import { WS_METHODS, type EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts";
+import { WORK_WS_METHODS } from "@t3tools/shared/workRpc";
 import { createContext, useContext } from "react";
 
 import { appAtomRegistry } from "../../rpc/atomRegistry";
@@ -27,7 +28,7 @@ let command: ReturnType<typeof makeCommand> | undefined;
 function makeCommand() {
   return createWorkRpcCommand({
     label: "environment-data:work:design-edit-grant",
-    tag: WS_METHODS.workDesignEditGrant,
+    tag: WORK_WS_METHODS.workDesignEditGrant,
   });
 }
 

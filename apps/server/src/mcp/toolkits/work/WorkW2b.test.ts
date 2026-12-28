@@ -142,7 +142,7 @@ const makeScope = (
     providerSessionId: "provider-session-w2b",
     providerInstanceId: ProviderInstanceId.make("codex"),
     workPresentation: true,
-  },
+  } as McpInvocationContext.McpThreadCaller,
   client: undefined,
   capabilities: new Set(["orchestration"]),
   issuedAt: 1,
@@ -618,7 +618,7 @@ describe("W2b-Core Work MCP & BetterOffice Suite", () => {
                       providerSessionId: "s",
                       providerInstanceId: ProviderInstanceId.make("codex"),
                       workPresentation: false,
-                    },
+                    } as McpInvocationContext.McpThreadCaller,
                   }),
                 ),
                 Effect.flip,
@@ -933,7 +933,7 @@ describe("W2b-Core Work MCP & BetterOffice Suite", () => {
                       providerSessionId: "s",
                       providerInstanceId: ProviderInstanceId.make("codex"),
                       workPresentation: false,
-                    },
+                    } as McpInvocationContext.McpThreadCaller,
                   }),
                 ),
                 Effect.flip,
@@ -965,7 +965,9 @@ describe("W2b-Core Work MCP & BetterOffice Suite", () => {
               .pipe(
                 Effect.provideService(
                   McpInvocationContext.McpInvocationContext,
-                  makeScope({ toolAllowList: new Set(["work_panel_state"]) }),
+                  makeScope({
+                    toolAllowList: new Set(["work_panel_state"]),
+                  } as Partial<McpInvocationContext.McpInvocationScope>),
                 ),
               );
             expect(allowListBlocked.isError).toBe(true);

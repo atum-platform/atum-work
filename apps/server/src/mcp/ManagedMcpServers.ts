@@ -5,6 +5,7 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
+import { layerWithManagedServers } from "../atum/managedMcpServers.ts";
 import * as ThreadMcpServers from "./ThreadMcpServers.ts";
 import { endpoint, token } from "./toolkits/atum/config.ts";
 
@@ -74,11 +75,9 @@ const threadServers = ThreadMcpServers.configure(process.env.T3CODE_THREAD_MCP_O
 
 export const layer =
   threadServers === undefined
-    ? McpProviderSessions.layerWithManagedServers(readAccountServers)
+    ? layerWithManagedServers(readAccountServers)
     : Layer.unwrap(
         ThreadMcpServers.ThreadMcpServers.pipe(
-          Effect.map((relay) =>
-            McpProviderSessions.layerWithManagedServers(readAccountServers, relay.read),
-          ),
+          Effect.map((relay) => layerWithManagedServers(readAccountServers, relay.read)),
         ),
       ).pipe(Layer.provideMerge(threadServers));

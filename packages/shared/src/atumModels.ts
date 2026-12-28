@@ -93,3 +93,23 @@ export function projectAtumModels(
     .sort((left, right) => left.rank - right.rank)
     .map(({ model }) => model);
 }
+
+/**
+ * Reads Atum's `showInPicker` flag from a provider instance config, checking both the nested
+ * `config.showInPicker` (upstream-compatible) and top-level `showInPicker` (legacy/tests).
+ */
+export function readAtumShowInPicker(
+  instance: { readonly config?: unknown; readonly showInPicker?: unknown } | null | undefined,
+): boolean | undefined {
+  if (!instance) return undefined;
+  if (typeof instance.showInPicker === "boolean") return instance.showInPicker;
+  const config = instance.config;
+  if (
+    typeof config === "object" &&
+    config !== null &&
+    typeof (config as { readonly showInPicker?: unknown }).showInPicker === "boolean"
+  ) {
+    return (config as { readonly showInPicker: boolean }).showInPicker;
+  }
+  return undefined;
+}

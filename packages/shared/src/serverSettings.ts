@@ -68,19 +68,7 @@ const TEXT_GENERATION_FALLBACK_DRIVERS = [
 export function fallbackTextGenerationModelSelection(
   providerInstances: ServerSettings["providerInstances"],
   isEnabled: (instanceId: ProviderInstanceId, driver: ProviderDriverKind, model: string) => boolean,
-  options?: {
-    readonly defaultModelSelection?: ModelSelection | null;
-    /**
-     * Models a provider reports. A driver default that a catalog does not list (for example
-     * Big Pickle on a provider that only serves Atum models) is skipped, and the listed models
-     * become a second round of candidates after every driver default.
-     */
-    readonly listedModels?: (instanceId: ProviderInstanceId) => ReadonlyArray<string> | undefined;
-    /** Optional alias-aware catalog membership predicate for round-one and preferred candidates. */
-    readonly isModelListed?: (instanceId: ProviderInstanceId, model: string) => boolean;
-    /** Selections to try on their instance, ahead of its listed models, in the second round. */
-    readonly preferredModelSelections?: ReadonlyArray<ModelSelection | null | undefined>;
-  },
+  options?: { readonly defaultModelSelection?: ModelSelection | null },
 ): ModelSelection | null {
   const threadDefault = options?.defaultModelSelection;
   // The thread default's custom model wins on its instance; the driver default still serves when that model is unusable.
@@ -106,33 +94,8 @@ export function fallbackTextGenerationModelSelection(
         : [],
     ),
   ];
-  const listed = (instanceId: ProviderInstanceId) => {
-    const models = options?.listedModels?.(instanceId);
-    return models === undefined || models.length === 0 ? undefined : models;
-  };
-  const isListed = (instanceId: ProviderInstanceId, model: string) =>
-    options?.isModelListed
-      ? options.isModelListed(instanceId, model)
-      : (listed(instanceId)?.includes(model) ?? true);
   for (const [instanceId, driver] of candidates) {
     for (const selection of selectionsFor(instanceId, driver)) {
-      if (isListed(instanceId, selection.model) && isEnabled(instanceId, driver, selection.model)) {
-        return selection;
-      }
-    }
-  }
-  // No driver default qualifies: try the preferred selections, then whatever each catalog lists.
-  for (const [instanceId, driver] of candidates) {
-    const preferred = (options?.preferredModelSelections ?? []).flatMap((selection) =>
-      selection?.instanceId === instanceId && isListed(instanceId, selection.model)
-        ? [{ instanceId, model: selection.model }]
-        : [],
-    );
-    const models = [
-      ...preferred,
-      ...(listed(instanceId) ?? []).map((model) => ({ instanceId, model })),
-    ];
-    for (const selection of models) {
       if (isEnabled(instanceId, driver, selection.model)) return selection;
     }
   }
@@ -695,9 +658,6 @@ export function applyServerSettingsPatch(
           ),
         }
       : {}),
-    ...(patch.providerFallbackOrder === undefined
-      ? {}
-      : { providerFallbackOrder: patch.providerFallbackOrder }),
     ...(patch.defaultModelSelection !== undefined
       ? { defaultModelSelection: patch.defaultModelSelection }
       : {}),
@@ -822,17 +782,10 @@ export function resolveModelPreferences(
 }
 
 type ModelFavorite = ModelPreferences["favorites"][number];
-type FavoriteModels = ReadonlyArray<{
-  readonly slug: string;
-  readonly aliases?: ReadonlyArray<string> | undefined;
-}>;
-export type FavoriteCatalog = ReadonlyArray<{
-  readonly instanceId: ProviderInstanceId;
-  readonly models: FavoriteModels;
-}>;
+type FavoriteCatalog = ReadonlyArray<Pick<ServerProvider, "instanceId" | "models">>;
 
 // A provider's model list is replaced, never changed, so each list is indexed once.
-const slugsByModelName = new WeakMap<FavoriteModels, Map<string, string>>();
+const slugsByModelName = new WeakMap<ServerProvider["models"], Map<string, string>>();
 
 /**
  * The catalog slug of the row a saved favorite sits on. Older mobile builds saved a favorite

@@ -5,7 +5,11 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
-import { stageRuntimeExternals } from "../build-cli-archive.ts";
+import {
+  resolveWorkGzipLevel,
+  stageWorkRuntimeExternals,
+  stageWorkWebClient,
+} from "./build-work-archive.ts";
 import { filterAtumWorkRuntimeExternals } from "./pruneBetterOfficeRuntime.ts";
 
 it.layer(NodeServices.layer)("Work archive", (it) => {
@@ -15,25 +19,60 @@ it.layer(NodeServices.layer)("Work archive", (it) => {
         {
           koffi: "3.3.6",
           "ffi-rs": "1.3.2",
+          "node-addon-api": "8.5.0",
           "@koromix/koffi-darwin-arm64": "3.3.6",
           "@koromix/koffi-darwin-x64": "3.3.6",
           "@koromix/koffi-linux-x64": "3.3.6",
           "@yuuang/ffi-rs-darwin-arm64": "1.3.2",
           "@yuuang/ffi-rs-darwin-x64": "1.3.2",
           "@yuuang/ffi-rs-win32-x64-msvc": "1.3.2",
+          "@napi-rs/keyring-darwin-arm64": "1.2.0",
+          "@napi-rs/keyring-linux-x64-gnu": "1.2.0",
+          "@ff-labs/fff-bin-darwin-arm64": "0.11.0",
+          "@ff-labs/fff-bin-linux-x64-gnu": "0.11.0",
+          "@transcribe-cpp/darwin-arm64-metal": "0.1.0",
+          "@transcribe-cpp/linux-x64": "0.1.0",
         },
         { platform: "mac", arch: "arm64" },
       );
       assert.deepStrictEqual(Object.keys(filtered).toSorted(), [
+        "@ff-labs/fff-bin-darwin-arm64",
         "@koromix/koffi-darwin-arm64",
+        "@napi-rs/keyring-darwin-arm64",
+        "@transcribe-cpp/darwin-arm64-metal",
         "@yuuang/ffi-rs-darwin-arm64",
         "ffi-rs",
         "koffi",
       ]);
+      assert.strictEqual(resolveWorkGzipLevel(undefined), 9);
+      assert.strictEqual(resolveWorkGzipLevel("9"), 9);
+      assert.strictEqual(resolveWorkGzipLevel("11"), 11);
     }),
   );
 
-  it.effect("finishes slim staging without an ONNX binding directory", () =>
+  it.effect("removes client/.vite manifest and sourcemaps while keeping runtime web assets", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped();
+      const src = path.join(root, "src");
+      const dst = path.join(root, "client");
+      yield* fs.makeDirectory(path.join(src, ".vite"), { recursive: true });
+      yield* fs.makeDirectory(path.join(src, "assets"), { recursive: true });
+      yield* fs.writeFileString(path.join(src, "index.html"), "<html/>");
+      yield* fs.writeFileString(path.join(src, ".vite/manifest.json"), "{}");
+      yield* fs.writeFileString(path.join(src, "assets/app.js"), "console.log(1);");
+      yield* fs.writeFileString(path.join(src, "assets/app.js.map"), "{}");
+
+      yield* stageWorkWebClient(src, dst);
+      assert.isTrue(yield* fs.exists(path.join(dst, "index.html")));
+      assert.isTrue(yield* fs.exists(path.join(dst, "assets/app.js")));
+      assert.isFalse(yield* fs.exists(path.join(dst, ".vite")));
+      assert.isFalse(yield* fs.exists(path.join(dst, "assets/app.js.map")));
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("finishes slim staging without ONNX or node-addon-api", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -52,6 +91,7 @@ it.layer(NodeServices.layer)("Work archive", (it) => {
           const manifest = yield* fs.readFileString(path.join(stageDir, "package.json"));
           const { dependencies } = JSON.parse(manifest);
           assert.notProperty(dependencies, "onnxruntime-node");
+          assert.notProperty(dependencies, "node-addon-api");
           assert.property(dependencies, "ffi-rs");
           assert.property(dependencies, "koffi");
           assert.property(dependencies, "playwright-core");
@@ -60,7 +100,7 @@ it.layer(NodeServices.layer)("Work archive", (it) => {
           return yield* spawner.spawn(ChildProcess.make(node, ["--version"]));
         }).pipe(Effect.orDie),
       );
-      yield* stageRuntimeExternals({
+      yield* stageWorkRuntimeExternals({
         repoRoot,
         stageDir,
         platform: "mac",

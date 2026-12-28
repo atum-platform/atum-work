@@ -1,11 +1,10 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Pure synchronous hashing keeps page matching bounded without a runtime dependency.
 import * as NodeCrypto from "node:crypto";
-import {
-  type McpStartupFailure,
-  OrchestratorMcpFailure,
-  type ProviderApprovalPushHooks,
-  type ProviderInstanceId,
-  type ThreadId,
+import type {
+  McpStartupFailure,
+  ProviderApprovalPushHooks,
+  ProviderInstanceId,
+  ThreadId,
 } from "@t3tools/contracts";
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
 import { stableStringify } from "@t3tools/shared/relaySigning";
@@ -19,7 +18,7 @@ import * as Option from "effect/Option";
 import type * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
-import type { ManagedMcpServer, McpProviderSessionConfig } from "./mcpSession.ts";
+import type { McpProviderSessionConfig } from "./mcpSession.ts";
 import { randomUuidV4 } from "./randomUuid.ts";
 
 // Other providers may never consume these references.
@@ -78,13 +77,6 @@ export const hashToolInput = (input: unknown): string => {
   return hashText(stableStringify(normalized));
 };
 
-type ReadThreadServers = (threadId: ThreadId) => Effect.Effect<ReadonlyArray<ManagedMcpServer>>;
-
-interface ManagedServerGroups {
-  readonly host: ReadonlyArray<ManagedMcpServer>;
-  readonly relay: ReadonlyArray<ManagedMcpServer>;
-}
-
 type StartupFailure = McpStartupFailure & { readonly instanceId: ProviderInstanceId };
 
 export class McpProviderSessions extends Context.Service<
@@ -103,12 +95,6 @@ export class McpProviderSessions extends Context.Service<
     ) => Effect.Effect<void>;
     readonly set: (config: McpProviderSessionConfig) => Effect.Effect<void>;
     readonly read: (threadId: ThreadId) => Effect.Effect<McpProviderSessionConfig | undefined>;
-    readonly readManagedServerGroupsForThread: (
-      threadId: ThreadId,
-    ) => Effect.Effect<ManagedServerGroups>;
-    readonly readManagedServersForThread: (
-      threadId: ThreadId | null,
-    ) => Effect.Effect<ReadonlyArray<ManagedMcpServer>>;
     readonly clear: (threadId: ThreadId) => Effect.Effect<void>;
     readonly recordHtmlRender: (
       threadId: ThreadId,
@@ -188,23 +174,6 @@ export class McpProviderSessions extends Context.Service<
     ) => Effect.Effect<KeptApprovalRequest | undefined>;
   }
 >()("@t3tools/provider-core/server/McpProviderSessions") {}
-
-export const cloudBrowserRelayRequired = () =>
-  new OrchestratorMcpFailure({
-    code: "thread_mcp_cloud_browser_required",
-    message: "Cloud browser relay requires an authenticated S2 tool attachment.",
-  });
-
-export const requireCloudBrowserRelayAttachment = Effect.fn(
-  "McpProviderSessions.requireCloudBrowserRelayAttachment",
-)(function* (sessions: McpProviderSessions["Service"], threadId: ThreadId) {
-  const { relay } = yield* sessions.readManagedServerGroupsForThread(threadId);
-  const [attachment] = relay;
-  // ThreadMcpServers sets the marker after validating the binding, origin, and authorization.
-  if (relay.length !== 1 || !attachment?.cloudBrowserRelay)
-    return yield* cloudBrowserRelayRequired();
-  return attachment;
-});
 
 interface PageInput {
   readonly html?: unknown;
@@ -316,10 +285,7 @@ interface ThreadStoreState {
   readonly approvalRequests: ReadonlyMap<ThreadId, ReadonlyArray<KeptApprovalRequest>>;
 }
 
-const make = Effect.fnUntraced(function* (
-  readManagedServers: Effect.Effect<ReadonlyArray<ManagedMcpServer>>,
-  readThreadServers: ReadThreadServers,
-) {
+const make = Effect.gen(function* () {
   const failures = yield* SubscriptionRef.make<ReadonlyArray<StartupFailure>>([]);
   const store = yield* Ref.make<ThreadStoreState>({
     sessions: new Map(),
@@ -329,18 +295,6 @@ const make = Effect.fnUntraced(function* (
   });
   const approvalRequestsShownBy = yield* Ref.make<ReadonlySet<ProviderInstanceId>>(new Set());
   const toolResultImagesRecoveredBy = yield* Ref.make<ReadonlySet<ProviderInstanceId>>(new Set());
-  const readManagedServerGroupsForThread = Effect.fn(
-    "McpProviderSessions.readManagedServerGroupsForThread",
-  )(function* (threadId: ThreadId) {
-    const relay = yield* readThreadServers(threadId);
-    if (relay.some((entry) => entry.cloudBrowserRelay || entry.unattendedAgentTools))
-      return { host: [], relay };
-    const host = yield* readManagedServers;
-    return {
-      host: relay.length === 0 ? host : host.filter((server) => !server.omitWhenRelayAttached),
-      relay: relay.filter((entry) => !host.some(({ name }) => name === entry.name)),
-    };
-  });
   const withoutThread = <A>(kept: ReadonlyMap<ThreadId, A>, threadId: ThreadId) => {
     const next = new Map(kept);
     next.delete(threadId);
@@ -359,15 +313,6 @@ const make = Effect.fnUntraced(function* (
       return [taken, { ...current, approvalRequests }];
     });
   return McpProviderSessions.of({
-    readManagedServerGroupsForThread,
-    readManagedServersForThread: Effect.fn("McpProviderSessions.readManagedServersForThread")(
-      (threadId: ThreadId | null) =>
-        threadId === null
-          ? readManagedServers
-          : readManagedServerGroupsForThread(threadId).pipe(
-              Effect.map(({ host, relay }) => [...host, ...relay]),
-            ),
-    ),
     startupFailures: SubscriptionRef.get(failures),
     startupFailureChanges: SubscriptionRef.changes(failures),
     reportStartup: Effect.fn("McpProviderSessions.reportStartup")(
@@ -627,9 +572,4 @@ const make = Effect.fnUntraced(function* (
   });
 });
 
-export const layerWithManagedServers = (
-  readManagedServers: Effect.Effect<ReadonlyArray<ManagedMcpServer>>,
-  readThreadServers: ReadThreadServers = () => Effect.succeed([]),
-) => Layer.effect(McpProviderSessions, make(readManagedServers, readThreadServers));
-
-export const layer = layerWithManagedServers(Effect.succeed([]));
+export const layer = Layer.effect(McpProviderSessions, make);

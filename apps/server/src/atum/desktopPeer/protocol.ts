@@ -1,4 +1,29 @@
+import {
+  AuthFilesystemReadScope,
+  AuthFilesystemWriteScope,
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  AuthPreviewOperateScope,
+  AuthSourceControlWriteScope,
+  AuthTerminalOperateScope,
+  AuthTerminalReadScope,
+} from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
+
+/**
+ * What another of the owner's devices may do through an Atum Desktop peer session: work in threads,
+ * files, terminals and previews. It cannot hand out access, reach the relay or change settings.
+ */
+export const AuthDesktopPeerClientScopes = [
+  AuthOrchestrationReadScope,
+  AuthOrchestrationOperateScope,
+  AuthPreviewOperateScope,
+  AuthTerminalReadScope,
+  AuthTerminalOperateScope,
+  AuthSourceControlWriteScope,
+  AuthFilesystemReadScope,
+  AuthFilesystemWriteScope,
+] as const;
 
 /**
  * `atum.work-desktop-peer/1`: one signed-in Atum Desktop opens Work and Code on another Mac of the

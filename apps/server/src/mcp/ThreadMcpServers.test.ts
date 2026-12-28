@@ -7,7 +7,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import { vi } from "vite-plus/test";
 import * as ThreadMcpServers from "./ThreadMcpServers.ts";
-import type { McpInvocationScope } from "./McpInvocationContext.ts";
+import type { AtumMcpInvocationScope as McpInvocationScope } from "../atum/mcpInvocationHelpers.ts";
 
 it("requires a valid origin list and allows IPv4 loopback HTTP for fixtures", () => {
   expect(ThreadMcpServers.configure("https://relay.example, http://127.0.0.1:9000")).toBeDefined();
@@ -74,7 +74,7 @@ it.effect("registers only the scheduled owner's agent relay for an unattended la
           scope: {
             ...scope,
             client: { ...scope.client, nativeConsent: { ...grant, audience: "owner_dm" } },
-          },
+          } as McpInvocationScope,
         },
         request,
       )
@@ -720,12 +720,12 @@ it.live("blocks server-to-client requests on unattended agent-tool routes", () =
               label: "Relay",
               access: "full-access",
               nativeConsent: grant,
-            },
+            } as NonNullable<McpInvocationScope["client"]>,
             thread: undefined,
             threadMcpAuthorization: ThreadMcpServers.authorizationReferences(
               '{"relay":"Bearer synthetic"}',
             )!,
-          },
+          } as McpInvocationScope,
           threadId,
           commandId: CommandId.make("launch"),
           launch: true,

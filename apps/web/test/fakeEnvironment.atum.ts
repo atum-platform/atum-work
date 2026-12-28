@@ -20,7 +20,6 @@ import {
   ThreadId,
   TurnItemId,
   WS_METHODS,
-  AtumWsRpcGroup,
   type VcsStatusStreamEvent,
   type WorkPanelStreamEvent,
   type ModelSelection,
@@ -45,6 +44,8 @@ import type {
 } from "@t3tools/client-runtime/connection";
 import type { WsRpcProtocolClient } from "@t3tools/client-runtime/rpc";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
+import { AtumWsRpcGroup, WORK_WS_METHODS } from "@t3tools/shared/workRpc";
+import { resetWorkCapabilitiesCacheForTests } from "~/atum/workCapabilities";
 import { APP_VERSION } from "~/branding";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -58,6 +59,7 @@ import { RpcSchema } from "effect/rpc";
 export const ENVIRONMENT_ID = EnvironmentId.make("environment-render");
 export const PROJECT_ID = ProjectId.make("project-render");
 const CODEX = ProviderInstanceId.make("codex");
+let workStartersEnabled = false;
 const MODEL = { instanceId: CODEX, model: "gpt-5.4" };
 const AT = DateTime.makeUnsafe("2026-03-17T19:12:28.000Z");
 // After the last visit, so the wake is unseen.
@@ -600,8 +602,16 @@ const handlers: Record<string, (input: never) => unknown> = {
         if (vcsStatusSubscriber === queue) vcsStatusSubscriber = null;
       };
     }),
-  [WS_METHODS.workPanelSubscribe]: () =>
+  [WORK_WS_METHODS.workPanelSubscribe]: () =>
     subscribe<WorkPanelStreamEvent>([{ kind: "synchronized" }], () => () => {}),
+  [WORK_WS_METHODS.workEnvironmentCapabilities]: () =>
+    Effect.sync(() => ({
+      workStarters: workStartersEnabled,
+      binaryFileWrites: true,
+      loopbackBootstrapAuth: true,
+    })),
+  [WORK_WS_METHODS.workProvidersFreshness]: () =>
+    Effect.succeed({ freshnessByInstanceId: {} }),
   [WS_METHODS.subscribeServerConfig]: subscribeConfig,
 };
 
@@ -682,6 +692,8 @@ export function installFakeEnvironment(
   },
 ): Disposable {
   threads = fixtures;
+  workStartersEnabled = options?.workStarters === true;
+  resetWorkCapabilitiesCacheForTests();
   baseServerConfig = {
     ...makeServerConfig(
       options?.providers ?? [CODEX_PROVIDER],
@@ -694,10 +706,6 @@ export function installFakeEnvironment(
   if (options?.workStarters) {
     baseServerConfig = {
       ...baseServerConfig,
-      environment: {
-        ...baseServerConfig.environment,
-        capabilities: { ...baseServerConfig.environment.capabilities, workStarters: true },
-      },
       scratchWorkspaceRoot: project.workspaceRoot,
     };
   }

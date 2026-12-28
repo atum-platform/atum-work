@@ -202,16 +202,22 @@ export const layerAtumMcpClientAuthenticator = Layer.effect(
         function* (request) {
           const scope = yield* base.authenticate(request);
           if (scope === undefined || scope.client === undefined) return scope;
-          if (scope.client.nativeForwardConsent !== undefined) return scope;
+          const existingConsent = (
+            scope.client as { readonly nativeForwardConsent?: string | undefined }
+          ).nativeForwardConsent;
+          if (existingConsent !== undefined) return scope;
           const authed = yield* environmentAuth
             .authenticateMcpClient(request)
             .pipe(Effect.orElseSucceed(() => undefined));
-          if (authed?.nativeForwardConsent === undefined) return scope;
+          const authedConsent = (
+            authed as { readonly nativeForwardConsent?: string | undefined } | undefined
+          )?.nativeForwardConsent;
+          if (authedConsent === undefined) return scope;
           return {
             ...scope,
             client: {
               ...scope.client,
-              nativeForwardConsent: authed.nativeForwardConsent,
+              nativeForwardConsent: authedConsent,
             },
           };
         },

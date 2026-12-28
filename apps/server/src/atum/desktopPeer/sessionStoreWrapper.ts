@@ -1,6 +1,7 @@
 import type { AuthSessionId } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -38,6 +39,15 @@ export const AtumPendingNativeForwardConsent = Context.Reference<string | undefi
   { defaultValue: () => undefined },
 );
 
+/**
+ * Forces a renewable sliding TTL window on `SessionStore.issue` for Desktop Peer DPoP exchanges
+ * while keeping upstream `EnvironmentAuth.ts` untouched.
+ */
+export const AtumForceRenewableSession = Context.Reference<Duration.Input | undefined>(
+  "t3/atum/desktopPeer/ForceRenewableSession",
+  { defaultValue: () => undefined },
+);
+
 export class DesktopPeerSessionManager extends Context.Service<
   DesktopPeerSessionManager,
   {
@@ -54,38 +64,73 @@ export class DesktopPeerSessionManager extends Context.Service<
   }
 >()("t3/atum/desktopPeer/DesktopPeerSessionManager") {}
 
+export type AuthClientMetadataWithConsent<T extends object = object> = T & {
+  readonly nativeForwardConsent?: string | undefined;
+};
+
+const readNativeForwardConsentFromClient = (client: unknown): string | undefined => {
+  if (typeof client !== "object" || client === null) return undefined;
+  const value = (client as { readonly nativeForwardConsent?: unknown }).nativeForwardConsent;
+  return typeof value === "string" ? value : undefined;
+};
+
 const withNativeForwardConsentRepository = <E, R>(
   baseLayer: Layer.Layer<AuthSessions.AuthSessionRepository, E, R>,
 ) =>
   Layer.effect(
     AuthSessions.AuthSessionRepository,
-    Effect.map(AuthSessions.AuthSessionRepository, (repo) =>
-      AuthSessions.AuthSessionRepository.of({
+    Effect.gen(function* () {
+      const repo = yield* AuthSessions.AuthSessionRepository;
+      const sql = yield* SqlClient.SqlClient;
+      const persistConsent = (sessionId: AuthSessionId, consent: string | undefined) =>
+        consent === undefined
+          ? Effect.void
+          : sql`
+              UPDATE auth_sessions
+              SET native_forward_consent = ${consent}
+              WHERE session_id = ${sessionId}
+            `.pipe(Effect.asVoid, Effect.orDie);
+      const readConsent = (sessionId: AuthSessionId) =>
+        sql<{ readonly nativeForwardConsent: string | null }>`
+          SELECT native_forward_consent AS nativeForwardConsent
+          FROM auth_sessions
+          WHERE session_id = ${sessionId}
+          LIMIT 1
+        `.pipe(
+          Effect.map((rows) => rows[0]?.nativeForwardConsent ?? undefined),
+          Effect.orElseSucceed(() => undefined),
+        );
+      return AuthSessions.AuthSessionRepository.of({
         ...repo,
         create: (input) =>
-          Effect.flatMap(AtumPendingNativeForwardConsent, (consent) =>
-            repo.create(
-              consent === undefined || input.client.nativeForwardConsent !== undefined
-                ? input
-                : { ...input, client: { ...input.client, nativeForwardConsent: consent } },
-            ),
-          ),
+          Effect.gen(function* () {
+            const pending = yield* AtumPendingNativeForwardConsent;
+            const consent = readNativeForwardConsentFromClient(input.client) ?? pending;
+            const result = yield* repo.create(input);
+            yield* persistConsent(input.sessionId, consent);
+            return result;
+          }),
         createReplacingActive: (input) =>
-          Effect.flatMap(AtumPendingNativeForwardConsent, (consent) =>
-            repo.createReplacingActive(
-              consent === undefined || input.session.client.nativeForwardConsent !== undefined
-                ? input
-                : {
-                    ...input,
-                    session: {
-                      ...input.session,
-                      client: { ...input.session.client, nativeForwardConsent: consent },
-                    },
-                  },
-            ),
-          ),
-      }),
-    ),
+          Effect.gen(function* () {
+            const pending = yield* AtumPendingNativeForwardConsent;
+            const consent = readNativeForwardConsentFromClient(input.session.client) ?? pending;
+            const result = yield* repo.createReplacingActive(input);
+            yield* persistConsent(input.session.sessionId, consent);
+            return result;
+          }),
+        getById: (input) =>
+          Effect.gen(function* () {
+            const row = yield* repo.getById(input);
+            if (Option.isNone(row)) return row;
+            const consent = yield* readConsent(input.sessionId);
+            if (consent === undefined) return row;
+            return Option.some({
+              ...row.value,
+              client: { ...row.value.client, nativeForwardConsent: consent },
+            });
+          }),
+      });
+    }),
   ).pipe(Layer.provide(baseLayer));
 
 /**
@@ -167,21 +212,24 @@ export const wrapSessionStoreForAtum = <E, R>(
           Effect.withSpan("DesktopPeerSessionManager.reconcileDesktopPeers"),
         );
 
-      const hydrateNativeForwardConsent = <T extends { readonly sessionId: AuthSessionId; readonly client: { readonly nativeForwardConsent?: string } }>(
+      const hydrateNativeForwardConsent = <
+        T extends { readonly sessionId: AuthSessionId; readonly client: object },
+      >(
         verified: T,
       ): Effect.Effect<T> =>
-        verified.client.nativeForwardConsent !== undefined
+        readNativeForwardConsentFromClient(verified.client) !== undefined
           ? Effect.succeed(verified)
           : authSessions.getById({ sessionId: verified.sessionId }).pipe(
               Effect.map((row) => {
-                if (Option.isNone(row) || !row.value.client.nativeForwardConsent) {
-                  return verified;
-                }
+                const consent = Option.isSome(row)
+                  ? readNativeForwardConsentFromClient(row.value.client)
+                  : undefined;
+                if (!consent) return verified;
                 return {
                   ...verified,
                   client: {
                     ...verified.client,
-                    nativeForwardConsent: row.value.client.nativeForwardConsent,
+                    nativeForwardConsent: consent,
                   },
                 };
               }),
@@ -193,7 +241,13 @@ export const wrapSessionStoreForAtum = <E, R>(
         issue: (input) =>
           Effect.gen(function* () {
             const grantId = yield* AtumPendingDesktopPeerGrantId;
-            const consent = input?.client?.nativeForwardConsent;
+            const forcedRenewableTtl = yield* AtumForceRenewableSession;
+            const pendingConsent = yield* AtumPendingNativeForwardConsent;
+            const consent = readNativeForwardConsentFromClient(input?.client) ?? pendingConsent;
+            const effectiveInput =
+              forcedRenewableTtl !== undefined && input !== undefined
+                ? { ...input, renewable: true, ttl: forcedRenewableTtl }
+                : input;
             const persistConsent = (sessionId: AuthSessionId) =>
               consent === undefined
                 ? Effect.void
@@ -209,7 +263,7 @@ export const wrapSessionStoreForAtum = <E, R>(
                     ),
                   );
             const runIssue = base
-              .issue(input)
+              .issue(effectiveInput as Parameters<typeof base.issue>[0])
               .pipe(Effect.tap((issued) => persistConsent(issued.sessionId)));
             if (grantId === undefined) {
               return yield* runIssue;

@@ -10,17 +10,24 @@ import * as HttpServer from "effect/http/HttpServer";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as AuthHttp from "../auth/http.ts";
 import * as McpOAuth from "../auth/McpOAuth.ts";
 import * as McpOAuthHttp from "../auth/mcpOAuthHttp.ts";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerHttp from "../http.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
 import * as PeerHttp from "../peer/http.ts";
 import * as PeerClientPairing from "../peer/PeerClientPairing.ts";
-import { layerEnvironmentAuth } from "../peer/PeerLinks.testkit.ts";
+import * as Sqlite from "../persistence/Sqlite.ts";
+import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import { wrapEnvironmentAuthForAtum } from "./environmentAuthWrapper.ts";
 import {
   layerAtumMcpClientAuthenticator,
   wrapMcpOAuthForAtum,
@@ -30,6 +37,26 @@ class AtumPeerTestApi extends HttpApi.make("environment")
   .add(EnvironmentHttpApi.groups.metadata)
   .add(EnvironmentHttpApi.groups.mcpOAuth)
   .add(EnvironmentHttpApi.groups.peerLink) {}
+
+const layerAtumPeerEnvironmentAuth = (prefix: string) => {
+  const sqlite = Sqlite.layerMemory;
+  const managedPolicy = ManagedPolicy.layerTest();
+  const baseDeps = Layer.mergeAll(
+    sqlite,
+    managedPolicy,
+    ServerSettings.layerTest(),
+    ServerSecretStore.layer,
+    ServerEnvironment.layerIdentity,
+  ).pipe(
+    Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix })),
+    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  );
+  return wrapEnvironmentAuthForAtum().pipe(
+    Layer.provideMerge(EnvironmentAuth.layer),
+    Layer.provideMerge(baseDeps),
+    Layer.fresh,
+  );
+};
 
 /**
  * Like `PeerLinks.testkit.servePeer`, but mounts Atum's `wrapMcpOAuthForAtum` and
@@ -44,7 +71,7 @@ export const serveAtumPeer = Effect.fn("AtumPeerTestkit.serveAtumPeer")(function
       getEnvironmentId: Effect.succeed(descriptor.environmentId),
       getDescriptor: Effect.succeed(descriptor),
     });
-    const authContext = yield* Layer.build(layerEnvironmentAuth("t3-atum-peer-"));
+    const authContext = yield* Layer.build(layerAtumPeerEnvironmentAuth("t3-atum-peer-"));
     const layerRoutes = Layer.mergeAll(
       HttpApiBuilder.layer(AtumPeerTestApi).pipe(
         Layer.provide(

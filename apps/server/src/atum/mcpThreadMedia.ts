@@ -3,12 +3,14 @@ import {
   type MessageId,
   type OrchestratorMcpThreadReadResult,
   type OrchestratorMcpThreadTimelineItem,
-  type OrchestratorMcpThreadWaitFinalMessage,
-  type OrchestratorMcpThreadWaitResult,
   type ProjectId,
   type ThreadId,
   type TurnItemId,
 } from "@t3tools/contracts";
+import type {
+  AtumOrchestratorMcpThreadWaitResult,
+  OrchestratorMcpThreadWaitFinalMessage,
+} from "@t3tools/shared/atumOrchestratorMcp";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import {
   markdownDestinationHostPath,
@@ -75,11 +77,20 @@ export type McpThreadReadResultWithMedia = Omit<OrchestratorMcpThreadReadResult,
 };
 
 export type McpThreadWaitResultWithMedia = Omit<
-  OrchestratorMcpThreadWaitResult,
+  AtumOrchestratorMcpThreadWaitResult,
   "interims" | "finalMessage"
 > & {
   readonly interims?: ReadonlyArray<McpThreadTimelineItemWithMedia> | undefined;
   readonly finalMessage?: McpThreadWaitFinalMessageWithMedia | null | undefined;
+};
+
+let cachedMarkdownPipelinePromise:
+  | Promise<typeof import("@t3tools/shared/markdownPipeline") | null>
+  | undefined;
+
+const loadMarkdownPipeline = () => {
+  cachedMarkdownPipelinePromise ??= import("@t3tools/shared/markdownPipeline").catch(() => null);
+  return cachedMarkdownPipelinePromise;
 };
 
 const QUICK_IMAGE_HINT_PATTERN = /!\[|<img\b/i;
@@ -424,11 +435,17 @@ function collectMarkdownImageMetadata(
  * Fail-soft: missing, unreadable, oversized, spoofed, non-image, or rejected entries are skipped
  * silently so MCP read/wait calls never fail.
  */
+interface MediaInspectionSharedContext {
+  readonly isServerInternalPath: (filePath: string) => Effect.Effect<boolean>;
+  readonly cachedCompanyRoot: string | null;
+}
+
 export const extractMcpThreadMessageMedia = Effect.fn("McpThreadMedia.extract")(function* (input: {
   readonly markdown: string;
   readonly threadId: ThreadId;
   readonly workspaceRoot?: string;
   readonly rootRealPathCache?: Map<string, string | null>;
+  readonly shared?: MediaInspectionSharedContext;
 }) {
   if (!hasQuickImageHint(input.markdown)) {
     return [] as ReadonlyArray<McpThreadMessageMedia>;
@@ -463,12 +480,14 @@ export const extractMcpThreadMessageMedia = Effect.fn("McpThreadMedia.extract")(
   const path = pathOpt.value;
   const companyMode = Option.getOrUndefined(companyModeOpt);
   const currentContext = yield* Effect.context<never>();
-  const isServerInternalPath = yield* makeIsServerInternalPath.pipe(
-    Effect.provideService(ServerConfig.ServerConfig, serverConfigOpt.value),
-    Effect.provideService(Path.Path, path),
-  );
+  const isServerInternalPath =
+    input.shared?.isServerInternalPath ??
+    (yield* makeIsServerInternalPath.pipe(
+      Effect.provideService(ServerConfig.ServerConfig, serverConfigOpt.value),
+      Effect.provideService(Path.Path, path),
+    ));
 
-  const pipeline = yield* Effect.promise(() => import("@t3tools/shared/markdownPipeline")).pipe(
+  const pipeline = yield* Effect.promise(loadMarkdownPipeline).pipe(
     Effect.catchCause(() => Effect.succeed(null)),
   );
   if (pipeline === null) return [] as ReadonlyArray<McpThreadMessageMedia>;
@@ -481,8 +500,6 @@ export const extractMcpThreadMessageMedia = Effect.fn("McpThreadMedia.extract")(
     pipeline.decodeMarkdownLinkEscapes,
   );
   const seenHostPaths = new Set<string>();
-  const seenCanonicalPaths = new Set<string>();
-  const media: Array<McpThreadMessageMedia> = [];
   const rootRealPathCache = input.rootRealPathCache ?? new Map<string, string | null>();
   const resolveStaticRoot = Effect.fnUntraced(function* (rawRoot: string) {
     if (rootRealPathCache.has(rawRoot)) {
@@ -494,129 +511,142 @@ export const extractMcpThreadMessageMedia = Effect.fn("McpThreadMedia.extract")(
     rootRealPathCache.set(rawRoot, resolved);
     return resolved ?? rawRoot;
   });
-  // Memoize static company root realpath once per call while keeping per-file realpath/openMediaFile/fstat live.
   const cachedCompanyRoot =
-    companyMode?.isCompanyMode && companyMode.active !== null
-      ? companyMode.active.canonicalWorkspaceRoot ??
-        (yield* resolveStaticRoot(companyMode.active.workspaceRoot))
-      : null;
+    input.shared !== undefined
+      ? input.shared.cachedCompanyRoot
+      : companyMode?.isCompanyMode && companyMode.active !== null
+        ? companyMode.active.canonicalWorkspaceRoot ??
+          (yield* resolveStaticRoot(companyMode.active.workspaceRoot))
+        : null;
 
+  interface CandidateImage {
+    readonly pipelineSource: string;
+    readonly hostPath: string;
+    readonly meta: MarkdownImageMetadata | undefined;
+  }
+  const candidates: Array<CandidateImage> = [];
   for (const pipelineSource of sources) {
-    if (media.length >= MCP_THREAD_MEDIA_MAX_ITEMS_PER_MESSAGE) break;
     const hostPath = markdownDestinationHostPath(pipelineSource);
     if (hostPath === null) continue;
     const meta = metadataByHostPath.get(hostPath)?.shift();
     if (seenHostPaths.has(hostPath)) continue;
     seenHostPaths.add(hostPath);
+    if (narrowSupportedImageMimeType(guestHostImageType(hostPath)) === null) continue;
+    candidates.push({ pipelineSource, hostPath, meta });
+  }
 
-    const declaredMimeType = narrowSupportedImageMimeType(guestHostImageType(hostPath));
-    if (declaredMimeType === null) continue;
+  // S6: Inspect up to 4 candidate images concurrently while preserving document order and
+  // canonical-path deduplication below.
+  const inspectedList = yield* Effect.forEach(
+    candidates,
+    ({ pipelineSource, hostPath, meta }) =>
+      Effect.gen(function* () {
+        const hostDrivePath = yield* toHostDrivePath(hostPath).pipe(
+          Effect.provide(
+            currentContext as Context.Context<Effect.Services<ReturnType<typeof toHostDrivePath>>>,
+          ),
+          Effect.catchCause(() => Effect.succeed(hostPath)),
+        );
+        const canonicalPath = yield* fileSystem
+          .realPath(hostDrivePath)
+          .pipe(Effect.catchCause(() => Effect.succeed(null)));
+        if (canonicalPath === null) return null;
 
-    const resolved = yield* Effect.gen(function* () {
-      const hostDrivePath = yield* toHostDrivePath(hostPath).pipe(
-        Effect.provide(
-          currentContext as Context.Context<Effect.Services<ReturnType<typeof toHostDrivePath>>>,
-        ),
-        Effect.catchCause(() => Effect.succeed(hostPath)),
-      );
-      const canonicalPath = yield* fileSystem
-        .realPath(hostDrivePath)
-        .pipe(Effect.catchCause(() => Effect.succeed(null)));
-      if (canonicalPath === null || seenCanonicalPaths.has(canonicalPath)) return null;
+        const canonicalMimeType = narrowSupportedImageMimeType(guestHostImageType(canonicalPath));
+        if (canonicalMimeType === null) return null;
 
-      // Reject symlinks whose target is not a supported image extension (e.g. .png -> .svg/.html).
-      const canonicalMimeType = narrowSupportedImageMimeType(guestHostImageType(canonicalPath));
-      if (canonicalMimeType === null) return null;
+        if (companyMode?.isCompanyMode) {
+          if (companyMode.active === null || cachedCompanyRoot === null) return null;
+          const insideCompanyRoot = isPathInsideCompanyRoot(canonicalPath, cachedCompanyRoot, {
+            rootAlreadyCanonical: true,
+          });
+          if (!insideCompanyRoot) return null;
+        }
+        if (yield* isServerInternalPath(canonicalPath)) return null;
 
-      // In company mode, restrict media files to the active company workspace root.
-      if (companyMode?.isCompanyMode) {
-        if (companyMode.active === null || cachedCompanyRoot === null) return null;
-        const insideCompanyRoot = isPathInsideCompanyRoot(canonicalPath, cachedCompanyRoot, {
-          rootAlreadyCanonical: true,
-        });
-        if (!insideCompanyRoot) return null;
-      }
-      if (yield* isServerInternalPath(canonicalPath)) return null;
+        const inspected = yield* openMediaFile(canonicalPath).pipe(
+          Effect.flatMap((file) => {
+            if (file === null) return Effect.succeed(null);
+            const rawSize = file.info.size;
+            if (rawSize <= 0n || rawSize > BigInt(MCP_THREAD_MEDIA_MAX_BYTES)) {
+              return Effect.succeed(null);
+            }
+            const sizeBytes = Number(rawSize);
+            return Effect.tryPromise({
+              try: async () => {
+                const header = new Uint8Array(MCP_THREAD_MEDIA_HEADER_BYTES);
+                const { bytesRead } = await file.handle.read(
+                  header,
+                  0,
+                  MCP_THREAD_MEDIA_HEADER_BYTES,
+                  0,
+                );
+                return matchesImageSignature(canonicalMimeType, header.subarray(0, bytesRead))
+                  ? { sizeBytes, revision: mediaFileRevision(file.info) }
+                  : null;
+              },
+              catch: () => null,
+            }).pipe(Effect.orElseSucceed(() => null));
+          }),
+          Effect.scoped,
+          Effect.catchCause(() => Effect.succeed(null)),
+        );
+        if (inspected === null) return null;
 
-      const inspected = yield* openMediaFile(canonicalPath).pipe(
-        Effect.flatMap((file) => {
-          if (file === null) return Effect.succeed(null);
-          const rawSize = file.info.size;
-          if (rawSize <= 0n || rawSize > BigInt(MCP_THREAD_MEDIA_MAX_BYTES)) {
-            return Effect.succeed(null);
-          }
-          const sizeBytes = Number(rawSize);
-          return Effect.tryPromise({
-            try: async () => {
-              const header = new Uint8Array(MCP_THREAD_MEDIA_HEADER_BYTES);
-              const { bytesRead } = await file.handle.read(
-                header,
-                0,
-                MCP_THREAD_MEDIA_HEADER_BYTES,
-                0,
-              );
-              return matchesImageSignature(canonicalMimeType, header.subarray(0, bytesRead))
-                ? { sizeBytes, revision: mediaFileRevision(file.info) }
-                : null;
-            },
-            catch: () => null,
-          }).pipe(Effect.orElseSucceed(() => null));
-        }),
-        Effect.scoped,
-        Effect.catchCause(() => Effect.succeed(null)),
-      );
-      if (inspected === null) return null;
+        const issued = yield* AssetAccess.issueAssetUrl({
+          resource: {
+            _tag: "media-file",
+            threadId: input.threadId,
+            path: canonicalPath,
+          },
+          ...(input.workspaceRoot ? { workspaceRoot: input.workspaceRoot } : {}),
+        }).pipe(
+          Effect.updateService(FileSystem.FileSystem, (fs) => ({
+            ...fs,
+            stat: (file) =>
+              file === canonicalPath
+                ? fs.stat(file)
+                : Effect.fail(
+                    PlatformError.systemError({
+                      _tag: "NotFound",
+                      module: "FileSystem",
+                      method: "stat",
+                      pathOrDescriptor: file,
+                    }),
+                  ),
+          })),
+          Effect.provide(
+            currentContext as Context.Context<
+              Effect.Services<ReturnType<typeof AssetAccess.issueAssetUrl>>
+            >,
+          ),
+          Effect.catchCause(() => Effect.succeed(null)),
+        );
+        if (issued === null || issued.fileRevision !== inspected.revision) return null;
 
-      const issued = yield* AssetAccess.issueAssetUrl({
-        resource: {
-          _tag: "media-file",
-          threadId: input.threadId,
-          path: canonicalPath,
-        },
-        ...(input.workspaceRoot ? { workspaceRoot: input.workspaceRoot } : {}),
-      }).pipe(
-        // AssetAccess re-resolves the path before stat. Restrict this one issue operation
-        // to the canonical file already admitted by the workspace and internal-path checks.
-        Effect.updateService(FileSystem.FileSystem, (fs) => ({
-          ...fs,
-          stat: (file) =>
-            file === canonicalPath
-              ? fs.stat(file)
-              : Effect.fail(
-                  PlatformError.systemError({
-                    _tag: "NotFound",
-                    module: "FileSystem",
-                    method: "stat",
-                    pathOrDescriptor: file,
-                  }),
-                ),
-        })),
-        Effect.provide(
-          currentContext as Context.Context<
-            Effect.Services<ReturnType<typeof AssetAccess.issueAssetUrl>>
-          >,
-        ),
-        Effect.catchCause(() => Effect.succeed(null)),
-      );
-      // A concurrent save can keep the same path while changing the image and its size.
-      if (issued === null || issued.fileRevision !== inspected.revision) return null;
+        const filename = sanitizeMediaFilename(path.basename(canonicalPath));
+        return {
+          canonicalPath,
+          entry: {
+            source: meta?.rawDestination ?? pipelineSource,
+            ...(meta?.alt ? { alt: meta.alt } : {}),
+            mimeType: canonicalMimeType,
+            sizeBytes: inspected.sizeBytes,
+            filename,
+            relativeUrl: issued.relativeUrl,
+          } satisfies McpThreadMessageMedia,
+        };
+      }).pipe(Effect.catchCause(() => Effect.succeed(null))),
+    { concurrency: 4 },
+  );
 
-      seenCanonicalPaths.add(canonicalPath);
-      const filename = sanitizeMediaFilename(path.basename(canonicalPath));
-      const entry: McpThreadMessageMedia = {
-        source: meta?.rawDestination ?? pipelineSource,
-        ...(meta?.alt ? { alt: meta.alt } : {}),
-        mimeType: canonicalMimeType,
-        sizeBytes: inspected.sizeBytes,
-        filename,
-        relativeUrl: issued.relativeUrl,
-      };
-      return entry;
-    }).pipe(Effect.catchCause(() => Effect.succeed(null)));
-
-    if (resolved !== null) {
-      media.push(resolved);
-    }
+  const seenCanonicalPaths = new Set<string>();
+  const media: Array<McpThreadMessageMedia> = [];
+  for (const item of inspectedList) {
+    if (media.length >= MCP_THREAD_MEDIA_MAX_ITEMS_PER_MESSAGE) break;
+    if (item === null || seenCanonicalPaths.has(item.canonicalPath)) continue;
+    seenCanonicalPaths.add(item.canonicalPath);
+    media.push(item.entry);
   }
 
   return media as ReadonlyArray<McpThreadMessageMedia>;
@@ -631,8 +661,9 @@ interface AssistantMessageLookupTarget {
 }
 
 /**
- * Resolves full untruncated assistant message text for truncated/offset MCP items by reading
- * stored messages (batched per thread) and falling back to turn item lookup and item text.
+ * P1-MM-1: Resolves authoritative untruncated assistant item text via `getTurnItem({ threadId, itemId })`
+ * first (preventing cross-phase image leakage when commentary + final_answer share a `messageId`),
+ * falling back to the `messages` table only when `getTurnItem` returns `null`.
  */
 const resolveFullAssistantTexts = Effect.fn("McpThreadMedia.resolveFullAssistantTexts")(function* (
   targets: ReadonlyArray<AssistantMessageLookupTarget>,
@@ -650,8 +681,42 @@ const resolveFullAssistantTexts = Effect.fn("McpThreadMedia.resolveFullAssistant
   if (Option.isNone(threadManagementOpt)) return fullTexts;
   const threadManagement = threadManagementOpt.value;
 
+  // 1. Authoritative per-item lookup via getTurnItem first.
+  const unresolvedForMessages: Array<number> = [];
+  yield* Effect.forEach(
+    lookupIndices,
+    (index) => {
+      const target = targets[index]!;
+      return threadManagement
+        .getTurnItem({ threadId: target.sourceThreadId, itemId: target.itemId })
+        .pipe(
+          Effect.catchCause(() => Effect.succeed(null)),
+          Effect.tap((turnItem) =>
+            Effect.sync(() => {
+              const itemText =
+                turnItem?.item?.type === "assistant_message" &&
+                typeof turnItem.item.text === "string"
+                  ? turnItem.item.text
+                  : undefined;
+              if (itemText !== undefined) {
+                if (itemText.length > target.fallbackText.length || target.fallbackText.length === 0) {
+                  fullTexts[index] = itemText;
+                }
+              } else {
+                unresolvedForMessages.push(index);
+              }
+            }),
+          ),
+        );
+    },
+    { concurrency: 4, discard: true },
+  );
+
+  if (unresolvedForMessages.length === 0) return fullTexts;
+
+  // 2. Fallback to messages table only when getTurnItem returned null.
   const messageIdsByThread = new Map<ThreadId, Set<MessageId>>();
-  for (const index of lookupIndices) {
+  for (const index of unresolvedForMessages) {
     const target = targets[index]!;
     if (target.messageId === null) continue;
     const ids = messageIdsByThread.get(target.sourceThreadId) ?? new Set<MessageId>();
@@ -672,20 +737,12 @@ const resolveFullAssistantTexts = Effect.fn("McpThreadMedia.resolveFullAssistant
     }
   }
 
-  for (const index of lookupIndices) {
+  for (const index of unresolvedForMessages) {
     const target = targets[index]!;
-    let storedText =
+    const storedText =
       target.messageId !== null
         ? messagesByKey.get(`${target.sourceThreadId}\0${target.messageId}`)
         : undefined;
-    if (storedText === undefined) {
-      const turnItem = yield* threadManagement
-        .getTurnItem({ threadId: target.sourceThreadId, itemId: target.itemId })
-        .pipe(Effect.catchCause(() => Effect.succeed(null)));
-      if (turnItem?.item?.type === "assistant_message" && typeof turnItem.item.text === "string") {
-        storedText = turnItem.item.text;
-      }
-    }
     if (
       storedText !== undefined &&
       (storedText.length > target.fallbackText.length || target.fallbackText.length === 0)
@@ -696,6 +753,39 @@ const resolveFullAssistantTexts = Effect.fn("McpThreadMedia.resolveFullAssistant
 
   return fullTexts;
 });
+
+const prepareSharedMediaContext = Effect.fn("McpThreadMedia.prepareSharedMediaContext")(
+  function* (rootRealPathCache: Map<string, string | null>) {
+    const [fileSystemOpt, pathOpt, serverConfigOpt, companyModeOpt] = yield* Effect.all([
+      Effect.serviceOption(FileSystem.FileSystem),
+      Effect.serviceOption(Path.Path),
+      Effect.serviceOption(ServerConfig.ServerConfig),
+      Effect.serviceOption(CompanyMode.CompanyMode),
+    ]);
+    if (Option.isNone(fileSystemOpt) || Option.isNone(pathOpt) || Option.isNone(serverConfigOpt)) {
+      return undefined;
+    }
+    const isServerInternalPath = yield* makeIsServerInternalPath.pipe(
+      Effect.provideService(ServerConfig.ServerConfig, serverConfigOpt.value),
+      Effect.provideService(Path.Path, pathOpt.value),
+    );
+    const companyMode = Option.getOrUndefined(companyModeOpt);
+    let cachedCompanyRoot: string | null = null;
+    if (companyMode?.isCompanyMode && companyMode.active !== null) {
+      if (companyMode.active.canonicalWorkspaceRoot !== undefined) {
+        cachedCompanyRoot = companyMode.active.canonicalWorkspaceRoot;
+      } else {
+        const rawRoot = companyMode.active.workspaceRoot;
+        const resolved = yield* fileSystemOpt.value
+          .realPath(rawRoot)
+          .pipe(Effect.catchCause(() => Effect.succeed(null)));
+        rootRealPathCache.set(rawRoot, resolved);
+        cachedCompanyRoot = resolved ?? rawRoot;
+      }
+    }
+    return { isServerInternalPath, cachedCompanyRoot } satisfies MediaInspectionSharedContext;
+  },
+);
 
 const resolveWorkspaceRootForThread = Effect.fn("McpThreadMedia.resolveWorkspaceRoot")(
   function* (input: {
@@ -757,7 +847,7 @@ function isThreadReadResultShape(value: unknown): value is OrchestratorMcpThread
   );
 }
 
-function isThreadWaitResultShape(value: unknown): value is OrchestratorMcpThreadWaitResult {
+function isThreadWaitResultShape(value: unknown): value is AtumOrchestratorMcpThreadWaitResult {
   if (typeof value !== "object" || value === null) return false;
   const record = value as Record<string, unknown>;
   return typeof record.threadId === "string" && typeof record.timedOut === "boolean";
@@ -818,6 +908,7 @@ export const enrichThreadReadResultMedia = Effect.fn("McpThreadMedia.enrichThrea
     projectId: result.thread.projectId,
   });
   const rootRealPathCache = new Map<string, string | null>();
+  const shared = yield* prepareSharedMediaContext(rootRealPathCache);
 
   let changed = false;
   const nextItems: Array<McpThreadTimelineItemWithMedia> = [...result.items];
@@ -831,6 +922,7 @@ export const enrichThreadReadResultMedia = Effect.fn("McpThreadMedia.enrichThrea
       rootRealPathCache,
       threadId: result.thread.threadId,
       ...(workspaceRoot ? { workspaceRoot } : {}),
+      ...(shared ? { shared } : {}),
     });
     if (media.length > 0) {
       nextItems[itemIndex] = { ...result.items[itemIndex]!, media };
@@ -911,6 +1003,7 @@ export const enrichThreadWaitResultMedia = Effect.fn("McpThreadMedia.enrichThrea
     threadId: result.threadId,
   });
   const rootRealPathCache = new Map<string, string | null>();
+  const shared = yield* prepareSharedMediaContext(rootRealPathCache);
 
   let interimsChanged = false;
   const nextInterims: Array<McpThreadTimelineItemWithMedia> | undefined = Array.isArray(interims)
@@ -926,6 +1019,7 @@ export const enrichThreadWaitResultMedia = Effect.fn("McpThreadMedia.enrichThrea
       rootRealPathCache,
       threadId: result.threadId,
       ...(workspaceRoot ? { workspaceRoot } : {}),
+      ...(shared ? { shared } : {}),
     });
     if (media.length > 0 && nextInterims !== undefined) {
       nextInterims[interimIndex] = { ...interims![interimIndex]!, media };
@@ -943,6 +1037,7 @@ export const enrichThreadWaitResultMedia = Effect.fn("McpThreadMedia.enrichThrea
         rootRealPathCache,
         threadId: result.threadId,
         ...(workspaceRoot ? { workspaceRoot } : {}),
+        ...(shared ? { shared } : {}),
       });
       if (media.length > 0) {
         nextFinalMessage = { ...finalMessage, media };

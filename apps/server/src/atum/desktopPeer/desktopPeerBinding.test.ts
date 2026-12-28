@@ -6,7 +6,6 @@ import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
-  AuthDesktopPeerClientScopes,
   type AuthSessionId,
   connectDeviceVerificationCode,
   ThreadId,
@@ -27,6 +26,7 @@ import * as TestConsole from "effect/testing/TestConsole";
 
 import { makeDpopKey } from "../../auth/dpop.testkit.ts";
 import * as AssetSigner from "../../assets/AssetSigner.ts";
+import { wrapEnvironmentAuthForAtum } from "../environmentAuthWrapper.ts";
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as SessionStore from "../../auth/SessionStore.ts";
@@ -44,7 +44,11 @@ import * as DesktopPeerAuthority from "./authority.ts";
 import { CurrentDesktopPeerConnector } from "./connector.ts";
 import { CurrentDesktopPeerSession } from "./gate.ts";
 import { mintDesktopPeerBootstrap } from "./http.ts";
-import { DESKTOP_PEER_PAIRING_SUBJECT, type DesktopPeerBinding } from "./protocol.ts";
+import {
+  AuthDesktopPeerClientScopes,
+  DESKTOP_PEER_PAIRING_SUBJECT,
+  type DesktopPeerBinding,
+} from "./protocol.ts";
 import {
   AtumPendingDesktopPeerGrantId,
   DesktopPeerSessionManager,
@@ -676,7 +680,7 @@ it.layer(layerPlatform)("desktop peers across restarts", (it) => {
     connector: ReturnType<typeof makeFakeDesktop>["connector"],
     disk: { readonly baseDir: string; readonly databasePath: string },
   ) =>
-    EnvironmentAuth.layer.pipe(
+    wrapEnvironmentAuthForAtum().pipe(
       Layer.provide(Layer.succeed(CurrentDesktopPeerConnector, connector)),
       Layer.provide(ManagedPolicy.layerTest()),
       Layer.provideMerge(NodeSqliteClient.layer({ filename: disk.databasePath })),

@@ -1,4 +1,3 @@
-import type { ForwardGrant } from "./toolkits/atum/forwardAdmission.ts";
 import {
   type AgentFeedbackMode,
   type AuthMcpClientAccess,
@@ -14,7 +13,6 @@ import {
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import type * as DateTime from "effect/DateTime";
-import type * as Redacted from "effect/Redacted";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import type { McpToolExposureMode } from "@t3tools/provider-core/server/mcpSession";
@@ -37,12 +35,9 @@ export interface McpThreadCaller {
   readonly providerInstanceId: ProviderInstanceId;
   /** A delegated child task; its parent owns the work it hands back. */
   readonly subagent?: boolean;
-  readonly workPresentation?: boolean;
 }
 
 export interface McpClientCaller {
-  readonly nativeForwardConsent?: string;
-  readonly nativeConsent?: ForwardGrant;
   readonly sessionId: string;
   readonly label: string;
   readonly access: AuthMcpClientAccess;
@@ -170,13 +165,8 @@ export interface McpInvocationScope {
   readonly requestNamespace: string;
   readonly thread: McpThreadCaller | undefined;
   readonly client: McpClientCaller | undefined;
-  readonly threadMcpAuthorization?: ReadonlyMap<string, Redacted.Redacted<string>>;
   /** False while a managed policy turns links off here. */
   readonly linkedEnvironments?: boolean;
-  /** The host provides the Atum Mac route, including for threads using the legacy MCP view. */
-  readonly managedWork?: boolean;
-  /** The provider thread has the Atum agent tool server attached by the relay. */
-  readonly atumAgentToolsAttached?: boolean;
   /** The Agent feedback mode here; `/mcp` reads it per request. Unset is off. */
   readonly agentFeedback?: AgentFeedbackMode;
   /** The broadest runtime mode an administrator lets a thread run in here. Unset is full access. */
@@ -192,30 +182,9 @@ export interface McpInvocationScope {
   readonly origin?: string | undefined;
   /** False when the calling thread's project is on no forge T3 reads; `/mcp` reads it per request. */
   readonly forge?: boolean;
-  /** Whether the calling thread's workspace is a Git repository; `/mcp/agent` reads it per request. */
-  readonly isGitWorkspace?: boolean;
-  /**
-   * Set on a credential issued to work a fenced peer link started (`ProviderSessionManager`): the only
-   * tools it may list or call. Undefined means every tool its capabilities reach. An allow-list, so a
-   * tool added later is closed to such a session until it is named here.
-   */
-  readonly toolAllowList?: ReadonlySet<string> | undefined;
   /** Set from `t3-tool-exposure` when an ACP client defers optional T3 MCP tools. */
   readonly toolExposure?: McpToolExposureMode | undefined;
 }
-
-/**
- * The tools a session that a fenced peer link started may use: those that act only on its own thread.
- * It has no thread, project, environment, scheduling or delegation tools, so it cannot read, list,
- * message or start another thread, nor learn the state of the registry beyond itself.
- */
-export const OWN_THREAD_TOOL_ALLOW_LIST: ReadonlySet<string> = new Set(["send_to_user"]);
-
-/** Whether `scope` may list or call `tool`. */
-export const toolPermitted = (
-  scope: Pick<McpInvocationScope, "toolAllowList"> | undefined,
-  tool: string,
-): boolean => scope?.toolAllowList === undefined || scope.toolAllowList.has(tool);
 
 /**
  * T3 Code renders `t3-thread://` links as thread chips. Other MCP clients cannot open them, so
@@ -252,7 +221,8 @@ export const hiddenFromSubagents = (): boolean => {
   return scope?.thread?.subagent !== true;
 };
 
-/** `McpSchema.EnabledWhen` for tools that act as the calling thread: a client
+/**
+ * `McpSchema.EnabledWhen` for tools that act as the calling thread: a client
  * from outside has none. Discovery only; `McpToolAccess` still refuses the
  * call, and `toLayer` requires this on every thread-bound declaration.
  */
@@ -260,23 +230,6 @@ export const hiddenFromOutsideClients = (): boolean => {
   const fiber = Fiber.getCurrent();
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
   return scope === undefined || scope.thread !== undefined;
-};
-
-/** `McpSchema.EnabledWhen` for Work-only tools: hidden from outside clients and non-Work threads. */
-export const hiddenOutsideWorkThreads = (): boolean => {
-  const fiber = Fiber.getCurrent();
-  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
-  return scope?.thread?.workPresentation === true;
-};
-
-/**
- * `McpSchema.EnabledWhen` for settings MCP mutation tools: Work threads must attach MCP servers
- * strictly through the Work ThreadMcpServers admission guard, never via persisted settings.
- */
-export const hiddenFromWorkThreads = (): boolean => {
-  const fiber = Fiber.getCurrent();
-  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
-  return scope?.thread?.workPresentation !== true && scope?.managedWork !== true;
 };
 
 /** `hiddenFromOutsideClients`, and hidden from a thread whose provider cannot hold for background work. */
@@ -309,18 +262,7 @@ export const linkedCallersOnly = (): boolean => {
 export const hiddenWhileLinksOff = (): boolean => {
   const fiber = Fiber.getCurrent();
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
-  return (
-    scope?.linkedEnvironments !== false &&
-    scope?.thread?.workPresentation !== true &&
-    scope?.managedWork !== true
-  );
-};
-
-/** Atum agent routines belong to the agent's Hermes scheduler. */
-export const hiddenFromAtumAgent = (): boolean => {
-  const fiber = Fiber.getCurrent();
-  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
-  return scope?.atumAgentToolsAttached !== true;
+  return scope?.linkedEnvironments !== false;
 };
 
 /** `McpSchema.EnabledWhen` for thread group tools. Discovery only: the handler refuses the call too. */
@@ -400,7 +342,7 @@ export const requireThreadMcpCapability = <const C extends "preview" | "device">
 const threadCallerRequired = (operation: string) =>
   new OrchestratorMcpFailure({
     code: "thread_credential_required",
-    message: `${operation} acts as the calling thread, so it needs an agent running inside Atum Work. This MCP client signed in from outside a thread.`,
+    message: `${operation} acts as the calling T3 thread, so it needs an agent running inside T3 Code. This MCP client signed in from outside a thread.`,
   });
 
 export type McpThreadInvocationScope = McpInvocationScope & { readonly thread: McpThreadCaller };

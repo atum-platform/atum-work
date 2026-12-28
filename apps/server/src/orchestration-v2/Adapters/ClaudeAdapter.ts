@@ -1,4 +1,11 @@
 import * as Layer from "effect/Layer";
+import { readAtumIsGitRepository } from "@t3tools/shared/workInstructions";
+import {
+  readAtumMcpSessionMeta,
+  readManagedServerGroupsForThread,
+  workMcpServerName,
+  type ManagedMcpServer,
+} from "@t3tools/shared/workMcpSession";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import {
   compactDynamicToolOutput,
@@ -2757,7 +2764,7 @@ export function makeClaudeQueryOptions(input: {
   readonly cwd: string | null;
   /** The thread's other folders: listed in the system prompt and granted as directories. */
   readonly workspace?: ProviderAdapter.ProviderAdapterRuntimePolicy["workspace"];
-  readonly isGitRepository?: ProviderAdapter.ProviderAdapterRuntimePolicy["isGitRepository"];
+  readonly isGitRepository?: boolean | undefined;
   readonly attachmentsDir?: string;
   readonly settings?: ClaudeSettings;
   readonly promptSuggestions?: boolean;
@@ -3138,7 +3145,7 @@ export const CLAUDE_T3_MCP_TOOL_TIMEOUT_MS = 65 * 60 * 1_000;
 
 export function claudeMcpQueryOverrides(input: {
   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
-  readonly managedMcpServers?: ReadonlyArray<McpProviderSession.ManagedMcpServer>;
+  readonly managedMcpServers?: ReadonlyArray<ManagedMcpServer>;
   readonly readOnlySandbox: boolean;
   readonly allowedTools?: ReadonlyArray<string>;
 }): {
@@ -3172,19 +3179,20 @@ export function claudeMcpQueryOverrides(input: {
     : [CLAUDE_T3_MCP_TOOL_WILDCARD];
   // The user's servers are not pre-approved: full access already skips the
   // prompt, so an allow rule would only bypass the modes that ask to approve.
+  const sessionMeta = readAtumMcpSessionMeta(session);
   return {
     allowedTools: Array.from(
       new Set([
         ...(input.allowedTools ?? []),
         ...mcpAllowedTools.map((name) =>
-          session.workPresentation ? workInstructionText(name) : name,
+          sessionMeta.workPresentation ? workInstructionText(name) : name,
         ),
       ]),
     ),
     mcpServers: {
       ...claudeUserMcpServers(tools.servers),
       ...managed,
-      [McpProviderSession.workMcpServerName(session)]: {
+      [workMcpServerName(session)]: {
         type: "http",
         url: session.endpoint,
         headers: {
@@ -15457,7 +15465,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 return pendingWake !== undefined && (yield* pendingWake) ? { continue: false } : {};
               }),
             );
-          const { host, relay } = yield* mcpSessions.readManagedServerGroupsForThread(
+          const { host, relay } = yield* readManagedServerGroupsForThread(
+            mcpSessions,
             turnInput.threadId,
           );
           const readOnlySandbox =
@@ -15782,9 +15791,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ...(turnInput.runtimePolicy.workspace === undefined
               ? {}
               : { workspace: turnInput.runtimePolicy.workspace }),
-            ...(turnInput.runtimePolicy.isGitRepository === undefined
+            ...(readAtumIsGitRepository(turnInput.runtimePolicy) === undefined
               ? {}
-              : { isGitRepository: turnInput.runtimePolicy.isGitRepository }),
+              : { isGitRepository: readAtumIsGitRepository(turnInput.runtimePolicy) }),
             attachmentsDir,
             settings: adapterOptions.settings,
             // Delegated threads have no one typing, so they never ask for suggestions.
@@ -15810,8 +15819,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               : { allowedTools: mcpOverrides.allowedTools }),
             ...(Object.keys(mcpServers).length === 0 ? {} : { mcpServers }),
             ...(turnInput.appThread.cloudBrowserRelay ? { cloudBrowserRelay: true } : {}),
-            agentInstructions: mcpSession?.agentInstructions,
-            workPresentation: mcpSession?.workPresentation,
+            agentInstructions: readAtumMcpSessionMeta(mcpSession).agentInstructions,
+            workPresentation: readAtumMcpSessionMeta(mcpSession).workPresentation,
             browserToolsAvailable: mcpSession?.capabilities?.has("preview") === true,
             deviceToolsAvailable: mcpSession?.capabilities?.has("device") === true,
             homeWidgetsAvailable: Option.exists(

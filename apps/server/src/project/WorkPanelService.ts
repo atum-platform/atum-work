@@ -16,6 +16,7 @@ import {
   type WorkPanelRenamedEvent,
   type WorkPanelReportInput,
   type WorkPanelReportResult,
+  type WorkPanelStreamEvent,
   type WorkPanelSurface,
   type WorkPanelViewState,
   type WorkUserEditCollapsedSummary,
@@ -695,6 +696,15 @@ export class WorkPanelService extends Context.Service<
       afterRevision?: number,
       onSubscribed?: Effect.Effect<void>,
     ) => Stream.Stream<ThreadWorkspaceState>;
+    /**
+     * Eagerly attaches to all Work panel PubSubs before reading the persisted snapshot,
+     * emits the optional initial `work-panel-state` followed by `{ kind: "synchronized" }`,
+     * and streams live updates without a snapshot-vs-PubSub race window.
+     */
+    readonly subscribeStream: (
+      threadId: ThreadId,
+      onSubscribed?: Effect.Effect<void>,
+    ) => Stream.Stream<WorkPanelStreamEvent>;
     readonly disconnectConnection: (connectionId: string) => Effect.Effect<void>;
     readonly getPresence: (
       threadId: ThreadId,
@@ -740,9 +750,10 @@ const make = Effect.fn("WorkPanelService.make")(function* (sql: SqlClient.SqlCli
   const disconnectedTurnConnections = new Set<string>();
   const lastSeqByConnectionThread = new Map<string, ConnectionSeqRecord>();
   const threadLock = yield* KeyedLock.make<ThreadId>();
-  const openFilePubSub = yield* PubSub.unbounded<WorkPanelOpenRequest>();
-  const statePubSub = yield* PubSub.unbounded<StateBroadcastEvent>();
-  const renamedPubSub = yield* PubSub.unbounded<WorkPanelRenamedEvent>();
+  // Bounded sliding PubSubs prevent stalled subscribers from retaining unbounded memory.
+  const openFilePubSub = yield* PubSub.sliding<WorkPanelOpenRequest>(128);
+  const statePubSub = yield* PubSub.sliding<StateBroadcastEvent>(64);
+  const renamedPubSub = yield* PubSub.sliding<WorkPanelRenamedEvent>(128);
 
   const withThreadLock = <A, E, R>(
     threadId: ThreadId,
@@ -803,26 +814,47 @@ const make = Effect.fn("WorkPanelService.make")(function* (sql: SqlClient.SqlCli
     if (sql === undefined) {
       return Effect.sync(() => memoryStateByThreadId.get(threadId));
     }
-    return sql<{ readonly revision: number; readonly state_json: string }>`
-        SELECT revision, state_json
+    const cached = memoryStateByThreadId.get(threadId);
+    // Validate revision in SQLite while skipping 64 KiB JSON transfer/parse on cache hit.
+    // Preserves SQLite soft-delete trigger consistency and cross-instance CAS correctness.
+    const cachedRevision = cached?.revision ?? -1;
+    return sql<{ readonly revision: number; readonly state_json: string | null }>`
+        SELECT revision, CASE WHEN revision = ${cachedRevision} THEN NULL ELSE state_json END AS state_json
         FROM work_thread_view_state
         WHERE thread_id = ${threadId}
       `.pipe(
       Effect.map((rows) => {
         const row = rows[0];
-        if (row === undefined) return undefined;
+        if (row === undefined) {
+          memoryStateByThreadId.delete(threadId);
+          return undefined;
+        }
+        if (cached !== undefined && row.revision === cached.revision && row.state_json === null) {
+          setMemoryState(threadId, cached);
+          return cached;
+        }
+        if (row.state_json === null) {
+          memoryStateByThreadId.delete(threadId);
+          return undefined;
+        }
         let parsed: unknown;
         try {
           parsed = JSON.parse(row.state_json);
         } catch {
+          memoryStateByThreadId.delete(threadId);
           return undefined;
         }
         const decoded = decodeThreadWorkspaceState(parsed);
-        if (Option.isNone(decoded)) return undefined;
-        return {
+        if (Option.isNone(decoded)) {
+          memoryStateByThreadId.delete(threadId);
+          return undefined;
+        }
+        const hydrated: ThreadWorkspaceState = {
           ...decoded.value,
           revision: row.revision,
         };
+        setMemoryState(threadId, hydrated);
+        return hydrated;
       }),
       Effect.catch(() => Effect.sync(() => memoryStateByThreadId.get(threadId))),
     );
@@ -862,7 +894,20 @@ const make = Effect.fn("WorkPanelService.make")(function* (sql: SqlClient.SqlCli
         WHERE work_thread_view_state.revision = excluded.revision - 1
         RETURNING revision
       `.pipe(
-      Effect.map((rows) => rows.length === 1),
+      Effect.map((rows) => {
+        const saved = rows.length === 1;
+        if (saved) {
+          setMemoryState(threadId, state);
+        } else {
+          memoryStateByThreadId.delete(threadId);
+        }
+        return saved;
+      }),
+      Effect.tapError(() =>
+        Effect.sync(() => {
+          memoryStateByThreadId.delete(threadId);
+        }),
+      ),
       Effect.mapError(storageError),
     );
   };
@@ -1098,6 +1143,53 @@ const make = Effect.fn("WorkPanelService.make")(function* (sql: SqlClient.SqlCli
           return latest !== undefined && latest.revision > (afterRevision ?? 0)
             ? Stream.concat(Stream.succeed(latest), live)
             : live;
+        }),
+      ),
+    subscribeStream: (threadId, onSubscribed) =>
+      Stream.unwrap(
+        Effect.gen(function* () {
+          // Eagerly attach all three PubSubs before reading the snapshot so no open/rename/state
+          // event can slip between the persisted read and live tail subscription.
+          const [openSub, renamedSub, stateSub] = yield* Effect.all([
+            PubSub.subscribe(openFilePubSub),
+            PubSub.subscribe(renamedPubSub),
+            PubSub.subscribe(statePubSub),
+          ]);
+          const initialState = yield* readPersistedState(threadId);
+          if (onSubscribed) yield* onSubscribed;
+          const initialRevision = initialState?.revision ?? 0;
+          const initialEvents: ReadonlyArray<WorkPanelStreamEvent> =
+            initialState === undefined
+              ? [{ kind: "synchronized" }]
+              : [{ kind: "work-panel-state", state: initialState }, { kind: "synchronized" }];
+          const liveStream: Stream.Stream<WorkPanelStreamEvent> = Stream.merge(
+            Stream.merge(
+              Stream.fromSubscription(openSub).pipe(
+                Stream.filter((request) => request.threadId === threadId),
+                Stream.map((request): WorkPanelStreamEvent => ({
+                  kind: "work-panel-open",
+                  request,
+                })),
+              ),
+              Stream.fromSubscription(renamedSub).pipe(
+                Stream.filter((event) => event.threadId === threadId),
+                Stream.map((event): WorkPanelStreamEvent => ({
+                  kind: "work-panel-renamed",
+                  event,
+                })),
+              ),
+            ),
+            Stream.fromSubscription(stateSub).pipe(
+              Stream.filter(
+                (event) => event.threadId === threadId && event.state.revision > initialRevision,
+              ),
+              Stream.map((event): WorkPanelStreamEvent => ({
+                kind: "work-panel-state",
+                state: event.state,
+              })),
+            ),
+          );
+          return Stream.concat(Stream.fromIterable(initialEvents), liveStream);
         }),
       ),
     disconnectConnection,

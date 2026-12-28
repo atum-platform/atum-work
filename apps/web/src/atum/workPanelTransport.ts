@@ -6,16 +6,16 @@ import {
   createEnvironmentSubscriptionAtomFamily,
   runAtomCommand,
 } from "@t3tools/client-runtime/state/runtime";
-import {
-  WS_METHODS,
-  type EnvironmentId,
-  type ScopedThreadRef,
-  type WorkPanelBrokerConnectInput,
-  type WorkPanelBrokerRespondInput,
-  type WorkPanelBrokerServerEvent,
-  type WorkPanelReportInput,
-  type WorkPanelReportResult,
+import type {
+  EnvironmentId,
+  ScopedThreadRef,
+  WorkPanelBrokerConnectInput,
+  WorkPanelBrokerRespondInput,
+  WorkPanelBrokerServerEvent,
+  WorkPanelReportInput,
+  WorkPanelReportResult,
 } from "@t3tools/contracts";
+import { WORK_WS_METHODS } from "@t3tools/shared/workRpc";
 
 import { connectionAtomRuntime } from "../connection/runtime";
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -31,7 +31,7 @@ import { createWorkRpcCommand, subscribeWorkRpc } from "./workRpcClient";
 const makeWorkPanelReportCommand = () =>
   createWorkRpcCommand({
     label: "environment-data:work:panel-report",
-    tag: WS_METHODS.workPanelReport,
+    tag: WORK_WS_METHODS.workPanelReport,
   });
 
 let cachedReportCommand: ReturnType<typeof makeWorkPanelReportCommand> | undefined;
@@ -133,11 +133,11 @@ export async function answerWorkEditorRequest(
 const makeBrokerCommands = () => ({
   update: createWorkRpcCommand({
     label: "environment-data:work:broker-files",
-    tag: WS_METHODS.workPanelBrokerUpdateOpenFiles,
+    tag: WORK_WS_METHODS.workPanelBrokerUpdateOpenFiles,
   }),
   respond: createWorkRpcCommand({
     label: "environment-data:work:broker-response",
-    tag: WS_METHODS.workPanelBrokerRespond,
+    tag: WORK_WS_METHODS.workPanelBrokerRespond,
   }),
 });
 
@@ -183,7 +183,7 @@ export function attachWorkEditor(ref: ScopedThreadRef, relativePath: string, edi
       label: "environment-data:work:editor",
       idleTtlMs: 0,
       subscribe: (input: WorkPanelBrokerConnectInput) =>
-        subscribeWorkRpc(WS_METHODS.workPanelBrokerConnect, input).pipe(
+        subscribeWorkRpc(WORK_WS_METHODS.workPanelBrokerConnect, input).pipe(
           Stream.tap((event) =>
             Effect.promise(async () => {
               if (event.kind === "connected") {

@@ -1,10 +1,29 @@
 import {
+  hiddenFromAtumAgent,
+  hiddenFromWorkThreads,
+  hiddenOutsideWorkThreads,
+  hiddenWhileLinksOffForAtum,
+  asAtumMcpScope,
+} from "./mcpInvocationHelpers.ts";
+import {
+  AtumOrchestratorMcpCapabilitiesResult,
+  AtumOrchestratorMcpThreadReadResult,
+  AtumOrchestratorMcpThreadSendInput,
+  AtumOrchestratorMcpThreadSendResult,
+  AtumOrchestratorMcpThreadTimelineItem,
+  AtumOrchestratorMcpThreadWaitInput,
+  AtumOrchestratorMcpThreadWaitResult,
+  AtumOrUpstreamOrchestratorMcpFailure,
+  makeAtumOrchestratorMcpFailure,
   McpTurnAttachments,
+  OrchestratorMcpThreadServers,
+  OrchestratorMcpThreadWaitFinalMessage,
+} from "@t3tools/shared/atumOrchestratorMcp";
+import {
+  OrchestratorMcpCapabilitiesResult,
   OrchestratorMcpFailure,
   OrchestratorMcpThreadReadResult,
-  OrchestratorMcpThreadServers,
-  OrchestratorMcpThreadTimelineItem,
-  OrchestratorMcpThreadWaitFinalMessage,
+  OrchestratorMcpThreadSendResult,
   OrchestratorMcpThreadWaitResult,
   PeerLinkError,
 } from "@t3tools/contracts";
@@ -124,12 +143,12 @@ export const AtumThreadLaunchParameters = Schema.Struct({
 export type AtumThreadLaunchInput = typeof AtumThreadLaunchParameters.Type;
 
 export const AtumThreadTimelineItem = Schema.Struct({
-  ...OrchestratorMcpThreadTimelineItem.fields,
+  ...AtumOrchestratorMcpThreadTimelineItem.fields,
   media: Schema.optional(Schema.Array(McpThreadMessageMediaSchema)),
 });
 
 export const AtumThreadReadResult = Schema.Struct({
-  ...OrchestratorMcpThreadReadResult.fields,
+  ...AtumOrchestratorMcpThreadReadResult.fields,
   items: Schema.Array(AtumThreadTimelineItem),
 });
 
@@ -139,43 +158,53 @@ export const AtumThreadWaitFinalMessage = Schema.Struct({
 });
 
 export const AtumThreadWaitResult = Schema.Struct({
-  ...OrchestratorMcpThreadWaitResult.fields,
+  ...AtumOrchestratorMcpThreadWaitResult.fields,
   interims: Schema.optional(Schema.Array(AtumThreadTimelineItem)),
   finalMessage: Schema.optional(Schema.NullOr(AtumThreadWaitFinalMessage)),
 });
 
-/**
- * Overlays Atum-specific parameter and result schema extensions on top of upstream toolkits before
- * schema advertisement and decoding (e.g., `t3_thread_launch`'s optional `hidden`, `unattended`,
- * `unattendedAgentTools`, `mcpServers`, `cloudBrowserRelay`, and `McpTurnAttachments`; and
- * `t3_thread_read` / `t3_thread_wait`'s optional `media[]` assistant image delivery metadata).
- */
 export const overlayAtumToolkit = <Tools extends Record<string, Tool.Any>>(
   toolkit: Toolkit.Toolkit<Tools>,
 ): Toolkit.Toolkit<Tools> => {
   const needsOverlay =
     "t3_thread_launch" in toolkit.tools ||
+    "t3_thread_send" in toolkit.tools ||
+    "t3_capabilities" in toolkit.tools ||
     toolkit.tools.t3_thread_read?.successSchema === OrchestratorMcpThreadReadResult ||
-    toolkit.tools.t3_thread_wait?.successSchema === OrchestratorMcpThreadWaitResult;
+    toolkit.tools.t3_thread_wait?.successSchema === OrchestratorMcpThreadWaitResult ||
+    Object.values(toolkit.tools).some((t) => t.failureSchema === OrchestratorMcpFailure);
   if (!needsOverlay) return toolkit;
   return Toolkit.make(
     ...Object.values(toolkit.tools).map((tool) => {
-      if (tool.name === "t3_thread_launch") {
-        return tool.setParameters(AtumThreadLaunchParameters);
+      let next: Tool.Any = tool;
+      if (next.failureSchema === OrchestratorMcpFailure) {
+        next = next.setFailure(AtumOrUpstreamOrchestratorMcpFailure);
       }
-      if (
-        tool.name === "t3_thread_read" &&
-        tool.successSchema === OrchestratorMcpThreadReadResult
+      if (next.name === "t3_thread_launch") {
+        next = next.setParameters(AtumThreadLaunchParameters);
+      } else if (next.name === "t3_thread_send") {
+        next = next.setParameters(AtumOrchestratorMcpThreadSendInput);
+        if (next.successSchema === OrchestratorMcpThreadSendResult) {
+          next = next.setSuccess(AtumOrchestratorMcpThreadSendResult);
+        }
+      } else if (
+        next.name === "t3_thread_read" &&
+        next.successSchema === OrchestratorMcpThreadReadResult
       ) {
-        return tool.setSuccess(AtumThreadReadResult);
-      }
-      if (
-        tool.name === "t3_thread_wait" &&
-        tool.successSchema === OrchestratorMcpThreadWaitResult
+        next = next.setSuccess(AtumThreadReadResult);
+      } else if (
+        next.name === "t3_thread_wait" &&
+        next.successSchema === OrchestratorMcpThreadWaitResult
       ) {
-        return tool.setSuccess(AtumThreadWaitResult);
+        next = next.setParameters(AtumOrchestratorMcpThreadWaitInput);
+        next = next.setSuccess(AtumThreadWaitResult);
+      } else if (
+        next.name === "t3_capabilities" &&
+        next.successSchema === OrchestratorMcpCapabilitiesResult
+      ) {
+        next = next.setSuccess(AtumOrchestratorMcpCapabilitiesResult);
       }
-      return tool;
+      return next;
     }),
   ) as unknown as Toolkit.Toolkit<Tools>;
 };
@@ -212,15 +241,19 @@ export const resolveAtumToolEnabledWhen = (
   annotations: Context.Context<never>,
 ): Context.Service.Shape<typeof McpSchema.EnabledWhen> | undefined => {
   if (HIDDEN_FROM_ATUM_AGENT_TOOLS.has(name)) {
-    return McpInvocationContext.hiddenFromAtumAgent;
+    return hiddenFromAtumAgent;
   }
   if (HIDDEN_FROM_WORK_THREAD_TOOLS.has(name)) {
-    return McpInvocationContext.hiddenFromWorkThreads;
+    return hiddenFromWorkThreads;
   }
   if (HIDDEN_OUTSIDE_WORK_THREAD_TOOLS.has(name)) {
-    return McpInvocationContext.hiddenOutsideWorkThreads;
+    return hiddenOutsideWorkThreads;
   }
-  return Context.getOrUndefined(annotations, McpSchema.EnabledWhen);
+  const existing = Context.getOrUndefined(annotations, McpSchema.EnabledWhen);
+  if (existing === McpInvocationContext.hiddenWhileLinksOff) {
+    return hiddenWhileLinksOffForAtum;
+  }
+  return existing;
 };
 
 /**
@@ -260,25 +293,19 @@ export const withAtumToolkitOverlay = Effect.fnUntraced(function* <A, E, R>(
 
       let annotations = options.annotations;
       if (HIDDEN_FROM_ATUM_AGENT_TOOLS.has(name)) {
-        annotations = Context.add(
-          annotations,
-          McpSchema.EnabledWhen,
-          McpInvocationContext.hiddenFromAtumAgent,
-        );
+        annotations = Context.add(annotations, McpSchema.EnabledWhen, hiddenFromAtumAgent);
       }
       if (HIDDEN_FROM_WORK_THREAD_TOOLS.has(name)) {
-        annotations = Context.add(
-          annotations,
-          McpSchema.EnabledWhen,
-          McpInvocationContext.hiddenFromWorkThreads,
-        );
+        annotations = Context.add(annotations, McpSchema.EnabledWhen, hiddenFromWorkThreads);
       }
       if (HIDDEN_OUTSIDE_WORK_THREAD_TOOLS.has(name)) {
-        annotations = Context.add(
-          annotations,
-          McpSchema.EnabledWhen,
-          McpInvocationContext.hiddenOutsideWorkThreads,
-        );
+        annotations = Context.add(annotations, McpSchema.EnabledWhen, hiddenOutsideWorkThreads);
+      }
+      if (
+        Context.getOrUndefined(annotations, McpSchema.EnabledWhen) ===
+        McpInvocationContext.hiddenWhileLinksOff
+      ) {
+        annotations = Context.add(annotations, McpSchema.EnabledWhen, hiddenWhileLinksOffForAtum);
       }
 
       // oxlint-disable-next-line t3code/no-raw-mcp-registration -- Delegates back to the already access-checked McpHttpServer McpServer instance.
@@ -350,12 +377,12 @@ export const guardAtumToolHandler = <E>(
     return rejectRemoteMcpServers((params: unknown) =>
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
-        if (scope.thread?.workPresentation === true || scope.managedWork === true) {
-          return yield* new OrchestratorMcpFailure({
-            code: "thread_mcp_attachment_denied",
-            message:
-              "Work threads must attach MCP servers through the Work thread MCP admission guard.",
-          });
+        const atumScope = asAtumMcpScope(scope);
+        if (atumScope?.thread?.workPresentation === true || atumScope?.managedWork === true) {
+          return yield* makeAtumOrchestratorMcpFailure(
+            "thread_mcp_attachment_denied",
+            "Work threads must attach MCP servers through the Work thread MCP admission guard.",
+          );
         }
         return yield* handle(params);
       }),

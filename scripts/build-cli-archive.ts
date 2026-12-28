@@ -34,12 +34,6 @@ import { selectCliRuntimeExternalDependencies } from "./lib/cli-external-package
 import { signWithJsign } from "./lib/windows-jsign.ts";
 import { windowsSystemTar } from "./lib/windows-tar.ts";
 import { resolveCatalogDependencies } from "./lib/resolve-catalog.ts";
-import {
-  BETTEROFFICE_RUNTIME_FONT_OVERRIDES,
-  filterAtumWorkRuntimeExternals,
-  pruneBetterOfficeServerDuplicates,
-} from "./atum-work/pruneBetterOfficeRuntime.ts";
-import { writeRuntimeNotices } from "./atum-work/runtimeNotices.ts";
 
 const BuildPlatform = Schema.Literals(["mac", "linux", "win"]);
 const BuildArch = Schema.Literals(["arm64", "x64"]);
@@ -141,13 +135,12 @@ const requireInput = Effect.fn("requireInput")(function* (inputPath: string, hin
 });
 
 /** Installed runtimes cannot rely on pnpm's store layout surviving archival. */
-export const stageRuntimeExternals = Effect.fn("stageRuntimeExternals")(function* (input: {
+const stageRuntimeExternals = Effect.fn("stageRuntimeExternals")(function* (input: {
   readonly repoRoot: string;
   readonly stageDir: string;
   readonly platform: BuildPlatform;
   readonly arch: BuildArch;
   readonly version: string;
-  readonly atumWorkSlim?: boolean;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -167,16 +160,9 @@ export const stageRuntimeExternals = Effect.fn("stageRuntimeExternals")(function
       hint: "The archive stages fff's platform binary from this version.",
     });
   }
-  const selectedExternals = selectCliRuntimeExternalDependencies(serverDependencies);
   const dependencies = {
-    ...(input.atumWorkSlim
-      ? filterAtumWorkRuntimeExternals(selectedExternals, {
-          platform: input.platform,
-          arch: input.arch,
-        })
-      : selectedExternals),
+    ...selectCliRuntimeExternalDependencies(serverDependencies),
     ...resolveFffNativeDependencies(input.platform, input.arch, fffNodeVersion),
-    "@betteroffice/agents": "0.4.0",
   };
   const patchedDependencies = createStagePatchedDependencies(
     workspace.patchedDependencies ?? {},
@@ -201,10 +187,7 @@ export const stageRuntimeExternals = Effect.fn("stageRuntimeExternals")(function
         arch: input.arch,
         ...(workspace.allowBuilds ? { allowBuilds: workspace.allowBuilds } : {}),
         patchedDependencies,
-        overrides: {
-          ...BETTEROFFICE_RUNTIME_FONT_OVERRIDES,
-          ...resolveCatalogDependencies(workspace.overrides ?? {}, catalog, "apps/server"),
-        },
+        overrides: resolveCatalogDependencies(workspace.overrides ?? {}, catalog, "apps/server"),
       }),
       nodeLinker: "hoisted",
     }),
@@ -224,9 +207,7 @@ export const stageRuntimeExternals = Effect.fn("stageRuntimeExternals")(function
     "vp install --prod (cli archive runtime externals)",
   );
 
-  if ("onnxruntime-node" in dependencies) {
-    yield* pruneOnnxBindings(input.stageDir, input.platform, input.arch);
-  }
+  yield* pruneOnnxBindings(input.stageDir, input.platform, input.arch);
   const platformKey = cliArchivePlatformKey(input.platform, input.arch);
   const prebuildsDir = path.join(input.stageDir, "node_modules/node-pty/prebuilds");
   const foreignPrebuilds = (yield* fs
@@ -469,47 +450,19 @@ export const signMacArchiveContents = Effect.fn("signMacArchiveContents")(functi
     )
     .map((entry) => path.join(input.contentDir, entry));
 
-  // Strip local symbols (-x keeps all global/N-API exports) from staged native addons/helpers
-  // before codesign (parallelized with concurrency 4), leaving the Node SEA executable untouched
-  // so its embedded blob stays intact.
-  yield* Effect.forEach(
-    libraries,
-    (target) =>
-      runCommand(
-        ChildProcess.make("strip", ["-x", target]),
-        `strip -x ${path.relative(input.contentDir, target)}`,
-      ),
-    { concurrency: 4, discard: true },
-  );
-
-  yield* Effect.forEach(
-    libraries,
-    (target) =>
-      runCommand(
-        ChildProcess.make("codesign", [
-          "--force",
-          "--sign",
-          identity,
-          ...(identity === "-" ? [] : ["--options", "runtime", "--timestamp"]),
-          target,
-        ]),
-        `codesign ${path.relative(input.contentDir, target)}`,
-      ),
-    { concurrency: 4, discard: true },
-  );
-
-  yield* runCommand(
-    ChildProcess.make("codesign", [
-      "--force",
-      "--sign",
-      identity,
-      ...(identity === "-" ? [] : ["--options", "runtime", "--timestamp"]),
-      "--entitlements",
-      entitlements,
-      input.executablePath,
-    ]),
-    `codesign ${path.relative(input.contentDir, input.executablePath)}`,
-  );
+  for (const target of [...libraries, input.executablePath]) {
+    yield* runCommand(
+      ChildProcess.make("codesign", [
+        "--force",
+        "--sign",
+        identity,
+        ...(identity === "-" ? [] : ["--options", "runtime", "--timestamp"]),
+        ...(target === input.executablePath ? ["--entitlements", entitlements] : []),
+        target,
+      ]),
+      `codesign ${path.relative(input.contentDir, target)}`,
+    );
+  }
   if (identity === "-") {
     yield* Effect.log("[cli-archive] Signed ad hoc (no T3CODE_CLI_MAC_SIGN_IDENTITY).");
     return;
@@ -651,9 +604,7 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
   readonly version: string;
   readonly outputDir: string;
   readonly resourceMonitorDir: Option.Option<string>;
-  readonly noticeDir: Option.Option<string>;
   readonly notarySubmissionFile: Option.Option<string>;
-  readonly atumWorkSlim?: boolean;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -705,36 +656,7 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
     platform: input.platform,
     arch: input.arch,
     version: input.version,
-    atumWorkSlim: input.atumWorkSlim ?? false,
   });
-
-  const pruned = yield* Effect.promise(() =>
-    pruneBetterOfficeServerDuplicates(path.join(contentDir, "node_modules"), {
-      linkClientFonts: input.platform === "mac" && Option.isSome(input.noticeDir),
-      platform: input.platform,
-      arch: input.arch,
-      atumWorkSlim: input.atumWorkSlim ?? false,
-    }),
-  );
-  if (pruned.bytesReclaimed > 0) {
-    yield* Effect.log(
-      `[cli-archive] Pruned BetterOffice server duplicates: ${pruned.removedDirs.length} dirs, ${pruned.removedFiles} files (${(pruned.bytesReclaimed / 1e6).toFixed(1)} MB uncompressed).`,
-    );
-  }
-
-  if (Option.isSome(input.noticeDir)) {
-    const target = path.join(contentDir, "licenses");
-    yield* fs.copy(input.noticeDir.value, target);
-    for (const notice of ["LICENSE", "NOTICE"]) {
-      yield* fs.copyFile(path.join(repoRoot, notice), path.join(contentDir, notice));
-    }
-    if (input.platform === "mac") {
-      const workCli = path.join(contentDir, "atum");
-      yield* fs.copyFile(path.join(repoRoot, "scripts/atum-work/atum"), workCli);
-      yield* fs.chmod(workCli, 0o755);
-    }
-    yield* Effect.promise(() => writeRuntimeNotices(contentDir, repoRoot));
-  }
 
   const executablePath = path.join(contentDir, executableName);
   if (input.platform === "linux") {
@@ -783,34 +705,17 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
       "tar (zip)",
     );
   } else {
-    // Use parallel pigz -9 when installed on PATH for faster tarball compression, falling back to gzip -9.
-    const hasPigz = yield* runCommand(
-      ChildProcess.make("sh", ["-c", "command -v pigz >/dev/null"]),
-      "detect pigz",
-    ).pipe(
-      Effect.as(true),
-      Effect.orElseSucceed(() => false),
-    );
     // npm rejects Linux hardlink entries; macOS pnpm clones and bsdtar lacks this flag.
     yield* runCommand(
-      ChildProcess.make(
-        "tar",
-        [
-          ...(input.platform === "linux" ? ["--hard-dereference"] : []),
-          ...(hasPigz ? ["--use-compress-program=pigz -9", "-cf"] : ["-czf"]),
-          archivePath,
-          "-C",
-          stageRoot,
-          stem,
-        ],
-        {
-          env: {
-            ...process.env,
-            GZIP: "-9",
-          },
-        },
-      ),
-      hasPigz ? "tar (pigz -9)" : "tar (gzip)",
+      ChildProcess.make("tar", [
+        ...(input.platform === "linux" ? ["--hard-dereference"] : []),
+        "-czf",
+        archivePath,
+        "-C",
+        stageRoot,
+        stem,
+      ]),
+      "tar (gzip)",
     );
   }
   const stat = yield* fs.stat(archivePath);
@@ -833,21 +738,11 @@ const command = Command.make(
       ),
       Flag.optional,
     ),
-    noticeDir: Flag.String("notice-dir").pipe(
-      Flag.withDescription("Copy standalone runtime notices beside the executable."),
-      Flag.optional,
-    ),
     notarySubmissionFile: Flag.String("notary-submission-file").pipe(
       Flag.withDescription(
         "macOS: submit for notarization without waiting and write the submission id here. Publish only after await-notarization succeeds.",
       ),
       Flag.optional,
-    ),
-    atumWorkSlim: Flag.Boolean("atum-work-slim").pipe(
-      Flag.withDefault(false),
-      Flag.withDescription(
-        "Omit optional cleanup, math narration and Electron-only externals from Atum Work.",
-      ),
     ),
   },
   (input) => buildCliArchive(input).pipe(Effect.scoped),

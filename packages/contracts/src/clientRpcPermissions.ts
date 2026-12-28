@@ -3,8 +3,6 @@ import { GitPreparePullRequestThreadInput, GitRunStackedActionInput } from "./gi
 import {
   AuthAccessWriteScope,
   AuthEnvironmentMaintainScope,
-  AuthFilesystemReadScope,
-  AuthFilesystemWriteScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthPreviewOperateScope,
@@ -16,10 +14,7 @@ import {
   mcpClientScopes,
 } from "./auth.ts";
 import { PeerLinkLinkPairingInput } from "./peerLink.ts";
-import {
-  ORCHESTRATION_V2_WS_METHODS,
-  type OrchestrationV2ThreadLaunchInput,
-} from "./orchestrationV2.ts";
+import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
 import { WS_METHODS } from "./rpc.ts";
 
 /** Incremental client enforcement; the server still authorizes every request. */
@@ -125,17 +120,6 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
 } as const;
 export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 
-const WORK_CLIENT_GUARDED_RPC_SCOPES: Readonly<Record<string, AuthEnvironmentScope>> = {
-  [WS_METHODS.workPanelReport]: AuthOrchestrationOperateScope,
-  [WS_METHODS.workPanelSubscribe]: AuthOrchestrationOperateScope,
-  [WS_METHODS.workPanelBrokerConnect]: AuthOrchestrationOperateScope,
-  [WS_METHODS.workPanelBrokerUpdateOpenFiles]: AuthOrchestrationOperateScope,
-  [WS_METHODS.workPanelBrokerRespond]: AuthOrchestrationOperateScope,
-  [WS_METHODS.workFilesListHistory]: AuthFilesystemReadScope,
-  [WS_METHODS.workFilesRestoreHistory]: AuthFilesystemWriteScope,
-  [WS_METHODS.workDesignEditGrant]: AuthFilesystemReadScope,
-};
-
 const decodePrepareThread = Schema.decodeUnknownSync(GitPreparePullRequestThreadInput);
 const decodeStackedAction = Schema.decodeUnknownSync(GitRunStackedActionInput);
 const decodeLinkPairing = Schema.decodeUnknownSync(PeerLinkLinkPairingInput);
@@ -144,16 +128,6 @@ export function clientRpcRequiredScopes(
   method: string,
   input: unknown,
 ): readonly AuthEnvironmentScope[] {
-  if (
-    method === ORCHESTRATION_V2_WS_METHODS.launchThread &&
-    (input as OrchestrationV2ThreadLaunchInput | undefined)?.workFormat !== undefined
-  ) {
-    return [AuthOrchestrationOperateScope, AuthFilesystemWriteScope];
-  }
-  const workScope = WORK_CLIENT_GUARDED_RPC_SCOPES[method];
-  if (workScope !== undefined) {
-    return [workScope];
-  }
   if (method === WS_METHODS.gitPreparePullRequestThread && input !== undefined) {
     const payload = decodePrepareThread(input);
     if (payload.mode === "worktree" && payload.threadId !== undefined)

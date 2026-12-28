@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { resolveT3McpToolDefinition } from "./t3McpToolPresentation.ts";
+import { resolveT3McpToolDefinition } from "./atumT3McpToolPresentation.ts";
 
 describe("resolveT3McpToolPresentation (Atum Work)", () => {
   it("presents the same action and icon for local and relayed Work activity", () => {

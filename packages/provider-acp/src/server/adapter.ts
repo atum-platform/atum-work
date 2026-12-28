@@ -39,6 +39,16 @@ import {
   type TurnTokenUsage,
 } from "@t3tools/contracts";
 import { atumProviderName, resolveAtumCanonicalModelSlug } from "@t3tools/shared/atumModels";
+import {
+  cloudBrowserRelayRequired,
+  readAtumMcpSessionMeta,
+  readManagedServerGroupsForThread,
+  readManagedServersForThread,
+  requireCloudBrowserRelayAttachment,
+  workMcpServerName,
+  type AtumOpenSessionFlags,
+  type ManagedMcpServer,
+} from "@t3tools/shared/workMcpSession";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { AgentScope, AgentScopeThreadId } from "@t3tools/shared/AgentScope";
 import { parseGrepOutput } from "@t3tools/shared/grepOutput";
@@ -1386,7 +1396,7 @@ export function acpMcpContext(
   mcpOverHttp: boolean | undefined,
   deferMcpTools: boolean | "proxy" | undefined,
   callLauncher: string | undefined,
-  managed: ReadonlyArray<McpProviderSession.ManagedMcpServer> = [],
+  managed: ReadonlyArray<ManagedMcpServer> = [],
   resolveCommand: (server: string, command: string) => string = (_server, command) => command,
 ): AcpMcpContext {
   const managedStdio = managed.map(({ name, url, authorizationHeader }) => ({
@@ -1415,7 +1425,7 @@ export function acpMcpContext(
       httpServers: mcpOverHttp === true ? managedHttp : [],
     };
   }
-  const name = McpProviderSession.workMcpServerName(session);
+  const name = workMcpServerName(session);
   const exposure = mcpToolExposureMode(deferMcpTools);
   const bridgeToolExposure = exposure === "deferred-proxy" ? exposure : undefined;
   // Both lists carry them: an agent that takes T3's server over ACP or HTTP
@@ -1489,9 +1499,9 @@ export function acpMcpContext(
         : [],
     endpoint: session.endpoint,
     authorization: session.authorizationHeader,
-    ...(session.workPresentation === undefined
+    ...(readAtumMcpSessionMeta(session).workPresentation === undefined
       ? {}
-      : { workPresentation: session.workPresentation }),
+      : { workPresentation: readAtumMcpSessionMeta(session).workPresentation }),
     ...(bridgeToolExposure === undefined ? {} : { bridgeToolExposure }),
     processEnvironment: acpMcpProcessEnvironment(session, self, callLauncher),
   };
@@ -2972,7 +2982,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
   ) {
     const [session, managed] = yield* Effect.all([
       threadId === null ? Effect.undefined : mcpSessions.read(threadId),
-      mcpSessions.readManagedServersForThread(threadId),
+      readManagedServersForThread(mcpSessions, threadId),
     ]);
     const commands = yield* resolveCommands(session);
     return acpMcpContext(
@@ -3010,7 +3020,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
       return Effect.succeed(acpSelectionTransition(input));
     }),
     openSession: Effect.fn("AcpAdapter.openSession")(
-      function* (input: ProviderAdapter.ProviderAdapterOpenSessionInput) {
+      function* (rawInput: ProviderAdapter.ProviderAdapterOpenSessionInput) {
+        const input = rawInput as ProviderAdapter.ProviderAdapterOpenSessionInput &
+          AtumOpenSessionFlags;
         if (companyLaunchGuard !== undefined) {
           yield* companyLaunchGuard
             .verifyInstance({
@@ -3032,23 +3044,21 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         // process the session starts: the agent, and the terminals it asks for.
         const workspaceEnvironment = ProviderAdapter.runtimePolicyEnvironment(input.runtimePolicy);
         const sessionScope = yield* Effect.scope;
-        const relayError = (cause = McpProviderSessions.cloudBrowserRelayRequired()) =>
+        const relayError = (cause = cloudBrowserRelayRequired()) =>
           new EffectAcpErrors.AcpTransportError({ detail: cause.message, cause });
         const requireRelayAttachment = (threadId: ThreadId | null) =>
           threadId === input.threadId
-            ? McpProviderSessions.requireCloudBrowserRelayAttachment(mcpSessions, threadId).pipe(
+            ? requireCloudBrowserRelayAttachment(mcpSessions, threadId).pipe(
                 Effect.mapError(relayError),
               )
             : Effect.fail(relayError());
         let unattendedAllowedMcpServerNames: ReadonlySet<string> = new Set();
         const readUnattendedManagedServers = (threadId: ThreadId | null) =>
           threadId === null
-            ? Effect.succeed<ReadonlyArray<McpProviderSession.ManagedMcpServer>>([])
-            : mcpSessions
-                .readManagedServerGroupsForThread(threadId)
-                .pipe(
-                  Effect.map(({ relay }) => relay.filter((server) => server.unattendedAgentTools)),
-                );
+            ? Effect.succeed<ReadonlyArray<ManagedMcpServer>>([])
+            : readManagedServerGroupsForThread(mcpSessions, threadId).pipe(
+                Effect.map(({ relay }) => relay.filter((server) => server.unattendedAgentTools)),
+              );
         const readMcpContext = (threadId: ThreadId | null) =>
           input.unattended
             ? readUnattendedManagedServers(threadId).pipe(
@@ -13072,11 +13082,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               ? undefined
               : yield* mcpSessions.read(turnInput.threadId);
           const toolExposure = mcpToolExposureMode(flavor.deferMcpTools);
+          const mcpMeta = readAtumMcpSessionMeta(mcpSession);
           const instructionState = {
             interactionMode: turnInput.runtimePolicy.interactionMode,
-            workPresentation: mcpSession?.workPresentation,
+            workPresentation: mcpMeta.workPresentation,
             isGitWorkspace: !isNonGitWorkWorkspace(
-              mcpSession?.workPresentation,
+              mcpMeta.workPresentation,
               turnInput.runtimePolicy,
             ),
             hasT3Mcp: mcpSession !== undefined,
@@ -13146,8 +13157,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           const runtimeInstructions = buildRuntimeInstructions({
             agentFeedback: instructionState.hasT3Mcp ? (turnInput.agentFeedback ?? "off") : "off",
             harness: flavor.runtimeHarness ?? driver,
-            agentInstructions: mcpSession?.agentInstructions,
-            workPresentation: mcpSession?.workPresentation,
+            agentInstructions: mcpMeta.agentInstructions,
+            workPresentation: mcpMeta.workPresentation,
             model: turnInput.modelSelection.model,
             runtimePolicy: turnInput.runtimePolicy,
             pullRequestLinking:

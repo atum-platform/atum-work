@@ -22,7 +22,7 @@ export function isProviderUnreadyForColdOpen(provider: ServerProvider): boolean 
   // A live probe that already confirmed a non-managed CLI is missing does not need an immediate retry.
   if (
     !provider.installed &&
-    provider.freshness === "live" &&
+    (provider as ServerProvider & { readonly freshness?: "cached" | "live" }).freshness === "live" &&
     provider.status === "error" &&
     provider.instanceId !== ATUM_MANAGED_INSTANCE_ID
   ) {

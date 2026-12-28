@@ -37,6 +37,7 @@ import * as Redacted from "effect/Redacted";
 import * as Stream from "effect/Stream";
 
 import { DESKTOP_PEER_PAIRING_SUBJECT } from "../desktopPeer/protocol.ts";
+import { wrapEnvironmentAuthForAtum } from "../environmentAuthWrapper.ts";
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
 import * as PairingGrantStore from "../../auth/PairingGrantStore.ts";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
@@ -152,7 +153,7 @@ describe("W1a Deliverable 3 — EnvironmentAuth company-mode remote surface isol
           const layerConfig = Layer.succeed(ServerConfig.ServerConfig, sharedConfig);
           const layerDb = SqlitePersistence.layerFromPath(dbPath);
 
-          const personalAuthLayer = EnvironmentAuth.layer.pipe(
+          const personalAuthLayer = wrapEnvironmentAuthForAtum().pipe(
             Layer.provide(ManagedPolicy.layerTest(VALID_COMPANY_PROFILE)),
             Layer.provideMerge(layerDb),
             Layer.provide(ServerSecretStore.layer),
@@ -209,7 +210,7 @@ describe("W1a Deliverable 3 — EnvironmentAuth company-mode remote surface isol
 
           // Phase 2: Boot EnvironmentAuth on the SAME DB in Company mode.
           const active = makeCompanyActive(tmpRoot);
-          const companyAuthLayer = EnvironmentAuth.layer.pipe(
+          const companyAuthLayer = wrapEnvironmentAuthForAtum().pipe(
             Layer.provide(layerCompanyModeActive(active)),
             Layer.provide(ManagedPolicy.layerTest(VALID_COMPANY_PROFILE)),
             Layer.provideMerge(layerDb),

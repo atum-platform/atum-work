@@ -23,17 +23,13 @@ import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
 import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
 import * as PeerThreadRelay from "./peer/PeerThreadRelay.ts";
-import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as WorkFileWriter from "./project/WorkFileWriter.ts";
-import * as WorkPanelBroker from "./project/WorkPanelBroker.ts";
 import * as WorkPanelService from "./project/WorkPanelService.ts";
-import { renameWorkStarterForTitle } from "./project/workStarterRename.ts";
 import { launchAtumThreadIntake } from "./atum/workThreadLaunchWrapper.ts";
-import { isUntitledThreadTitle } from "./orchestration-v2/workUntitledThreadTitle.ts";
+import { layerWorkWsRpc, WORK_WS_RPC_TAGS } from "./atum/workWsRpcLayer.ts";
 import {
   filterHiddenWorkHistoryEntries,
   isHiddenWorkHistoryPath,
-  mapWorkFileWriteErrorToHistoryError,
   verifyAndStampActivePanelConnectionId,
   writeWorkFileViaRpc,
 } from "./project/workRpcHelpers.ts";
@@ -152,16 +148,11 @@ import {
   RpcClientId,
   EnvironmentAuthorizationError,
   ThreadId,
-  WorkDesignEditError,
-  WorkFilesHistoryError,
-  WorkPanelBrokerRpcError,
-  WorkPanelReportError,
-  type WorkPanelStreamEvent,
   type TerminalMetadataStreamEvent,
   type PullRequestRef,
   WS_METHODS,
-  AtumWsRpcGroup,
 } from "@t3tools/contracts";
+import { AtumWsRpcGroup } from "@t3tools/shared/workRpc";
 import {
   HttpRouter,
   HttpServerRequest,
@@ -282,7 +273,6 @@ import * as DeviceService from "./device/DeviceService.ts";
 import { remoteSshDeviceHosts } from "./device/localSshDeviceHost.ts";
 import * as PreviewManager from "./preview/Manager.ts";
 import { issueAssetUrl } from "./assets/AssetAccess.ts";
-import { mintWorkDesignEditGrant } from "./assets/WorkDesignEdit.ts";
 import {
   attachmentRelativePath,
   chatAttachmentStableKey,
@@ -322,6 +312,10 @@ import * as RemoteOpenTargets from "./environment/RemoteOpenTargets.ts";
 import * as DefectReporter from "./observability/DefectReporter.ts";
 import * as EventLoopMonitor from "./observability/EventLoopMonitor.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
+import {
+  DESKTOP_BOOTSTRAP_LOOPBACK_SUBJECT,
+  isCompanyHostSessionSubject,
+} from "./atum/environmentAuthWrapper.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import { DESKTOP_PEER_PAIRING_SUBJECT } from "./atum/desktopPeer/protocol.ts";
 import { requiredScopeForDeviceList, rpcAuthorizationError } from "./auth/RpcAuthorization.ts";
@@ -1323,6 +1317,7 @@ const EXTRACTED_WS_RPC_TAGS = new Set<string>([
   ...ORCHESTRATION_DISPATCH_WS_RPC_TAGS,
   ...VCS_STATUS_AND_WORKSPACE_WS_RPC_TAGS,
   ...TERMINAL_WS_RPC_TAGS,
+  ...WORK_WS_RPC_TAGS,
 ]);
 type ExtractedWsRpcTag =
   | (typeof SERVER_CONFIG_WS_RPC_TAGS)[number]
@@ -1331,7 +1326,8 @@ type ExtractedWsRpcTag =
   | (typeof ORCHESTRATION_READ_WS_RPC_TAGS)[number]
   | (typeof ORCHESTRATION_DISPATCH_WS_RPC_TAGS)[number]
   | (typeof VCS_STATUS_AND_WORKSPACE_WS_RPC_TAGS)[number]
-  | (typeof TERMINAL_WS_RPC_TAGS)[number];
+  | (typeof TERMINAL_WS_RPC_TAGS)[number]
+  | (typeof WORK_WS_RPC_TAGS)[number];
 type RemainingWsRpc = Exclude<ServerWsRpc, { readonly _tag: ExtractedWsRpcTag }>;
 
 // RpcGroup.toLayer derives each handler's requirements by scanning every RPC in
@@ -1542,11 +1538,6 @@ export interface SubscribeOrchestrationV2ThreadInput {
   readonly acceptCompactItemBodies?: boolean;
   readonly acceptPrunedOffWindowMessages?: boolean;
 }
-
-const checkedWorkStarterRenameThreadsByWriter = new WeakMap<
-  WorkFileWriter.WorkFileWriter["Service"],
-  { readonly pending: Set<ThreadId>; readonly checked: Set<ThreadId> }
->();
 
 export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subscribeThread")(
   function* (
@@ -2953,8 +2944,7 @@ export const layerAuthAccessWsRpc = (currentSessionId: AuthSessionId) =>
     Effect.gen(function* () {
       const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
       const bootstrapCredentials = yield* PairingGrantStore.PairingGrantStore;
-      const desktopPeerSessionsOpt = yield* Effect.serviceOption(DesktopPeerSessionManager);
-  const sessions = yield* SessionStore.SessionStore;
+      const sessions = yield* SessionStore.SessionStore;
       const loadAuthAccessSnapshot = () =>
         Effect.all({
           pairingLinks: serverAuth.listPairingLinks(),
@@ -3301,7 +3291,7 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                       companyModeActive !== null && command.type === "runtime-request.respond"
                         ? {
                             ...command,
-                            companyResolver: EnvironmentAuth.isCompanyHostSessionSubject(
+                            companyResolver: isCompanyHostSessionSubject(
                               currentSession.subject,
                             )
                               ? ({ via: "host_local" } as const)
@@ -3519,45 +3509,16 @@ export const layerWsRpc = (
         }),
         layerVcsStatusAndWorkspaceWsRpc,
         layerTerminalWsRpc,
+        layerWorkWsRpc({
+          workPanelConnectionPrefix: sharedWorkPanelConnectionPrefix,
+        }),
         Layer.effectContext(
           Effect.gen(function* () {
             const workPanelService = yield* Effect.serviceOption(WorkPanelService.WorkPanelService);
-            const workPanelBroker = yield* Effect.serviceOption(WorkPanelBroker.WorkPanelBroker);
             const workFileWriter = yield* Effect.serviceOption(WorkFileWriter.WorkFileWriter);
             const knownWorkspaces = yield* Effect.serviceOption(KnownWorkspaces.KnownWorkspaces);
             const workPanelConnectionId = (metadata: { readonly client: { readonly id: number } }) =>
               `${sharedWorkPanelConnectionPrefix}:${metadata.client.id}`;
-            const workPanelConnectionIds = yield* Ref.make(new Set<string>());
-            const trackWorkPanelConnection = (connectionId: string) =>
-              Ref.update(workPanelConnectionIds, (ids) => {
-                if (ids.has(connectionId)) return ids;
-                const next = new Set(ids);
-                next.add(connectionId);
-                return next;
-              });
-            yield* Effect.addFinalizer(() =>
-              Ref.get(workPanelConnectionIds).pipe(
-                Effect.flatMap((connectionIds) =>
-                  Effect.forEach(
-                    connectionIds,
-                    (connectionId) =>
-                      Effect.all(
-                        [
-                          Option.isSome(workPanelService)
-                            ? workPanelService.value.disconnectConnection(connectionId)
-                            : Effect.void,
-                          Option.isSome(workPanelBroker)
-                            ? workPanelBroker.value.disconnectConnection(connectionId)
-                            : Effect.void,
-                        ],
-                        { discard: true },
-                      ),
-                    { discard: true },
-                  ),
-                ),
-                Effect.ignore,
-              ),
-            );
         const currentSessionId = currentSession.sessionId;
         const sql = yield* SqlClient.SqlClient;
         const threadManagement = yield* ThreadManagementService.ThreadManagementService;
@@ -4154,299 +4115,6 @@ export const layerWsRpc = (
           },
           [ORCHESTRATION_V2_WS_METHODS.subscribePromptSuggestion]: (input) =>
             providerSessionManager.subscribePromptSuggestion(input.threadId),
-          [WS_METHODS.workPanelReport]: (input, metadata) => {
-            if (Option.isNone(workPanelService)) {
-              return Effect.fail(
-                new WorkPanelReportError({
-                  code: "unavailable",
-                  message: "Work panel service is unavailable.",
-                }),
-              );
-            }
-            const connectionId = workPanelConnectionId(metadata);
-            return trackWorkPanelConnection(connectionId).pipe(
-              Effect.andThen(workPanelService.value.reportState(connectionId, input)),
-              Effect.map((result) => ({ ...result, connectionId })),
-            );
-          },
-          [WS_METHODS.workPanelSubscribe]: (input, metadata) => {
-            if (Option.isNone(workPanelService)) {
-              return Stream.fail(
-                new WorkPanelReportError({
-                  code: "unavailable",
-                  message: "Work panel service is unavailable.",
-                }),
-              );
-            }
-            const panel = workPanelService.value;
-            const connectionId = workPanelConnectionId(metadata);
-            const startRename = Effect.gen(function* () {
-              if (Option.isNone(workFileWriter)) return;
-              const writer = workFileWriter.value;
-              const checks = checkedWorkStarterRenameThreadsByWriter.get(writer) ?? {
-                pending: new Set<ThreadId>(),
-                checked: new Set<ThreadId>(),
-              };
-              checkedWorkStarterRenameThreadsByWriter.set(writer, checks);
-              const { pending, checked } = checks;
-              if (pending.has(input.threadId) || checked.has(input.threadId)) return;
-              pending.add(input.threadId);
-              yield* Effect.gen(function* () {
-                const shell = yield* threadManagement.getThreadShell(input.threadId);
-                if (
-                  shell === null ||
-                  shell.deletedAt !== null ||
-                  isUntitledThreadTitle(shell.title)
-                ) {
-                  return;
-                }
-                const settings = resolveProjectSettings(
-                  yield* serverSettings.getSettings,
-                  shell.projectId,
-                ).settings;
-                if (settings.atumSurfaceMode !== "work") return;
-                let workspaceRoot = shell.worktreePath;
-                if (workspaceRoot === null) {
-                  const project = yield* projectService.getById(shell.projectId);
-                  workspaceRoot = Option.isSome(project) ? project.value.workspaceRoot : null;
-                }
-                if (workspaceRoot === null) return;
-                yield* renameWorkStarterForTitle({
-                  threadId: input.threadId,
-                  workspaceRoot,
-                  sessionTitle: shell.title,
-                  workFileWriter: writer,
-                  workPanel: panel,
-                });
-                if (checked.size >= 512) checked.clear();
-                checked.add(input.threadId);
-              }).pipe(
-                Effect.catchCause(() =>
-                  Effect.logWarning("Work starter rename failed. The next open will retry.", {
-                    threadId: input.threadId,
-                  }),
-                ),
-                Effect.ensuring(Effect.sync(() => pending.delete(input.threadId))),
-              );
-            }).pipe(Effect.forkDetach, Effect.asVoid);
-
-            return Stream.unwrap(
-              Effect.gen(function* () {
-                yield* trackWorkPanelConnection(connectionId);
-                const initialState = yield* panel.getState(input.threadId);
-                const liveStream: Stream.Stream<WorkPanelStreamEvent> = Stream.merge(
-                  Stream.merge(
-                    panel.subscribeOpenFile(input.threadId).pipe(
-                      Stream.map((request): WorkPanelStreamEvent => ({
-                        kind: "work-panel-open",
-                        request,
-                      })),
-                    ),
-                    panel.subscribeRenamed(input.threadId).pipe(
-                      Stream.map((event): WorkPanelStreamEvent => ({
-                        kind: "work-panel-renamed",
-                        event,
-                      })),
-                    ),
-                  ),
-                  panel
-                    .subscribeState(input.threadId, initialState?.revision ?? 0, startRename)
-                    .pipe(
-                      Stream.map((state): WorkPanelStreamEvent => ({
-                        kind: "work-panel-state",
-                        state,
-                      })),
-                    ),
-                );
-                const initialEvents: ReadonlyArray<WorkPanelStreamEvent> =
-                  initialState === undefined
-                    ? [{ kind: "synchronized" }]
-                    : [
-                        { kind: "work-panel-state", state: initialState },
-                        { kind: "synchronized" },
-                      ];
-                return Stream.concat(Stream.fromIterable(initialEvents), liveStream);
-              }),
-            );
-          },
-          [WS_METHODS.workPanelBrokerConnect]: (input, metadata) => {
-            if (Option.isNone(workPanelBroker)) {
-              return Stream.fail(
-                new WorkPanelBrokerRpcError({
-                  code: "unavailable",
-                  message: "Work panel broker is unavailable.",
-                }),
-              );
-            }
-            const connectionId = workPanelConnectionId(metadata);
-            return Stream.unwrap(
-              trackWorkPanelConnection(connectionId).pipe(
-                Effect.andThen(workPanelBroker.value.connect(connectionId, input)),
-              ),
-            );
-          },
-          [WS_METHODS.workPanelBrokerUpdateOpenFiles]: (input, metadata) => {
-            if (Option.isNone(workPanelBroker)) {
-              return Effect.fail(
-                new WorkPanelBrokerRpcError({
-                  code: "unavailable",
-                  message: "Work panel broker is unavailable.",
-                }),
-              );
-            }
-            const connectionId = workPanelConnectionId(metadata);
-            return trackWorkPanelConnection(connectionId).pipe(
-              Effect.andThen(
-                workPanelBroker.value.updateOpenFiles(connectionId, input.threadId, input.openFiles),
-              ),
-            );
-          },
-          [WS_METHODS.workPanelBrokerRespond]: (input, metadata) => {
-            if (Option.isNone(workPanelBroker)) {
-              return Effect.fail(
-                new WorkPanelBrokerRpcError({
-                  code: "unavailable",
-                  message: "Work panel broker is unavailable.",
-                }),
-              );
-            }
-            const connectionId = workPanelConnectionId(metadata);
-            return workPanelBroker.value.respond(connectionId, input).pipe(
-              Effect.mapError(
-                (cause) =>
-                  new WorkPanelBrokerRpcError({
-                    code: "not_found",
-                    message: cause.message,
-                  }),
-              ),
-            );
-          },
-          [WS_METHODS.workFilesListHistory]: (input) => {
-            if (Option.isNone(workFileWriter)) {
-              return Effect.fail(
-                new WorkFilesHistoryError({
-                  code: "unavailable",
-                  message: "Work file writer is unavailable.",
-                }),
-              );
-            }
-            const verifyWorkspace = Option.isSome(knownWorkspaces)
-              ? knownWorkspaces.value
-                  .assertContains(input.cwd)
-                  .pipe(Effect.mapError(mapWorkFileWriteErrorToHistoryError))
-              : Effect.void;
-            if (input.holdOnly) {
-              return verifyWorkspace.pipe(
-                Effect.andThen(
-                  Option.isSome(workPanelBroker)
-                    ? workPanelBroker.value.getHeldPath(input.threadId, input.relativePath)
-                    : Effect.undefined,
-                ),
-                Effect.map((hold) => ({
-                  relativePath: input.relativePath,
-                  entries: [],
-                  held: hold
-                    ? { requestId: hold.requestId, reconciliationOutcome: hold.state }
-                    : null,
-                })),
-              );
-            }
-            return verifyWorkspace.pipe(
-              Effect.andThen(
-                Effect.all([
-                  workFileWriter.value.listHistory({
-                    threadId: input.threadId,
-                    workspaceRoot: input.cwd,
-                    relativePath: input.relativePath,
-                  }),
-                  workFileWriter.value.readCurrentSha256({
-                    workspaceRoot: input.cwd,
-                    relativePath: input.relativePath,
-                  }),
-                  Option.isSome(workPanelBroker)
-                    ? workPanelBroker.value.listHeldPathsWithOutcomes(input.threadId, input.cwd)
-                    : Effect.succeed([]),
-                ]).pipe(Effect.mapError(mapWorkFileWriteErrorToHistoryError)),
-              ),
-              Effect.map(([entries, current, holds]) => {
-                const hold = holds.find((entry) => entry.path === current.relativePath);
-                return {
-                  relativePath: input.relativePath,
-                  entries,
-                  currentSha256: current.currentSha256,
-                  held:
-                    hold === undefined
-                      ? null
-                      : {
-                          requestId: hold.requestId,
-                          reconciliationOutcome: hold.reconciliationOutcome,
-                        },
-                };
-              }),
-            );
-          },
-          [WS_METHODS.workFilesRestoreHistory]: (input) => {
-            if (Option.isNone(workFileWriter)) {
-              return Effect.fail(
-                new WorkFilesHistoryError({
-                  code: "unavailable",
-                  message: "Work file writer is unavailable.",
-                }),
-              );
-            }
-            const verifyWorkspace = Option.isSome(knownWorkspaces)
-              ? knownWorkspaces.value
-                  .assertContains(input.cwd)
-                  .pipe(Effect.mapError(mapWorkFileWriteErrorToHistoryError))
-              : Effect.void;
-            return verifyWorkspace.pipe(
-              Effect.andThen(
-                workFileWriter.value
-                  .restoreHistory({
-                    threadId: input.threadId,
-                    workspaceRoot: input.cwd,
-                    relativePath: input.relativePath,
-                    entryId: input.entryId,
-                    baseSha256: input.baseSha256,
-                    requestId: input.requestId,
-                  })
-                  .pipe(Effect.mapError(mapWorkFileWriteErrorToHistoryError)),
-              ),
-              Effect.map((result) =>
-                result.status === "already_committed"
-                  ? {
-                      relativePath: result.relativePath,
-                      resultSha256: result.resultSha256,
-                      alreadyCommitted: true,
-                      currentSha256: result.currentSha256,
-                    }
-                  : {
-                      relativePath: result.relativePath,
-                      resultSha256: result.resultSha256,
-                      alreadyCommitted: false,
-                      currentSha256: result.resultSha256,
-                    },
-              ),
-            );
-          },
-          [WS_METHODS.workDesignEditGrant]: (input) =>
-            mintWorkDesignEditGrant(input.src).pipe(
-              Effect.orElseSucceed(() => ({ ok: false as const, refusal: "unavailable" as const })),
-              Effect.flatMap((result) =>
-                result.ok
-                  ? Effect.succeed({
-                      grant: result.grant,
-                      sourceSha256: result.sourceSha256,
-                      contentsBase64: result.contentsBase64,
-                    })
-                  : Effect.fail(
-                      new WorkDesignEditError({
-                        code: result.refusal,
-                        message: "This page cannot be opened for editing.",
-                      }),
-                    ),
-              ),
-            ),
           [WS_METHODS.workflowsSubscribe]: (input) =>
             input.changes === true ? workflows.watch : Workflows.wholeLists(workflows.watch),
           [WS_METHODS.workflowsCounts]: (_input) => workflows.counts,
@@ -5610,7 +5278,7 @@ export const makeWsRoute = <E, R>(
       }
       const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
       const desktopPeerSessionsOpt = yield* Effect.serviceOption(DesktopPeerSessionManager);
-  const sessions = yield* SessionStore.SessionStore;
+      const sessions = yield* SessionStore.SessionStore;
       const analytics = yield* AnalyticsService.AnalyticsService;
       const session = yield* serverAuth.authenticateWebSocketUpgrade(request, "rpc").pipe(
         Effect.catchIf(EnvironmentAuth.isServerAuthCredentialError, (error) =>
@@ -5624,10 +5292,17 @@ export const makeWsRoute = <E, R>(
           failEnvironmentInternal("internal_error", error),
         ),
       );
+      // Fail closed if a desktop peer session authenticates without DesktopPeerSessionManager wired.
+      if (
+        session.subject === DESKTOP_PEER_PAIRING_SUBJECT &&
+        Option.isNone(desktopPeerSessionsOpt)
+      ) {
+        return yield* failEnvironmentAuthInvalid("invalid_credential");
+      }
       // Desktop bootstrap sessions connect to their own backend, including same-machine WSL.
       if (
         session.subject === "desktop-bootstrap" ||
-        session.subject === EnvironmentAuth.DESKTOP_BOOTSTRAP_LOOPBACK_SUBJECT
+        session.subject === DESKTOP_BOOTSTRAP_LOOPBACK_SUBJECT
       ) {
         delete NodeHttpServerRequest.toIncomingMessage(request).headers["sec-websocket-extensions"];
       }
@@ -5707,7 +5382,7 @@ export const makeWsRoute = <E, R>(
           }),
         ),
       );
-      if (session.subject === EnvironmentAuth.DESKTOP_BOOTSTRAP_LOOPBACK_SUBJECT) {
+      if (session.subject === DESKTOP_BOOTSTRAP_LOOPBACK_SUBJECT) {
         return yield* framedRpcWebSocketHttpEffect;
       }
       return yield* Effect.acquireUseRelease(

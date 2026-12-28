@@ -1,4 +1,9 @@
 import { AgentScope } from "@t3tools/shared/AgentScope";
+import {
+  readAtumMcpSessionMeta,
+  requireCloudBrowserRelayAttachment,
+  type AtumOpenSessionFlags,
+} from "@t3tools/shared/workMcpSession";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
@@ -58,6 +63,7 @@ import {
 } from "../observability/Metrics.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
+import { asAtumMcpScope } from "../atum/mcpInvocationHelpers.ts";
 import { holdProviderInstallation } from "../atum/providerInstallationGateWrapper.ts";
 import { AtumTurnExtraAppContext } from "../atum/workAppContextWrapper.ts";
 import { AtumPendingSessionFlagsRef } from "../atum/workOrchestrationContext.ts";
@@ -79,6 +85,7 @@ import {
 } from "../mcp/mcpEnvironmentReferences.ts";
 import { readLoginShellVariables } from "../os-jank.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { OWN_THREAD_TOOL_ALLOW_LIST } from "../atum/mcpInvocationHelpers.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import { issueAtumMcpCredential } from "../atum/mcpSessionRegistryWrapper.ts";
@@ -897,17 +904,17 @@ export const layerWithOptions = (
           const thread: Option.Option<OrchestrationV2AppThread> = yield* projectionStore
             .getThread(current)
             .pipe(Effect.option);
-          if (Option.isNone(thread)) return McpInvocationContext.OWN_THREAD_TOOL_ALLOW_LIST;
+          if (Option.isNone(thread)) return OWN_THREAD_TOOL_ALLOW_LIST;
           const origin = thread.value.linkOrigin;
           if (origin !== undefined && linkOriginIsFenced(origin)) {
-            return McpInvocationContext.OWN_THREAD_TOOL_ALLOW_LIST;
+            return OWN_THREAD_TOOL_ALLOW_LIST;
           }
           current =
             thread.value.lineage.relationshipToParent === "subagent"
               ? thread.value.lineage.parentThreadId
               : null;
         }
-        return current === null ? undefined : McpInvocationContext.OWN_THREAD_TOOL_ALLOW_LIST;
+        return current === null ? undefined : OWN_THREAD_TOOL_ALLOW_LIST;
       });
       const mcpGateway = yield* Effect.serviceOption(McpGateway.McpGateway);
       const mcpGatewayEnabled = Option.isNone(serverSettings)
@@ -1032,7 +1039,8 @@ export const layerWithOptions = (
                 // A credential issued while the lineage read failed is replaced once it works.
                 (resolved.thread.subagent === true) === subagent &&
                 // A thread that gains or loses a fenced link keeps no credential of the other kind.
-                (resolved.toolAllowList === undefined) === (toolAllowList === undefined)
+                (asAtumMcpScope(resolved)?.toolAllowList === undefined) ===
+                  (toolAllowList === undefined)
               ) {
                 // The credential stays; the user's tools are re-read on
                 // every prepare so a reopened process picks up an edit. Routing reads the
@@ -1041,7 +1049,7 @@ export const layerWithOptions = (
                 yield* Effect.gen(function* () {
                   const admittedTools = yield* withholdUnadmittedWorkServers(
                     threadId,
-                    resolved.thread.workPresentation === true,
+                    asAtumMcpScope(resolved)?.thread?.workPresentation === true,
                     tools,
                   );
                   yield* mcpSessions.set({
@@ -1077,7 +1085,7 @@ export const layerWithOptions = (
                 Effect.uninterruptible,
               );
             const configuredInstructions =
-              existing?.agentInstructions ??
+              readAtumMcpSessionMeta(existing).agentInstructions ??
               (Option.isNone(serverSettings)
                 ? ""
                 : yield* Effect.gen(function* () {
@@ -1117,7 +1125,7 @@ export const layerWithOptions = (
             );
             yield* mcpSessions.set({
               ...credential.config,
-              agentInstructions: presentation.agentInstructions,
+              ...({ agentInstructions: presentation.agentInstructions } as Record<string, unknown>),
               subagent,
               mcpProject,
               ...gatewaySignInRequiredFor(threadId),
@@ -3982,10 +3990,9 @@ export const layerWithOptions = (
                 }
               }
               if (input.cloudBrowserRelay) {
-                yield* McpProviderSessions.requireCloudBrowserRelayAttachment(
-                  mcpSessions,
-                  input.threadId,
-                ).pipe(Effect.mapError(relayError));
+                yield* requireCloudBrowserRelayAttachment(mcpSessions, input.threadId).pipe(
+                  Effect.mapError(relayError),
+                );
               }
               const cwd = input.runtimePolicy.cwd;
               if (cwd !== null) {
@@ -4133,8 +4140,8 @@ export const layerWithOptions = (
                     providerSessionId: input.providerSessionId,
                     modelSelection: input.modelSelection,
                     runtimePolicy: input.runtimePolicy,
-                    ...(input.unattended ? { unattended: true } : {}),
-                    ...(input.cloudBrowserRelay ? { cloudBrowserRelay: true } : {}),
+                    ...(input.unattended ? { unattended: true as const } : {}),
+                    ...(input.cloudBrowserRelay ? { cloudBrowserRelay: true as const } : {}),
                     promptSuggestions: promptSuggestionsEnabled,
                     backgroundCompaction: backgroundCompactionEnabled,
                     ...(input.resumeFromSession === undefined
@@ -4149,7 +4156,7 @@ export const layerWithOptions = (
                           initialProviderItemIdentityVersion:
                             input.initialProviderItemIdentityVersion,
                         }),
-                  }),
+                  } as ProviderAdapter.ProviderAdapterOpenSessionInput & AtumOpenSessionFlags),
                   requestIdleRelease && adapter.requiresInstallationWhileRunning
                     ? { scope: sessionScope, requestIdleRelease, closed: sessionClosed }
                     : undefined,

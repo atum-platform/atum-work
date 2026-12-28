@@ -11,6 +11,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
+import { DESKTOP_BOOTSTRAP_LOOPBACK_SUBJECT } from "./environmentAuthWrapper.ts";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as AuthHttp from "../auth/http.ts";
 import { requestUrl } from "../requestUrl.ts";
@@ -44,7 +45,7 @@ export function wrapAuthenticatedAuthForAtum<E, R>(
         const guardedEffect = Effect.gen(function* () {
           const request = yield* HttpServerRequest.HttpServerRequest;
           const principal = yield* EnvironmentAuthenticatedPrincipal;
-          if (principal.subject === EnvironmentAuth.DESKTOP_BOOTSTRAP_LOOPBACK_SUBJECT) {
+          if (principal.subject === DESKTOP_BOOTSTRAP_LOOPBACK_SUBJECT) {
             const pathname = Option.match(requestUrl(request), {
               onNone: () => "",
               onSome: (url) => url.pathname,

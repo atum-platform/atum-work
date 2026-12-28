@@ -1,4 +1,3 @@
-import { AuthDesktopPeerClientScopes } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -20,6 +19,7 @@ import {
   type DesktopPeerBootstrap,
 } from "./exchange.ts";
 import {
+  AuthDesktopPeerClientScopes,
   DESKTOP_PEER_LIMITS,
   DESKTOP_PEER_PAIRING_SUBJECT,
   type DesktopPeerBinding,

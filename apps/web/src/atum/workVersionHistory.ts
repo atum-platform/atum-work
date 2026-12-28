@@ -9,14 +9,14 @@ import {
   runAtomCommand,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import {
-  WS_METHODS,
-  type EnvironmentId,
-  type ScopedThreadRef,
-  type ThreadId,
-  type WorkFileHistoryEntry,
-  type WorkHeldPathReconciliationOutcome,
+import type {
+  EnvironmentId,
+  ScopedThreadRef,
+  ThreadId,
+  WorkFileHistoryEntry,
+  WorkHeldPathReconciliationOutcome,
 } from "@t3tools/contracts";
+import { WORK_WS_METHODS } from "@t3tools/shared/workRpc";
 import { createContext, useContext } from "react";
 import { create } from "zustand";
 
@@ -63,11 +63,11 @@ export interface WorkHistoryTransport {
 const makeCommands = () => ({
   list: createWorkRpcCommand({
     label: "environment-data:work:history-list",
-    tag: WS_METHODS.workFilesListHistory,
+    tag: WORK_WS_METHODS.workFilesListHistory,
   }),
   restore: createWorkRpcCommand({
     label: "environment-data:work:history-restore",
-    tag: WS_METHODS.workFilesRestoreHistory,
+    tag: WORK_WS_METHODS.workFilesRestoreHistory,
   }),
 });
 let commands: ReturnType<typeof makeCommands> | undefined;

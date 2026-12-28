@@ -22,6 +22,7 @@ import type * as SqlError from "effect/sql/SqlError";
 
 import { runServicePreflight } from "../cloud/servicePreflight.ts";
 import { SERVICE_LAUNCHER_PROTOCOL } from "../cloud/serviceProtocol.ts";
+import { hiddenOutsideWorkThreads } from "../atum/mcpInvocationHelpers.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import AtumMigration0001 from "./AtumMigrations/001_NativeForwardConsent.ts";
@@ -448,7 +449,7 @@ describe("AtumMigrations", () => {
           assert.strictEqual(upgradedCode.agentInstructions, "Legacy Code instructions");
 
           const checkVisibility = (workPresentation: boolean) =>
-            Effect.sync(() => McpInvocationContext.hiddenOutsideWorkThreads()).pipe(
+            Effect.sync(() => hiddenOutsideWorkThreads()).pipe(
               Effect.provideService(McpInvocationContext.McpInvocationContext, {
                 environmentId: EnvironmentId.make("env-upgrade-p4"),
                 requestNamespace: "ns-upgrade-p4",
@@ -457,7 +458,7 @@ describe("AtumMigrations", () => {
                   providerSessionId: "ps-upgrade-p4",
                   providerInstanceId: ProviderInstanceId.make("codex"),
                   workPresentation,
-                },
+                } as McpInvocationContext.McpThreadCaller,
                 client: undefined,
                 capabilities: new Set(["orchestration"] as const),
                 issuedAt: 1,
@@ -1131,8 +1132,8 @@ describe("AtumMigrations", () => {
               },
             );
             assert.deepStrictEqual(atumRows.at(-1), {
-              migration_id: 9,
-              name: "WorkThreadHiddenIndex",
+              migration_id: 10,
+              name: "DesktopPeerBindingIndexes",
             });
 
             const columns = yield* sql<{ readonly name: string; readonly pk: number }>`

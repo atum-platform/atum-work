@@ -1,10 +1,8 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
-import * as Struct from "effect/Struct";
 
 import { AuthMcpClientAccess } from "./auth.ts";
-import { AgentChatFileAttachment, ChatImageAttachment } from "./chatAttachment.ts";
 import {
   ContextTransferId,
   EnvironmentId,
@@ -577,8 +575,6 @@ export type OrchestratorMcpThreadDetail = typeof OrchestratorMcpThreadDetail.Typ
 
 export const OrchestratorMcpThreadRun = Schema.Struct({
   runId: RunId,
-  predecessorRunId: Schema.optional(RunId),
-  recoveryOfRunId: Schema.optional(RunId),
   ordinal: PositiveInt,
   status: OrchestrationV2RunStatus,
   providerInstanceId: ProviderInstanceId,
@@ -591,7 +587,6 @@ export const OrchestratorMcpThreadRun = Schema.Struct({
 export type OrchestratorMcpThreadRun = typeof OrchestratorMcpThreadRun.Type;
 
 export const OrchestratorMcpThreadTimelineItem = Schema.Struct({
-  phase: Schema.optional(Schema.Literals(["commentary", "partial_answer", "final_answer"])),
   position: NonNegativeInt,
   visibility: Schema.Literals(["local", "inherited", "synthetic"]),
   sourceThreadId: ThreadId,
@@ -632,28 +627,6 @@ export const OrchestratorMcpThreadReadResult = Schema.Struct({
 });
 export type OrchestratorMcpThreadReadResult = typeof OrchestratorMcpThreadReadResult.Type;
 
-export const OrchestratorMcpThreadServers = Schema.Array(
-  Schema.Struct({
-    name: Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,47}$/)),
-    url: Schema.String.check(Schema.isMaxLength(2048)),
-    headersRef: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{1,48}$/)),
-    toolTimeoutMs: Schema.optional(
-      Schema.Int.check(Schema.isBetween({ minimum: 1000, maximum: 7_200_000 })),
-    ),
-  }),
-).check(Schema.isMaxLength(4));
-export type OrchestratorMcpThreadServers = typeof OrchestratorMcpThreadServers.Type;
-
-// Screenshot provenance stays in app metadata, outside the model tool schema.
-export const McpAttachmentInput = Schema.Union([
-  ChatImageAttachment.mapFields(Struct.omit(["source"])),
-  AgentChatFileAttachment,
-]);
-export const MCP_TURN_MAX_ATTACHMENTS = 8;
-export const McpTurnAttachments = Schema.Array(McpAttachmentInput).check(
-  Schema.isMaxLength(MCP_TURN_MAX_ATTACHMENTS),
-);
-
 export const OrchestratorMcpThreadSendInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
   threadId: ThreadId,
@@ -672,20 +645,6 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
     }),
   ),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
-  // Only the owner relay can send these. Keep the advertised shape compact and decode
-  // with the same upload reference schema used for thread launch.
-  attachments: Schema.optional(
-    Schema.Array(Schema.Record(Schema.String, Schema.Unknown))
-      .check(Schema.isMaxLength(MCP_TURN_MAX_ATTACHMENTS))
-      .annotate({ description: "Owner relay only." })
-      .pipe(Schema.decodeTo(McpTurnAttachments)),
-  ),
-  mcpServers: Schema.optional(OrchestratorMcpThreadServers),
-  cloudBrowserRelay: Schema.optional(Schema.Literal(true)),
-  ensureModelSelection: Schema.optional(
-    Schema.Record(Schema.String, Schema.Unknown).pipe(Schema.decodeTo(ModelSelection)),
-  ),
-  returnNextPosition: Schema.optional(Schema.Boolean),
 });
 export type OrchestratorMcpThreadSendInput = typeof OrchestratorMcpThreadSendInput.Type;
 
@@ -697,25 +656,10 @@ export const OrchestratorMcpThreadSendResult = Schema.Struct({
   taskId: Schema.optional(NodeId),
   status: OrchestrationV2RunStatus,
   delivery: Schema.Literals(["started", "queued", "steered", "restarted"]),
-  modelSelection: Schema.optional(ModelSelection),
-  nextPosition: Schema.optional(Schema.NullOr(NonNegativeInt)),
   /** With `steered`: whether the provider has read the message yet. */
   read: Schema.optional(Schema.Boolean),
 });
 export type OrchestratorMcpThreadSendResult = typeof OrchestratorMcpThreadSendResult.Type;
-
-export const OrchestratorMcpThreadWaitFinalMessage = Schema.Struct({
-  itemId: TurnItemId,
-  messageId: Schema.NullOr(MessageId),
-  runId: Schema.NullOr(RunId),
-  position: NonNegativeInt,
-  text: Schema.String,
-  textTruncated: Schema.Boolean,
-  nextTextOffset: Schema.NullOr(NonNegativeInt),
-  updatedAt: IsoDateTime,
-});
-export type OrchestratorMcpThreadWaitFinalMessage =
-  typeof OrchestratorMcpThreadWaitFinalMessage.Type;
 
 export const OrchestratorMcpThreadWaitInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
@@ -736,9 +680,6 @@ export const OrchestratorMcpThreadWaitInput = Schema.Struct({
         "Also wait for the `output` the run was asked for, which a later turn may submit.",
     }),
   ),
-  wakeOnInterimAfterPosition: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(-1))),
-  includeInterims: Schema.optional(Schema.Boolean),
-  includeFinalMessage: Schema.optional(Schema.Boolean),
 });
 export type OrchestratorMcpThreadWaitInput = typeof OrchestratorMcpThreadWaitInput.Type;
 
@@ -753,10 +694,6 @@ export const OrchestratorMcpThreadWaitResult = Schema.Struct({
   resultRun: Schema.optional(Schema.Struct({ runId: RunId, status: OrchestrationV2RunStatus })),
   /** What the run returned against the `outputSchema` it was sent with. Absent until submitted. */
   output: Schema.optional(Schema.Json),
-  wokeOnInterim: Schema.optional(Schema.Boolean),
-  interims: Schema.optional(Schema.Array(OrchestratorMcpThreadTimelineItem)),
-  nextPosition: Schema.optional(Schema.NullOr(NonNegativeInt)),
-  finalMessage: Schema.optional(Schema.NullOr(OrchestratorMcpThreadWaitFinalMessage)),
 });
 export type OrchestratorMcpThreadWaitResult = typeof OrchestratorMcpThreadWaitResult.Type;
 
@@ -983,11 +920,6 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
     batchThreadCreation: Schema.Boolean,
     threadManagement: Schema.Boolean,
     incrementalThreadRead: Schema.Boolean,
-    nativeOwnerAttachmentSend: Schema.optional(Schema.Boolean),
-    atomicSendEnsureModel: Schema.optional(Schema.Boolean),
-    inlineWaitResponse: Schema.optional(Schema.Boolean),
-    crossSessionLaunchIdempotency: Schema.optional(Schema.Boolean),
-    loopbackBootstrapAuth: Schema.optional(Schema.Boolean),
     scheduledTasks: Schema.Boolean,
     maxBatchThreads: Schema.Number,
   }),
@@ -1285,10 +1217,6 @@ export class OrchestratorMcpFailure extends Schema.TaggedError<OrchestratorMcpFa
       "run_not_found",
       "thread_not_sendable",
       "thread_not_interruptible",
-      "thread_mcp_attachment_denied",
-      "thread_mcp_cloud_browser_required",
-      "thread_mcp_update_busy",
-      "thread_mcp_fresh_context_required",
       "invalid_request",
       "orchestration_error",
       "thread_credential_required",

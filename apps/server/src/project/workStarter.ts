@@ -1,7 +1,9 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Read the host-staged skill from the sidecar environment.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Read the host-staged skill from the sidecar environment.
 import * as NodeFSP from "node:fs/promises";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Resolve absolute host-staged skill paths.
 import * as NodePath from "node:path";
 import type { WorkDocumentFormat, WorkStarterFile } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -108,9 +110,14 @@ export const prepareWorkStarter = Effect.fn("Work.prepareStarter")(function* (
     format === "svg" ? `Read .claude/skills/${starter.skill}/SKILL.md before authoring.\n\n` : "";
   yield* fs.writeFileString(path.join(folder, "AGENTS.md"), agentGuide + body + "\n", exclusive);
   const file = path.join(folder, starter.name);
-  if (format === "svg") {
-    yield* fs.writeFileString(file, blankDesign, exclusive);
-  } else {
-    yield* fs.writeFile(file, Buffer.from(officeStarters[format], "base64"), exclusive);
-  }
+  const nonce = yield* Clock.currentTimeMillis;
+  const tempFile = path.join(folder, `.${starter.name}.atum-starter-tmp-${process.pid}-${nonce}`);
+  yield* (
+    format === "svg"
+      ? fs.writeFileString(tempFile, blankDesign, exclusive)
+      : fs.writeFile(tempFile, Buffer.from(officeStarters[format], "base64"), exclusive)
+  ).pipe(
+    Effect.andThen(fs.rename(tempFile, file)),
+    Effect.onError(() => fs.remove(tempFile, { force: true }).pipe(Effect.ignore)),
+  );
 });

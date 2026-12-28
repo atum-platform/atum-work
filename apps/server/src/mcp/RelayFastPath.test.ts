@@ -72,10 +72,25 @@ import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
+import { wrapOrchestratorMcpServiceForAtum } from "../atum/orchestratorMcpWrapper.ts";
+import { layerAtumProjectHandlers } from "../atum/workThreadLaunchMcpHandler.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
+import { wrapEnvironmentAuthForAtum } from "../atum/environmentAuthWrapper.ts";
+import {
+  layerWithManagedServers,
+  requireCloudBrowserRelayAttachment,
+} from "../atum/managedMcpServers.ts";
 import * as ThreadMcpServers from "./ThreadMcpServers.ts";
 import { serializeForwardGrant, type ForwardGrant } from "./toolkits/atum/forwardAdmission.ts";
 import * as ProjectHandlers from "./toolkits/project/handlers.ts";
+import type { AtumMcpClientCaller, AtumMcpInvocationScope } from "../atum/mcpInvocationHelpers.ts";
+import type {
+  AtumOrchestratorMcpThreadSendInput,
+  AtumOrchestratorMcpThreadSendResult,
+  AtumOrchestratorMcpThreadWaitInput,
+  AtumOrchestratorMcpThreadWaitResult,
+} from "@t3tools/shared/atumOrchestratorMcp";
+import type { OrchestratorMcpFailure } from "@t3tools/contracts";
 import { AtumProjectToolkit as ProjectToolkit } from "../atum/mcpToolkitOverlay.ts";
 
 const environmentId = EnvironmentId.make("env:fastpath-test");
@@ -123,8 +138,8 @@ const makeProvider = (
 
 const clientScope = (
   sessionId: string,
-  extra?: Partial<McpInvocationContext.McpClientCaller>,
-): McpInvocationContext.McpInvocationScope => ({
+  extra?: Partial<AtumMcpClientCaller>,
+): AtumMcpInvocationScope => ({
   environmentId,
   requestNamespace: `client:${sessionId}`,
   thread: undefined,
@@ -237,7 +252,7 @@ describe("Slice 4 fast-path MCP relay", () => {
             updatedAt: DateTime.makeUnsafe("2026-12-06T00:00:00.000Z"),
           }) as unknown as OrchestrationV2ThreadShell;
 
-        const layer = OrchestratorMcpService.layer.pipe(
+        const layer = wrapOrchestratorMcpServiceForAtum(OrchestratorMcpService.layer).pipe(
           Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
           Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
           Layer.provide(ServerSettings.layerTest()),
@@ -375,7 +390,12 @@ describe("Slice 4 fast-path MCP relay", () => {
           model: "claude-opus-4-6",
           options: [{ id: "reasoningEffort", value: "high" }],
         };
-        const switched = yield* service.sendToThread(scope, {
+        const sendAtum = (input: AtumOrchestratorMcpThreadSendInput) =>
+          service.sendToThread(
+            scope,
+            input as Parameters<typeof service.sendToThread>[1],
+          ) as Effect.Effect<AtumOrchestratorMcpThreadSendResult, OrchestratorMcpFailure>;
+        const switched = yield* sendAtum({
           threadId,
           message: "Run on Claude Opus",
           ensureModelSelection: requestedClaude,
@@ -407,21 +427,17 @@ describe("Slice 4 fast-path MCP relay", () => {
           [],
         ]) {
           providers[1] = { ...current, models };
-          const refused = yield* service
-            .sendToThread(scope, {
-              threadId,
-              message: "Stale atomic selection",
-              ensureModelSelection: requestedClaude,
-            })
-            .pipe(Effect.flip);
+          const refused = yield* sendAtum({
+            threadId,
+            message: "Stale atomic selection",
+            ensureModelSelection: requestedClaude,
+          }).pipe(Effect.flip);
           expect(refused.code).toBe("model_unavailable");
-          const continued = yield* service
-            .sendToThread(scope, {
-              threadId,
-              message: "Continue with the saved selection",
-              mode: "queue",
-            })
-            .pipe(Effect.flip);
+          const continued = yield* sendAtum({
+            threadId,
+            message: "Continue with the saved selection",
+            mode: "queue",
+          }).pipe(Effect.flip);
           expect(continued.code).toBe("model_unavailable");
           expect(yield* Ref.get(sentDispatches)).toHaveLength(1);
         }
@@ -433,7 +449,7 @@ describe("Slice 4 fast-path MCP relay", () => {
           status: "running",
           modelSelection: { instanceId: codexInstanceId, model: "gpt-5.4" },
         } as unknown as OrchestrationV2Run);
-        const queuedOnActive = yield* service.sendToThread(scope, {
+        const queuedOnActive = yield* sendAtum({
           threadId,
           message: "Queue on Claude while Codex runs",
           ensureModelSelection: requestedClaude,
@@ -449,43 +465,37 @@ describe("Slice 4 fast-path MCP relay", () => {
 
         // 1c. R2 P1-4: Explicit mode: "steer" with ensureModelSelection fails closed BEFORE dispatch (zero steering delivery)
         const dispatchesBeforeSteer = (yield* Ref.get(sentDispatches)).length;
-        const steerRefused = yield* service
-          .sendToThread(scope, {
-            threadId,
-            message: "Must never steer",
-            mode: "steer",
-            ensureModelSelection: requestedClaude,
-          })
-          .pipe(Effect.flip);
+        const steerRefused = yield* sendAtum({
+          threadId,
+          message: "Must never steer",
+          mode: "steer",
+          ensureModelSelection: requestedClaude,
+        }).pipe(Effect.flip);
         expect(steerRefused.code).toBe("invalid_request");
         expect(yield* Ref.get(sentDispatches)).toHaveLength(dispatchesBeforeSteer);
         yield* Ref.set(activeRunRef, null);
 
         // 2. Fails closed on unadvertised model (no send dispatch)
-        const unadvertised = yield* service
-          .sendToThread(scope, {
-            threadId,
-            message: "Should never send",
-            ensureModelSelection: {
-              instanceId: claudeInstanceId,
-              model: "claude-nonexistent-99",
-            },
-          })
-          .pipe(Effect.flip);
+        const unadvertised = yield* sendAtum({
+          threadId,
+          message: "Should never send",
+          ensureModelSelection: {
+            instanceId: claudeInstanceId,
+            model: "claude-nonexistent-99",
+          },
+        }).pipe(Effect.flip);
         expect(unadvertised.code).toBe("model_unavailable");
         expect(yield* Ref.get(sentDispatches)).toHaveLength(dispatchesBeforeSteer);
 
         // 3. Fails closed on unknown provider instance
-        const missingProvider = yield* service
-          .sendToThread(scope, {
-            threadId,
-            message: "Should never send",
-            ensureModelSelection: {
-              instanceId: ProviderInstanceId.make("unknown-provider"),
-              model: "any",
-            },
-          })
-          .pipe(Effect.flip);
+        const missingProvider = yield* sendAtum({
+          threadId,
+          message: "Should never send",
+          ensureModelSelection: {
+            instanceId: ProviderInstanceId.make("unknown-provider"),
+            model: "any",
+          },
+        }).pipe(Effect.flip);
         expect(missingProvider.code).toBe("model_unavailable");
         expect(yield* Ref.get(sentDispatches)).toHaveLength(dispatchesBeforeSteer);
 
@@ -494,16 +504,14 @@ describe("Slice 4 fast-path MCP relay", () => {
           instanceId: codexInstanceId,
           model: "gpt-5.4",
         });
-        const mismatch = yield* service
-          .sendToThread(scope, {
-            threadId,
-            message: "Should fail if run diverged",
-            ensureModelSelection: {
-              instanceId: codexInstanceId,
-              model: "gpt-5.3-codex",
-            },
-          })
-          .pipe(Effect.flip);
+        const mismatch = yield* sendAtum({
+          threadId,
+          message: "Should fail if run diverged",
+          ensureModelSelection: {
+            instanceId: codexInstanceId,
+            model: "gpt-5.3-codex",
+          },
+        }).pipe(Effect.flip);
         expect(mismatch.code).toBe("model_unavailable");
 
         // 5. Advertises fast-path capabilities on orchestrator_capabilities
@@ -529,7 +537,7 @@ describe("Slice 4 fast-path MCP relay", () => {
           layerAtumMcpClientAuthenticator,
           McpLaunchReceipts.layer,
         ).pipe(
-          Layer.provideMerge(EnvironmentAuth.layer),
+          Layer.provideMerge(wrapEnvironmentAuthForAtum()),
           Layer.provideMerge(SqlitePersistence.layerMemory),
           Layer.provideMerge(ServerSecretStore.layer),
           Layer.provide(ManagedPolicy.layerTest()),
@@ -574,7 +582,7 @@ describe("Slice 4 fast-path MCP relay", () => {
               ),
             );
             expect(authenticated).toBeDefined();
-            const scope = authenticated!;
+            const scope = authenticated! as AtumMcpInvocationScope;
             // Mirrors McpHttpServer's forward-consent admission of nativeForwardConsent -> nativeConsent.
             if (scope.client?.nativeForwardConsent !== undefined) {
               return {
@@ -583,7 +591,7 @@ describe("Slice 4 fast-path MCP relay", () => {
                   ...scope.client,
                   nativeConsent: JSON.parse(scope.client.nativeForwardConsent) as ForwardGrant,
                 },
-              } satisfies McpInvocationContext.McpInvocationScope;
+              } satisfies AtumMcpInvocationScope;
             }
             return scope;
           });
@@ -672,7 +680,7 @@ describe("Slice 4 fast-path MCP relay", () => {
             const deps = makeLaunchDependencies(scope);
             const toolkit = yield* ProjectToolkit.pipe(
               Effect.provide(
-                McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(deps)),
+                layerAtumProjectHandlers.pipe(Layer.provide(deps)),
               ),
             );
             const output = yield* toolkit
@@ -957,7 +965,7 @@ describe("Slice 4 fast-path MCP relay", () => {
             const deps = makeDeps(sessionId);
             const toolkit = yield* ProjectToolkit.pipe(
               Effect.provide(
-                McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(deps)),
+                layerAtumProjectHandlers.pipe(Layer.provide(deps)),
               ),
             );
             const output = yield* toolkit
@@ -1064,7 +1072,7 @@ describe("Slice 4 fast-path MCP relay", () => {
         const makeCloudBrowserScope = (
           sessionId: string,
           overrideGrant: ForwardGrant = grant,
-        ): McpInvocationContext.McpInvocationScope => ({
+        ): AtumMcpInvocationScope => ({
           ...clientScope(sessionId, { nativeConsent: overrideGrant }),
           threadMcpAuthorization: new Map([["ref-s2", Redacted.make("Bearer s2-token")]]),
         });
@@ -1160,7 +1168,7 @@ describe("Slice 4 fast-path MCP relay", () => {
             const deps = makeDeps(sessionId, threadMcp, overrideGrant);
             const toolkit = yield* ProjectToolkit.pipe(
               Effect.provide(
-                McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(deps)),
+                layerAtumProjectHandlers.pipe(Layer.provide(deps)),
               ),
             );
             const output = yield* toolkit
@@ -1222,11 +1230,9 @@ describe("Slice 4 fast-path MCP relay", () => {
         const relayRuntime2 = yield* Layer.build(ThreadMcpServers.layer(new Set([relayOrigin])));
         const freshThreadMcp = Context.get(relayRuntime2, ThreadMcpServers.ThreadMcpServers);
         const providerMcp = yield* McpProviderSessions.McpProviderSessions.pipe(
-          Effect.provide(
-            McpProviderSessions.layerWithManagedServers(Effect.succeed([]), freshThreadMcp.read),
-          ),
+          Effect.provide(layerWithManagedServers(Effect.succeed([]), freshThreadMcp.read)),
         );
-        const requireAttachment = McpProviderSessions.requireCloudBrowserRelayAttachment(
+        const requireAttachment = requireCloudBrowserRelayAttachment(
           providerMcp,
           committedThreadId,
         );
@@ -1454,7 +1460,7 @@ describe("Slice 4 fast-path MCP relay", () => {
           }),
         ).pipe(Layer.provide(baseThreadManagementLayer));
 
-        const mcpLayer = OrchestratorMcpService.layer.pipe(
+        const mcpLayer = wrapOrchestratorMcpServiceForAtum(OrchestratorMcpService.layer).pipe(
           Layer.provide(spyThreadManagementLayer),
           Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
           Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
@@ -1479,16 +1485,19 @@ describe("Slice 4 fast-path MCP relay", () => {
         const scope = clientScope("oauth-wait");
 
         // P1-5a: Over-budget timeoutMs (45_000) is clamped to 25_000 for inline wait; wait scans past 20 non-matching rows!
-        const waitInterimFiber = yield* service
-          .waitForThread(scope, {
-            threadId,
-            runId: activeRunId,
-            timeoutMs: 45_000,
-            wakeOnInterimAfterPosition: 0,
-            includeInterims: true,
-            includeFinalMessage: true,
-          })
-          .pipe(Effect.forkChild);
+        const waitAtum = (input: AtumOrchestratorMcpThreadWaitInput) =>
+          service.waitForThread(
+            scope,
+            input as Parameters<typeof service.waitForThread>[1],
+          ) as Effect.Effect<AtumOrchestratorMcpThreadWaitResult, OrchestratorMcpFailure>;
+        const waitInterimFiber = yield* waitAtum({
+          threadId,
+          runId: activeRunId,
+          timeoutMs: 45_000,
+          wakeOnInterimAfterPosition: 0,
+          includeInterims: true,
+          includeFinalMessage: true,
+        }).pipe(Effect.forkChild);
 
         yield* Deferred.await(yield* Ref.get(subscribedRef));
 
@@ -1543,7 +1552,7 @@ describe("Slice 4 fast-path MCP relay", () => {
               : run,
           ),
         );
-        const commentaryOnlyResult = yield* service.waitForThread(scope, {
+        const commentaryOnlyResult = yield* waitAtum({
           threadId,
           runId: activeRunId,
           includeFinalMessage: true,
@@ -1591,7 +1600,7 @@ describe("Slice 4 fast-path MCP relay", () => {
             },
           },
         ]);
-        const finalResult = yield* service.waitForThread(scope, {
+        const finalResult = yield* waitAtum({
           threadId,
           runId: activeRunId,
           includeFinalMessage: true,
@@ -1623,7 +1632,7 @@ describe("Slice 4 fast-path MCP relay", () => {
               },
             })),
         );
-        const failed = yield* service.waitForThread(scope, {
+        const failed = yield* waitAtum({
           threadId,
           runId: activeRunId,
           includeFinalMessage: true,
