@@ -694,7 +694,12 @@ export default defineConfig({
         },
       },
       {
-        files: ["apps/server/src/mcp/McpHttpServer.ts"],
+        // The fork runs the Atum implementation as its central McpHttpServer.
+        // All toolkit handlers still register through McpToolAccess.
+        files: [
+          "apps/server/src/mcp/McpHttpServer.ts",
+          "apps/server/src/atum/atumMcpHttpServer.ts",
+        ],
         rules: { "t3code/no-raw-mcp-registration": "off" },
       },
       {

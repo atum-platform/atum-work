@@ -21,6 +21,8 @@ export type AtumMcpInvocationScope = Omit<
   readonly thread: AtumMcpThreadCaller | undefined;
   readonly client: AtumMcpClientCaller | undefined;
   readonly threadMcpAuthorization?: ReadonlyMap<string, Redacted.Redacted<string>> | undefined;
+  /** A scoped relay may only make an isolated, single-turn launch. */
+  readonly scopedRelay?: boolean | undefined;
   /** The host provides the Atum Mac route, including for threads using the legacy MCP view. */
   readonly managedWork?: boolean | undefined;
   /** The provider thread has the Atum agent tool server attached by the relay. */
@@ -38,7 +40,7 @@ export const asAtumMcpScope = (
   scope: McpInvocationContext.McpInvocationScope | undefined,
 ): AtumMcpInvocationScope | undefined => scope as AtumMcpInvocationScope | undefined;
 
-const currentAtumMcpScope = (): AtumMcpInvocationScope | undefined => {
+export const currentAtumMcpScope = (): AtumMcpInvocationScope | undefined => {
   const fiber = Fiber.getCurrent();
   const scope =
     fiber && Context.getOrUndefined(fiber.context, McpInvocationContext.McpInvocationContext);

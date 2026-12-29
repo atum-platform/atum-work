@@ -108,10 +108,7 @@ import { wrapServerSettingsForAtum } from "./atum/serverSettingsWrapper.ts";
 import { wrapTextGenerationForAtum } from "./atum/textGenerationWrapper.ts";
 import * as HiddenThreadCache from "./atum/hiddenThreadCache.ts";
 import { wrapThreadSearchForAtum } from "./atum/threadSearchWrapper.ts";
-import {
-  layerWorkBrowserApiCors,
-  layerWorkDesignEditMiddleware,
-} from "./atum/workHttpRoutes.ts";
+import { layerWorkBrowserApiCors, layerWorkDesignEditMiddleware } from "./atum/workHttpRoutes.ts";
 import { wrapWorkspaceFileSystemForAtum } from "./atum/workspaceFileSystemWrapper.ts";
 import * as ResetCreditCoordinator from "./provider/resetCreditCoordinator.ts";
 import * as EventNdjsonLogger from "./provider/EventNdjsonLogger.ts";
@@ -209,7 +206,6 @@ import * as AntigravityInstallation from "./provider/AntigravityInstallation.ts"
 import * as ProviderInstallation from "./provider/providerInstallation.ts";
 import * as VendorCliInstallation from "./provider/VendorCliInstallation.ts";
 import * as CodexInstallation from "./provider/CodexInstallation.ts";
-import * as ProviderInstallationGate from "./provider/ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
 import * as ProviderAdapterRegistry from "./orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
@@ -250,14 +246,12 @@ import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
 import * as RemoteOpenTargets from "./environment/RemoteOpenTargets.ts";
 import * as AuthHttp from "./auth/http.ts";
 import * as ReplayMarkers from "./auth/replayMarkers.ts";
+import { layerRelayBinding } from "./atum/relayBinding.ts";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import * as CodexManagedTokenBroker from "./provider/CodexManagedTokenBroker.ts";
 import { retireAllCodexUnattendedTempDirs } from "./provider/Drivers/CodexUnattendedHomeLayout.ts";
 import { wrapProviderAdapterRegistryForCompanyMode } from "./atum/company/companyAdapterRegistryWrapper.ts";
-import {
-  layerAtumModelCatalog,
-  wrapModelManifestForAtum,
-} from "./atum/modelManifestWrapper.ts";
+import { layerAtumModelCatalog, wrapModelManifestForAtum } from "./atum/modelManifestWrapper.ts";
 import { wrapProviderRegistryFreshness } from "./atum/providerRegistryFreshnessWrapper.ts";
 import * as WebhookRoute from "./scheduledTasks/webhookRoute.ts";
 import * as RelayDeliveryProof from "./scheduledTasks/RelayDeliveryProof.ts";
@@ -899,12 +893,18 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       const service = yield* DelegatedTaskQuestionReactor.DelegatedTaskQuestionReactor;
       yield* service.start();
     }),
-  ).pipe(Layer.provide(DelegatedTaskQuestionReactor.layer), Layer.provide(RuntimeLayer.layerProjectionStore)),
+  ).pipe(
+    Layer.provide(DelegatedTaskQuestionReactor.layer),
+    Layer.provide(RuntimeLayer.layerProjectionStore),
+  ),
   Layer.effectDiscard(
     Effect.gen(function* () {
       yield* (yield* OrchestrationMilestones.OrchestrationMilestones).start();
     }),
-  ).pipe(Layer.provide(OrchestrationMilestones.layer), Layer.provide(RuntimeLayer.layerProjectionStore)),
+  ).pipe(
+    Layer.provide(OrchestrationMilestones.layer),
+    Layer.provide(RuntimeLayer.layerProjectionStore),
+  ),
   ProviderUsageLimitsIngestion.layer,
   layerProviderInstallationRefresh,
   ProviderInstallation.layer,
@@ -1008,9 +1008,7 @@ const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
   Layer.provideMerge(
     Layer.mergeAll(
       layerProviderEventLoggers,
-      layerAtumModelCatalog.pipe(
-        Layer.provideMerge(wrapModelManifestForAtum(ModelManifest.layer)),
-      ),
+      layerAtumModelCatalog.pipe(Layer.provideMerge(wrapModelManifestForAtum(ModelManifest.layer))),
       ResetCreditCoordinator.layer,
       ProviderLatestVersions.layer,
       ManagedMcpServers.layer,
@@ -1102,6 +1100,7 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provide(ServerHttp.layerApiBodyLimit),
     ),
     layerAuthSessionsRoute,
+    layerRelayBinding.pipe(Layer.provide(ServerSecretStore.layer)),
     ServerHttp.layerOtlpTracesProxyRoute,
     ServerHttp.layerDesktopReadinessProofRoute,
     ServerHttp.layerAssetRoute.pipe(Layer.provide(layerWorkDesignEditMiddleware)),
@@ -1122,7 +1121,11 @@ const layerMakeRoutes = Layer.mergeAll(
         RuntimeLayer.layerProjectionStore,
         McpSignInNotices.layer.pipe(
           Layer.provide(
-            Layer.mergeAll(RuntimeLayer.layerProjectionStore, RuntimeLayer.layerEventSink, IdAllocator.layer),
+            Layer.mergeAll(
+              RuntimeLayer.layerProjectionStore,
+              RuntimeLayer.layerEventSink,
+              IdAllocator.layer,
+            ),
           ),
         ),
       ),

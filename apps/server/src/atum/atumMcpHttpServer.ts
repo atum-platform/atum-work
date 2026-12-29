@@ -33,7 +33,6 @@ import { AiError, McpProtocol, McpSchema, McpServer, Tool, Toolkit } from "effec
 import { HttpBody, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import {
   AuthSessionId,
-  DEFAULT_SERVER_SETTINGS,
   DeviceToolError,
   managedCapabilityDenial,
   OrchestratorMcpFailure,
@@ -51,6 +50,10 @@ import * as AtumHandlers from "../mcp/toolkits/atum/handlers.ts";
 import { AtumToolkit } from "../mcp/toolkits/atum/tools.ts";
 import * as PendingUploadOwners from "../assets/PendingUploadOwners.ts";
 import { parseBearerToken } from "../auth/EnvironmentAuth.ts";
+import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
+import { EnvironmentSigningKey } from "../cloud/environmentKeys.ts";
+import { RELAY_BINDING_HEADER } from "./relayBindingProtocol.ts";
+import { relayKeyDigest } from "./relayBinding.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
 import * as DesktopPeerAuthority from "./desktopPeer/authority.ts";
 import * as ServerConfig from "../config.ts";
@@ -78,6 +81,7 @@ import * as McpClientInput from "../mcp/McpClientInput.ts";
 import { isAnyOrchestratorMcpFailure } from "@t3tools/shared/atumOrchestratorMcp";
 import {
   asAtumMcpScope,
+  currentAtumMcpScope,
   toolPermitted,
   type AtumMcpInvocationScope,
 } from "./mcpInvocationHelpers.ts";
@@ -161,7 +165,11 @@ import {
 import * as HtmlHandlers from "../mcp/toolkits/html/handlers.ts";
 import { MessageToolkit } from "../mcp/toolkits/message/tools.ts";
 import * as MessageHandlers from "../mcp/toolkits/message/handlers.ts";
-import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "../mcp/toolkits/html/tools.ts";
+import {
+  HtmlPreviewTool,
+  HtmlPreviewToolkit,
+  HtmlRenderToolkit,
+} from "../mcp/toolkits/html/tools.ts";
 import * as WorkHandlers from "../mcp/toolkits/work/handlers.ts";
 import { layerBetterOfficeToolkit } from "../mcp/toolkits/work/betterOfficeMcp.ts";
 import { WorkToolkit } from "../mcp/toolkits/work/tools.ts";
@@ -365,6 +373,8 @@ export { desktopConnectorUnresponsiveResponse };
 
 const makeMcpAuthMiddleware = Effect.gen(function* () {
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
+  const environment = yield* Effect.serviceOption(ServerEnvironment);
+  const signing = yield* Effect.serviceOption(EnvironmentSigningKey);
   const clients = yield* Effect.serviceOption(McpClientAuthenticator);
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const runtimeModeCeiling = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
@@ -577,6 +587,32 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
         client: { ...invocation.client!, nativeConsent },
       } as McpInvocationContext.McpInvocationScope;
     }
+    const binding = request.headers[RELAY_BINDING_HEADER];
+    if (binding !== undefined) {
+      const caller = asAtumMcpScope(invocation);
+      if (
+        caller?.client?.nativeConsent?.audience !== "owner_schedule" ||
+        caller.thread ||
+        caller.toolAllowList ||
+        caller.client.linked ||
+        Option.isNone(environment) ||
+        Option.isNone(signing) ||
+        caller.environmentId !== (yield* environment.value.getEnvironmentId) ||
+        binding !== caller.environmentId + "." + relayKeyDigest(signing.value.publicKey)
+      )
+        return HttpServerResponse.empty({ status: 403 });
+      invocation = {
+        ...invocation,
+        scopedRelay: true,
+        toolAllowList: new Set([
+          "orchestrator_capabilities",
+          "t3_thread_launch",
+          "t3_thread_wait",
+          "t3_thread_read",
+          "t3_thread_interrupt",
+        ]),
+      } as AtumMcpInvocationScope;
+    }
     const asked = withModeLimit(
       withLinkLabel(withSenderThread(invocation, request), request),
       request,
@@ -617,7 +653,9 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
           ? request.headers[McpInvocationContext.QUESTION_CURSOR_HEADER]
           : undefined,
       linkedEnvironments:
-        linksDisabled === undefined && !(yield* drivenByDesktopPeer(limited.thread?.threadId)),
+        binding === undefined &&
+        linksDisabled === undefined &&
+        !(yield* drivenByDesktopPeer(limited.thread?.threadId)),
       ...(managedWork && limited.thread !== undefined ? { managedWork: true } : {}),
       ...(atumAgentToolsAttached ? { atumAgentToolsAttached: true } : {}),
       agentFeedback,
@@ -657,6 +695,9 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
               "post",
             );
             if (HttpServerResponse.isHttpServerResponse(postConsent)) return postConsent;
+            if (admittedAtum.scopedRelay) {
+              return HttpServerResponse.setHeader(response, RELAY_BINDING_HEADER, "accepted");
+            }
           }
           return response;
         }),
@@ -1520,16 +1561,25 @@ const withToolAnalytics =
 const withWorkToolView = Effect.fnUntraced(function* <A, E, R>(
   registration: Effect.Effect<A, E, R>,
 ) {
-  if (!(yield* WorkToolView)) return yield* registration;
+  const workView = yield* WorkToolView;
   const server = yield* McpServer.McpServer;
   const view = McpServer.McpServer.of({
     ...server,
     addTool: Effect.fn("McpServer.addTool")(function* (options) {
-      const tool = projectWorkTool(options.tool);
-      if (server.tools.some((entry) => entry.tool.name === tool.name)) {
+      const tool = workView ? projectWorkTool(options.tool) : options.tool;
+      if (workView && server.tools.some((entry) => entry.tool.name === tool.name)) {
         return yield* Effect.die(new Error(`Duplicate Work MCP tool name: ${tool.name}`));
       }
-      return yield* server.addTool({ ...options, tool });
+      // Evaluate at discovery time. The registry is shared across clients and
+      // a restricted credential must not inherit another client's tool list.
+      const enabled = Context.getOrUndefined(options.annotations, McpSchema.EnabledWhen);
+      const annotations = Context.add(
+        options.annotations,
+        McpSchema.EnabledWhen,
+        (client) =>
+          toolPermitted(currentAtumMcpScope(), options.tool.name) && (enabled?.(client) ?? true),
+      );
+      return yield* server.addTool({ ...options, tool, annotations });
     }),
   });
   return yield* registration.pipe(Effect.provideService(McpServer.McpServer, view));
@@ -1821,11 +1871,9 @@ export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, 
         "t3_thread_launch" in effectiveToolkit.tools
           ? Layer.merge(
               McpToolAccess.HandlersLayer.layer(handlers),
-              McpToolAccess.HandlersLayer.layer(atumThreadLaunchHandlerLayer) as unknown as Layer.Layer<
-                never,
-                never,
-                never
-              >,
+              McpToolAccess.HandlersLayer.layer(
+                atumThreadLaunchHandlerLayer,
+              ) as unknown as Layer.Layer<never, never, never>,
             )
           : McpToolAccess.HandlersLayer.layer(handlers),
       ),
@@ -2285,10 +2333,7 @@ const layerDeferredListing = McpServer.visibility(
       // A credential with a tool allow-list is shown those tools and nothing else, `tool_search`
       // included, and shown them outright: there is nothing left to defer.
       if (atumScope?.toolAllowList !== undefined) {
-        return toolPermitted(
-          atumScope,
-          workPresentation ? canonicalWorkToolName(target) : target,
-        );
+        return toolPermitted(atumScope, workPresentation ? canonicalWorkToolName(target) : target);
       }
       if (workPresentation && !isWorkToolVisible(target, atumScope)) {
         return false;

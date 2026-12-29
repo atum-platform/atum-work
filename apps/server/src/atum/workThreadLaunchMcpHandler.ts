@@ -83,10 +83,7 @@ import { asAtumMcpScope } from "./mcpInvocationHelpers.ts";
 import { AtumProjectToolkit, type AtumThreadLaunchInput } from "./mcpToolkitOverlay.ts";
 import { requireExplicitSelection, withWorkspaceModels } from "./orchestratorMcpWrapper.ts";
 import { unattendedProviderRefusal } from "./unattendedPolicy.ts";
-import {
-  launchAtumThreadIntake,
-  unattendedLaunchMatches,
-} from "./workThreadLaunchWrapper.ts";
+import { launchAtumThreadIntake, unattendedLaunchMatches } from "./workThreadLaunchWrapper.ts";
 
 const isAboveCeilingError = Schema.is(OrchestratorRuntimeModeAboveCeilingError);
 
@@ -315,6 +312,20 @@ const launchesThread = McpToolAccess.startsThreads(
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const consent = asAtumMcpScope(scope)?.client?.nativeConsent;
       const key = input.clientRequestId;
+      if (
+        asAtumMcpScope(scope)?.scopedRelay &&
+        (!input.unattended ||
+          !input.scratch ||
+          !input.hidden ||
+          input.cloudBrowserRelay ||
+          input.mcpServers !== undefined ||
+          input.unattendedAgentTools ||
+          !key?.startsWith("relay:"))
+      )
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "A scoped relay requires an isolated assistant turn.",
+        });
       const learningSession =
         /^work-learning-v1:([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}):[0-9a-f]{64}$/.exec(
           key ?? "",
@@ -1111,4 +1122,6 @@ export const layerAtumProjectHandlers = Layer.merge(
     never,
     never
   >,
-) as unknown as ReturnType<typeof McpToolAccess.HandlersLayer.layer<typeof ProjectToolkit.tools, any, any>>;
+) as unknown as ReturnType<
+  typeof McpToolAccess.HandlersLayer.layer<typeof ProjectToolkit.tools, any, any>
+>;
