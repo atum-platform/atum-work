@@ -161,16 +161,20 @@ it.live(
           .toString();
         const peer = yield* serveAtumPeer(
           descriptorOf("env-native", "Work"),
-          McpHttpServer.toolkitRegistration(
-            ProbeToolkit,
-            McpToolAccess.toLayer(ProbeToolkit, {
-              probe: McpToolAccess.reads(() =>
-                Effect.sync(() => {
-                  probeCalls += 1;
-                  return { ok: true };
-                }),
-              ),
-            }),
+          // Include the same discovery middleware as both production transports.
+          Layer.merge(
+            McpHttpServer.layerToolSearch,
+            McpHttpServer.toolkitRegistration(
+              ProbeToolkit,
+              McpToolAccess.toLayer(ProbeToolkit, {
+                probe: McpToolAccess.reads(() =>
+                  Effect.sync(() => {
+                    probeCalls += 1;
+                    return { ok: true };
+                  }),
+                ),
+              }),
+            ),
           ),
         ).pipe(
           Effect.provideService(EnvironmentSigningKey, {
@@ -389,6 +393,7 @@ it.live(
         });
         expect(restricted.status).toBe(200);
         expect(restricted.headers[RELAY_BINDING_HEADER]).toBe("accepted");
+        expect(yield* restricted.text).toContain("McpToolNotAllowed");
         expect(probeCalls).toBe(0);
         consentQueue = ["valid", "revoked"];
         expect((yield* bound(scheduledToken, binding)).status).toBe(403);

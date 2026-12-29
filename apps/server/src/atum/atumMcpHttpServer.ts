@@ -81,7 +81,6 @@ import * as McpClientInput from "../mcp/McpClientInput.ts";
 import { isAnyOrchestratorMcpFailure } from "@t3tools/shared/atumOrchestratorMcp";
 import {
   asAtumMcpScope,
-  currentAtumMcpScope,
   toolPermitted,
   type AtumMcpInvocationScope,
 } from "./mcpInvocationHelpers.ts";
@@ -1561,25 +1560,16 @@ const withToolAnalytics =
 const withWorkToolView = Effect.fnUntraced(function* <A, E, R>(
   registration: Effect.Effect<A, E, R>,
 ) {
-  const workView = yield* WorkToolView;
+  if (!(yield* WorkToolView)) return yield* registration;
   const server = yield* McpServer.McpServer;
   const view = McpServer.McpServer.of({
     ...server,
     addTool: Effect.fn("McpServer.addTool")(function* (options) {
-      const tool = workView ? projectWorkTool(options.tool) : options.tool;
-      if (workView && server.tools.some((entry) => entry.tool.name === tool.name)) {
+      const tool = projectWorkTool(options.tool);
+      if (server.tools.some((entry) => entry.tool.name === tool.name)) {
         return yield* Effect.die(new Error(`Duplicate Work MCP tool name: ${tool.name}`));
       }
-      // Evaluate at discovery time. The registry is shared across clients and
-      // a restricted credential must not inherit another client's tool list.
-      const enabled = Context.getOrUndefined(options.annotations, McpSchema.EnabledWhen);
-      const annotations = Context.add(
-        options.annotations,
-        McpSchema.EnabledWhen,
-        (client) =>
-          toolPermitted(currentAtumMcpScope(), options.tool.name) && (enabled?.(client) ?? true),
-      );
-      return yield* server.addTool({ ...options, tool, annotations });
+      return yield* server.addTool({ ...options, tool });
     }),
   });
   return yield* registration.pipe(Effect.provideService(McpServer.McpServer, view));

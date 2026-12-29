@@ -40,7 +40,7 @@ export const asAtumMcpScope = (
   scope: McpInvocationContext.McpInvocationScope | undefined,
 ): AtumMcpInvocationScope | undefined => scope as AtumMcpInvocationScope | undefined;
 
-export const currentAtumMcpScope = (): AtumMcpInvocationScope | undefined => {
+const currentAtumMcpScope = (): AtumMcpInvocationScope | undefined => {
   const fiber = Fiber.getCurrent();
   const scope =
     fiber && Context.getOrUndefined(fiber.context, McpInvocationContext.McpInvocationContext);
