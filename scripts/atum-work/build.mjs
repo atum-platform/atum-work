@@ -1,3 +1,4 @@
+import { planWorkService } from "./service-overlay.mjs";
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
@@ -45,6 +46,7 @@ for (const file of [".env", ".env.local"]) {
 }
 const brand = readBrandMap(NodePath.resolve(brandPath));
 const writes = planBrand(repo, brand);
+planWorkService(repo, writes);
 
 const env = Object.fromEntries(
   Object.entries(process.env).filter(([key]) => !/^(T3CODE_|VITE_|APPLE_API_KEY|OTEL_)/.test(key)),
