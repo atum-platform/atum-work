@@ -8,6 +8,7 @@ import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { RELAY_BINDING_HEADER } from "../atum/relayBindingProtocol.ts";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -19,6 +20,8 @@ import * as Schema from "effect/Schema";
 import { Tool, Toolkit } from "effect/ai";
 import { HttpBody, HttpClient } from "effect/http";
 import { vi } from "vite-plus/test";
+import { EnvironmentSigningKey } from "../cloud/environmentKeys.ts";
+import { relayKeyDigest } from "../atum/relayBinding.ts";
 import { serveAtumPeer } from "../atum/atumPeerTestkit.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import * as McpHttpServer from "../atum/atumMcpHttpServer.ts";
@@ -150,19 +153,34 @@ it.live(
             dependencies: [McpInvocationContext.McpInvocationContext],
           }),
         );
+        const publicKey = NodeCrypto.generateKeyPairSync("ed25519")
+          .publicKey.export({
+            type: "spki",
+            format: "pem",
+          })
+          .toString();
         const peer = yield* serveAtumPeer(
           descriptorOf("env-native", "Work"),
-          McpHttpServer.toolkitRegistration(
-            ProbeToolkit,
-            McpToolAccess.toLayer(ProbeToolkit, {
-              probe: McpToolAccess.reads(() =>
-                Effect.sync(() => {
-                  probeCalls += 1;
-                  return { ok: true };
-                }),
-              ),
-            }),
+          // Include the same discovery middleware as both production transports.
+          Layer.merge(
+            McpHttpServer.layerToolSearch,
+            McpHttpServer.toolkitRegistration(
+              ProbeToolkit,
+              McpToolAccess.toLayer(ProbeToolkit, {
+                probe: McpToolAccess.reads(() =>
+                  Effect.sync(() => {
+                    probeCalls += 1;
+                    return { ok: true };
+                  }),
+                ),
+              }),
+            ),
           ),
+        ).pipe(
+          Effect.provideService(EnvironmentSigningKey, {
+            publicKey,
+            sign: () => Effect.die("MCP admission never signs credentials"),
+          }),
         );
         const httpClient = yield* HttpClient.HttpClient;
         const postJson = (path: string, value: unknown) =>
@@ -307,6 +325,79 @@ it.live(
               "application/json",
             ),
           });
+
+        // A valid user token is insufficient for an unattended turn. The server
+        // must also match the linked installation and the live consent audience.
+        const binding = "env-native." + relayKeyDigest(publicKey);
+        const bound = (access: string, value: string) =>
+          httpClient.post("/mcp", {
+            headers: {
+              ...headers,
+              authorization: "Bearer " + access,
+              [RELAY_BINDING_HEADER]: value,
+            },
+            body: HttpBody.text(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: 1,
+                method: "initialize",
+                params: {
+                  protocolVersion: "2025-11-25",
+                  capabilities: {},
+                  clientInfo: { name: "atum-work", version: "1.0.0" },
+                },
+              }),
+              "application/json",
+            ),
+          });
+        expect((yield* bound(clientToken, binding)).status).toBe(403);
+        grant.audience = "owner_schedule";
+        const scheduled = yield* exchange();
+        expect(scheduled.status).toBe(200);
+        const scheduledToken = ((yield* scheduled.json) as { access_token: string }).access_token;
+        expect((yield* bound(scheduledToken, "other." + relayKeyDigest(publicKey))).status).toBe(
+          403,
+        );
+        const boundSession = yield* bound(scheduledToken, binding);
+        expect(boundSession.status).toBe(200);
+        expect(boundSession.headers[RELAY_BINDING_HEADER]).toBe("accepted");
+        const boundHeaders = {
+          ...headers,
+          authorization: "Bearer " + scheduledToken,
+          [RELAY_BINDING_HEADER]: binding,
+          "mcp-session-id": boundSession.headers["mcp-session-id"]!,
+          "mcp-protocol-version": "2025-06-18",
+        };
+        const listed = yield* httpClient.post("/mcp", {
+          headers: boundHeaders,
+          body: HttpBody.text(
+            JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/list", params: {} }),
+            "application/json",
+          ),
+        });
+        expect(listed.status).toBe(200);
+        const catalog = yield* listed.text;
+        expect(catalog).toContain('"tools"');
+        expect(catalog).not.toContain('"probe"');
+        const restricted = yield* httpClient.post("/mcp", {
+          headers: boundHeaders,
+          body: HttpBody.text(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: 2,
+              method: "tools/call",
+              params: { name: "probe", arguments: {} },
+            }),
+            "application/json",
+          ),
+        });
+        expect(restricted.status).toBe(200);
+        expect(restricted.headers[RELAY_BINDING_HEADER]).toBe("accepted");
+        expect(yield* restricted.text).toContain("McpToolNotAllowed");
+        expect(probeCalls).toBe(0);
+        consentQueue = ["valid", "revoked"];
+        expect((yield* bound(scheduledToken, binding)).status).toBe(403);
+        grant.audience = "owner_dm";
 
         let id = 2;
         let expectedCalls = 0;

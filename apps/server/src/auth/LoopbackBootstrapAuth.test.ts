@@ -1,3 +1,11 @@
+import {
+  companySha256Bytes,
+  companySha256Hex,
+  companyWorkCanonicalJson,
+  verifyCompanyEnvironmentSignature,
+} from "../atum/company/companyProtocol.ts";
+import { RELAY_BINDING_PATH } from "../atum/relayBindingProtocol.ts";
+import { layerRelayBinding } from "../atum/relayBinding.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -87,12 +95,31 @@ const makeBaseAuthDependencies = (overrides: {
     Layer.provide(NodeServices.layer),
   );
 
-  const routesLayer = Layer.merge(
+  const routesLayer = Layer.mergeAll(
     HttpApiBuilder.layer(LoopbackAuthTestApi).pipe(
       Layer.provide([AuthHttp.layer, ConnectHttp.layer]),
       Layer.provide(wrapAuthenticatedAuthForAtum(AuthHttp.layerAuthenticatedAuth)),
     ),
     layerAuthSessionsRoute,
+    layerRelayBinding.pipe(
+      Layer.provide(
+        // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Only the managed tunnel is external to this loopback proof.
+        Layer.mock(CloudLink.CloudLink)({
+          linkState: () =>
+            Effect.succeed({
+              linked: true,
+              linkRevoked: false,
+              managedTunnelActive: true,
+              tunnelHostname: "mac.example.com",
+              cloudUserId: "local",
+              relayUrl: null,
+              relayIssuer: null,
+              publishAgentActivity: false,
+              holdWebhooksWhileOffline: false,
+            }),
+        }),
+      ),
+    ),
   ).pipe(
     Layer.provide(CloudLink.layer),
     Layer.provide(ServerSettings.ServerSettingsService.layerTest()),
@@ -108,6 +135,9 @@ const makeBaseAuthDependencies = (overrides: {
       ServerEnvironment.layerIdentity,
       // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Exercise the real auth routes without launching cloud or relay services.
       Layer.mock(ServerEnvironment.ServerEnvironment)({
+        getEnvironmentId: Effect.succeed(
+          EnvironmentId.make("12345678-1234-4321-8000-123456789abc"),
+        ),
         getDescriptor: Effect.succeed({
           environmentId: EnvironmentId.make("env:loopback-test"),
           label: "Desktop Mac",
@@ -180,6 +210,70 @@ const makeLoopbackHttpRequest = (input: {
   }) as unknown as HttpServerRequest.HttpServerRequest;
 
 describe("Loopback desktopBootstrapToken auth for Desktop Main", () => {
+  it.live("only Desktop Main may co-sign a live statement for this linked environment", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { httpClient } = yield* makeRealLoopbackServer({
+          desktopBootstrapToken: STATIC_BOOTSTRAP_TOKEN,
+        });
+        const get = HttpClientRequest.get(RELAY_BINDING_PATH).pipe(
+          HttpClientRequest.bearerToken(STATIC_BOOTSTRAP_TOKEN),
+        );
+        const response = yield* httpClient.execute(get);
+        expect(response.status).toBe(200);
+        const { environmentId, environmentKeyPem, endpoint } = (yield* response.json) as {
+          environmentId: string;
+          environmentKeyPem: string;
+          endpoint: string;
+        };
+        const der = Buffer.from(environmentKeyPem.split("\n").slice(1, -1).join(""), "base64");
+        const payload = {
+          operation: "company_base_mac_set",
+          companyId: "32345678-1234-4321-8000-123456789abc",
+          deviceServiceId: "22345678-1234-4321-8000-123456789abc",
+          enrollmentId: "work:1",
+          enrollmentEpoch: 1,
+          environmentId,
+          environmentKeySha256: companySha256Hex(der),
+          expectedEpoch: 0,
+          endpoint,
+          bodyDigest: "0".repeat(64),
+          nonce: "X".repeat(32),
+          expiresAt: Math.floor((yield* Clock.currentTimeMillis) / 1000) + 60,
+        };
+        const sign = (body: unknown) =>
+          HttpClientRequest.post(RELAY_BINDING_PATH).pipe(
+            HttpClientRequest.bearerToken(STATIC_BOOTSTRAP_TOKEN),
+            HttpClientRequest.setBody(HttpBody.jsonUnsafe(body)),
+          );
+        const signed = yield* httpClient.execute(sign(payload));
+        expect(signed.status).toBe(200);
+        const proof = (yield* signed.json) as { signature: string };
+        const digest = companySha256Bytes(
+          "atum.company-base-mac.v1\0PossessionProof\0" + companyWorkCanonicalJson(payload),
+        );
+        expect(verifyCompanyEnvironmentSignature(environmentKeyPem, digest, proof.signature)).toBe(
+          true,
+        );
+        for (const request of [
+          sign(payload).pipe(HttpClientRequest.setHeader("origin", LOOPBACK_ORIGIN)),
+          get.pipe(HttpClientRequest.setHeader("x-forwarded-for", "203.0.113.4")),
+          sign(payload).pipe(HttpClientRequest.bearerToken("wrong-token")),
+        ])
+          expect((yield* httpClient.execute(request)).status).toBe(403);
+        for (const invalid of [
+          { expiresAt: 1 },
+          { endpoint: "https://other.example.com" },
+          { environmentId: payload.deviceServiceId },
+          { environmentKeySha256: "1".repeat(64) },
+        ]) {
+          expect((yield* httpClient.execute(sign({ ...payload, ...invalid }))).status).toBe(409);
+        }
+        expect((yield* httpClient.execute(sign({ digest }))).status).toBe(400);
+      }),
+    ),
+  );
+
   it.live(
     "authorizes direct loopback /api/connect/link-state and /api/auth/sessions while rejecting proxied, bad tokens, non-allowlisted HTTP routes, preview media, and socketless requests",
     () =>
@@ -413,9 +507,13 @@ describe("Loopback desktopBootstrapToken auth for Desktop Main", () => {
     Effect.gen(function* () {
       const middleware = yield* RpcScopeAuthorization.pipe(
         Effect.provide(
-          layerAtumRpcAuthorization(["orchestration:read", "relay:read", "access:read"], undefined, {
-            subject: DESKTOP_BOOTSTRAP_LOOPBACK_SUBJECT,
-          }),
+          layerAtumRpcAuthorization(
+            ["orchestration:read", "relay:read", "access:read"],
+            undefined,
+            {
+              subject: DESKTOP_BOOTSTRAP_LOOPBACK_SUBJECT,
+            },
+          ),
         ),
       );
 

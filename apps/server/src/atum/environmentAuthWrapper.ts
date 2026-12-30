@@ -49,6 +49,7 @@ import {
   wrapSessionStoreForAtum,
   type AuthClientMetadataWithConsent,
 } from "./desktopPeer/sessionStoreWrapper.ts";
+import { RELAY_BINDING_PATH } from "./relayBindingProtocol.ts";
 import { isDirectLoopbackRequest } from "./directLoopback.ts";
 import { AtumMcpExchangeConsentHook } from "./mcpOAuthConsentWrapper.ts";
 
@@ -79,9 +80,12 @@ const utf8Encoder = new TextEncoder();
 const isLoopbackDesktopBootstrapAllowedHttpRoute = (
   request: HttpServerRequest.HttpServerRequest,
 ): boolean => {
-  if (request.method !== "GET") return false;
   const url = requestUrl(request);
   if (Option.isNone(url)) return false;
+  if (url.value.pathname === RELAY_BINDING_PATH && !url.value.search) {
+    return request.method === "GET" || request.method === "POST";
+  }
+  if (request.method !== "GET") return false;
   return (
     url.value.pathname === "/api/connect/link-state" || url.value.pathname === "/api/auth/sessions"
   );
@@ -113,15 +117,12 @@ export const wrapEnvironmentAuthForAtum = <E, R>(
       Effect.provideService(PairingGrantStore.PairingGrantStore, {
         ...grants,
         consume: (credential, input) =>
-          grants
-            .consume(credential, input)
-            .pipe(
-              Effect.flatMap((grant) =>
-                isCompanyDisallowedRemoteSubject(grant.subject)
-                  ? Effect.fail(new PairingGrantStore.UnavailableBootstrapCredentialError({}))
-                  : Effect.succeed(grant),
-              ),
+          grants.consume(credential, input).pipe(
+            Effect.filterOrFail(
+              (grant) => !isCompanyDisallowedRemoteSubject(grant.subject),
+              () => new PairingGrantStore.UnavailableBootstrapCredentialError({}),
             ),
+          ),
       }),
     );
   });
