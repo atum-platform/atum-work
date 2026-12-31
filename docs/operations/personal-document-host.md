@@ -16,6 +16,12 @@ node scripts/atum-work/fork-surface.mjs --check
 
 The focused run passed 22 tests in four files on Node 24.21.0. The [host exercise](../../apps/server/src/atum/personalDocumentHost.test.ts) uses a disposable SQLite database, native thread launch, worker and interrupt, synthetic identity and authority callbacks, and the in-memory app-server protocol fixture. The positive login, limits, configuration and thread replies are checked against generated schemas. It verifies one launch, one file, Pro admission on a single weekly window, rejection on disconnect, refusal when allowance disappears after thread creation, rejection of a missing final newline, stop during dispatch, and recovery after interrupting the receipt write. The disposable check now uses the same private runtime as the bundle entry. It rejects disabled, disconnected and mismatched connections before creating a new graph. It rebuilds the graph in process and verifies both recovery without an eligible adapter and refusal to redispatch with a still-valid one. Closed hosts refuse subsequent stop and reconciliation calls. OS process death, a live encrypted connection and real provider isolation remain untested.
 
+On Node 26.14.0 the same four suites passed 23 tests, including a Pro account
+whose balance changes from zero to one credit after thread creation. Ordinary
+usage stays enabled. The run fails before dispatch, makes no document claim
+and writes no file. Restoring the balance and retrying returns the original
+run. This synthetic check cannot establish a provider spending limit.
+
 ## Use the scoped integration fixture
 
 From a Vitest test beside the [test support module](../../apps/server/src/atum/personalDocumentHost.testkit.ts), import `withPersonalDocumentFixture` from `./personalDocumentHost.testkit.ts`. Call `await withPersonalDocumentFixture({ owner, agent, resolve, original, unseal, claim, fenceStop }, async work => { ... })` with synthetic principals and Promise callbacks matching the corresponding `PersonalDocumentConnection` operations. The helper returns the callback result and closes the disposable graph. Await every operation inside the callback.

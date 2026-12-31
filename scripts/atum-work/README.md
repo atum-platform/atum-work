@@ -98,7 +98,9 @@ The map has three fields:
 tokens that match only after a non-identifier character) and run
 `node scripts/atum-work/brand-map.mjs`; after a pin bump, rerun it and review the count diff.
 Tokens run over `apps/web`, `packages/shared` and `packages/client-runtime`. `packages/contracts`
-takes explicit message-text entries only. Provider-facing identity stays upstream. The map also
+takes explicit message-text entries only. Three archive-only replacements set the
+[Work Codex identity](../../docs/operations/work-codex-identity.md). Source builds keep
+their original identity. The map also
 limits the web locales to English (Vietnamese arrives with Q5), because rebranded English source
 no longer matches the upstream catalogs' hashes.
 
@@ -151,9 +153,9 @@ dependencies using Vite+. Use the Node version specified in the root manifest,
 the LICENSE from that verified official Node distribution, and a Rust toolchain.
 
 ```sh
-node scripts/atum-work/build.mjs v0.1.11 atum-work/brand.json /path/to/Node/LICENSE /path/to/output
+node scripts/atum-work/build.mjs v0.1.17 atum-work/brand.json /path/to/Node/LICENSE /path/to/output
 node apps/web/node_modules/playwright/cli.js install --only-shell chromium
-node scripts/atum-work/smoke.mjs /path/to/output/atum-work-0.1.11-darwin-arm64.tar.gz "Atum Work"
+node scripts/atum-work/smoke.mjs /path/to/output/atum-work-0.1.17-darwin-arm64.tar.gz "Atum Work"
 ```
 
 The output uses upstream’s single executable and relocatable layout. It includes

@@ -35,6 +35,23 @@ let browser;
 let child;
 let exit;
 let verifyService;
+async function stopServer() {
+  if (child?.pid && child.exitCode === null && child.signalCode === null) {
+    child.kill("SIGTERM");
+    const stopped = await Promise.race([
+      exit.then(() => true),
+      NodeTimersPromises.setTimeout(5_000, false, { ref: false }),
+    ]);
+    if (!stopped) {
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch (error) {
+        if (error.code !== "ESRCH") console.error("Could not stop the smoke process group");
+      }
+      await exit;
+    }
+  }
+}
 try {
   NodeChildProcess.execFileSync("/usr/bin/tar", ["-xzf", NodePath.resolve(archive), "-C", temp]);
   const [name, ...rest] = NodeFS.readdirSync(temp);
@@ -135,6 +152,8 @@ try {
   });
   const pinned = /\bv(\d+\.\d+\.\d+)\b/.exec(version)?.[1];
   NodeAssert.ok(pinned, "Missing packaged version");
+  NodeAssert.equal(NodePath.basename(archive), `atum-work-${pinned}-darwin-arm64.tar.gz`);
+  if (process.env.WORK_VERSION) NodeAssert.equal(process.env.WORK_VERSION, "v" + pinned);
   const workCli = NodePath.join(root, "atum");
   const help = NodeChildProcess.execFileSync(workCli, ["work", "--help"], {
     cwd,
@@ -147,17 +166,39 @@ try {
     version,
   );
 
-  child = NodeChildProcess.spawn(
-    executable,
-    ["--mode", "web", "--no-browser", "--host", "127.0.0.1"],
-    {
-      cwd,
-      env,
-      detached: true,
-      stdio: ["ignore", "pipe", "pipe"],
-    },
-  );
-  exit = NodeEvents.once(child, "close");
+  // The login shell can expand PATH. Both probes run without outbound internet
+  // and can only execute the archive, OS tools, test Node and this inert CLI.
+  const probe = NodePath.join(temp, "probe");
+  const stub = NodePath.join(probe, "codex");
+  const launch = (environment, workspace) => {
+    child = NodeChildProcess.spawn(
+      "/usr/bin/sandbox-exec",
+      [
+        "-D",
+        `WORK=${executable}`,
+        "-D",
+        `NODE=${process.execPath}`,
+        "-D",
+        `STUB=${stub}`,
+        "-p",
+        `(version 1)(allow default)
+         (deny network-outbound (remote tcp) (remote udp))
+         (allow network-outbound (remote ip "localhost:*"))
+         (deny process-exec)
+         (allow process-exec (subpath "/bin") (subpath "/usr/bin") (subpath "/usr/sbin")
+            (literal (param "WORK")) (literal (param "NODE")) (literal (param "STUB")))`,
+        executable,
+        "--mode",
+        "web",
+        "--no-browser",
+        "--host",
+        "127.0.0.1",
+      ],
+      { cwd: workspace, env: environment, detached: true, stdio: ["ignore", "pipe", "pipe"] },
+    );
+    exit = NodeEvents.once(child, "close");
+  };
+  launch(env, cwd);
   let stdoutGrants = 0;
   let stderr = "";
   const stdoutForwarded = [];
@@ -331,8 +372,71 @@ try {
     "Packaged arm64 runtime paired on loopback, rendered its brand title, skipped Welcome, and kept Connect off.",
   );
 
+  // Keep the first run free of prewritten settings. Give the probe its own
+  // home, signed-out fake and conflicting host and provider values.
+  await browser.close();
+  browser = undefined;
+  await stopServer();
+  const workHome = NodePath.join(probe, "work");
+  const codexHome = NodePath.join(probe, "profile");
+  const receipt = NodePath.join(probe, "handshake.json");
+  const settings = NodePath.join(workHome, "userdata", "settings.json");
+  NodeFS.mkdirSync(NodePath.dirname(settings), { recursive: true, mode: 0o700 });
+  NodeFS.mkdirSync(codexHome, { mode: 0o700 });
+  const quote = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
+  const peer = NodePath.join(import.meta.dirname, "codex-handshake-fake.mjs");
+  const command = [process.execPath, peer, receipt].map(quote).join(" ");
+  NodeFS.writeFileSync(stub, `#!/bin/sh\nexec ${command} "$@"\n`, { mode: 0o700 });
+  const disabled = ["claudeAgent", "cursor", "fx", "kiro", "muse", "pi", "opencode", "antigravity"];
+  const providerInstances = {
+    ...Object.fromEntries(disabled.map((driver) => [driver, { driver, enabled: false }])),
+    codex: {
+      driver: "codex",
+      enabled: true,
+      environment: [
+        { name: "CODEX_INTERNAL_ORIGINATOR_OVERRIDE", value: "fixture", sensitive: false },
+      ],
+      config: { setupMode: "existing", enabled: true, binaryPath: stub, homePath: codexHome },
+    },
+  };
+  NodeFS.writeFileSync(
+    settings,
+    JSON.stringify({ enableProviderUpdateChecks: false, providerInstances }),
+    { mode: 0o600 },
+  );
+  launch(
+    {
+      PATH: env.PATH,
+      SHELL: "/bin/sh",
+      HOME: probe,
+      TMPDIR: probe,
+      XDG_CACHE_HOME: probe,
+      XDG_CONFIG_HOME: probe,
+      T3CODE_HOME: workHome,
+      T3CODE_TELEMETRY_ENABLED: "false",
+      CODEX_HOME: codexHome,
+      CODEX_INTERNAL_ORIGINATOR_OVERRIDE: "host-fixture",
+    },
+    probe,
+  );
+  child.stdout.resume();
+  child.stderr.resume();
+  const deadline = Date.now() + 25_000;
+  while (!NodeFS.existsSync(receipt) && child.exitCode === null && Date.now() < deadline) {
+    await NodeTimersPromises.setTimeout(100);
+  }
+  NodeAssert.ok(NodeFS.existsSync(receipt), "Missing packaged Codex probe handshake");
+  const observed = JSON.parse(NodeFS.readFileSync(receipt, "utf8"));
+  NodeAssert.deepEqual(observed.methods, ["initialize", "initialized", "account/read"]);
+  NodeAssert.equal(observed.originator, expectedName);
+  NodeAssert.deepEqual(observed.clientInfo, {
+    name: expectedName,
+    title: expectedName,
+    version: pinned,
+  });
+  console.log("Packaged Codex probe verified its client identity against a signed-out fixture.");
+
   verifyService = () => {
-    NodeAssert.equal(NodePath.basename(archive), `atum-work-${pinned}-darwin-arm64.tar.gz`);
     // Reuse the validated extraction in the exact layout required by __work-stage.
     const app = NodePath.join(temp, "Fixture.app");
     const resources = NodePath.join(app, "Contents/Resources");
@@ -360,20 +464,6 @@ try {
   };
 } finally {
   await browser?.close();
-  if (child?.pid && child.exitCode === null && child.signalCode === null) {
-    child.kill("SIGTERM");
-    const stopped = await Promise.race([
-      exit.then(() => true),
-      NodeTimersPromises.setTimeout(5_000, false, { ref: false }),
-    ]);
-    if (!stopped) {
-      try {
-        process.kill(-child.pid, "SIGKILL");
-      } catch (error) {
-        if (error.code !== "ESRCH") console.error("Could not stop the smoke process group");
-      }
-      await exit;
-    }
-  }
+  await stopServer();
 }
 if (mode === "--disposable-archive") verifyService();

@@ -10,10 +10,12 @@ import { TRANSFORM_PATCHES } from "../../apps/web/vite/atumWorkPatches.mjs";
 import {
   readBrandMap,
   applyBrand,
+  assertBrandedProviderIdentity,
   assertProviderIdentity,
   assertWorkMark,
   planBrand,
 } from "./brand.mjs";
+import { planWorkService } from "./service-overlay.mjs";
 
 WorkTest.test("the presentation gate rejects hidden and encoded legacy text", () => {
   assertWorkBrandText("model", "Use the Work browser panel.");
@@ -53,7 +55,13 @@ WorkTest.test(
     NodeFS.writeFileSync(auth, 'agent_name_hint: "T3 Code"');
     NodeFS.writeFileSync(
       NodePath.join(providerDir, "CodexProvider.ts"),
-      'const CODEX_CLIENT_NAME = "T3 Code";',
+      [
+        'const CODEX_CLIENT_NAME = "T3 Code";',
+        "export const codexAppServerEnvironment = (environment) => ({",
+        "  CODEX_INTERNAL_ORIGINATOR_OVERRIDE: CODEX_CLIENT_NAME,",
+        "  ...environment,",
+        "});",
+      ].join("\n"),
     );
     const file = NodePath.join(webDir, "index.html");
     NodeFS.writeFileSync(file, "<title>T3 Code</title>");
@@ -108,19 +116,78 @@ WorkTest.test(
   },
 );
 
-WorkTest.test("the branded release sources still match each Work patch exactly once", () => {
-  const root = NodePath.resolve(NodeURL.fileURLToPath(new URL("../../", import.meta.url)));
-  const writes = planBrand(root, readBrandMap(NodePath.join(root, "atum-work/brand.json")));
-  for (const [file, edits] of Object.entries(TRANSFORM_PATCHES)) {
-    const branded = writes.get(NodePath.resolve(root, "apps/web/src", file));
-    if (!branded) continue;
-    let code = branded.after;
-    for (const [target, replacement] of edits) {
-      NodeAssert.equal(code.split(target).length, 2, file);
-      code = code.replace(target, () => replacement);
+WorkTest.test(
+  "the Work archive requires the complete provider identity and restores both files",
+  () => {
+    using tmp = NodeFS.mkdtempDisposableSync(NodePath.join(NodeOS.tmpdir(), "work-identity-"));
+    const root = NodePath.resolve(import.meta.dirname, "../..");
+    const { data } = readBrandMap(NodePath.join(root, "atum-work/brand.json"));
+    const rules = data.strings.filter(
+      ({ file, from }) =>
+        file.startsWith("../server/src/provider/Codex") &&
+        /agent_name_hint|CODEX_CLIENT_NAME/.test(from),
+    );
+    NodeAssert.equal(rules.length, 3);
+    const plan = (strings) =>
+      planBrand(tmp.path, { directory: tmp.path, data: { strings, assets: [] } });
+    for (const { file } of rules) {
+      const path = NodePath.resolve(tmp.path, "apps/web", file);
+      NodeFS.mkdirSync(NodePath.dirname(path), { recursive: true });
+      NodeFS.copyFileSync(NodePath.resolve(root, "apps/web", file), path);
     }
-  }
-});
+    for (const rule of rules) {
+      const partial = plan(rules.filter((entry) => entry !== rule));
+      NodeAssert.throws(() => assertBrandedProviderIdentity(tmp.path, partial));
+    }
+    const writes = plan(rules);
+    assertBrandedProviderIdentity(tmp.path, writes);
+    for (const [path, { before, after }] of writes) {
+      for (const invalid of [after + after, after + before]) {
+        const bad = new Map(writes).set(path, { before, after: invalid });
+        NodeAssert.throws(() => assertBrandedProviderIdentity(tmp.path, bad));
+      }
+    }
+    const restore = applyBrand(writes);
+    try {
+      assertBrandedProviderIdentity(tmp.path);
+      NodeAssert.throws(() => assertProviderIdentity(tmp.path), /Provider identity changed/);
+    } finally {
+      restore();
+    }
+    for (const [path, { before }] of writes)
+      NodeAssert.deepEqual(NodeFS.readFileSync(path), before);
+    assertProviderIdentity(tmp.path);
+    const [last, entry] = [...writes].at(-1);
+    const broken = new Map(writes).set(last, { ...entry, after: undefined });
+    NodeAssert.throws(() => applyBrand(broken));
+    for (const [path, { before }] of writes)
+      NodeAssert.deepEqual(NodeFS.readFileSync(path), before);
+  },
+);
+
+WorkTest.test(
+  "the branded release sources still match each Work patch and provider identity after service overlay",
+  () => {
+    const root = NodePath.resolve(NodeURL.fileURLToPath(new URL("../../", import.meta.url)));
+    assertProviderIdentity(root);
+    const writes = planBrand(root, readBrandMap(NodePath.join(root, "atum-work/brand.json")));
+    planWorkService(root, writes);
+    assertBrandedProviderIdentity(root, writes);
+    const providerAfter = writes.get(
+      NodePath.join(root, "apps/server/src/provider/CodexProvider.ts"),
+    ).after;
+    NodeAssert.equal(providerAfter.split("Codex is disabled in Work settings.").length - 1, 2);
+    for (const [file, edits] of Object.entries(TRANSFORM_PATCHES)) {
+      const branded = writes.get(NodePath.resolve(root, "apps/web/src", file));
+      if (!branded) continue;
+      let code = branded.after;
+      for (const [target, replacement] of edits) {
+        NodeAssert.equal(code.split(target).length, 2, file);
+        code = code.replace(target, () => replacement);
+      }
+    }
+  },
+);
 
 WorkTest.test("a cached upstream URL cannot redirect a Work wrapper to itself", async () => {
   const webSrc = NodeURL.fileURLToPath(new URL("../../apps/web/src/", import.meta.url));
