@@ -67,7 +67,7 @@ const HANDOFF_DELAY_MS = 2_000;`,
     boot,
     'export const BOOT_SERVICE_LAUNCHD_LABEL = "com.t3tools.t3code.service";',
     `import { assertWorkHome, clearWorkTrust, workServiceLabel } from "../atum/workService.ts";
-import { ensureBundledRuntime } from "../atum/workServiceInstall.ts";
+import { ensureBundledRuntime, workLaunchdStep } from "../atum/workServiceInstall.ts";
 export const BOOT_SERVICE_LAUNCHD_LABEL = workServiceLabel(process.env.T3CODE_HOME);`,
   );
   replace(
@@ -76,6 +76,14 @@ export const BOOT_SERVICE_LAUNCHD_LABEL = workServiceLabel(process.env.T3CODE_HO
     `  const uninstall: BootService["Service"]["uninstall"] = Effect.gen(function* () {
     assertWorkHome(input.baseDir);
     clearWorkTrust(input.baseDir);`,
+  );
+  replace(
+    boot,
+    "      (entry) => {\n        const run =",
+    `      (original) => {
+        const entry = workLaunchdStep(original, runner,
+          path.join(input.baseDir, "userdata", "server-owner.sqlite"), BootServiceCommandError);
+        const run =`,
   );
   replace(boot, "  ensurePinnedRuntimeInstalled,\n", "");
   replace(boot, "yield* ensurePinnedRuntimeInstalled({", "yield* ensureBundledRuntime({");
