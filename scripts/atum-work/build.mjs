@@ -7,6 +7,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import {
   applyBrand,
+  assertBrandedProviderIdentity,
   assertProviderIdentity,
   installArchiveIcons,
   planBrand,
@@ -47,6 +48,7 @@ for (const file of [".env", ".env.local"]) {
 const brand = readBrandMap(NodePath.resolve(brandPath));
 const writes = planBrand(repo, brand);
 planWorkService(repo, writes);
+assertBrandedProviderIdentity(repo, writes);
 
 const env = Object.fromEntries(
   Object.entries(process.env).filter(([key]) => !/^(T3CODE_|VITE_|APPLE_API_KEY|OTEL_)/.test(key)),
@@ -182,11 +184,12 @@ try {
   );
 
   restoreBrand = applyBrand(writes);
+  assertBrandedProviderIdentity(repo);
   run("vp", ["build"], { cwd: NodePath.join(repo, "apps/web") });
   run(process.execPath, ["apps/server/scripts/cli.ts", "build", "--verbose"]);
   installArchiveIcons(repo, brand);
   run(process.execPath, ["apps/server/scripts/cli.ts", "build-exe", "--verbose"]);
-  assertProviderIdentity(repo);
+  assertBrandedProviderIdentity(repo);
 
   run(process.execPath, [
     "scripts/atum-work/build-work-archive.ts",
@@ -219,6 +222,9 @@ try {
   NodeFS.writeFileSync(`${archivePath}.sha256`, `${hash.digest("hex")}  ${name}\n`);
   console.log(archivePath);
 } finally {
-  restoreBrand?.();
+  if (restoreBrand) {
+    restoreBrand();
+    assertProviderIdentity(repo);
+  }
   NodeFS.rmSync(temp, { recursive: true, force: true });
 }

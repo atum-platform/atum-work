@@ -1,5 +1,5 @@
 {
-  "$comment": "Hand-written source for atum-work/brand.json. Regenerate with `node scripts/atum-work/brand-map.mjs` after a pin bump and review the count diff. Paths are relative to apps/web. Provider-facing identity (CodexChatGptAuth.ts, CodexProvider.ts) is deliberately absent.",
+  "$comment": "Hand-written source for atum-work/brand.json. Regenerate with `node scripts/atum-work/brand-map.mjs` after a pin bump and review the count diff. Paths are relative to apps/web. Includes explicit archive-only Atum Work provider identity entries for CodexChatGptAuth.ts and CodexProvider.ts.",
   "scan": [
     "index.html",
     "vite.config.ts",
@@ -20,13 +20,7 @@
     "/vendor/pet-kit/",
     "routeTree\\.gen\\.ts$"
   ],
-  "extensions": [
-    ".ts",
-    ".tsx",
-    ".html",
-    ".json",
-    ".webmanifest"
-  ],
+  "extensions": [".ts", ".tsx", ".html", ".json", ".webmanifest"],
   "files": [
     {
       "file": "gt.config.json",
@@ -381,6 +375,12 @@
       "to": "Atum Work"
     },
     {
+      "file": "../server/src/provider/CodexChatGptAuth.ts",
+      "from": "agent_name_hint: \"T3 Code\"",
+      "to": "agent_name_hint: \"Atum Work\"",
+      "why": "Package Work's true application display suggestion for new dynamic managed ChatGPT registrations."
+    },
+    {
       "file": "../server/src/provider/CodexInstallation.ts",
       "from": "Codex is not installed in T3 Code. Install it to continue.",
       "to": "Codex is not installed in Atum Work. Install it to continue."
@@ -389,6 +389,18 @@
       "file": "../server/src/provider/CodexProvider.ts",
       "from": "Codex is disabled in T3 Code settings.",
       "to": "Codex is disabled in Work settings."
+    },
+    {
+      "file": "../server/src/provider/CodexProvider.ts",
+      "from": "const CODEX_CLIENT_NAME = \"T3 Code\";",
+      "to": "const CODEX_CLIENT_NAME = \"Atum Work\";",
+      "why": "Package Work's true app-server clientInfo name/title and default child originator."
+    },
+    {
+      "file": "../server/src/provider/CodexProvider.ts",
+      "from": "  CODEX_INTERNAL_ORIGINATOR_OVERRIDE: CODEX_CLIENT_NAME,\n  ...environment,",
+      "to": "  ...environment,\n  CODEX_INTERNAL_ORIGINATOR_OVERRIDE: CODEX_CLIENT_NAME,",
+      "why": "Set Work's child originator last so a supplied parent or instance override cannot replace Atum Work."
     },
     {
       "file": "../server/src/serverOwnership.ts",
@@ -429,9 +441,7 @@
     {
       "from": "T3 ",
       "to": "Atum ",
-      "skip": [
-        "../../packages/client-runtime/src/errors/transport.ts"
-      ],
+      "skip": ["../../packages/client-runtime/src/errors/transport.ts"],
       "why": "Last: catches the remaining prose (T3 server, T3 home, T3 process, T3 could not ...). The transport regex matches legacy server text and must stay."
     }
   ],

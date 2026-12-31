@@ -5,8 +5,14 @@ import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
 import { checkAtumIconDirectory } from "../../apps/web/vite/atumIcons.mjs";
-import { assertProviderIdentity, planBrand, readBrandMap } from "./brand.mjs";
+import {
+  assertBrandedProviderIdentity,
+  assertProviderIdentity,
+  planBrand,
+  readBrandMap,
+} from "./brand.mjs";
 import { checkForkSurface, defaultBaselinePath, readBaseline } from "./fork-surface.mjs";
+import { planWorkService } from "./service-overlay.mjs";
 
 const repo = NodePath.resolve(import.meta.dirname, "../..");
 
@@ -100,7 +106,9 @@ export function runForkCheck({
   assertProviderIdentity(cwd);
   verifyAtumIconImports({ cwd });
   if (brandMapPath) {
-    planBrand(cwd, readBrandMap(brandMapPath));
+    const writes = planBrand(cwd, readBrandMap(brandMapPath));
+    planWorkService(cwd, writes);
+    assertBrandedProviderIdentity(cwd, writes);
   }
   verifyDiffHygiene({ upstreamTag: baseline.upstreamTag, headRef, cwd });
   const mergePreview = nextTag ? countMergeTreeConflicts({ headRef, nextTag, cwd }) : null;

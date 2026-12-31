@@ -5,16 +5,45 @@ import * as NodePath from "node:path";
 import { assertWorkBrandText } from "../../packages/shared/src/workBrandCheck.ts";
 import { resolveWebIconOverrides } from "../lib/brand-assets.ts";
 
-const providerIdentity = {
-  "apps/server/src/provider/CodexChatGptAuth.ts": 'agent_name_hint: "T3 Code"',
-  "apps/server/src/provider/CodexProvider.ts": 'const CODEX_CLIENT_NAME = "T3 Code";',
-};
+const providerIdentityAnchors = [
+  {
+    file: "apps/server/src/provider/CodexChatGptAuth.ts",
+    from: 'agent_name_hint: "T3 Code"',
+    to: 'agent_name_hint: "Atum Work"',
+  },
+  {
+    file: "apps/server/src/provider/CodexProvider.ts",
+    from: 'const CODEX_CLIENT_NAME = "T3 Code";',
+    to: 'const CODEX_CLIENT_NAME = "Atum Work";',
+  },
+  {
+    file: "apps/server/src/provider/CodexProvider.ts",
+    from: "  CODEX_INTERNAL_ORIGINATOR_OVERRIDE: CODEX_CLIENT_NAME,\n  ...environment,",
+    to: "  ...environment,\n  CODEX_INTERNAL_ORIGINATOR_OVERRIDE: CODEX_CLIENT_NAME,",
+  },
+];
+
+function checkIdentity(repo, branded, writes) {
+  for (const { file, from, to } of providerIdentityAnchors) {
+    const path = NodePath.resolve(repo, file);
+    const source = writes ? writes.get(path)?.after : NodeFS.readFileSync(path, "utf8");
+    NodeAssert.equal(typeof source, "string", `Missing provider identity target: ${file}`);
+    const [required, forbidden] = branded ? [to, from] : [from, to];
+    NodeAssert.equal(
+      source.split(required).length,
+      2,
+      `Provider identity changed in ${file}: ${required}`,
+    );
+    NodeAssert.ok(!source.includes(forbidden), `Conflicting provider identity in ${file}`);
+  }
+}
 
 export function assertProviderIdentity(repo) {
-  for (const [file, expected] of Object.entries(providerIdentity)) {
-    const source = NodeFS.readFileSync(NodePath.resolve(repo, file), "utf8");
-    NodeAssert.equal(source.split(expected).length, 2, `Provider identity changed in ${file}`);
-  }
+  checkIdentity(repo, false);
+}
+
+export function assertBrandedProviderIdentity(repo, writes) {
+  checkIdentity(repo, true, writes);
 }
 
 function resolveBelow(root, file) {
@@ -24,8 +53,7 @@ function resolveBelow(root, file) {
 }
 
 // Map paths are relative to apps/web. The web bundle also compiles these packages' copy, and
-// explicit server entries own brand-only server/CLI copy while assertProviderIdentity guards
-// upstream provider-facing identity literals.
+// explicit server entries own brand-only server/CLI copy and archive-only provider identity.
 const brandRoots = [
   "apps/web",
   "apps/server/src",
@@ -184,9 +212,9 @@ if (import.meta.main) {
   if (mode === "--check-identity") {
     assertProviderIdentity(repo);
   } else if (mode === "--check" && map) {
-    console.log(
-      `Brand map validated for ${planBrand(repo, readBrandMap(NodePath.resolve(map))).size} files`,
-    );
+    const writes = planBrand(repo, readBrandMap(NodePath.resolve(map)));
+    assertBrandedProviderIdentity(repo, writes);
+    console.log(`Brand map validated for ${writes.size} files`);
   } else {
     throw new Error(
       "Usage: node scripts/atum-work/brand.mjs --check <brand.json> | --check-identity",
