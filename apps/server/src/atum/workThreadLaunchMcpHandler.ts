@@ -43,6 +43,7 @@ import {
   forwardGrantsFile,
   learningOwnerKey,
   nativeThreadGrant,
+  signedPolicyConfigured,
   type ForwardGrant,
 } from "../mcp/toolkits/atum/forwardAdmission.ts";
 import { firstLineTitle } from "../mcp/firstLineTitle.ts";
@@ -83,6 +84,11 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { asAtumMcpScope } from "./mcpInvocationHelpers.ts";
 import { AtumProjectToolkit, type AtumThreadLaunchInput } from "./mcpToolkitOverlay.ts";
 import { requireExplicitSelection, withWorkspaceModels } from "./orchestratorMcpWrapper.ts";
+import {
+  nativeLaunchPrincipal,
+  scopedRelayOriginal,
+  watchScopedWithdrawal,
+} from "./scopedRelayOriginal.ts";
 import { unattendedProviderRefusal } from "./unattendedPolicy.ts";
 import { launchAtumThreadIntake, unattendedLaunchMatches } from "./workThreadLaunchWrapper.ts";
 
@@ -204,10 +210,7 @@ const launchPrincipalScope = (
   if (learningConsent !== undefined) return `learning:${learningOwnerKey(learningConsent)}`;
   if (scope.thread !== undefined) return `thread:${scope.thread.threadId}`;
   const nativeConsent = asAtumMcpScope(scope)?.client?.nativeConsent;
-  if (nativeConsent !== undefined) {
-    const { audience, clientId, binding } = nativeConsent;
-    return `native:${JSON.stringify([audience, binding.owner, binding.agent, binding.generation, binding.mac, clientId])}`;
-  }
+  if (nativeConsent !== undefined) return nativeLaunchPrincipal(nativeConsent);
   if (scope.client !== undefined) return `client:${scope.client.sessionId}`;
   return scope.requestNamespace;
 };
@@ -313,8 +316,14 @@ const launchesThread = McpToolAccess.startsThreads(
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const consent = asAtumMcpScope(scope)?.client?.nativeConsent;
       const key = input.clientRequestId;
+      const scopedRelay = asAtumMcpScope(scope)?.scopedRelay === true;
+      const bindingChanged = () =>
+        makeAtumOrchestratorMcpFailure(
+          "thread_mcp_attachment_denied",
+          "Native thread binding is missing or changed.",
+        );
       if (
-        asAtumMcpScope(scope)?.scopedRelay &&
+        scopedRelay &&
         (!input.unattended ||
           !input.scratch ||
           !input.hidden ||
@@ -351,6 +360,8 @@ const launchesThread = McpToolAccess.startsThreads(
       const launchReceipts = Option.getOrUndefined(
         yield* Effect.serviceOption(McpLaunchReceipts.McpLaunchReceipts),
       );
+      if (scopedRelay && signedPolicyConfigured() && launchReceipts === undefined)
+        return yield* bindingChanged();
       if (input.cloudBrowserRelay && (input.scratch !== true || input.hidden !== true))
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
@@ -558,6 +569,9 @@ const launchesThread = McpToolAccess.startsThreads(
       const launchedModel =
         launched === null || launched.deletedAt !== null ? undefined : launched.modelSelection;
       const replaying = launchedModel !== undefined;
+      // A scoped relay starts work from its own fresh claim only, never from a receipt that an
+      // earlier request left without a thread.
+      if (scopedRelay && storedReceipt !== undefined && !replaying) return yield* bindingChanged();
       if (launched !== null && replaying && !unattendedLaunchMatches(launched, input))
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
@@ -595,6 +609,12 @@ const launchesThread = McpToolAccess.startsThreads(
           message: "A launch retry must use the original link origin.",
         });
       if (storedReceipt !== undefined && launched !== null && replaying && !isLearning) {
+        if (scopedRelay) {
+          // The relay may only replay the launch this thread was created by, under the same grant.
+          const original = yield* scopedRelayOriginal(scope, launchReceipts, threadId, key);
+          if (original === undefined || original.runId !== storedReceipt.runId)
+            return yield* bindingChanged();
+        }
         if (forwardGrantsFile && consent) {
           const grant = consent;
           const persistedGrant = yield* Effect.tryPromise({
@@ -647,6 +667,14 @@ const launchesThread = McpToolAccess.startsThreads(
                 ? existingRecords.runs.find((candidate) => candidate.id === storedReceipt.runId)
                 : undefined) ??
               existingRecords.runs.find((candidate) => candidate.userMessageId === messageId);
+            if (
+              scopedRelay &&
+              (existingRun === undefined ||
+                existingRun.id !== storedReceipt.runId ||
+                existingRun.userMessageId !== messageId ||
+                existingRun.restartContinuationOfRunId !== undefined)
+            )
+              return yield* bindingChanged();
             if (
               storedReceipt.runId === null &&
               existingRun !== undefined &&
@@ -905,7 +933,14 @@ const launchesThread = McpToolAccess.startsThreads(
         if (forwardGrantsFile && consent) {
           const grant = consent;
           yield* Effect.tryPromise({
-            try: () => bindNativeThread(forwardGrantsFile!, threadId, grant, isLearning),
+            try: () =>
+              bindNativeThread(
+                forwardGrantsFile!,
+                threadId,
+                grant,
+                isLearning,
+                scopedRelay ? key : undefined,
+              ),
             catch: () =>
               new ForwardAdmissionError({ message: "Native thread binding unavailable" }),
           }).pipe(
@@ -984,6 +1019,21 @@ const launchesThread = McpToolAccess.startsThreads(
         // HTTP can close while the RPC fiber is still reading the committed projection.
         // Keep registration with the commit. A closed scope runs a late finalizer immediately.
         const relayLaunchScope = asAtumMcpScope(scope)?.relayLaunchScope;
+        const observerScope = asAtumMcpScope(scope)?.relayObserverScope;
+        // Only a fresh scoped launch under a signed scheduled grant is watched for withdrawal.
+        const watched =
+          scopedRelay &&
+          claimedReceipt !== undefined &&
+          key !== undefined &&
+          observerScope !== undefined &&
+          forwardGrantsFile !== undefined &&
+          consent?.audience === "owner_schedule" &&
+          signedPolicyConfigured()
+            ? { grantsPath: forwardGrantsFile, grant: consent, launchKey: key, observerScope }
+            : undefined;
+        // A tool error can still travel over an accepted HTTP response. Treat a signed
+        // launch as unacknowledged until the write and exact readback both succeed.
+        let unconfirmed = watched !== undefined;
         const dispatch =
           relayLaunchScope === undefined
             ? launch
@@ -995,14 +1045,29 @@ const launchesThread = McpToolAccess.startsThreads(
                   );
                   if (run === undefined) return Effect.void;
                   return Scope.addFinalizerExit(relayLaunchScope, (exit) =>
-                    Exit.isSuccess(exit)
-                      ? Effect.void
+                    Exit.isSuccess(exit) && !unconfirmed
+                      ? watched === undefined
+                        ? Effect.void
+                        : watchScopedWithdrawal({
+                            threads: context.threads,
+                            scope,
+                            grantsPath: watched.grantsPath,
+                            grant: watched.grant,
+                            original: {
+                              launchKey: watched.launchKey,
+                              projectId,
+                              messageId,
+                              threadId,
+                              runId: run.id,
+                            },
+                          }).pipe(Effect.forkIn(watched.observerScope), Effect.asVoid)
                       : context.threads
                           .interruptThread({
                             projectId,
                             commandId: CommandId.make(`${commandId}:unacknowledged`),
                             threadId,
                             runId: run.id,
+                            followRestart: false,
                           })
                           .pipe(Effect.ignoreCause({ log: true })),
                   );
@@ -1033,14 +1098,46 @@ const launchesThread = McpToolAccess.startsThreads(
               const committedRun = launchedResult.projection.runs.find(
                 (candidate) => candidate.userMessageId === messageId,
               );
-              return launchReceipts
-                .recordRun({
-                  principalScope: claimedReceipt.principalScope,
-                  clientRequestId: claimedReceipt.clientRequestId,
-                  commandId: claimedReceipt.commandId,
-                  runId: committedRun?.id ?? null,
-                })
-                .pipe(Effect.ignore);
+              const claimed = claimedReceipt;
+              const receipts = launchReceipts;
+              const recorded = receipts.recordRun({
+                ...claimed,
+                runId: committedRun?.id ?? null,
+              });
+              if (watched === undefined) return recorded.pipe(Effect.ignore);
+              // Recording reports neither a missing row nor a run it did not replace: read it back.
+              return recorded.pipe(
+                Effect.andThen(Clock.currentTimeMillis),
+                Effect.flatMap((nowMs) =>
+                  receipts.get({
+                    principalScope: claimed.principalScope,
+                    clientRequestId: claimed.clientRequestId,
+                    nowMs,
+                  }),
+                ),
+                Effect.map(Option.getOrUndefined),
+                Effect.orElseSucceed(() => undefined),
+                Effect.flatMap((receipt) => {
+                  if (
+                    committedRun !== undefined &&
+                    receipt !== undefined &&
+                    receipt.commandId === claimed.commandId &&
+                    receipt.threadId === threadId &&
+                    receipt.messageId === messageId &&
+                    receipt.projectId === projectId &&
+                    receipt.runId === committedRun.id
+                  ) {
+                    unconfirmed = false;
+                    return Effect.void;
+                  }
+                  return Effect.fail(
+                    new OrchestratorMcpFailure({
+                      code: "orchestration_error",
+                      message: "The launch receipt did not confirm its run.",
+                    }),
+                  );
+                }),
+              );
             }),
           ),
         );

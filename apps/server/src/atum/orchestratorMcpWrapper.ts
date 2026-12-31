@@ -27,6 +27,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 
 import * as AttachmentClaims from "../orchestration-v2/AttachmentClaims.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as McpLaunchReceipts from "../persistence/McpLaunchReceipts.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import {
@@ -48,6 +49,7 @@ import {
 } from "../mcp/threadAccess.ts";
 import { asAtumMcpScope } from "./mcpInvocationHelpers.ts";
 import { makeMcpAttachmentSender, type McpAttachmentSendError } from "./mcpSendStage.ts";
+import { scopedRelayOriginal, scopedStopCommand } from "./scopedRelayOriginal.ts";
 import {
   AtumWakeOnInterimAfterPosition,
   AtumWaitCapture,
@@ -64,6 +66,12 @@ const DEFAULT_THREAD_ITEM_MAX_CHARS = 8_000;
 
 const failure = (code: OrchestratorMcpFailure["code"], message: string) =>
   new OrchestratorMcpFailure({ code, message });
+
+const scopedDenied = () =>
+  makeAtumOrchestratorMcpFailure(
+    "thread_mcp_attachment_denied",
+    "Native thread binding is missing or changed.",
+  );
 
 export const requireExplicitSelection = Effect.fn("requireExplicitSelection")(function* (
   provider: ServerProvider | undefined,
@@ -159,6 +167,33 @@ export const wrapOrchestratorMcpServiceForAtum = <E, R>(
       const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
       const random = yield* SecureRandom.SecureRandom;
       const defaultAttachmentSender = yield* makeMcpAttachmentSender(threadManagement);
+      const launchReceipts = Option.getOrUndefined(
+        yield* Effect.serviceOption(McpLaunchReceipts.McpLaunchReceipts),
+      );
+      // A scoped relay reaches one thread: the one its own fresh launch created, under the same
+      // grant. `null` is every other caller, which this leaves alone.
+      const scopedOriginal = Effect.fnUntraced(function* (
+        scope: McpInvocationContext.McpInvocationScope,
+        threadId: string,
+        launchKey?: string,
+      ) {
+        if (asAtumMcpScope(scope)?.scopedRelay !== true) return null;
+        const original = yield* scopedRelayOriginal(scope, launchReceipts, threadId, launchKey);
+        if (original === undefined) return yield* scopedDenied();
+        // A failed recordRun can leave an incorrect run in the receipt. Even a real
+        // run on this thread must belong to the message that launched it.
+        const { runs } = yield* threadManagement
+          .getThreadRecords(original.threadId, ["runs"], { runIds: [original.runId] })
+          .pipe(Effect.mapError(threadManagementFailure));
+        const run = runs.find((candidate) => candidate.id === original.runId);
+        if (
+          run === undefined ||
+          run.userMessageId !== original.messageId ||
+          run.restartContinuationOfRunId !== undefined
+        )
+          return yield* scopedDenied();
+        return original;
+      });
 
       const requestKey = (clientRequestId: string | undefined) =>
         clientRequestId === undefined ? random.uuidV4() : Effect.succeed(clientRequestId);
@@ -182,7 +217,15 @@ export const wrapOrchestratorMcpServiceForAtum = <E, R>(
           },
         ),
         readThread: Effect.fn("OrchestratorMcpService.atum.readThread")(function* (scope, input) {
+          const original = yield* scopedOriginal(scope, input.threadId);
           const result = yield* base.readThread(scope, input);
+          if (original !== null) {
+            // Check after the read so a successor queued during it cannot enter the page.
+            const { runs } = yield* threadManagement
+              .getThreadRecords(input.threadId, ["runs"])
+              .pipe(Effect.mapError(threadManagementFailure));
+            if (runs.length !== 1 || runs[0]?.id !== original.runId) return yield* scopedDenied();
+          }
           const assistantItems = result.items.filter((item) => item.type === "assistant_message");
           if (assistantItems.length === 0) return result;
           const phaseByKey = new Map<string, "commentary" | "partial_answer" | "final_answer">();
@@ -447,15 +490,55 @@ export const wrapOrchestratorMcpServiceForAtum = <E, R>(
               ...(result.read === undefined ? {} : { read: result.read }),
             } as OrchestratorMcpThreadSendResult;
           })) as OrchestratorMcpService.OrchestratorMcpServiceShape["sendToThread"],
+        // A scoped relay stops only the run its own launch started, by one command however often
+        // it or this server asks. Access and mode checks stay with the base interrupt.
+        interruptThread: Effect.fn("OrchestratorMcpService.atum.interruptThread")(
+          function* (scope, input) {
+            if (asAtumMcpScope(scope)?.scopedRelay !== true)
+              return yield* base.interruptThread(scope, input);
+            const launchKey = /^(relay:.+):stop$/.exec(input.clientRequestId ?? "")?.[1];
+            if (launchKey === undefined || input.stop === true || input.runId === undefined)
+              return yield* scopedDenied();
+            const original = yield* scopedOriginal(scope, input.threadId, launchKey);
+            if (original === null || original.runId !== input.runId) return yield* scopedDenied();
+            // The key is the original launch's own, so the relay and this server share one command.
+            return yield* base.interruptThread(scopedStopCommand(scope, original).scope, {
+              threadId: original.threadId,
+              runId: original.runId,
+              clientRequestId: input.clientRequestId,
+            });
+          },
+        ),
         waitForThread: Effect.fn("OrchestratorMcpService.atum.waitForThread")(
           function* (scope, rawInput) {
-            const input = rawInput as AtumOrchestratorMcpThreadWaitInput;
+            const original = yield* scopedOriginal(scope, rawInput.threadId);
+            if (
+              original !== null &&
+              rawInput.runId !== undefined &&
+              rawInput.runId !== original.runId
+            )
+              return yield* scopedDenied();
+            const input = (
+              original === null ? rawInput : { ...rawInput, runId: original.runId }
+            ) as AtumOrchestratorMcpThreadWaitInput;
             const isInlineWait =
               input.wakeOnInterimAfterPosition !== undefined ||
               input.includeInterims === true ||
               input.includeFinalMessage === true;
+            // Native waits can follow a restart or return a later result run even with
+            // an explicit runId. Refuse either before fetching the inline answer.
+            const checkRun = Effect.filterOrFail<
+              OrchestratorMcpThreadWaitResult,
+              OrchestratorMcpFailure
+            >(
+              (result) =>
+                original === null ||
+                (result.runId === original.runId &&
+                  (result.resultRun === undefined || result.resultRun.runId === original.runId)),
+              scopedDenied,
+            );
             if (!isInlineWait) {
-              return yield* base.waitForThread(scope, input);
+              return yield* base.waitForThread(scope, input).pipe(checkRun);
             }
             const validatedTimeout =
               scope.client?.linked === true
@@ -466,10 +549,9 @@ export const wrapOrchestratorMcpServiceForAtum = <E, R>(
               input.timeoutMs === undefined ? DEFAULT_INLINE_WAIT_TIMEOUT_MS : validatedTimeout,
             );
             // Run upstream wait with the capped inline timeout and optional wakeOnInterimAfterPosition.
-            const waitEffect = base.waitForThread(scope, {
-              ...input,
-              timeoutMs: waitTimeoutMs,
-            });
+            const waitEffect = base
+              .waitForThread(scope, { ...input, timeoutMs: waitTimeoutMs })
+              .pipe(checkRun);
             const capture: { result?: ThreadManagementService.ThreadManagementWaitResult } = {};
             const baseResult = yield* input.wakeOnInterimAfterPosition === undefined
               ? waitEffect

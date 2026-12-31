@@ -6,6 +6,7 @@ import {
   ForwardAdmissionError,
   admitForwardSession,
   isDesktopConnectorUnresponsiveError,
+  signedPolicyConfigured,
 } from "../mcp/toolkits/atum/forwardAdmission.ts";
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
@@ -54,8 +55,10 @@ import * as PendingUploadOwners from "../assets/PendingUploadOwners.ts";
 import { parseBearerToken } from "../auth/EnvironmentAuth.ts";
 import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
 import { EnvironmentSigningKey } from "../cloud/environmentKeys.ts";
-import { RELAY_BINDING_HEADER } from "./relayBindingProtocol.ts";
+import { RELAY_BINDING_HEADER, RELAY_ORIGINAL_HEADER } from "./relayBindingProtocol.ts";
 import { relayKeyDigest } from "./relayBinding.ts";
+import { parseOriginalProbe, scopedRelayOriginal } from "./scopedRelayOriginal.ts";
+import * as McpLaunchReceipts from "../persistence/McpLaunchReceipts.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
 import * as DesktopPeerAuthority from "./desktopPeer/authority.ts";
 import * as ServerConfig from "../config.ts";
@@ -466,6 +469,49 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     );
   };
   const lookupScope = yield* Effect.scope;
+  const launchReceipts = Option.getOrUndefined(
+    yield* Effect.serviceOption(McpLaunchReceipts.McpLaunchReceipts),
+  );
+  // A signed server needs both the launch receipt and its run projection to verify
+  // the original. A malformed or foreign name is answered like no name.
+  const relayOriginalReply = Effect.fnUntraced(function* (
+    request: HttpServerRequest.HttpServerRequest,
+    response: HttpServerResponse.HttpServerResponse,
+    scope: McpInvocationContext.McpInvocationScope,
+  ) {
+    if (
+      launchReceipts === undefined ||
+      Option.isNone(projections) ||
+      !signedPolicyConfigured() ||
+      request.method !== "POST" ||
+      response.status !== 200
+    )
+      return undefined;
+    const message = yield* Effect.orElseSucceed(request.json, () => undefined);
+    if (
+      !Predicate.isReadonlyObject(message) ||
+      message.method !== "initialize" ||
+      !Predicate.hasProperty(message, "id")
+    )
+      return undefined;
+    const probe = parseOriginalProbe(request.headers[RELAY_ORIGINAL_HEADER]);
+    if (probe === undefined) return "v1";
+    const original = yield* scopedRelayOriginal(
+      scope,
+      launchReceipts,
+      probe.threadId,
+      probe.launchKey,
+    );
+    if (original?.runId !== probe.runId) return "v1";
+    const run = yield* projections.value
+      .getRun(original.threadId, original.runId)
+      .pipe(Effect.orElseSucceed(() => undefined));
+    return run !== undefined &&
+      run.userMessageId === original.messageId &&
+      run.restartContinuationOfRunId === undefined
+      ? "verified"
+      : "v1";
+  });
   // Every request reads it, and a remote added mid-thread shows the tools within a minute.
   const forgeOfThread = yield* Cache.make({
     capacity: 1_000,
@@ -606,6 +652,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
         ...invocation,
         scopedRelay: true,
         relayLaunchScope: yield* Scope.make(),
+        relayObserverScope: lookupScope,
         toolAllowList: new Set([
           "orchestrator_capabilities",
           "t3_thread_launch",
@@ -692,6 +739,10 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
         Effect.gen(function* () {
           if (admittedAtum?.client?.nativeForwardConsent !== undefined) {
             if (!forwardGrantsFile) return HttpServerResponse.empty({ status: 403 });
+            // Read before the final consent check, so a withdrawal in between still refuses.
+            const original = admittedAtum.scopedRelay
+              ? yield* relayOriginalReply(request, response, admitted)
+              : undefined;
             const postConsent = yield* admitForwardConsent(
               forwardGrantsFile,
               admittedAtum.client.nativeForwardConsent,
@@ -699,7 +750,14 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
             );
             if (HttpServerResponse.isHttpServerResponse(postConsent)) return postConsent;
             if (admittedAtum.scopedRelay) {
-              return HttpServerResponse.setHeader(response, RELAY_BINDING_HEADER, "accepted");
+              const accepted = HttpServerResponse.setHeader(
+                response,
+                RELAY_BINDING_HEADER,
+                "accepted",
+              );
+              return original === undefined
+                ? accepted
+                : HttpServerResponse.setHeader(accepted, RELAY_ORIGINAL_HEADER, original);
             }
           }
           return response;
