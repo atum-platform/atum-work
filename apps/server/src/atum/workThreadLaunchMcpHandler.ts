@@ -998,12 +998,24 @@ const launchesThread = McpToolAccess.startsThreads(
           ).pipe(
             Effect.tap((launchedResult) => {
               launchCommitted = true;
-              if (claimedReceipt === undefined || launchReceipts === undefined) {
-                return Effect.void;
-              }
               const committedRun = launchedResult.projection.runs.find(
                 (candidate) => candidate.userMessageId === messageId,
               );
+              // Names only the run committed here, never anything the caller sent.
+              if (committedRun !== undefined && !launchedResult.resumed)
+                asAtumMcpScope(scope)?.relayLaunchStops?.push(
+                  context.threads
+                    .interruptThread({
+                      projectId,
+                      commandId: CommandId.make(`${commandId}:unacknowledged`),
+                      threadId,
+                      runId: committedRun.id,
+                    })
+                    .pipe(Effect.ignoreCause({ log: true }), Effect.asVoid),
+                );
+              if (claimedReceipt === undefined || launchReceipts === undefined) {
+                return Effect.void;
+              }
               return launchReceipts
                 .recordRun({
                   principalScope: claimedReceipt.principalScope,

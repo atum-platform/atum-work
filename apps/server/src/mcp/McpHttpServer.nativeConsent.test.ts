@@ -7,9 +7,10 @@ import * as NodeFSP from "node:fs/promises";
 import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { OrchestratorMcpFailure, ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
 import { RELAY_BINDING_HEADER } from "../atum/relayBindingProtocol.ts";
 import * as Config from "effect/Config";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -17,12 +18,18 @@ import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as References from "effect/References";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import { Tool, Toolkit } from "effect/ai";
 import { HttpBody, HttpClient } from "effect/http";
 import { vi } from "vite-plus/test";
 import { EnvironmentSigningKey } from "../cloud/environmentKeys.ts";
 import { relayKeyDigest } from "../atum/relayBinding.ts";
 import { serveAtumPeer } from "../atum/atumPeerTestkit.ts";
+import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
+import { ClaudeProviderCapabilities } from "../orchestration-v2/Adapters/ClaudeAdapter.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import * as McpHttpServer from "../atum/atumMcpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
@@ -81,6 +88,7 @@ it.live(
           | "401"
           | "redirect";
         let consentQueue: Array<ConsentAction> = [];
+        let onHang = () => {};
         const openSockets = new Set<import("node:net").Socket>();
         const consentServer = NodeHttp.createServer((_req, res) => {
           const action = consentQueue.shift() ?? "valid";
@@ -99,6 +107,7 @@ it.live(
             return;
           }
           if (action === "hang") {
+            onHang();
             return;
           }
           if (action === "503") {
@@ -159,10 +168,56 @@ it.live(
             format: "pem",
           })
           .toString();
+        // The real launch path for the scoped relay: Work's own graph with a scripted provider.
+        const modelSelection = {
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          model: "claude-test",
+        };
+        const driver = ProviderDriverKind.make("claudeAgent");
+        const turns: Array<McpToolkitSupport.ScriptedStartedTurn> = [];
+        const graph = yield* Layer.build(
+          McpToolkitSupport.makeMcpTestBaseLayer({
+            prefix: "t3-mcp-native-consent-",
+            runEffectWorker: true,
+            environmentDescriptor: descriptorOf("env-native", "Work"),
+            adapterRegistry: ProviderAdapterRegistry.layerSingle(
+              McpToolkitSupport.makeScriptedProviderAdapter({
+                ...modelSelection,
+                driver,
+                cwd: tempDir,
+                capabilities: ClaudeProviderCapabilities,
+                turns,
+              }),
+            ),
+            providerRegistry: ProviderRegistryMock.layer([
+              {
+                instanceId: modelSelection.instanceId,
+                driver,
+                enabled: true,
+                installed: true,
+                version: "test",
+                status: "ready",
+                auth: { status: "authenticated" },
+                checkedAt: "2026-06-17T00:00:00.000Z",
+                models: [
+                  {
+                    slug: modelSelection.model,
+                    name: modelSelection.model,
+                    isCustom: false,
+                    capabilities: null,
+                  },
+                ],
+                slashCommands: [],
+                skills: [],
+              },
+            ]),
+          }),
+        );
         const peer = yield* serveAtumPeer(
           descriptorOf("env-native", "Work"),
           // Include the same discovery middleware as both production transports.
-          Layer.merge(
+          Layer.mergeAll(
+            McpHttpServer.layerProjectRegistration.pipe(Layer.provide(Layer.succeedContext(graph))),
             McpHttpServer.layerToolSearch,
             McpHttpServer.toolkitRegistration(
               ProbeToolkit,
@@ -395,6 +450,79 @@ it.live(
         expect(restricted.headers[RELAY_BINDING_HEADER]).toBe("accepted");
         expect(yield* restricted.text).toContain("McpToolNotAllowed");
         expect(probeCalls).toBe(0);
+
+        // The relay learns its thread only from the launch reply and never asks twice. A launch
+        // whose reply never leaves is stopped; one acknowledged before it keeps running.
+        const launch = (key: string) =>
+          httpClient.post("/mcp", {
+            headers: boundHeaders,
+            body: HttpBody.text(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: 4,
+                method: "tools/call",
+                params: {
+                  name: "t3_thread_launch",
+                  arguments: {
+                    clientRequestId: "relay:" + key,
+                    title: "Relay",
+                    hidden: true,
+                    scratch: true,
+                    unattended: true,
+                    modelSelection,
+                    message: "Synthetic relay turn",
+                  },
+                },
+              }),
+              "application/json",
+            ),
+          });
+        const orchestrator = Context.get(graph, Orchestrator.OrchestratorV2);
+        const launchedRuns = (count: number) =>
+          orchestrator.streamStoredEventsFrom({ eventType: "thread.created" }).pipe(
+            Stream.take(count),
+            Stream.mapEffect(({ event }) => orchestrator.getThreadProjection(event.threadId)),
+            Stream.map(({ thread, runs }) => [thread.id, runs[0]?.status] as const),
+            Stream.runCollect,
+          );
+        const awaitRuns = (
+          type: "run.updated" | "provider-turn.updated",
+          status: string,
+          count: number,
+        ) =>
+          orchestrator.streamDomainEventsFrom(0).pipe(
+            Stream.filter((event) => event.type === type && event.payload.status === status),
+            Stream.take(count),
+            Stream.runDrain,
+          );
+        consentQueue = ["valid", "valid"];
+        expect((yield* launch("acknowledged")).status).toBe(200);
+        consentQueue = ["valid", "revoked"];
+        expect((yield* launch("revoked")).status).toBe(403);
+        consentQueue = ["valid", "503"];
+        expect((yield* launch("unresponsive")).status).toBe(503);
+        expect((yield* launchedRuns(3)).slice(1).map(([, status]) => status)).toEqual([
+          "interrupted",
+          "interrupted",
+        ]);
+        // The caller goes away while the reply still waits on consent.
+        const hung = new Promise<void>((resolve) => {
+          onHang = resolve;
+        });
+        consentQueue = ["valid", "hang"];
+        const abandoned = yield* launch("abandoned").pipe(Effect.forkChild);
+        yield* Effect.promise(() => hung);
+        yield* Fiber.interrupt(abandoned);
+        yield* awaitRuns("run.updated", "interrupted", 3);
+        yield* awaitRuns("provider-turn.updated", "running", 1);
+        const relayRuns = yield* launchedRuns(4);
+        expect(relayRuns.map(([, status]) => status)).toEqual([
+          "running",
+          "interrupted",
+          "interrupted",
+          "interrupted",
+        ]);
+        expect(turns.map(({ turn }) => turn.threadId)).toEqual([relayRuns[0]![0]]);
         consentQueue = ["valid", "revoked"];
         expect((yield* bound(scheduledToken, binding)).status).toBe(403);
         grant.audience = "owner_dm";
