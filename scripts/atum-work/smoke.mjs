@@ -1,6 +1,7 @@
 import * as NodeAssert from "node:assert/strict";
 import * as NodeCrypto from "node:crypto";
 import { assertWorkBrandText } from "../../packages/shared/src/workBrandCheck.ts";
+import { runtimeDigest } from "../../apps/server/src/atum/workService.ts";
 import { readBrandMap } from "./brand.mjs";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeEvents from "node:events";
@@ -11,19 +12,29 @@ import * as NodePath from "node:path";
 import * as NodeReadline from "node:readline";
 import * as NodeTimersPromises from "node:timers/promises";
 
-const [archive, expectedName] = process.argv.slice(2);
+const [archive, expectedName, mode] = process.argv.slice(2);
 NodeAssert.ok(
-  archive && expectedName,
-  "Usage: node scripts/atum-work/smoke.mjs <archive> <display-name>",
+  archive &&
+    expectedName &&
+    process.argv.length <= 5 &&
+    (mode === undefined || mode === "--disposable-archive"),
+  "Usage: node scripts/atum-work/smoke.mjs <archive> <display-name> [--disposable-archive]",
 );
+if (mode)
+  NodeAssert.ok(
+    process.env.ATUM_PROOF_HOST === "github-hosted" && process.env.GITHUB_ACTIONS === "true",
+    "Disposable archive proof requires hosted CI",
+  );
 const requireWeb = NodeModule.createRequire(
   new URL("../../apps/web/package.json", import.meta.url),
 );
 const { chromium } = requireWeb("playwright");
-const temp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "atum-work-smoke-"));
+using scratch = NodeFS.mkdtempDisposableSync(NodePath.join(NodeOS.tmpdir(), "atum-work-smoke-"));
+const temp = NodeFS.realpathSync(scratch.path);
 let browser;
 let child;
 let exit;
+let verifyService;
 try {
   NodeChildProcess.execFileSync("/usr/bin/tar", ["-xzf", NodePath.resolve(archive), "-C", temp]);
   const [name, ...rest] = NodeFS.readdirSync(temp);
@@ -81,7 +92,10 @@ try {
     for (const nativePkg of ["node-pty", "koffi", "ffi-rs"]) {
       if (NodeFS.existsSync(NodePath.join(stagedNodeModules, nativePkg))) {
         const loaded = requireStaged(nativePkg);
-        NodeAssert.ok(loaded != null, `Staged native addon failed to load after strip: ${nativePkg}`);
+        NodeAssert.ok(
+          loaded != null,
+          `Staged native addon failed to load after strip: ${nativePkg}`,
+        );
       }
     }
     const cjkAssetsDir = NodePath.join(stagedNodeModules, "@betteroffice", "fonts-cjk", "assets");
@@ -101,13 +115,16 @@ try {
       }
     }
   }
+  const digest = mode ? await runtimeDigest(root) : undefined;
   const cwd = NodePath.join(temp, "workspace");
   const home = NodePath.join(temp, "home");
   NodeFS.mkdirSync(cwd);
-  NodeFS.mkdirSync(home);
+  NodeFS.mkdirSync(home, { mode: 0o700 });
   const env = {
     PATH: "/usr/bin:/bin",
     HOME: home,
+    XDG_CACHE_HOME: home,
+    TMPDIR: home,
     T3CODE_HOME: NodePath.join(home, ".work"),
     ATUM_WORK_VERIFY_BRAND: "true",
   };
@@ -116,7 +133,8 @@ try {
     env,
     encoding: "utf8",
   });
-  NodeAssert.match(version, /\bv\d+\.\d+\.\d+\b/);
+  const pinned = /\bv(\d+\.\d+\.\d+)\b/.exec(version)?.[1];
+  NodeAssert.ok(pinned, "Missing packaged version");
   const workCli = NodePath.join(root, "atum");
   const help = NodeChildProcess.execFileSync(workCli, ["work", "--help"], {
     cwd,
@@ -299,7 +317,10 @@ try {
     timeout: 10_000,
   });
   NodeAssert.match(connectHelp, /unavailable in builds without public configuration/);
-  NodeAssert.match(stdoutForwarded.join("\n") + stderr, /Work presentation verified/);
+  NodeAssert.ok(
+    /Work presentation verified/.test(stdoutForwarded.join("\n") + stderr),
+    "Work presentation verification missing",
+  );
   NodeAssert.equal(stdoutGrants, 1);
   const token = new URLSearchParams(hash.slice(1)).get("token");
   NodeAssert.ok(
@@ -309,6 +330,34 @@ try {
   console.log(
     "Packaged arm64 runtime paired on loopback, rendered its brand title, skipped Welcome, and kept Connect off.",
   );
+
+  verifyService = () => {
+    NodeAssert.equal(NodePath.basename(archive), `atum-work-${pinned}-darwin-arm64.tar.gz`);
+    // Reuse the validated extraction in the exact layout required by __work-stage.
+    const app = NodePath.join(temp, "Fixture.app");
+    const resources = NodePath.join(app, "Contents/Resources");
+    NodeFS.mkdirSync(resources, { recursive: true, mode: 0o700 });
+    const runtime = NodePath.join(resources, "work-runtime");
+    NodeFS.renameSync(root, runtime);
+    const proof = NodePath.resolve(
+      import.meta.dirname,
+      "../../apps/server/scripts/verify-work-service.mjs",
+    );
+    NodeChildProcess.execFileSync(process.execPath, [proof, mode], {
+      cwd,
+      stdio: "inherit",
+      env: {
+        HOME: home,
+        PATH: env.PATH,
+        TMPDIR: NodeOS.tmpdir(),
+        GITHUB_ACTIONS: process.env.GITHUB_ACTIONS,
+        ATUM_PROOF_HOST: process.env.ATUM_PROOF_HOST,
+        ATUM_PROOF_V1_APP: app,
+        ATUM_PROOF_V1_VERSION: pinned,
+        ATUM_PROOF_V1_SHA256: digest,
+      },
+    });
+  };
 } finally {
   await browser?.close();
   if (child?.pid && child.exitCode === null && child.signalCode === null) {
@@ -326,5 +375,5 @@ try {
       await exit;
     }
   }
-  NodeFS.rmSync(temp, { recursive: true, force: true });
 }
+if (mode === "--disposable-archive") verifyService();
