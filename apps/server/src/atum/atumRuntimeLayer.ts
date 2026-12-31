@@ -103,9 +103,12 @@ import {
   layerAtumThreadTitleRegeneration,
   retitleForFirstArtifact,
 } from "./workThreadTitleWrapper.ts";
-import { withPortableResumeSessions, wrapProviderTurnStartForAtum } from "./workTurnStartWrapper.ts";
+import {
+  withPortableResumeSessions,
+  wrapProviderTurnStartForAtum,
+} from "./workTurnStartWrapper.ts";
 
-const layerProjectStore = wrapProjectStoreForCompanyMode(ProjectStore.layer);
+export const layerProjectStore = wrapProjectStoreForCompanyMode(ProjectStore.layer);
 const layerThreadForkService = wrapThreadForkService(ThreadForkService.layer);
 export const layerProjectionStore = wrapProjectionStoreForAtum(ProjectionStore.layer).pipe(
   Layer.provideMerge(AtumHiddenThreadCache.layer),
@@ -120,12 +123,15 @@ const layerWorkspaceFoldersProvided = WorkspaceFolders.layer.pipe(
   Layer.provide(Layer.mergeAll(layerProjectStore, TaskFolderStore.layer, GitVcsDriver.layer)),
 );
 
-const layerRuntimePolicyProvided = wrapRuntimePolicyForAtum(
+const layerRuntimePolicy = wrapRuntimePolicyForAtum(
   RuntimePolicy.layerFromProjectStore.pipe(
     Layer.provide(layerWorkspaceFoldersProvided),
-    Layer.provide(AgentSourceControlEnvironment.layer),
     Layer.provide(layerProjectStore),
   ),
+);
+
+const layerRuntimePolicyProvided = layerRuntimePolicy.pipe(
+  Layer.provide(AgentSourceControlEnvironment.layer),
 );
 
 const layerEventStoreProvided = EventStore.layerFromOrchestrationEventStore.pipe(
@@ -356,11 +362,10 @@ const layerManagedProjectFoldersProvided = ManagedProjectFolders.layer.pipe(
   Layer.provide(layerProjectService),
 );
 
-const layerThreadLaunchProvided = wrapThreadLaunchServiceForAtum(
+const layerThreadLaunch = wrapThreadLaunchServiceForAtum(
   ThreadLaunchService.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
-        layerProjectSetupScriptRunner,
         layerManagedProjectFoldersProvided,
         layerThreadManagementProvided,
         layerCommandReceiptStoreProvided,
@@ -370,6 +375,10 @@ const layerThreadLaunchProvided = wrapThreadLaunchServiceForAtum(
     ),
   ),
 ).pipe(Layer.provide(layerManagedProjectFoldersProvided));
+
+const layerThreadLaunchProvided = layerThreadLaunch.pipe(
+  Layer.provide(layerProjectSetupScriptRunner),
+);
 
 const layerThreadImportProvided = ThreadImportService.layer.pipe(
   Layer.provide(Layer.merge(layerEventSink, layerThreadManagementProvided)),
@@ -502,6 +511,30 @@ export const layerCore = Layer.mergeAll(
   layerThreadTitleRegenerationProvided,
 );
 
+const layerCommandOutput = CommandOutputHub.layer.pipe(
+  Layer.provide(Layer.merge(layerEventSink, layerProjectionStore)),
+);
+
+// A private profile supplies its own adapter, no script runner or forge environment.
+// Keep the same Work launch, session, projection, and effect layers as the server.
+export const layerPersonalDocumentExecution = Layer.mergeAll(
+  layerThreadLaunch,
+  layerManagedProjectFoldersProvided,
+  layerThreadManagementProvided,
+  layerEffectWorkerProvided,
+).pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      layerRuntimePolicy.pipe(Layer.provide(AgentSourceControlEnvironment.layerNone)),
+      layerCommandOutput,
+      layerThreadWorktreeRestore,
+      layerProjectionStore,
+      ProviderContinuationRequests.layer,
+    ),
+  ),
+  Layer.provide(layerProjectService),
+);
+
 const layerLeaves = Layer.mergeAll(
   wrapProviderAdapterRegistryForAtum(
     wrapProviderAdapterRegistryForCompanyMode(
@@ -511,7 +544,7 @@ const layerLeaves = Layer.mergeAll(
   ProviderContinuationRequests.layer,
   layerRuntimePolicyProvided,
   layerProjectionStore,
-  CommandOutputHub.layer.pipe(Layer.provide(Layer.merge(layerEventSink, layerProjectionStore))),
+  layerCommandOutput,
   TextGeneration.layer.pipe(Layer.provide(layerAtumInstallationGate)),
   layerThreadWorktreeRestore,
 );

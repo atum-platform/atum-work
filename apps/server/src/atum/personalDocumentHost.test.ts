@@ -28,6 +28,7 @@ import {
   personalLaunchFingerprint,
   type PersonalDocumentConnection,
 } from "./personalDocumentHost.ts";
+import { openPersonalDocumentRuntime } from "./personalDocumentRuntime.ts";
 import vector from "./personalDocumentProbe.fixture.json" with { type: "json" };
 
 const { challenge, connectionId, providerBindingSha256 } = vector;
@@ -69,6 +70,7 @@ const exercise = Effect.fn("PersonalDocumentTest.exercise")(function* (
 
   const {
     layer,
+    services,
     scope,
     base,
     model,
@@ -310,16 +312,20 @@ const exercise = Effect.fn("PersonalDocumentTest.exercise")(function* (
     yield* host.launch(requestId).pipe(Effect.flip);
     assert.equal(opened, 1);
     binding.inputDigest = vector.inputDigest;
-  }).pipe(Effect.provideService(McpInvocationContext, scope), Effect.provide(layer), Effect.scoped);
+  }).pipe(Effect.provide(layer), Effect.provideService(McpInvocationContext, scope), Effect.scoped);
   if (scenario === "revoke" || scenario === "wrong-output") return;
-  // A new graph reopens the same SQLite database. No probe or live driver
-  // eligibility exists after replacement, only privileged read-back.
-  yield* Effect.gen(function* () {
-    const restarted = yield* makePersonalDocumentHost({
-      ...connection,
-      enabled: false,
-      eligibility: Effect.succeed(null),
-    });
+  // Even a still-valid adapter cannot restart this connection's outbox.
+  const closed = yield* Effect.gen(function* () {
+    const restarted = yield* openPersonalDocumentRuntime(
+      scenario === "complete"
+        ? connection
+        : {
+            ...connection,
+            enabled: false,
+            eligibility: Effect.die("recovery requested eligibility"),
+          },
+    );
+    yield* restarted.probe(probe).pipe(Effect.flip);
     yield* restarted.launch(requestId).pipe(Effect.flip);
     yield* restarted.document(requestId).pipe(Effect.flip);
     const recorded = yield* restarted.reconcile(requestId);
@@ -332,8 +338,46 @@ const exercise = Effect.fn("PersonalDocumentTest.exercise")(function* (
       hold ? undefined : companySha256Hex(syntheticDocument),
     );
     assert.equal(opened, 1);
-  }).pipe(Effect.provideService(McpInvocationContext, scope), Effect.provide(layer));
+    return restarted;
+  }).pipe(
+    Effect.provide(services),
+    Effect.provideService(McpInvocationContext, scope),
+    Effect.scoped,
+  );
+  assert.equal(yield* closed.reconcile(requestId).pipe(Effect.flip), "personal_document_refused");
+  assert.equal(yield* closed.stop(requestId).pipe(Effect.flip), "personal_document_refused");
 });
+it.live("refuses a disabled, disconnected or mismatched connection before opening the graph", () =>
+  Effect.gen(function* () {
+    const { base, scope, services, turnCount } = yield* makePersonalDocumentTestGraph(
+      { owner, agent },
+      "fixture",
+    );
+    const unexpected = () => Effect.die("unexpected authority call");
+    const connection = {
+      ...base,
+      resolve: unexpected,
+      original: unexpected,
+      claim: unexpected,
+      fenceStop: unexpected,
+      unseal: unexpected,
+    };
+    for (const override of [
+      { enabled: false, eligibility: Effect.die("disabled provider") },
+      { authenticate: Effect.succeed(null), eligibility: Effect.die("disconnected provider") },
+      { connectionId: requestId },
+    ]) {
+      const result = yield* openPersonalDocumentRuntime({ ...connection, ...override }).pipe(
+        Effect.provide(services),
+        Effect.provideService(McpInvocationContext, scope),
+        Effect.scoped,
+        Effect.flip,
+      );
+      assert.equal(result, "personal_document_refused");
+    }
+    assert.equal(turnCount(), 0);
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
 it.live("fences before native Stop and reconciles after replacement", () =>
   exercise("stop").pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );

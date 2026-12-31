@@ -135,29 +135,24 @@ function personalClient(scope: AtumMcpInvocationScope | null | undefined) {
   };
 }
 
-export const makePersonalDocumentHost = Effect.fn("PersonalDocument.make")(function* (
-  connection: PersonalDocumentConnection,
+export const personalDocumentAuthority = Effect.fn("PersonalDocument.authority")(function* (
+  connection: Pick<
+    PersonalDocumentConnection,
+    "connectionId" | "enabled" | "authenticate" | "eligibility"
+  >,
 ) {
   const native = personalClient(asAtumMcpScope(yield* McpInvocationContext));
   if (!native) return yield* denied;
+  const lifetime = yield* Effect.abortSignal;
   const originalConsent = consentFingerprint(native.grant);
-  const signingKey = makeCompanySigningKey.pipe(
-    Effect.provideService(ServerSecretStore, yield* ServerSecretStore),
-    Effect.provideService(Signature, yield* Signature),
-  );
   const environment = yield* ServerEnvironment;
   const company = yield* CompanyMode;
   const policy = yield* ManagedPolicy;
-  const registry = yield* ProviderAdapterRegistryV2;
-  const receipts = yield* McpLaunchReceipts;
-  const threads = yield* ThreadManagementService;
-  const folders = yield* ManagedProjectFolders;
-  const launcher = yield* ThreadLaunchService;
   const environmentId = yield* environment.getEnvironmentId;
-  const principal = "personal-document:" + environmentId;
   const { connectionId } = connection;
 
   const authenticate = Effect.gen(function* () {
+    if (lifetime.aborted) return yield* denied;
     const client = personalClient(yield* connection.authenticate);
     if (!client) return yield* denied;
     const { grant } = client;
@@ -202,9 +197,7 @@ export const makePersonalDocumentHost = Effect.fn("PersonalDocument.make")(funct
       driver.approval.agent !== grant.binding.agent ||
       driver.approval.consentRevision !== current.consentRevision ||
       driver.approval.providerBindingSha256 !== current.providerBindingSha256 ||
-      !(yield* driver.current) ||
-      (yield* registry.list()).length !== 1 ||
-      (yield* registry.get(current.adapter.instanceId)) !== current.adapter
+      !(yield* driver.current)
     )
       return yield* denied;
     return {
@@ -214,6 +207,33 @@ export const makePersonalDocumentHost = Effect.fn("PersonalDocument.make")(funct
       owner: grant.binding.owner,
       agent: grant.binding.agent,
     };
+  });
+  return { authenticate, eligible, connectionId, environmentId };
+});
+
+export const makePersonalDocumentHost = Effect.fn("PersonalDocument.make")(function* (
+  connection: PersonalDocumentConnection,
+) {
+  const authority = yield* personalDocumentAuthority(connection);
+  const { authenticate, connectionId, environmentId } = authority;
+  const principal = "personal-document:" + environmentId;
+  const signingKey = makeCompanySigningKey.pipe(
+    Effect.provideService(ServerSecretStore, yield* ServerSecretStore),
+    Effect.provideService(Signature, yield* Signature),
+  );
+  const registry = yield* ProviderAdapterRegistryV2;
+  const receipts = yield* McpLaunchReceipts;
+  const threads = yield* ThreadManagementService;
+  const folders = yield* ManagedProjectFolders;
+  const launcher = yield* ThreadLaunchService;
+  const eligible = Effect.gen(function* () {
+    const live = yield* authority.eligible;
+    if (
+      (yield* registry.list()).length !== 1 ||
+      (yield* registry.get(live.adapter.instanceId)) !== live.adapter
+    )
+      return yield* denied;
+    return live;
   });
   let pinned: Effect.Success<typeof eligible> | undefined;
   let identity: Host | undefined;

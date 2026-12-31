@@ -12,16 +12,17 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import { ServerConfig } from "../config.ts";
-import * as ServerSettings from "../serverSettings.ts";
-import { makeReplayServerConfig } from "../../testkit/ProviderReplayHarness.ts";
+import * as Config from "../config.ts";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
+import {
+  layerPersonalDocumentRuntime,
+  layerPersonalDocumentSettings,
+  openPersonalDocumentRuntime,
+} from "./personalDocumentRuntime.ts";
 import { makeFakeCodexClient } from "../orchestration-v2/Adapters/CodexFakeClient.ts";
 import { CODEX_UNATTENDED_APP_SERVER_CONFIG } from "../provider/codexUnattendedLaunchArgs.ts";
-import { makeMcpTestBaseLayer } from "../../testkit/McpToolkitSupport.ts";
 import { McpInvocationContext } from "../mcp/McpInvocationContext.ts";
-import * as Registry from "../orchestration-v2/ProviderAdapterRegistry.ts";
-import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
-import * as Receipts from "../persistence/McpLaunchReceipts.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as Company from "./company/companyMode.ts";
 import {
@@ -30,7 +31,6 @@ import {
   normalizeCompanyEnvironmentKeyPem,
 } from "./company/companyProtocol.ts";
 import { makeCompanySigningKey } from "./company/companySigningKey.ts";
-import * as Db from "./atumSqlitePersistence.ts";
 import type { AtumMcpInvocationScope } from "./mcpInvocationHelpers.ts";
 import {
   makePersonalDocumentAdapter,
@@ -38,10 +38,7 @@ import {
   syntheticDocument,
   syntheticInput,
 } from "./personalDocumentDriver.ts";
-import {
-  makePersonalDocumentHost,
-  type PersonalDocumentConnection,
-} from "./personalDocumentHost.ts";
+import { type PersonalDocumentConnection } from "./personalDocumentHost.ts";
 import vector from "./personalDocumentProbe.fixture.json" with { type: "json" };
 
 const isGetAccount = Schema.is(Protocol.V2GetAccountResponse);
@@ -70,10 +67,12 @@ export const makePersonalDocumentTestGraph = Effect.fn("PersonalDocumentTest.gra
   const hold = scenario === "stop";
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const directory = yield* fs.makeTempDirectoryScoped();
+  const directory = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
   const model = "gpt-5.4";
   const started = yield* Deferred.make<void>();
-  const config = yield* makeReplayServerConfig("personal");
+  const config = yield* Config.ServerConfig.pipe(
+    Effect.provide(Config.layerTest(directory, directory)),
+  );
   const accountId = "disposable-account";
   const approval: PersonalCodexApproval = {
     connectionId,
@@ -146,8 +145,8 @@ export const makePersonalDocumentTestGraph = Effect.fn("PersonalDocumentTest.gra
   const controls = { permitted: true, connected: true };
   let requestId: string | null = null;
   const support = Layer.mergeAll(
-    Layer.succeed(ServerConfig, config),
-    ServerSettings.layerTest(),
+    Config.layer(config),
+    layerPersonalDocumentSettings,
     IdAllocator.layer,
   ).pipe(Layer.provideMerge(NodeCrypto.layer));
   if (scenario === "complete") {
@@ -250,30 +249,24 @@ export const makePersonalDocumentTestGraph = Effect.fn("PersonalDocumentTest.gra
         return fake.client;
       }).pipe(Effect.orDie),
   }).pipe(Effect.provide(support));
-  const db = Db.layerFromPath(path.join(directory, "statev2.sqlite")).pipe(
-    Layer.provide(NodeServices.layer),
-    Layer.orDie,
-  );
-  const native = makeMcpTestBaseLayer({
-    adapterRegistry: Registry.layerSingle(adapter),
-    databaseLayer: db,
-    settings: {
-      providerInstances: { [adapter.instanceId]: { driver: adapter.driver, enabled: true } },
-    },
-    environmentDescriptor: {
-      environmentId,
-      label: "Synthetic",
-      platform: { os: "linux", arch: "x64" },
-      serverVersion: "0.0.0",
-      capabilities: { repositoryIdentity: false },
-    },
-    runEffectWorker: true,
-  });
-  const layer = Layer.mergeAll(
-    native,
-    Receipts.layer.pipe(Layer.provide(db)),
+  const services = Layer.mergeAll(
     Company.layerInactive,
     ManagedPolicy.layerTest(),
+    ServerSecretStore.layer,
+    Layer.succeed(ServerEnvironment, {
+      getEnvironmentId: Effect.succeed(environmentId),
+      getDescriptor: Effect.succeed({
+        environmentId,
+        label: "Synthetic",
+        platform: { os: "linux", arch: "x64" } as const,
+        serverVersion: "0.0.0",
+        capabilities: { repositoryIdentity: false },
+      }),
+    }),
+  ).pipe(
+    Layer.provideMerge(Config.layer(config)),
+    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    Layer.orDie,
   );
   const expiresAt = (yield* Clock.currentTimeMillis) + 600000;
   const scope: AtumMcpInvocationScope = {
@@ -312,7 +305,8 @@ export const makePersonalDocumentTestGraph = Effect.fn("PersonalDocumentTest.gra
     return yield* fs.readFileString(path.join(files, id));
   });
   return {
-    layer,
+    services,
+    layer: layerPersonalDocumentRuntime(base).pipe(Layer.provideMerge(services)),
     scope,
     base,
     model,
@@ -336,11 +330,11 @@ const live =
     Effect.tryPromise({ try: () => callback(input), catch: () => "unavailable" as const });
 
 const openFixture = Effect.fn("PersonalDocumentTest.open")(function* (options: FixtureOptions) {
-  const { base, scope, layer, model, readDocument, turnCount } =
+  const { base, scope, services, model, readDocument, turnCount } =
     yield* makePersonalDocumentTestGraph(options, "fixture");
   // Keep the worker and SQLite pool alive across asynchronous and nested calls.
-  const { host, keyPem, threads } = yield* Effect.gen(function* () {
-    const host = yield* makePersonalDocumentHost({
+  const { host, keyPem } = yield* Effect.gen(function* () {
+    const host = yield* openPersonalDocumentRuntime({
       ...base,
       resolve: live(options.resolve),
       original: live(options.original),
@@ -349,24 +343,11 @@ const openFixture = Effect.fn("PersonalDocumentTest.open")(function* (options: F
       unseal: live(options.unseal),
     });
     const keyPem = normalizeCompanyEnvironmentKeyPem((yield* makeCompanySigningKey).publicKey);
-    return { host, keyPem, threads: yield* ThreadManagementService };
+    return { host, keyPem };
   }).pipe(
     Effect.provideService(McpInvocationContext, scope),
-    Effect.provide(yield* Layer.build(layer)),
+    Effect.provide(yield* Layer.build(services)),
   );
-  const wait = Effect.fn("PersonalDocumentTest.wait")(function* (id: string) {
-    const { threadId, runId } = yield* host.lookup(id);
-    const { thread } = yield* threads.getThreadProjection(threadId);
-    const result = yield* threads.waitForThread({
-      threadId,
-      runId,
-      projectId: thread.projectId,
-      timeoutMs: 10000,
-    });
-    if (result.timedOut || result.run?.id !== runId)
-      return yield* Effect.fail("original_run_unsettled");
-    return yield* host.lookup(id);
-  });
   const lifetime = yield* Effect.abortSignal;
   const run = Effect.runPromiseWith(yield* Effect.context());
   const call =
@@ -385,7 +366,7 @@ const openFixture = Effect.fn("PersonalDocumentTest.open")(function* (options: F
     current: () => !lifetime.aborted,
     probe: call(host.probe),
     launch: call(host.launch),
-    waitForTerminal: call(wait),
+    waitForTerminal: call(host.waitForTerminal),
     lookup: call(host.lookup),
     document: call(host.document),
     readDocument: call(readDocument),
