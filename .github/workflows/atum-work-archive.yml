@@ -25,6 +25,11 @@ on:
         description: Work runtime version to stamp
         default: v0.1.17
         required: true
+      upgrade_launchd:
+        description: Also build the upstream pin version and run two-version launchd upgrade/rollback proof
+        type: boolean
+        default: false
+        required: false
 
 permissions:
   contents: read
@@ -36,6 +41,7 @@ jobs:
     env:
       WORK_PIN: ${{ inputs.pin || 'v0.1.17' }}
       WORK_VERSION: ${{ inputs.version || 'v0.1.17' }}
+      WORK_UPGRADE_LAUNCHD: ${{ github.event_name == 'workflow_dispatch' && inputs.upgrade_launchd == true }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -58,9 +64,23 @@ jobs:
       - name: Install locked web, server and scripts dependencies
         run: vp install --frozen-lockfile --filter=@t3tools/web... --filter=t3... --filter=@t3tools/scripts... --filter=@t3tools/oxlint-plugin-t3code...
       - name: Fetch the upstream stable tag the fork is based on
+        env:
+          ATUM_PROOF_HOST: ${{ runner.environment }}
         run: |
-          [[ "$WORK_PIN" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          [[ "$WORK_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$WORK_PIN" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          [[ "$WORK_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          if [ "$WORK_UPGRADE_LAUNCHD" = "true" ]; then
+            [ "${GITHUB_ACTIONS:-}" = "true" ]
+            [ "${ATUM_PROOF_HOST:-}" = "github-hosted" ]
+            node --input-type=module -e '
+              import { compareExactServiceVersions } from "./apps/server/src/cloud/serviceProtocol.ts";
+              const [older, newer] = process.argv.slice(1);
+              if (compareExactServiceVersions(newer, older) <= 0) {
+                console.error(`Two-version launchd proof requires version (${newer}) > pin (${older}).`);
+                process.exit(1);
+              }
+            ' "${WORK_PIN#v}" "${WORK_VERSION#v}"
+          fi
           git fetch --no-tags https://github.com/pingdotgg/t3code "refs/tags/$WORK_PIN:refs/tags/$WORK_PIN"
       - name: Fetch the Node LICENSE for the embedded Node version
         run: |
@@ -77,9 +97,67 @@ jobs:
           node apps/web/node_modules/playwright/cli.js install --only-shell chromium
           archive="atum-work-${WORK_VERSION#v}-darwin-arm64.tar.gz"
           (cd "$RUNNER_TEMP/out" && shasum -a 256 -c "$archive.sha256")
-          node scripts/atum-work/smoke.mjs "$RUNNER_TEMP/out/$archive" "Atum Work" --disposable-archive
+          if [ "$WORK_UPGRADE_LAUNCHD" = "true" ]; then
+            node scripts/atum-work/smoke.mjs "$RUNNER_TEMP/out/$archive" "Atum Work"
+          else
+            node scripts/atum-work/smoke.mjs "$RUNNER_TEMP/out/$archive" "Atum Work" --disposable-archive
+          fi
           (cd "$RUNNER_TEMP/out" && shasum -a 256 -c "$archive.sha256" && cp "$archive.sha256" SHA256SUMS)
           echo "archive=$archive" >> "$GITHUB_OUTPUT"
+      - name: Exercise two-version launchd upgrade and rollback in the disposable GUI domain
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.upgrade_launchd == true }}
+        env:
+          ATUM_PROOF_HOST: ${{ runner.environment }}
+        run: |
+          [ "${GITHUB_ACTIONS:-}" = "true" ]
+          [ "${ATUM_PROOF_HOST:-}" = "github-hosted" ]
+          v1_version="${WORK_PIN#v}"
+          v2_version="${WORK_VERSION#v}"
+          [ "$v1_version" != "$v2_version" ]
+          v1_out="$RUNNER_TEMP/upgrade-v1"
+          v1_archive="atum-work-${v1_version}-darwin-arm64.tar.gz"
+          v2_archive="atum-work-${v2_version}-darwin-arm64.tar.gz"
+          stage="$(mktemp -d "$RUNNER_TEMP/atum-work-upgrade-XXXXXX")"
+          chmod 0700 "$stage"
+          cleanup() {
+            rm -rf "$stage" "$v1_out"
+          }
+          trap cleanup EXIT
+          ATUM_WORK_GZIP_LEVEL=9 node scripts/atum-work/build.mjs "$WORK_PIN" atum-work/brand.json "$RUNNER_TEMP/NODE_LICENSE" "$v1_out" "$WORK_PIN"
+          (cd "$v1_out" && shasum -a 256 -c "$v1_archive.sha256")
+          (cd "$RUNNER_TEMP/out" && shasum -a 256 -c "$v2_archive.sha256")
+          stage_real="$(node -p 'require("node:fs").realpathSync(process.argv[1])' "$stage")"
+          unpack_bundle() (
+            set -euo pipefail
+            shopt -s nullglob dotglob
+            local archive_path="$1" app_dir="$2" expected_version="$3"
+            local unpack_dir="$stage_real/unpack-$expected_version"
+            mkdir -m 0700 -p "$unpack_dir" "$app_dir/Contents/Resources"
+            /usr/bin/tar -xzf "$archive_path" -C "$unpack_dir"
+            local roots=("$unpack_dir"/*)
+            [ "${#roots[@]}" -eq 1 ]
+            [ -d "${roots[0]}" ]
+            mv "${roots[0]}" "$app_dir/Contents/Resources/work-runtime"
+            /usr/bin/codesign --verify "$app_dir/Contents/Resources/work-runtime/t3"
+            /usr/bin/codesign --verify "$app_dir/Contents/Resources/work-runtime/resource-monitor/t3-resource-monitor"
+            local actual_version
+            actual_version="$(PATH=/usr/bin:/bin NO_COLOR=1 HOME="$stage_real" T3CODE_HOME="$stage_real/.probe" T3CODE_TELEMETRY_ENABLED=false "$app_dir/Contents/Resources/work-runtime/t3" --version)"
+            [ "$actual_version" = "t3 v$expected_version" ]
+          )
+          v1_app="$stage_real/V1.app"
+          v2_app="$stage_real/V2.app"
+          unpack_bundle "$v1_out/$v1_archive" "$v1_app" "$v1_version"
+          unpack_bundle "$RUNNER_TEMP/out/$v2_archive" "$v2_app" "$v2_version"
+          v1_sha256="$(node --input-type=module -e 'import { runtimeDigest } from "./apps/server/src/atum/workService.ts"; console.log(await runtimeDigest(process.argv[1]))' "$v1_app/Contents/Resources/work-runtime")"
+          v2_sha256="$(node --input-type=module -e 'import { runtimeDigest } from "./apps/server/src/atum/workService.ts"; console.log(await runtimeDigest(process.argv[1]))' "$v2_app/Contents/Resources/work-runtime")"
+          [[ "$v1_sha256" =~ ^[a-f0-9]{64}$ ]] || exit 1
+          [[ "$v2_sha256" =~ ^[a-f0-9]{64}$ ]] || exit 1
+          [ "$v1_sha256" != "$v2_sha256" ]
+          ATUM_PROOF_LAUNCHD=disposable-mac \
+          ATUM_PROOF_V1_APP="$v1_app" ATUM_PROOF_V1_VERSION="$v1_version" ATUM_PROOF_V1_SHA256="$v1_sha256" \
+          ATUM_PROOF_V2_APP="$v2_app" ATUM_PROOF_V2_VERSION="$v2_version" ATUM_PROOF_V2_SHA256="$v2_sha256" \
+          node apps/server/scripts/verify-work-service.mjs
+          (cd "$RUNNER_TEMP/out" && shasum -a 256 -c "$v2_archive.sha256")
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: atum-work-${{ env.WORK_VERSION }}-darwin-arm64
