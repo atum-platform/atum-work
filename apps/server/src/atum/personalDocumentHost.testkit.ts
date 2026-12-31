@@ -58,7 +58,15 @@ type FixtureOptions = { owner: string; agent: string; hold?: boolean } & {
 
 export const makePersonalDocumentTestGraph = Effect.fn("PersonalDocumentTest.graph")(function* (
   { owner, agent }: Pick<FixtureOptions, "owner" | "agent">,
-  scenario: "stop" | "lost" | "complete" | "revoke" | "wrong-output" | "fixture" | "pro",
+  scenario:
+    | "stop"
+    | "lost"
+    | "complete"
+    | "revoke"
+    | "credits"
+    | "wrong-output"
+    | "fixture"
+    | "pro",
 ) {
   const random = yield* SecureRandom.pipe(Effect.provide(NodeCrypto.layer));
   const connectionId = yield* random.uuidV4();
@@ -74,7 +82,7 @@ export const makePersonalDocumentTestGraph = Effect.fn("PersonalDocumentTest.gra
     Effect.provide(Config.layerTest(directory, directory)),
   );
   const accountId = "disposable-account";
-  const plan = scenario === "pro" ? "pro" : "plus";
+  const plan = scenario === "pro" || scenario === "credits" ? "pro" : "plus";
   const approval: PersonalCodexApproval = {
     connectionId,
     owner,
@@ -190,6 +198,14 @@ export const makePersonalDocumentTestGraph = Effect.fn("PersonalDocumentTest.gra
             if (method === "thread/start") {
               if (scenario === "revoke")
                 replies["account/rateLimits/read"] = { ...usage, ordinaryUsageAllowed: false };
+              if (scenario === "credits")
+                replies["account/rateLimits/read"] = {
+                  ...usage,
+                  rateLimits: {
+                    ...usage.rateLimits,
+                    credits: { hasCredits: true, unlimited: false, balance: "1" },
+                  },
+                };
               assert.include(params as object, {
                 cwd,
                 ephemeral: true,

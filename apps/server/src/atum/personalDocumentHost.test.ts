@@ -63,10 +63,11 @@ it("matches the pinned personal PEM proof and sealed-input fingerprint", () => {
 });
 
 const exercise = Effect.fn("PersonalDocumentTest.exercise")(function* (
-  scenario: "stop" | "lost" | "complete" | "revoke" | "wrong-output",
+  scenario: "stop" | "lost" | "complete" | "revoke" | "credits" | "wrong-output",
 ) {
   const hold = scenario === "stop";
   const interruptReceipt = scenario === "lost";
+  const denied = scenario === "revoke" || scenario === "credits";
 
   const {
     layer,
@@ -188,6 +189,7 @@ const exercise = Effect.fn("PersonalDocumentTest.exercise")(function* (
           ...usage,
           rateLimits: {
             ...usage.rateLimits,
+            planType: "plus",
             primary: { ...usage.rateLimits.primary, windowDurationMins: 10080 },
             secondary: null,
           },
@@ -296,15 +298,26 @@ const exercise = Effect.fn("PersonalDocumentTest.exercise")(function* (
       return;
     }
     const terminal = yield* threads.waitForThread(target);
-    if (scenario === "revoke" || scenario === "wrong-output") {
-      assert.equal(terminal.run?.status, scenario === "revoke" ? "failed" : "completed");
-      assert.equal(turnCount(), scenario === "revoke" ? 0 : 1);
+    if (denied || scenario === "wrong-output") {
+      assert.equal(terminal.run?.status, denied ? "failed" : "completed");
+      assert.equal(turnCount(), denied ? 0 : 1);
+      if (scenario === "credits") {
+        assert.deepEqual(replies["account/rateLimits/read"], {
+          ...usage,
+          rateLimits: {
+            ...usage.rateLimits,
+            credits: { hasCredits: true, unlimited: false, balance: "1" },
+          },
+        });
+      }
       replies["account/rateLimits/read"] = usage;
       const original = yield* host.launch(requestId);
       assert.equal(original.runId, run.runId);
       assert.isNull(original.work);
       yield* host.document(requestId).pipe(Effect.flip);
+      assert.isFalse(claimed.has("document"));
       assert.isFalse(yield* hasDocument(documentId));
+      if (denied) assert.equal(turnCount(), 0);
       return;
     }
     assert.equal(terminal.run?.status, "completed");
@@ -324,7 +337,7 @@ const exercise = Effect.fn("PersonalDocumentTest.exercise")(function* (
     assert.equal(opened, 1);
     binding.inputDigest = vector.inputDigest;
   }).pipe(Effect.provide(layer), Effect.provideService(McpInvocationContext, scope), Effect.scoped);
-  if (scenario === "revoke" || scenario === "wrong-output") return;
+  if (denied || scenario === "wrong-output") return;
   // Even a still-valid adapter cannot restart this connection's outbox.
   const closed = yield* Effect.gen(function* () {
     const restarted = yield* openPersonalDocumentRuntime(
@@ -401,6 +414,9 @@ it.live("replays one native launch and creates one verified file", () =>
 );
 it.live("rechecks included allowance after thread creation and never retries", () =>
   exercise("revoke").pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+it.live("never dispatches or replays a Pro turn if credits appear after thread creation", () =>
+  exercise("credits").pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 it.live("withholds a response differing only by a missing final newline", () =>
   exercise("wrong-output").pipe(Effect.provide(NodeServices.layer), Effect.scoped),
