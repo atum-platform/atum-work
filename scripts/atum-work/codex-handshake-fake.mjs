@@ -30,13 +30,13 @@ if (command === "--version" || command === "-V") {
     } else if (method === "account/read") {
       const originator = process.env.CODEX_INTERNAL_ORIGINATOR_OVERRIDE;
       const result = { account: null, requiresOpenaiAuth: true };
-      console.log(JSON.stringify({ id, result }));
-      // Publish a complete, minimal record from this child only.
+      // Work can stop the signed-out peer as soon as it receives this reply.
       const pending = `${receipt}.${process.pid}`;
       NodeFS.writeFileSync(pending, JSON.stringify({ methods, clientInfo, originator }), {
         mode: 0o600,
       });
       NodeFS.renameSync(pending, receipt);
+      console.log(JSON.stringify({ id, result }));
     } else if (id !== undefined) {
       console.log(JSON.stringify({ id, error: { code: -32601, message: "Unsupported method" } }));
     }
