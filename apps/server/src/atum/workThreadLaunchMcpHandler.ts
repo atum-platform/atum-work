@@ -35,6 +35,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 
 import {
   bindNativeThread,
@@ -980,6 +981,34 @@ const launchesThread = McpToolAccess.startsThreads(
             return unavailable();
           }),
         );
+        // HTTP can close while the RPC fiber is still reading the committed projection.
+        // Keep registration with the commit. A closed scope runs a late finalizer immediately.
+        const relayLaunchScope = asAtumMcpScope(scope)?.relayLaunchScope;
+        const dispatch =
+          relayLaunchScope === undefined
+            ? launch
+            : launch.pipe(
+                Effect.tap((result) => {
+                  if (result.resumed) return Effect.void;
+                  const run = result.projection.runs.find(
+                    (candidate) => candidate.userMessageId === messageId,
+                  );
+                  if (run === undefined) return Effect.void;
+                  return Scope.addFinalizerExit(relayLaunchScope, (exit) =>
+                    Exit.isSuccess(exit)
+                      ? Effect.void
+                      : context.threads
+                          .interruptThread({
+                            projectId,
+                            commandId: CommandId.make(`${commandId}:unacknowledged`),
+                            threadId,
+                            runId: run.id,
+                          })
+                          .pipe(Effect.ignoreCause({ log: true })),
+                  );
+                }),
+                Effect.uninterruptible,
+              );
         const result = yield* Effect.uninterruptibleMask((restore) =>
           restore(
             ThreadMcpServers.aroundDispatch(
@@ -993,7 +1022,7 @@ const launchesThread = McpToolAccess.startsThreads(
                 ...(isLearning ? { assistantLearning: true } : {}),
                 cloudBrowserRelay: input.cloudBrowserRelay,
               },
-              launch,
+              dispatch,
             ),
           ).pipe(
             Effect.tap((launchedResult) => {

@@ -28,6 +28,14 @@ A retry must reuse the original request ID, unattended flag, and model
 selection, including model options. After dispatch may have been accepted, S2
 retains ownership of settlement and the deadline.
 
+A caller admitted with the relay binding header (`x-atum-work-binding`) learns
+the thread only from the launch reply and does not retry. Work interrupts the
+run such a request started when that reply never leaves: consent ended before
+the reply (`403`), consent could not be confirmed (`503`), or the caller
+disconnected first. A run acknowledged earlier is untouched. Consent that ends
+later, while an acknowledged run is in progress, refuses further calls but does
+not stop that run.
+
 Unverified providers (all drivers other than `claudeAgent`, `codex`, and
 `antigravity`) return `invalid_request` before thread creation. Work also
 enforces this provider boundary and dedicated-session isolation when opening or

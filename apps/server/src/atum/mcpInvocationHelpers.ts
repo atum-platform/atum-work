@@ -1,6 +1,7 @@
 import * as Context from "effect/Context";
 import * as Fiber from "effect/Fiber";
 import type * as Redacted from "effect/Redacted";
+import type * as Scope from "effect/Scope";
 
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import type { ForwardGrant } from "../mcp/toolkits/atum/forwardAdmission.ts";
@@ -23,6 +24,8 @@ export type AtumMcpInvocationScope = Omit<
   readonly threadMcpAuthorization?: ReadonlyMap<string, Redacted.Redacted<string>> | undefined;
   /** A scoped relay may only make an isolated, single-turn launch. */
   readonly scopedRelay?: boolean | undefined;
+  /** Closes unsuccessfully if this scoped relay request cannot return its launch reply. */
+  readonly relayLaunchScope?: Scope.Closeable | undefined;
   /** The host provides the Atum Mac route, including for threads using the legacy MCP view. */
   readonly managedWork?: boolean | undefined;
   /** The provider thread has the Atum agent tool server attached by the relay. */
