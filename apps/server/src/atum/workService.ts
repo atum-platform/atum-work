@@ -5,6 +5,8 @@ import * as NodePath from "node:path";
 import * as NodeSea from "node:sea";
 
 import {
+  decodeServiceLauncherContext,
+  SERVICE_LAUNCHER_CONTEXT_ENV,
   isExactServiceVersion,
   parseServiceState,
   SERVICE_STATE_FILE,
@@ -44,8 +46,8 @@ export function assertWorkHome(baseDir: string, env: NodeJS.ProcessEnv = process
     throw new Error("work-service-home");
   for (const dir of [
     baseDir,
-    ...["runtime", "runtime/versions", "runtime/launcher", "userdata"].map((name) =>
-      NodePath.join(baseDir, name),
+    ...["runtime", "runtime/versions", "runtime/launcher", "userdata", "userdata/secrets"].map(
+      (name) => NodePath.join(baseDir, name),
     ),
   ]) {
     const stat = NodeFS.lstatSync(dir, { throwIfNoEntry: false });
@@ -69,6 +71,88 @@ export function isWorkService(baseDir: string, env: NodeJS.ProcessEnv) {
   assertWorkHome(baseDir, env);
   if (unit !== workServiceLabel(baseDir) + ".plist") throw new Error("work-service-profile");
   return true;
+}
+
+// Service state is replaced atomically on installation and each update transition.
+// Never infer a Work selection from the newest cached binary or a legacy state file.
+export function workSelection(baseDir: string) {
+  const path = NodePath.join(baseDir, "runtime", SERVICE_STATE_FILE);
+  const stat = NodeFS.lstatSync(path, { bigint: true });
+  if (
+    !stat.isFile() ||
+    stat.nlink !== 1n ||
+    Number(stat.uid) !== process.getuid?.() ||
+    (stat.mode & 0o022n) !== 0n
+  )
+    throw new Error("work-service-state-path");
+  const raw = NodeFS.readFileSync(path, "utf8");
+  const state = parseServiceState(raw);
+  const update = state?.update;
+  if (
+    !state ||
+    JSON.parse(raw).protocol !== 4 ||
+    (update && !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(update.id)) ||
+    (update?.status === "pending" &&
+      update.dbPath !== NodePath.join(baseDir, "userdata/statev2.sqlite"))
+  )
+    throw new Error("work-service-state");
+  return {
+    state,
+    identity: JSON.stringify([baseDir, String(stat.ino), String(stat.ctimeNs), raw]),
+  };
+}
+
+export function workReconnectIdentity(baseDir: string, env: NodeJS.ProcessEnv) {
+  const context = decodeServiceLauncherContext(env[SERVICE_LAUNCHER_CONTEXT_ENV] ?? "");
+  const { state, identity } = workSelection(baseDir);
+  if (
+    !context ||
+    context.protocol !== 4 ||
+    state.activeVersion !== context.childVersion ||
+    state.update?.status === "pending"
+  )
+    return undefined;
+  if (context.update?.status === "pending") {
+    // The IPC context is immutable after this child commits its trial.
+    if (state.update?.status !== "committed" || state.update.id !== context.update.id)
+      return undefined;
+  } else if (JSON.stringify(context.update) !== JSON.stringify(state.update)) return undefined;
+  return identity;
+}
+
+// The native uninstaller removes this directory. This tag contains no device keys.
+export const workTrustFile = (baseDir: string) =>
+  NodePath.join(baseDir, "runtime/launcher/.connect-trust");
+
+export function readWorkTrust(baseDir: string) {
+  const file = workTrustFile(baseDir);
+  const stat = NodeFS.lstatSync(file, { throwIfNoEntry: false });
+  if (
+    !stat?.isFile() ||
+    stat.uid !== process.getuid?.() ||
+    stat.nlink !== 1 ||
+    stat.size !== 43 ||
+    stat.mode & 0o077
+  )
+    return undefined;
+  return NodeFS.readFileSync(file, "utf8");
+}
+
+export function clearWorkTrust(baseDir: string) {
+  const file = workTrustFile(baseDir);
+  NodeFS.rmSync(file, { force: true });
+  const dir = NodePath.dirname(file);
+  if (!NodeFS.existsSync(dir)) return;
+  const fd = NodeFS.openSync(dir, "r");
+  try {
+    NodeFS.fsyncSync(fd);
+  } finally {
+    NodeFS.closeSync(fd);
+  }
+}
+
+export function writeWorkTrust(baseDir: string, tag: string) {
+  NodeFS.writeFileSync(workTrustFile(baseDir), tag, { mode: 0o600, flag: "wx", flush: true });
 }
 
 export const mainSubject = (baseDir: string) => workServiceLabel(baseDir) + ".main";
@@ -187,7 +271,7 @@ export async function stageWorkRuntime(input: {
 export function assertRepairVersion(baseDir: string, version: string) {
   const file = NodePath.join(baseDir, "runtime", SERVICE_STATE_FILE);
   if (!NodeFS.existsSync(file)) return;
-  const state = parseServiceState(NodeFS.readFileSync(file, "utf8"));
-  if (!state || state.update?.status === "pending" || state.activeVersion !== version)
+  const { state } = workSelection(baseDir);
+  if (state.update?.status === "pending" || state.activeVersion !== version)
     throw new Error("work-service-trial-required");
 }

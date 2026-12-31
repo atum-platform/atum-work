@@ -25,8 +25,16 @@ Source checkpoint for the Work archive on the v0.1.17 upstream pin. The installe
 Only direct, non-browser, unproxied bearer requests with the exact subject and scope set qualify for GET `/api/connect/link-state`, GET `/api/auth/sessions` and GET or POST `/api/connect/relay-binding`. A valid unlinked binding returns 409. The restricted subject cannot fetch a WebSocket ticket.
 
 6. Pair the owner client separately with `"$T3" auth pairing create --base-dir "$T3CODE_HOME" --ttl 2m --json`. Exchange its one-use credential at `POST /oauth/token` using the environment-bootstrap token exchange. Use `POST /api/auth/websocket-ticket` and the current orchestration protocol. The exact form and scoped RPC example are in `apps/server/scripts/verify-work-service.mjs`. Keep tokens out of URLs, renderer storage and logs. Release the socket on window close or quit. Leave the service running.
-7. On logout, revocation or identity change, fence access immediately, close clients, discard secrets, revoke sessions and run `"$T3" service uninstall --base-dir "$T3CODE_HOME"` for the old profile. Require the job and plist gone and lock released before accepting another account. A failed stop is a blocking error. Keep userdata. Every managed child startup, including rollback, invalidates sessions, unused pairing links and trusted Connect devices before serving. Re-pair on owner change. Desktop owns account authorization and this logout sequence.
+7. On logout, revocation or identity change, fence access immediately, close clients, discard secrets, revoke sessions and run `"$T3" service uninstall --base-dir "$T3CODE_HOME"` for the old profile. Require the job and plist gone and lock released before accepting another account. A failed stop is a blocking error. Keep userdata. Every managed child startup, including rollback, invalidates sessions and unused pairing links before serving. An unchanged personal service can retain approved Connect proof keys. Require fresh approval on owner change. Desktop owns account authorization and this logout sequence.
 8. For upgrade, stage the newer signed bundle using its pins, then invoke authorized native `server.updateServer({targetVersion})` on the existing client. Check updateId in `runtime/service-state.json`, wait for a terminal status and confirm the active version and owner. On failure reattach only to the verified restored version. Never overwrite pending state or select a new version via repair.
+
+## Connect restart contract
+
+The personal Work service always requires native Connect approval for an unknown proof key. A returning phone on the same verified profile requests a new proof-bound grant and exchanges it with its existing key. It cannot reuse a session, a pending request, an approved but unspent link or a Main bearer. Closing the UI leaves the service and its approvals intact. This does not change the company sidecar.
+
+The native SQLite trust table remains authoritative. The service uses the existing payload signer and server secret store to authenticate the ordered proof thumbprints and approval times together with the profile path and the exact protocol 4 selection (contents, inode and change time). Only the verification tag lives in `runtime/launcher/.connect-trust`. A tag cannot add a device. Approval and removal rotate the signing secret outside the database snapshot under the native Connect lock. A failed tag write costs another approval. The launcher removes the tag before restoring a snapshot, including when resuming an interrupted restore. Uninstall removes it before stopping the job. An install, repair that replaces selection, upgrade, downgrade, rollback or change of profile requires fresh approval. A missing, unsafe or ambiguous selection cannot be recovered by picking a cached runtime.
+
+Desktop still owns account verification, sign-out fencing and the mapping from accounts to profile directories. A service cannot infer a hosted logout while offline. A same-user process controlling the running service or restoring the entire machine including its secrets and filesystem metadata is outside this local check.
 
 ## Verification on 2026-12-30
 
@@ -42,6 +50,18 @@ node scripts/atum-work/fork-surface.mjs --check
 ```
 
 The two focused server groups passed 173 and 60 tests respectively, including native consent, provider isolation, receipts and deliverables. The registry mock is intentionally ineligible for unattended runs. A real personal scheduled document action needs a current owner_schedule grant, installation binding and a supported isolated driver. No provider or credential was used to simulate that authorization.
+
+## Reconnect verification on 2026-12-31
+
+The disposable Node test loads the release overlay through Node module hooks and the native auth layer over on-disk SQLite. It uses generated proof thumbprints at the auth boundary, without a phone, network relay or hosted account. The rollback fixture seeds the native restore marker and truncates a disposable database to simulate a process interruption. It runs the real launcher recovery, confirms the restored database contains the removed proof key and checks that reconnect still requires approval. A fake child exits under the test launcher's control. No system service is registered.
+
+```sh
+node --test --test-concurrency=1 scripts/atum-work/brand.test.mjs scripts/atum-work/service-overlay.test.mjs apps/server/scripts/work-service-trust.test.mjs
+vp exec effect-tsgo vp check apps/server/src/atum/workService*.ts apps/server/src/server.ts apps/server/src/atum/environmentAuthWrapper.ts apps/server/scripts/verify-work-service.mjs apps/server/scripts/work-service-trust.test.mjs scripts/atum-work/service-*.mjs scripts/atum-work/build.mjs
+(cd apps/server && ./node_modules/.bin/vp test run --maxWorkers=1 src/auth/EnvironmentAuth.test.ts src/atum/desktopPeer/desktopPeerBinding.test.ts src/atum/company/companyAuthAndProject.w1a.test.ts src/cloud/CloudLink.atum.test.ts src/serviceLauncher.test.ts)
+```
+
+All 19 Node tests and 93 tests in five focused server suites passed locally. The focused 12-file check passed formatting, lint and type checks. The sandboxed source proof above passed through failed-trial recovery and data retention during this change. The standard hosted verification job now includes the overlay and reconnect tests. Hosted execution and device-level acceptance are outstanding.
 
 ## Packaged acceptance on a disposable Mac only
 

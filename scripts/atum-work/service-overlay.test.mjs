@@ -14,6 +14,8 @@ import {
   stageWorkRuntime,
   verifyWorkRuntime,
   workServiceLabel,
+  workReconnectIdentity,
+  workSelection,
 } from "../../apps/server/src/atum/workService.ts";
 
 function fixture(t) {
@@ -145,5 +147,43 @@ NodeTest.test(
     NodeAssert.throws(() => assertRepairVersion(baseDir, "1.2.4"));
     NodeFS.writeFileSync(state, "{}");
     NodeAssert.throws(() => assertRepairVersion(baseDir, version));
+  },
+);
+
+NodeTest.test(
+  "legacy, missing, mismatched and foreign selections cannot authorize reconnect",
+  (t) => {
+    const { baseDir, env } = fixture(t);
+    const dir = NodePath.join(baseDir, "runtime");
+    NodeFS.mkdirSync(dir);
+    const file = NodePath.join(dir, "service-state.json");
+    NodeAssert.throws(() => workSelection(baseDir));
+    const activeVersion = "1.2.3";
+    for (const state of [
+      { protocol: 3, activeVersion },
+      {
+        protocol: 4,
+        activeVersion,
+        update: {
+          id: "../../unsafe",
+          fromVersion: activeVersion,
+          targetVersion: "1.2.4",
+          status: "pending",
+          dbPath: "/foreign",
+        },
+      },
+    ]) {
+      NodeFS.writeFileSync(file, JSON.stringify(state));
+      NodeAssert.throws(() => workSelection(baseDir));
+    }
+    NodeFS.writeFileSync(file, JSON.stringify({ protocol: 4, activeVersion }));
+    NodeAssert.equal(workReconnectIdentity(baseDir, env), undefined);
+    NodeAssert.equal(
+      workReconnectIdentity(baseDir, {
+        ...env,
+        T3_SERVICE_LAUNCHER_CONTEXT: JSON.stringify({ protocol: 4, childVersion: "1.2.4" }),
+      }),
+      undefined,
+    );
   },
 );

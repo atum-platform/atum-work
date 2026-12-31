@@ -8,6 +8,7 @@ import {
   type AuthSessionState,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { workServiceGrants } from "./workServiceTrust.ts";
 import { isMainSubject, isWorkService, mainSubject } from "./workService.ts";
 import { isValidDesktopBootstrapToken } from "@t3tools/shared/desktopBootstrapToken";
 import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
@@ -111,8 +112,18 @@ export const wrapEnvironmentAuthForAtum = <E, R>(
 ) => {
   const sessionStoreWrapped = wrapSessionStoreForAtum(SessionStore.layer);
   const makeAuth = Effect.gen(function* () {
-    if ((yield* getActiveCompanyMode) === null) return yield* EnvironmentAuth.make;
     const grants = yield* PairingGrantStore.PairingGrantStore;
+    if ((yield* getActiveCompanyMode) === null) {
+      const { baseDir } = yield* ServerConfig.ServerConfig;
+      const env = yield* HostProcess.Environment;
+      if (!isWorkService(baseDir, env)) return yield* EnvironmentAuth.make;
+      return yield* EnvironmentAuth.make.pipe(
+        Effect.provideService(
+          PairingGrantStore.PairingGrantStore,
+          yield* workServiceGrants(grants, baseDir, env),
+        ),
+      );
+    }
     // Check the actual consumed subject, including grants issued after startup cleanup.
     // A loopback address alone does not authorize a remote pairing grant.
     return yield* EnvironmentAuth.make.pipe(
@@ -264,9 +275,8 @@ export const wrapEnvironmentAuthForAtum = <E, R>(
       const localService = isWorkService(config.baseDir, yield* HostProcess.Environment);
       if (localService) {
         // A trial can restore an older database, including credentials revoked since backup.
-        // Clear sessions and unspent links before any listener or activation gate is released.
+        // All clients must obtain a fresh session, including trusted proof keys.
         yield* sessions.revokeAllExcept(DESKTOP_BOOTSTRAP_LOOPBACK_SESSION_ID);
-        yield* pairingLinks.revokeConnectDevicesExcept(null);
       }
 
       // Startup cleanup: revoke disallowed remote clients in company mode and unbound desktop peers.
@@ -466,7 +476,9 @@ export const wrapEnvironmentAuthForAtum = <E, R>(
                 managedPolicy,
                 "so this server cannot issue T3 Connect client credentials in company mode",
               )
-            : base.issueConnectCredential(input),
+            : base.issueConnectCredential(
+                localService ? { ...input, requireApproval: true } : input,
+              ),
         approveConnectDevice: Effect.fn("EnvironmentAuth.atum.approveConnectDevice")(
           function* (pairingLinkId) {
             return companyModeActive !== null

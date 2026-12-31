@@ -58,7 +58,7 @@ jobs:
           node scripts/atum-work/code-mode-gate.mjs
       - name: Check the brand map and provider identity
         run: |
-          node --test scripts/atum-work/brand.test.mjs
+          node --test scripts/atum-work/brand.test.mjs scripts/atum-work/service-overlay.test.mjs apps/server/scripts/work-service-trust.test.mjs
           node scripts/atum-work/brand-map.mjs
           git diff --exit-code atum-work/brand.json
           node scripts/atum-work/brand.mjs --check atum-work/brand.json

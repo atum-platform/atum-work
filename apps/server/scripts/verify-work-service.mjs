@@ -372,6 +372,7 @@ async function source() {
     },
   });
   cli = NodePath.join(base, "runtime/versions", version, "t3");
+  NodeFS.mkdirSync(NodePath.join(base, "runtime/launcher"), { mode: 0o700 });
   NodeFS.writeFileSync(state, JSON.stringify({ protocol: 4, activeVersion: version }));
 }
 function packaged(id) {

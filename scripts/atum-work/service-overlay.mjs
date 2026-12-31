@@ -30,13 +30,14 @@ export function planWorkService(repo, writes) {
   replace(
     launcher,
     "const HANDOFF_DELAY_MS = 2_000;",
-    `import { isWorkService, verifyWorkRuntime } from "./atum/workService.ts";
+    `import { clearWorkTrust, isWorkService, verifyWorkRuntime, workSelection } from "./atum/workService.ts";
 const HANDOFF_DELAY_MS = 2_000;`,
   );
   replace(
     launcher,
     "    const environment = await readServiceEnvironment(baseDir, managerEnvironment);",
     `    if (options.serviceUnit !== undefined || !isWorkService(baseDir, process.env)) throw new Error("work-service-unit");
+    workSelection(baseDir);
     const environment = await readServiceEnvironment(baseDir, managerEnvironment);`,
   );
   replace(
@@ -44,6 +45,12 @@ const HANDOFF_DELAY_MS = 2_000;`,
     "    const paths = runtimePaths(this.#baseDir, version);",
     `    verifyWorkRuntime(this.#baseDir, version);
     const paths = runtimePaths(this.#baseDir, version);`,
+  );
+  replace(
+    launcher,
+    "    await restoreDatabaseBackup(this.#baseDir, pending);",
+    `    clearWorkTrust(this.#baseDir);
+    await restoreDatabaseBackup(this.#baseDir, pending);`,
   );
   const boot = "cloud/bootService.ts";
   replace(
@@ -58,9 +65,16 @@ const HANDOFF_DELAY_MS = 2_000;`,
   replace(
     boot,
     'export const BOOT_SERVICE_LAUNCHD_LABEL = "com.t3tools.t3code.service";',
-    `import { assertWorkHome, workServiceLabel } from "../atum/workService.ts";
+    `import { assertWorkHome, clearWorkTrust, workServiceLabel } from "../atum/workService.ts";
 import { ensureBundledRuntime } from "../atum/workServiceInstall.ts";
 export const BOOT_SERVICE_LAUNCHD_LABEL = workServiceLabel(process.env.T3CODE_HOME);`,
+  );
+  replace(
+    boot,
+    '  const uninstall: BootService["Service"]["uninstall"] = Effect.gen(function* () {',
+    `  const uninstall: BootService["Service"]["uninstall"] = Effect.gen(function* () {
+    assertWorkHome(input.baseDir);
+    clearWorkTrust(input.baseDir);`,
   );
   replace(boot, "  ensurePinnedRuntimeInstalled,\n", "");
   replace(boot, "yield* ensurePinnedRuntimeInstalled({", "yield* ensureBundledRuntime({");
