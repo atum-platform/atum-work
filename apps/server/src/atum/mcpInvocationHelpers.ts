@@ -26,6 +26,8 @@ export type AtumMcpInvocationScope = Omit<
   readonly scopedRelay?: boolean | undefined;
   /** Closes unsuccessfully if this scoped relay request cannot return its launch reply. */
   readonly relayLaunchScope?: Scope.Closeable | undefined;
+  /** Outlives the request, so an acknowledged scoped launch can be watched until its run ends. */
+  readonly relayObserverScope?: Scope.Scope | undefined;
   /** The host provides the Atum Mac route, including for threads using the legacy MCP view. */
   readonly managedWork?: boolean | undefined;
   /** The provider thread has the Atum agent tool server attached by the relay. */

@@ -31,6 +31,8 @@ const MAX_ALLOWED_AGENTS = 256;
 export const FORWARD_GRANT_CACHE_TTL_MS = 20_000;
 export const FORWARD_GRANT_CACHE_MAX_ENTRIES = 64;
 export const NATIVE_CONSENT_TIMEOUT_MS = 2_500;
+/** How often a running scoped launch re-reads the signed pair for a withdrawal. */
+export const WITHDRAWAL_RECHECK_MS: number = 2_000;
 export const DESKTOP_CONNECTOR_UNRESPONSIVE_CODE = "desktop_connector_unresponsive" as const;
 
 export const desktopConnectorUnresponsiveResponse = HttpServerResponse.jsonUnsafe(
@@ -263,11 +265,14 @@ const SIGNED_CONSENT_REREAD_MS = [25, 50, 75] as const;
 // between them sees a torn pair: re-read briefly instead of answering a healthy Mac with 403.
 // A verified revocation is final at once, and nothing is admitted without a full verification.
 async function signedConsent(path: string, membership = false): Promise<unknown[]> {
+  return rereadTornPair(() => readSignedConsent(path, membership));
+}
+async function rereadTornPair<A>(read: () => Promise<A>): Promise<A> {
   if (!policyOwner || !connectorToken || !localMacId)
     throw new Error("Missing private consent identity");
   for (let attempt = 0; ; attempt += 1) {
     try {
-      return await readSignedConsent(path, membership);
+      return await read();
     } catch (error) {
       const wait = SIGNED_CONSENT_REREAD_MS[attempt];
       if (wait === undefined || (error instanceof Error && error.message === CONSENT_REQUIRED))
@@ -277,6 +282,16 @@ async function signedConsent(path: string, membership = false): Promise<unknown[
   }
 }
 async function readSignedConsent(path: string, membership: boolean): Promise<unknown[]> {
+  const { body, rows } = await readSignedPair(path);
+  if (
+    !membership &&
+    (body.revoked !== false || body.consentGranted !== true || body.expiresAt <= Date.now())
+  )
+    throw new Error(CONSENT_REQUIRED);
+  return rows;
+}
+/** The authentic signed pair, whatever it grants. Callers decide what its contents permit. */
+async function readSignedPair(path: string) {
   if (!policyOwner || !connectorToken || !localMacId)
     throw new Error("Missing private consent identity");
   const [directory, file, signature] = await Promise.all([
@@ -335,12 +350,36 @@ async function readSignedConsent(path: string, membership: boolean): Promise<unk
   )
     throw new Error("Invalid signed consent");
   latestSequence = body.sequence;
-  if (
-    !membership &&
-    (body.revoked !== false || body.consentGranted !== true || body.expiresAt <= Date.now())
-  )
-    throw new Error(CONSENT_REQUIRED);
-  return rows;
+  return { body, rows: rows as unknown[] };
+}
+
+/** Native admission is negotiated signed-only, so a withdrawal can be read without the connector. */
+export const signedPolicyConfigured = () => policyOwner !== undefined;
+
+/**
+ * Whether the owner has withdrawn exactly this grant. Only an authentic signed pair can say so:
+ * a newer signed generation retires every older grant, and within the same generation only one
+ * unambiguous disabled row for this exact grant does. Expiry, a missing or duplicated row, a
+ * rotated client, a rollback, and an unreadable, torn or tampered pair all leave it unknown.
+ */
+export async function originalGrantWithdrawn(path: string, original: ForwardGrant) {
+  if (!signedPolicyConfigured()) return false;
+  let pair: Awaited<ReturnType<typeof readSignedPair>>;
+  try {
+    pair = await rereadTornPair(() => readSignedPair(path));
+  } catch {
+    return false;
+  }
+  const revision = original.binding.consent_revision;
+  if (pair.body.generation !== revision) return pair.body.generation > revision;
+  const rows = (pair.rows as ForwardGrant[]).filter((row) => row.clientId === original.clientId);
+  const row = rows[0];
+  return (
+    rows.length === 1 &&
+    row !== undefined &&
+    row.enabled === false &&
+    consentFingerprint(row) === consentFingerprint(original)
+  );
 }
 
 export async function forwardGrant(
@@ -475,40 +514,53 @@ export function sameLearningOwner(a: ForwardGrant, b: ForwardGrant) {
   );
 }
 
+/** The grant a thread was created under. `scopedLaunch` is the request key of a scoped relay launch. */
+export type NativeThreadBinding = ForwardGrant & { readonly scopedLaunch?: string };
+
 export async function bindNativeThread(
   path: string,
   threadId: string,
   grant: ForwardGrant,
   learning = false,
+  scopedLaunch?: string,
 ) {
   const directory = `${path}.threads`;
   await NodeFSP.mkdir(directory, { recursive: true, mode: 0o700 });
   const target = `${directory}/${digest(threadId)}.json`;
-  const bytes = JSON.stringify(grant);
+  const bytes = JSON.stringify(scopedLaunch === undefined ? grant : { ...grant, scopedLaunch });
   try {
     await NodeFSP.writeFile(target, bytes, { mode: 0o600, flag: "wx" });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    const existing = (await privateJson(target)) as ForwardGrant;
+    const existing = (await privateJson(target)) as NativeThreadBinding;
     if (learning && sameLearningOwner(existing, grant)) return;
     if (
       existing.clientId !== grant.clientId ||
-      JSON.stringify(existing.binding) !== JSON.stringify(grant.binding)
+      JSON.stringify(existing.binding) !== JSON.stringify(grant.binding) ||
+      // A scoped launch never adopts a thread that another launch bound.
+      (scopedLaunch !== undefined && existing.scopedLaunch !== scopedLaunch)
     )
       throw new ForwardAdmissionError({ message: "Native thread binding changed" });
+  }
+}
+/** The binding as it was written, before any fresh grant replaces it. */
+export async function savedThreadBinding(
+  path: string,
+  threadId: string,
+): Promise<NativeThreadBinding | undefined> {
+  try {
+    return (await privateJson(`${path}.threads/${digest(threadId)}.json`)) as NativeThreadBinding;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
   }
 }
 export async function nativeThreadGrant(
   path: string,
   threadId: string,
 ): Promise<ForwardGrant | undefined> {
-  let saved: ForwardGrant;
-  try {
-    saved = (await privateJson(`${path}.threads/${digest(threadId)}.json`)) as ForwardGrant;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw error;
-  }
+  const saved = await savedThreadBinding(path, threadId);
+  if (saved === undefined) return undefined;
   const fresh = await forwardGrant(path, saved.clientId);
   if (
     !["owner", "agent", "generation", "mac"].every(

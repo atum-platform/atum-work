@@ -1,6 +1,12 @@
 import * as Schema from "effect/Schema";
 
 export const RELAY_BINDING_HEADER = "x-atum-work-binding";
+/**
+ * Private to the scoped relay. On a bound `initialize` the request may name one launch, and the
+ * response says `v1` when this server can check such a launch and `verified` when it is the
+ * caller's own original launch.
+ */
+export const RELAY_ORIGINAL_HEADER = "x-atum-work-original";
 export const RELAY_BINDING_PATH = "/api/connect/relay-binding";
 export const RELAY_BINDING_DOMAIN = "atum.company-base-mac.v1\0PossessionProof\0";
 

@@ -28,13 +28,42 @@ A retry must reuse the original request ID, unattended flag, and model
 selection, including model options. After dispatch may have been accepted, S2
 retains ownership of settlement and the deadline.
 
-A caller admitted with the relay binding header (`x-atum-work-binding`) learns
-the thread only from the launch reply and does not retry. Work interrupts the
-run such a request started when that reply never leaves: consent ended before
-the reply (`403`), consent could not be confirmed (`503`), or the caller
-disconnected first. A run acknowledged earlier is untouched. Consent that ends
-later, while an acknowledged run is in progress, refuses further calls but does
-not stop that run.
+A relay caller (`x-atum-work-binding`) learns the thread from the launch
+reply. If consent ends before that reply (`403`), cannot be confirmed
+(`503`), or the caller disconnects first, Work requests a stop for just
+the run that request started. A failed replay never stops an earlier run.
+
+When Desktop pins the policy owner at startup, Work also watches each
+fresh relay launch under signed consent. A newer signed generation or a
+single signed disabled row for the launch grant triggers a stop. On
+expiry, missing or duplicate rows, or unreadable consent, Work checks
+again. Without signed consent Work cannot distinguish a withdrawal from
+an outage. Only signed relay launches get a watcher.
+
+The watcher exits when the run ends or the server stops. It does not
+resume after a restart. If a stop fails and the original run is still
+active, it tries the same command once more. An accepted interrupt does
+not confirm provider shutdown. A queued or restarted run stays untouched.
+
+A relay can replay, read, wait on or interrupt only its own original
+launch under the same grant and revision. Interrupt requires the exact
+thread, run and original request ID with the suffix `:stop`. Work rejects
+`stop: true` and a missing `runId`. The watcher and relay use the same
+interrupt ID to deduplicate requests. If a fresh signed launch cannot
+read back its own receipt, Work fails the call and requests an interrupt
+for the committed run. It never guesses a target.
+
+Signed servers with launch receipts and the run projection store advertise
+`x-atum-work-original: v1` on the relay's `initialize` response. The run
+must belong to the launch message. A restart continuation or later answer
+cannot stand in for it. The request can supply the same header with
+base64url JSON `[turnId, threadId, runId]`. Only a confirmed match returns
+`verified`. Other admitted initializations return `v1`. Unsigned servers
+omit the header.
+
+Verify with `vp test run src/mcp/McpHttpServer.nativeConsent.test.ts`
+in `apps/server`. The fixture checks signed withdrawal, receipt failure,
+parallel interrupts, sibling isolation and a later run on the same thread.
 
 Unverified providers (all drivers other than `claudeAgent`, `codex`, and
 `antigravity`) return `invalid_request` before thread creation. Work also
