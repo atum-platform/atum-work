@@ -30,11 +30,10 @@ import {
 import { makeCompanySigningKey } from "./company/companySigningKey.ts";
 import { asAtumMcpScope, type AtumMcpInvocationScope } from "./mcpInvocationHelpers.ts";
 import {
-  personalDocumentTurns,
+  personalDocumentDriver,
   syntheticDocument,
-  syntheticInstance,
+  documentInstance,
   syntheticInput,
-  syntheticModel,
 } from "./personalDocumentDriver.ts";
 import { launchAtumThread } from "./workThreadLaunchWrapper.ts";
 
@@ -84,6 +83,7 @@ type Binding = {
   agent: string;
   workspaceId: string;
   documentId: string;
+  model: string;
   fingerprint: string;
   expiresAt: number;
 };
@@ -190,18 +190,26 @@ export const makePersonalDocumentHost = Effect.fn("PersonalDocument.make")(funct
       return yield* denied;
     const { grant } = yield* authenticate;
     const current = yield* connection.eligibility;
+    const driver = current && personalDocumentDriver(current.adapter);
     if (
       !current ||
       current.owner !== grant.binding.owner ||
       current.consentRevision !== grant.binding.consent_revision ||
       !digest(current.providerBindingSha256) ||
-      !personalDocumentTurns(current.adapter) ||
+      !driver ||
+      driver.approval.connectionId !== connectionId ||
+      driver.approval.owner !== current.owner ||
+      driver.approval.agent !== grant.binding.agent ||
+      driver.approval.consentRevision !== current.consentRevision ||
+      driver.approval.providerBindingSha256 !== current.providerBindingSha256 ||
+      !(yield* driver.current) ||
       (yield* registry.list()).length !== 1 ||
       (yield* registry.get(current.adapter.instanceId)) !== current.adapter
     )
       return yield* denied;
     return {
       adapter: current.adapter,
+      driver,
       providerBindingSha256: current.providerBindingSha256,
       owner: grant.binding.owner,
       agent: grant.binding.agent,
@@ -218,6 +226,7 @@ export const makePersonalDocumentHost = Effect.fn("PersonalDocument.make")(funct
     )
       return yield* denied;
     const live = yield* eligible;
+    if (!(yield* live.driver.preflight)) return yield* denied;
     const key = yield* signingKey;
     const host: Host = {
       profile,
@@ -258,6 +267,7 @@ export const makePersonalDocumentHost = Effect.fn("PersonalDocument.make")(funct
       !binding ||
       binding.requestId !== requestId ||
       binding.agent !== live.agent ||
+      binding.model !== live.driver.approval.model ||
       binding.owner !== live.owner ||
       !uuid(binding.documentId) ||
       !uuid(binding.workspaceId) ||
@@ -300,8 +310,8 @@ export const makePersonalDocumentHost = Effect.fn("PersonalDocument.make")(funct
       !thread.hidden ||
       !thread.worktreePath ||
       thread.projectId !== row.projectId ||
-      thread.modelSelection.model !== syntheticModel ||
-      thread.modelSelection.instanceId !== syntheticInstance ||
+      thread.modelSelection.model !== binding.model ||
+      thread.modelSelection.instanceId !== documentInstance ||
       !run ||
       runs.length !== 1 ||
       (row.runId !== null && row.runId !== run.id)
@@ -353,6 +363,8 @@ export const makePersonalDocumentHost = Effect.fn("PersonalDocument.make")(funct
 
   const launch = Effect.fn("PersonalDocument.launch")(function* (requestId: string) {
     const { binding, adapter } = yield* active(requestId);
+    const driver = personalDocumentDriver(adapter);
+    if (!driver || !driver.bind(requestId)) return yield* denied;
     if (yield* read(binding)) return yield* lookup(requestId);
     if (
       (yield* connection.claim({
@@ -369,7 +381,7 @@ export const makePersonalDocumentHost = Effect.fn("PersonalDocument.make")(funct
       ),
       Effect.orElseSucceed(() => false),
     );
-    if (!(yield* recheck)) return yield* denied;
+    if (!(yield* driver.preflight) || !(yield* recheck)) return yield* denied;
     const opened = yield* connection.unseal(requestId);
     if (
       !opened ||
@@ -394,9 +406,7 @@ export const makePersonalDocumentHost = Effect.fn("PersonalDocument.make")(funct
       nowMs: yield* Clock.currentTimeMillis,
     });
     if (!claim.claimed) return yield* lookup(requestId);
-    const turns = personalDocumentTurns(adapter);
-    if (!turns || turns.has(threadId) || !(yield* recheck)) return yield* denied;
-    turns.set(threadId, recheck);
+    if (!(yield* recheck) || !driver.arm(threadId, recheck)) return yield* denied;
     yield* launchAtumThread(launcher, {
       commandId,
       threadId,
@@ -404,7 +414,7 @@ export const makePersonalDocumentHost = Effect.fn("PersonalDocument.make")(funct
       title: "Document",
       generateTitle: false,
       titleRenamed: true,
-      modelSelection: { instanceId: adapter.instanceId, model: syntheticModel },
+      modelSelection: { instanceId: adapter.instanceId, model: binding.model },
       runtimeMode: "approval-required",
       interactionMode: "default",
       hidden: true,
@@ -416,7 +426,7 @@ export const makePersonalDocumentHost = Effect.fn("PersonalDocument.make")(funct
     }).pipe(
       Effect.onError(() =>
         Effect.sync(() => {
-          turns.delete(threadId);
+          driver.disarm(threadId);
         }),
       ),
       Effect.mapError(() => "personal_document_unknown" as const),
@@ -493,7 +503,7 @@ export const makePersonalDocumentHost = Effect.fn("PersonalDocument.make")(funct
   });
   const stop = Effect.fn("PersonalDocument.stop")(function* (requestId: string) {
     const target = yield* original(requestId, true);
-    if (pinned) personalDocumentTurns(pinned.adapter)?.delete(target.threadId);
+    if (pinned) pinned.driver.disarm(target.threadId);
     const result = yield* threads.interruptThread({
       threadId: target.threadId,
       runId: target.runId,
