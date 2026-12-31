@@ -24,8 +24,25 @@ import {
 import { isServerOwnershipHeld } from "../src/serverOwnership.ts";
 import manifest from "../package.json" with { type: "json" };
 
-const directBundle = process.argv.includes("--packaged");
-const launchd = !directBundle && process.env.ATUM_PROOF_LAUNCHD === "disposable-mac";
+const mode = process.argv[2];
+const directBundle = mode === "--packaged";
+const singleArchive = mode === "--disposable-archive";
+NodeAssert.ok(
+  process.argv.length === 2 || (process.argv.length === 3 && (directBundle || singleArchive)),
+  "Unknown or conflicting proof mode",
+);
+if (singleArchive) {
+  NodeAssert.ok(
+    process.env.GITHUB_ACTIONS === "true" &&
+      process.env.ATUM_PROOF_HOST === "github-hosted" &&
+      !Object.keys(process.env).some(
+        (key) => key === "ATUM_PROOF_LAUNCHD" || key.startsWith("ATUM_PROOF_V2_"),
+      ),
+    "Single-archive launchd proof requires the disposable hosted archive job",
+  );
+}
+const launchd =
+  singleArchive || (!directBundle && process.env.ATUM_PROOF_LAUNCHD === "disposable-mac");
 const bundled = launchd || directBundle;
 const home = NodeFS.realpathSync(
   NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "atum-work-proof-")),
@@ -37,7 +54,8 @@ const base = join(
 );
 const label = workServiceLabel(base);
 const unit = join("Library/LaunchAgents", label + ".plist");
-const target = "gui/" + process.getuid() + "/" + label;
+const domain = "gui/" + process.getuid();
+const target = domain + "/" + label;
 const data = NodePath.join(base, "userdata");
 const state = NodePath.join(base, "runtime/service-state.json");
 const runtime = NodePath.join(data, "server-runtime.json");
@@ -83,6 +101,12 @@ let child,
   installed = false;
 const run = (...args) => NodeChildProcess.execFileSync(cli, args, opts);
 const auth = (...args) => JSON.parse(run("auth", ...args, "--json", "--base-dir", base));
+const assertUnloaded = () => {
+  // A missing GUI domain, command failure or timeout is not proof of uninstall.
+  NodeChildProcess.execFileSync("/bin/launchctl", ["print", domain], { ...opts, stdio: "ignore" });
+  const result = NodeChildProcess.spawnSync("/bin/launchctl", ["print", target], opts);
+  NodeAssert.equal(result.status, 113, "Expected launchd service not found");
+};
 const stop = async () => {
   if (child) {
     child.kill("SIGTERM");
@@ -92,9 +116,7 @@ const stop = async () => {
   if (installed) {
     run("service", "uninstall", "--base-dir", base);
     NodeAssert.ok(!NodeFS.existsSync(unit));
-    NodeAssert.throws(() =>
-      NodeChildProcess.execFileSync("/bin/launchctl", ["print", target], opts),
-    );
+    assertUnloaded();
     installed = false;
   }
   NodeAssert.ok(!isServerOwnershipHeld(runtime));
@@ -107,6 +129,9 @@ const start = () => {
     NodeAssert.ok(
       plist.includes("<string>" + label + "</string>") &&
         plist.includes(label + ".plist") &&
+        plist.includes("<string>" + NodePath.join(base, "runtime/launcher/t3") + "</string>") &&
+        plist.includes("<string>" + home + "</string>") &&
+        plist.includes("<key>KeepAlive</key>\n  <true/>") &&
         !plist.includes("com.t3tools"),
     );
     NodeChildProcess.execFileSync("/bin/launchctl", ["print", target], opts);
@@ -489,9 +514,7 @@ try {
   else await source();
   if (launchd) {
     NodeAssert.ok(!NodeFS.existsSync(unit));
-    NodeAssert.throws(() =>
-      NodeChildProcess.execFileSync("/bin/launchctl", ["print", target], opts),
-    );
+    assertUnloaded();
   } else {
     NodeFS.mkdirSync(NodePath.join(base, "runtime/launcher"), { mode: 0o700 });
     NodeFS.writeFileSync(state, JSON.stringify({ protocol: 4, activeVersion: version }), {
@@ -504,19 +527,31 @@ try {
     "PASS native launcher ownership, setup to ready (ms)",
     Math.round(performance.now() - started),
   );
-  const ui = await prove(first);
+  let ui = await prove(first);
   let previous = first;
   if (launchd) {
+    const status = () => run("service", "status", "--base-dir", base);
+    const reconnect = async () => {
+      previous = await ready(previous);
+      NodeAssert.ok(status().includes("installed · t3@" + version));
+      NodeAssert.equal((await request(previous, ui, "/api/auth/sessions")).status, 401);
+      ui = await pair(previous);
+      await history(previous, ui);
+    };
+    NodeAssert.ok(status().includes("installed · t3@" + version));
+    console.log("PASS launchd install and service status");
     NodeFS.writeFileSync(NodePath.join(base, "runtime/.restart-pending"), version + "\n");
+    NodeAssert.ok(status().includes("[restart-pending]"));
+    run("__work-stage");
     start();
-    const repaired = await ready(first);
-    NodeAssert.ok(
-      run("service", "status", "--base-dir", base).includes("installed · t3@" + version),
-    );
+    await reconnect();
+    console.log("PASS packaged repair");
     NodeChildProcess.execFileSync("/bin/launchctl", ["kill", "SIGKILL", target], opts);
-    previous = await ready(repaired);
-    await history(previous, await pair(previous));
-    console.log("PASS packaged repair and KeepAlive recovery");
+    await reconnect();
+    console.log("PASS KeepAlive recovery after SIGKILL");
+    run("service", "restart", "--base-dir", base);
+    await reconnect();
+    console.log("PASS service restart, session revocation and history");
   }
   const unused = auth("pairing", "create", "--ttl", "2m").credential;
   await stop();
@@ -531,10 +566,12 @@ try {
   NodeAssert.ok(!NodeFS.readFileSync(serverLog, "utf8").includes(unused));
   NodeAssert.ok(!/pairingUrl:|\/pair#token=/.test(NodeFS.readFileSync(serverLog, "utf8")));
   console.log("PASS restart, auth reset, history and service logs");
-  await trial(second, secondUi);
+  if (!singleArchive) await trial(second, secondUi);
   await stop();
   NodeAssert.ok(NodeFS.existsSync(NodePath.join(data, "statev2.sqlite")));
   console.log("PASS stop and data retention");
+  if (singleArchive)
+    console.log("PASS single-archive launchd proof (no upgrade or rollback trial)");
 } catch (error) {
   // NodeChildProcess.execFileSync and RPC errors may include credentials or a single-use WebSocket ticket.
   if (error.message?.startsWith("timeout: ")) throw error;
@@ -547,6 +584,8 @@ try {
         ?.trim(),
   );
 } finally {
-  await stop();
+  await stop().catch(() => {
+    throw new Error("Fixture cleanup failed for " + target);
+  });
   NodeFS.rmSync(home, { recursive: true, force: true });
 }

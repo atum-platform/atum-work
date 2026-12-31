@@ -1,8 +1,7 @@
 name: Atum Work archive
 
-# Builds the Work runtime archive (macOS arm64) with the standard packer on a hosted runner,
-# so it never depends on a developer Mac's free disk. Manual dispatch only; the artifact is
-# short-lived and the desktop pins the archive by sha256 after the coordinator publishes it.
+# Version branches use the smoke defaults. The short-lived archive is a build
+# artifact. Desktop pins the archive by sha256 after separate publication.
 on:
   push:
     branches: ["feat/work-runtime-*"]
@@ -34,10 +33,14 @@ jobs:
   archive:
     runs-on: macos-15
     timeout-minutes: 60
+    env:
+      WORK_PIN: ${{ inputs.pin || 'v0.1.17' }}
+      WORK_VERSION: ${{ inputs.version || 'v0.1.17' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
+          persist-credentials: false
           sparse-checkout: |
             /*
             !/.repos/
@@ -55,25 +58,33 @@ jobs:
       - name: Install locked web, server and scripts dependencies
         run: vp install --frozen-lockfile --filter=@t3tools/web... --filter=t3... --filter=@t3tools/scripts... --filter=@t3tools/oxlint-plugin-t3code...
       - name: Fetch the upstream stable tag the fork is based on
-        run: git fetch --no-tags https://github.com/pingdotgg/t3code "refs/tags/${{ inputs.pin || 'v0.1.17' }}:refs/tags/${{ inputs.pin || 'v0.1.17' }}"
+        run: |
+          [[ "$WORK_PIN" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$WORK_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git fetch --no-tags https://github.com/pingdotgg/t3code "refs/tags/$WORK_PIN:refs/tags/$WORK_PIN"
       - name: Fetch the Node LICENSE for the embedded Node version
         run: |
           node_version="$(node -p 'require("./package.json").engines.node')"
           test "$(node -p process.versions.node)" = "$node_version"
           curl -fsSL "https://raw.githubusercontent.com/nodejs/node/v${node_version}/LICENSE" -o "$RUNNER_TEMP/NODE_LICENSE"
       - name: Build the archive
-        run: node scripts/atum-work/build.mjs "${{ inputs.pin || 'v0.1.17' }}" atum-work/brand.json "$RUNNER_TEMP/NODE_LICENSE" "$RUNNER_TEMP/out" "${{ inputs.version || 'v0.1.17' }}"
-      - name: Smoke-test the archive
+        run: node scripts/atum-work/build.mjs "$WORK_PIN" atum-work/brand.json "$RUNNER_TEMP/NODE_LICENSE" "$RUNNER_TEMP/out" "$WORK_VERSION"
+      - name: Smoke-test the archive and exercise launchd in the disposable GUI domain
+        id: smoke
+        env:
+          ATUM_PROOF_HOST: ${{ runner.environment }}
         run: |
           node apps/web/node_modules/playwright/cli.js install --only-shell chromium
-          archive="$(ls "$RUNNER_TEMP"/out/atum-work-*-darwin-arm64.tar.gz)"
-          node scripts/atum-work/smoke.mjs "$archive" "Atum Work"
-          shasum -a 256 "$archive" | tee "$RUNNER_TEMP/out/SHA256SUMS"
+          archive="atum-work-${WORK_VERSION#v}-darwin-arm64.tar.gz"
+          (cd "$RUNNER_TEMP/out" && shasum -a 256 -c "$archive.sha256")
+          node scripts/atum-work/smoke.mjs "$RUNNER_TEMP/out/$archive" "Atum Work" --disposable-archive
+          (cd "$RUNNER_TEMP/out" && shasum -a 256 -c "$archive.sha256" && cp "$archive.sha256" SHA256SUMS)
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: atum-work-${{ inputs.version || 'v0.1.17' }}-darwin-arm64
+          name: atum-work-${{ env.WORK_VERSION }}-darwin-arm64
           path: |
-            ${{ runner.temp }}/out/atum-work-*-darwin-arm64.tar.gz
+            ${{ runner.temp }}/out/${{ steps.smoke.outputs.archive }}
             ${{ runner.temp }}/out/SHA256SUMS
           retention-days: 5
           if-no-files-found: error

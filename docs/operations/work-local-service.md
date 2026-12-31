@@ -85,6 +85,21 @@ Run `node --test scripts/atum-work/service-overlay.test.mjs apps/server/scripts/
 and the source proof above for integrity, ownership, session revocation and
 failed-trial recovery. Run the packaged exercise below before distribution.
 
+## Single-archive check in hosted CI
+
+The [archive job](../../.github/workflows/atum-work-archive.yml) runs `smoke.mjs` with `--disposable-archive` on the hosted macOS arm64 runner. Version branch pushes keep the v0.1.17 smoke stamp. Dispatch with a reviewed stable version for a candidate build. The job checks the build checksum before and after smoke and uploads only the tested archive and checksum.
+
+The [smoke script](../../scripts/atum-work/smoke.mjs) hashes the extracted tree before startup. After browser smoke and shutdown it moves that same tree into a temporary app layout. The [service proof](../../apps/server/scripts/verify-work-service.mjs) rechecks the digest, uses an owner-only temporary home and exercises the native installer with generated grants and a local ACP mock. A missing GUI domain fails the job. Require the status, same-version repair, targeted launcher SIGKILL and KeepAlive, explicit restart, revocation, history, uninstall/reinstall and final data retention checks to pass. The final uninstall must remove the plist and job and release the ownership lock.
+
+Only this hosted mode omits the second-version trial. Its digest checks continuity within one build. Publisher verification, offline two-bundle rollback and upgrade, and persistence across a login still need separate acceptance. Keep the six-input proof below for release testing.
+
+Local verification on Node 26.14.0 covered the four overlay tests, the two-script check, YAML and Bash syntax, and seven read-only guard cases covering local, self-hosted, conflicting and unknown modes. No launch agent was registered locally. GUI results must come from the archive job for the exact revision.
+
+```sh
+node --test --test-concurrency=1 scripts/atum-work/service-overlay.test.mjs
+vp exec effect-tsgo vp check apps/server/scripts/verify-work-service.mjs scripts/atum-work/smoke.mjs
+```
+
 ## Packaged acceptance on a disposable Mac only
 
 Use a logged-in isolated GUI test user on an offline Apple silicon Mac with Node 26.14.0 and this checkout's dependencies. Provide two independently reviewed Work-enabled bundles with increasing stable versions and their trusted final tree hashes. No installed application is needed. The digest helper hashes sorted regular file paths, executable bits, sizes and bytes, excluding only root installer markers. At release time calculate it after signing, separately from the archive SHA-256.
