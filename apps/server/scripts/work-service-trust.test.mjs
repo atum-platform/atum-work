@@ -271,3 +271,39 @@ for (const scenario of [
     );
   });
 }
+
+// No launchctl or installed agent. Exercise delayed bootout and already-unloaded jobs.
+NodeTest.test("Mac repair waits for unload and rejects an unconfirmed stop", async (t) => {
+  const { baseDir, restart } = await fixture(t);
+  const { workLaunchdStep } = await import("../src/atum/workServiceInstall.ts");
+  const { BootServiceCommandError } = await import("../src/cloud/bootService.ts");
+  const lock = NodePath.join(baseDir, "userdata/server-owner.sqlite");
+  const target = "gui/501/" + workServiceLabel(baseDir);
+  const original = {
+    step: "stopping the service",
+    command: "launchctl",
+    args: ["bootout", "--wait", target],
+    optional: true,
+  };
+  const stop = (bootout, jobs, domain = 0) => {
+    const runner = {
+      run({ command, args }) {
+        NodeAssert.equal(command, "launchctl");
+        NodeAssert.ok(!args.includes("--wait"));
+        const [op, id] = args;
+        NodeAssert.ok(id === target || (op === "print" && id === "gui/501"));
+        const code = op === "bootout" ? bootout : id === target ? jobs.shift() : domain;
+        NodeAssert.ok(Number.isInteger(code));
+        return Effect.succeed({ code });
+      },
+    };
+    const step = workLaunchdStep(original, runner, lock, BootServiceCommandError);
+    NodeAssert.ok(!step.optional);
+    return restart(() => step.run);
+  };
+  await stop(36, [0, 113]);
+  await stop(3, [113]);
+  await NodeAssert.rejects(stop(64, [0]), { exitCode: 64 });
+  await NodeAssert.rejects(stop(5, [113], 113), { exitCode: 113 });
+  await NodeAssert.rejects(stop(0, [5]), { exitCode: 5 });
+});

@@ -99,8 +99,32 @@ let child,
   cli,
   version,
   installed = false;
-const run = (...args) => NodeChildProcess.execFileSync(cli, args, opts);
+const run = (...args) => {
+  try {
+    return NodeChildProcess.execFileSync(cli, args, opts);
+  } catch (error) {
+    // Only fixed verbs and exit codes. CLI arguments and output may contain tickets.
+    const op =
+      args[0] === "__work-stage"
+        ? "stage"
+        : args[0] === "service" && ["install", "status", "restart", "uninstall"].includes(args[1])
+          ? args[1]
+          : "other";
+    console.error(
+      "Fixture CLI",
+      op,
+      "exit",
+      Number.isInteger(error.status) ? error.status : "unknown",
+    );
+    throw error;
+  }
+};
 const auth = (...args) => JSON.parse(run("auth", ...args, "--json", "--base-dir", base));
+const sites = (error) =>
+  error.stack
+    ?.match(/verify-work-service\.mjs:\d+:\d+/g)
+    ?.slice(0, 3)
+    .join(" ") ?? "unknown";
 const assertUnloaded = () => {
   // A missing GUI domain, command failure or timeout is not proof of uninstall.
   NodeChildProcess.execFileSync("/bin/launchctl", ["print", domain], { ...opts, stdio: "ignore" });
@@ -574,18 +598,11 @@ try {
     console.log("PASS single-archive launchd proof (no upgrade or rollback trial)");
 } catch (error) {
   // NodeChildProcess.execFileSync and RPC errors may include credentials or a single-use WebSocket ticket.
-  if (error.message?.startsWith("timeout: ")) throw error;
   process.exitCode = 1;
-  console.error(
-    "Fixture operation failed at " +
-      error.stack
-        ?.split("\n")
-        .find((line) => line.includes("verify-work-service.mjs"))
-        ?.trim(),
-  );
+  console.error("Fixture operation failed", sites(error));
 } finally {
-  await stop().catch(() => {
-    throw new Error("Fixture cleanup failed for " + target);
+  await stop().catch((error) => {
+    throw new Error("Fixture cleanup failed " + sites(error));
   });
   NodeFS.rmSync(home, { recursive: true, force: true });
 }
