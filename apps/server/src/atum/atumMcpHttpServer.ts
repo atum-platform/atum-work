@@ -17,6 +17,7 @@ import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -26,6 +27,7 @@ import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import type * as Types from "effect/Types";
@@ -603,7 +605,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       invocation = {
         ...invocation,
         scopedRelay: true,
-        relayLaunchStops: [],
+        relayLaunchScope: yield* Scope.make(),
         toolAllowList: new Set([
           "orchestrator_capabilities",
           "t3_thread_launch",
@@ -683,10 +685,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       return HttpServerResponse.empty({ status: 403 });
     if (yield* isUndefinedNotification(request)) return HttpServerResponse.empty({ status: 202 });
     const linkExpiresAt = admitted.client?.linkExpiresAt;
-    // A scoped relay learns what it launched only from the reply, and never asks twice.
-    const stopRelayLaunches = Effect.suspend(() =>
-      Effect.all(admittedAtum?.relayLaunchStops ?? [], { discard: true }),
-    );
+    const relayLaunchScope = admittedAtum?.relayLaunchScope;
     return yield* httpEffect.pipe(
       Effect.provideService(McpInvocationContext.McpInvocationContext, admitted),
       Effect.flatMap((response) =>
@@ -698,10 +697,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
               admittedAtum.client.nativeForwardConsent,
               "post",
             );
-            if (HttpServerResponse.isHttpServerResponse(postConsent)) {
-              yield* stopRelayLaunches;
-              return postConsent;
-            }
+            if (HttpServerResponse.isHttpServerResponse(postConsent)) return postConsent;
             if (admittedAtum.scopedRelay) {
               return HttpServerResponse.setHeader(response, RELAY_BINDING_HEADER, "accepted");
             }
@@ -709,7 +705,6 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
           return response;
         }),
       ),
-      Effect.onInterrupt(() => stopRelayLaunches),
       Effect.map(normalizeMcpHttpResponse),
       Effect.map((response) => endWithSession(response, request, admitted.client)),
       Effect.map((response) =>
@@ -721,6 +716,15 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
               DateTime.formatIso(linkExpiresAt),
             ),
       ),
+      Effect.onExit((exit) => {
+        if (relayLaunchScope === undefined) return Effect.void;
+        const acknowledged =
+          Exit.isSuccess(exit) && exit.value.headers[RELAY_BINDING_HEADER] === "accepted";
+        return Scope.close(
+          relayLaunchScope,
+          acknowledged ? Exit.void : Exit.fail("unacknowledged"),
+        );
+      }),
     );
   }) satisfies McpAuthMiddleware;
 }).pipe(Effect.withSpan("McpHttpServer.makeAuthMiddleware"));

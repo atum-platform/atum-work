@@ -15,29 +15,42 @@ refused as well.
 
 ## Change
 
-- `mcpInvocationHelpers.ts`: the request scope of a scoped relay carries
-  `relayLaunchStops`.
+- `mcpInvocationHelpers.ts` carries an Effect scope for each admitted relay request.
 - `workThreadLaunchMcpHandler.ts`: when a launch commits a new run, the handler
-  adds one stop for that run (`ThreadManagementService.interruptThread`). A
-  resumed launch adds nothing.
-- `atumMcpHttpServer.ts`: the stops run when the post-consent check withholds the
-  reply (`403` and `503`) and when the request is interrupted before it replies.
-  The refusal itself is unchanged.
+  registers one finalizer for that run (`ThreadManagementService.interruptThread`).
+  A resumed launch adds nothing.
+- `atumMcpHttpServer.ts` closes the scope once. Only a successful response with
+  Work's acceptance header disarms the stops. They run on a withheld reply
+  (`403` or `503`) or interruption. The original refusal is preserved.
 
 Only the runs committed by that request are named; no caller input selects them.
-Ordinary and other native-consent launches carry no list and behave as before.
+Ordinary and other native-consent launches carry no relay scope and behave as before.
+
+The assembly review reproduced a disconnect during the last projection read in
+`ThreadLaunchService.launch`. The HTTP fiber could drain an empty list and then
+interrupt the RPC fiber before it registered the run. At `925bcee2` the new
+regression recorded zero interrupt requests. The scoped launch now keeps
+registration inside the same interruption mask as the commit. Effect runs a
+finalizer added to an already closed scope immediately, so either ordering
+issues one stop. A running provider can already have received the message.
+The interrupt requests cancellation and cannot retract that message.
 
 ## Verification
 
 Node 26.14.0, existing dependencies, synthetic consent connector and scripted
 provider only.
 
-- `vp test run src/mcp/McpHttpServer.nativeConsent.test.ts` passes. The added
-  section launches four relay runs through the real transport, launch handler and
-  orchestrator: acknowledged (keeps running and is the only one to reach the
-  provider), consent revoked before the reply, connector unresponsive before the
-  reply, and caller gone while the reply waits. The last three end `interrupted`.
-- With the source change reverted the same test fails on
+- Use the workspace-local `vp` from `node_modules/.bin`. The global 1.4.0 CLI
+  loaded a different Vitest and failed test collection.
+- From `apps/server`, `vp test run src/mcp/McpHttpServer.nativeConsent.test.ts`
+  exercises five runs through the real transport, receipt store and orchestrator.
+  Before starting the effect worker, the fixture verifies that refusal on a
+  replay spares the acknowledged launch, while a new revoked launch, an
+  unresponsive connector and a disconnect during the consent check all leave
+  interrupted runs. The fifth launch holds its final projection read until the
+  provider starts and the client disconnects. It verifies a single persisted
+  interrupt request and delivery to the scripted provider for that thread.
+- Before the assembly review, reverting the original fix in the four-run fixture failed on
   `expected [ 'running', 'preparing' ] to deeply equal [ 'interrupted', 'interrupted' ]`.
   Without the interruption handling the abandoned launch is never stopped and the
   test does not finish.

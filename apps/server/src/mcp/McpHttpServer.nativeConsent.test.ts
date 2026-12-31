@@ -11,6 +11,7 @@ import { OrchestratorMcpFailure, ProviderDriverKind, ProviderInstanceId } from "
 import { RELAY_BINDING_HEADER } from "../atum/relayBindingProtocol.ts";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -27,8 +28,11 @@ import { relayKeyDigest } from "../atum/relayBinding.ts";
 import { serveAtumPeer } from "../atum/atumPeerTestkit.ts";
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import { ClaudeProviderCapabilities } from "../orchestration-v2/Adapters/ClaudeAdapter.ts";
+import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as McpLaunchReceipts from "../persistence/McpLaunchReceipts.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import * as McpHttpServer from "../atum/atumMcpHttpServer.ts";
@@ -175,10 +179,11 @@ it.live(
         };
         const driver = ProviderDriverKind.make("claudeAgent");
         const turns: Array<McpToolkitSupport.ScriptedStartedTurn> = [];
+        const providerStop = yield* Deferred.make<string | null>();
         const graph = yield* Layer.build(
           McpToolkitSupport.makeMcpTestBaseLayer({
             prefix: "t3-mcp-native-consent-",
-            runEffectWorker: true,
+            runEffectWorker: false,
             environmentDescriptor: descriptorOf("env-native", "Work"),
             adapterRegistry: ProviderAdapterRegistry.layerSingle(
               McpToolkitSupport.makeScriptedProviderAdapter({
@@ -187,6 +192,8 @@ it.live(
                 cwd: tempDir,
                 capabilities: ClaudeProviderCapabilities,
                 turns,
+                onInterrupt: ({ providerThread }) =>
+                  Deferred.succeed(providerStop, providerThread.appThreadId).pipe(Effect.asVoid),
               }),
             ),
             providerRegistry: ProviderRegistryMock.layer([
@@ -217,7 +224,10 @@ it.live(
           descriptorOf("env-native", "Work"),
           // Include the same discovery middleware as both production transports.
           Layer.mergeAll(
-            McpHttpServer.layerProjectRegistration.pipe(Layer.provide(Layer.succeedContext(graph))),
+            McpHttpServer.layerProjectRegistration.pipe(
+              Layer.provide(McpLaunchReceipts.layer),
+              Layer.provide(Layer.succeedContext(graph)),
+            ),
             McpHttpServer.layerToolSearch,
             McpHttpServer.toolkitRegistration(
               ProbeToolkit,
@@ -498,9 +508,15 @@ it.live(
         consentQueue = ["valid", "valid"];
         expect((yield* launch("acknowledged")).status).toBe(200);
         consentQueue = ["valid", "revoked"];
-        expect((yield* launch("revoked")).status).toBe(403);
+        expect((yield* launch("acknowledged")).status).toBe(403);
+        consentQueue = ["valid", "revoked"];
+        const revoked = yield* launch("revoked");
+        expect(revoked.status).toBe(403);
+        expect(yield* revoked.text).toBe("");
         consentQueue = ["valid", "503"];
-        expect((yield* launch("unresponsive")).status).toBe(503);
+        const unresponsive = yield* launch("unresponsive");
+        expect(unresponsive.status).toBe(503);
+        expect(yield* unresponsive.json).toEqual({ error: "desktop_connector_unresponsive" });
         expect((yield* launchedRuns(3)).slice(1).map(([, status]) => status)).toEqual([
           "interrupted",
           "interrupted",
@@ -514,6 +530,8 @@ it.live(
         yield* Effect.promise(() => hung);
         yield* Fiber.interrupt(abandoned);
         yield* awaitRuns("run.updated", "interrupted", 3);
+        // Exercise pre-start interruption without racing the worker against the loopback socket.
+        yield* EffectWorker.runDaemon.pipe(Effect.provideContext(graph), Effect.forkScoped);
         yield* awaitRuns("provider-turn.updated", "running", 1);
         const relayRuns = yield* launchedRuns(4);
         expect(relayRuns.map(([, status]) => status)).toEqual([
@@ -523,6 +541,52 @@ it.live(
           "interrupted",
         ]);
         expect(turns.map(({ turn }) => turn.threadId)).toEqual([relayRuns[0]![0]]);
+        // The HTTP request can end while launch is still reading its committed projection.
+        const threads = Context.get(graph, ThreadManagement.ThreadManagementService);
+        const projection = threads.getThreadProjection;
+        const committed = yield* Deferred.make<Fiber.Fiber<unknown, unknown>>();
+        const release = yield* Deferred.make<void>();
+        vi.spyOn(threads, "getThreadProjection").mockImplementationOnce((id) =>
+          projection(id).pipe(
+            Effect.tap(() =>
+              Effect.withFiber((fiber) =>
+                Deferred.succeed(committed, fiber).pipe(Effect.andThen(Deferred.await(release))),
+              ),
+            ),
+          ),
+        );
+        const stop = vi.spyOn(threads, "interruptThread");
+        consentQueue = ["valid"];
+        const lost = yield* launch("during-commit").pipe(Effect.forkChild);
+        const handler = yield* Deferred.await(committed);
+        const interrupt = handler.interruptUnsafe.bind(handler);
+        vi.spyOn(handler, "interruptUnsafe").mockImplementationOnce((...args) => {
+          interrupt(...args);
+          Deferred.doneUnsafe(release, Effect.void);
+        });
+        const [lostId] = (yield* launchedRuns(5))[4]!;
+        yield* orchestrator.streamDomainEventsFrom(0).pipe(
+          Stream.filter(
+            (event) =>
+              event.threadId === lostId &&
+              event.type === "provider-turn.updated" &&
+              event.payload.status === "running",
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+        yield* Fiber.interrupt(lost);
+        yield* Fiber.await(handler);
+        const lostRun = yield* orchestrator.getThreadProjection(lostId);
+        expect(
+          lostRun.turnItems.filter((item) => item.type === "run_interrupt_request"),
+        ).toHaveLength(1);
+        expect(stop).toHaveBeenCalledTimes(1);
+        expect(stop.mock.calls[0]![0]).toMatchObject({
+          threadId: lostId,
+          runId: lostRun.runs[0]!.id,
+        });
+        expect(yield* Deferred.await(providerStop)).toBe(lostId);
         consentQueue = ["valid", "revoked"];
         expect((yield* bound(scheduledToken, binding)).status).toBe(403);
         grant.audience = "owner_dm";
