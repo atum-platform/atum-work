@@ -162,7 +162,8 @@ export function resolveCodexSourceHomePath(input: {
  */
 export const prepareUnattendedCodexHome = Effect.fn("CodexHomeLayout.prepareUnattendedCodexHome")(
   function* (input: {
-    readonly sourceHomePath: string;
+    /** Null creates an empty personal home without any source auth or keyring access. */
+    readonly sourceHomePath: string | null;
     readonly runtimeTempRoot: string;
     readonly readKeyringSecret?: (entry: {
       readonly service: string;
@@ -261,12 +262,22 @@ export const prepareUnattendedCodexHome = Effect.fn("CodexHomeLayout.prepareUnat
       yield* fileSystem.chmod(codexHome, 0o700);
     }
 
-    const sourceAuthPath = path.join(input.sourceHomePath, "auth.json");
+    const { sourceHomePath } = input;
+    if (sourceHomePath === null) {
+      yield* fileSystem.writeFileString(
+        path.join(codexHome, "config.toml"),
+        'cli_auth_credentials_store = "file"\nforced_login_method = "chatgpt"\n',
+        { flag: "wx", mode: 0o600 },
+      );
+      return codexHome;
+    }
+
+    const sourceAuthPath = path.join(sourceHomePath, "auth.json");
     const sourceAuthExists = yield* fileSystem
       .exists(sourceAuthPath)
       .pipe(Effect.orElseSucceed(() => false));
     const sourceConfigToml = yield* fileSystem
-      .readFileString(path.join(input.sourceHomePath, "config.toml"))
+      .readFileString(path.join(sourceHomePath, "config.toml"))
       .pipe(Effect.orElseSucceed(() => ""));
     const storeMode = parseCodexCredentialsStoreMode(sourceConfigToml);
 
@@ -276,8 +287,8 @@ export const prepareUnattendedCodexHome = Effect.fn("CodexHomeLayout.prepareUnat
       (storeMode === "keyring" || storeMode === "auto" || !sourceAuthExists)
     ) {
       const canonicalSourceHome = yield* fileSystem
-        .realPath(input.sourceHomePath)
-        .pipe(Effect.orElseSucceed(() => path.resolve(input.sourceHomePath)));
+        .realPath(sourceHomePath)
+        .pipe(Effect.orElseSucceed(() => path.resolve(sourceHomePath)));
       const account = codexAuthKeyringKey(canonicalSourceHome);
       const keyringSecret = yield* readKeyring({
         service: CODEX_AUTH_KEYRING_SERVICE,
@@ -300,7 +311,7 @@ export const prepareUnattendedCodexHome = Effect.fn("CodexHomeLayout.prepareUnat
 
     if (!materializedFromKeyring && sourceAuthExists) {
       for (const name of UNATTENDED_CODEX_AUTH_FILES) {
-        const source = path.join(input.sourceHomePath, name);
+        const source = path.join(sourceHomePath, name);
         const target = path.join(codexHome, name);
         if (!(yield* fileSystem.exists(source).pipe(Effect.orElseSucceed(() => false)))) {
           continue;
