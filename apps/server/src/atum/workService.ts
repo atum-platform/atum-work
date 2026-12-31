@@ -158,31 +158,37 @@ export function writeWorkTrust(baseDir: string, tag: string) {
 export const mainSubject = (baseDir: string) => workServiceLabel(baseDir) + ".main";
 export const isMainSubject = (subject: string) => subject.startsWith(prefix);
 
-export function runtimeDigest(root: string) {
+// The running server checks staged updates too. Yield to its RPC listener on every file read.
+// Traverse in order so we hash the same bytes as the installer with one reusable buffer.
+export async function runtimeDigest(root: string) {
   const hash = NodeCrypto.createHash("sha256");
   const chunk = Buffer.allocUnsafe(1024 * 1024);
-  function visit(dir: string) {
-    for (const name of NodeFS.readdirSync(dir).sort()) {
+  async function visit(dir: string) {
+    for (const name of (await NodeFS.promises.readdir(dir)).sort()) {
       const file = NodePath.join(dir, name);
       const relative = NodePath.relative(root, file);
-      const stat = NodeFS.lstatSync(file);
+      const stat = await NodeFS.promises.lstat(file);
       if (relative === ".install-complete" || relative === ".atum-sha256") {
         if (!stat.isFile()) throw new Error("work-service-marker");
         continue;
       }
-      if (stat.isDirectory()) visit(file);
+      if (stat.isDirectory()) await visit(file);
       else if (stat.isFile()) {
         hash.update(JSON.stringify([relative, stat.mode & 0o111, stat.size]));
-        const fd = NodeFS.openSync(file, "r");
+        const fd = await NodeFS.promises.open(file, "r");
         try {
-          for (let n; (n = NodeFS.readSync(fd, chunk)) > 0;) hash.update(chunk.subarray(0, n));
+          for (;;) {
+            const { bytesRead } = await fd.read(chunk);
+            if (!bytesRead) break;
+            hash.update(chunk.subarray(0, bytesRead));
+          }
         } finally {
-          NodeFS.closeSync(fd);
+          await fd.close();
         }
       } else throw new Error("work-service-runtime-link");
     }
   }
-  visit(root);
+  await visit(root);
   return hash.digest("hex");
 }
 
@@ -192,7 +198,7 @@ function runtimeDir(baseDir: string, version: string) {
   return NodePath.join(baseDir, "runtime", "versions", version);
 }
 
-export function verifyWorkRuntime(baseDir: string, version: string, expected?: string) {
+export async function verifyWorkRuntime(baseDir: string, version: string, expected?: string) {
   const root = runtimeDir(baseDir, version);
   if (NodeFS.realpathSync(root) !== root) throw new Error("work-service-runtime-path");
   for (const name of ["t3", ".atum-sha256", ".install-complete"]) {
@@ -204,7 +210,7 @@ export function verifyWorkRuntime(baseDir: string, version: string, expected?: s
     !digest.test(recorded) ||
     (expected !== undefined && expected !== recorded) ||
     NodeFS.readFileSync(NodePath.join(root, ".install-complete"), "utf8").trim() !== version ||
-    runtimeDigest(root) !== recorded
+    (await runtimeDigest(root)) !== recorded
   )
     throw new Error("work-service-integrity");
 }
@@ -235,14 +241,14 @@ export async function stageWorkRuntime(input: {
   const { baseDir, version, source, expected, preflight } = input;
   const root = runtimeDir(baseDir, version);
   if (NodeFS.existsSync(root)) {
-    verifyWorkRuntime(baseDir, version, expected);
+    await verifyWorkRuntime(baseDir, version, expected);
     return preflight(NodePath.join(root, "t3"));
   }
   if (
     !digest.test(expected) ||
     NodeFS.realpathSync(source) !== source ||
     !NodeFS.lstatSync(NodePath.join(source, "t3")).isFile() ||
-    runtimeDigest(source) !== expected
+    (await runtimeDigest(source)) !== expected
   )
     throw new Error("work-service-bundle-integrity");
   const parent = NodePath.dirname(root);
@@ -251,7 +257,7 @@ export async function stageWorkRuntime(input: {
   try {
     NodeFS.cpSync(source, dir, { recursive: true, mode: NodeFS.constants.COPYFILE_FICLONE });
     NodeFS.chmodSync(dir, 0o700);
-    if (runtimeDigest(dir) !== expected) throw new Error("work-service-copy-integrity");
+    if ((await runtimeDigest(dir)) !== expected) throw new Error("work-service-copy-integrity");
     await preflight(NodePath.join(dir, "t3"));
     NodeFS.writeFileSync(NodePath.join(dir, ".atum-sha256"), expected + "\n", {
       flag: "wx",

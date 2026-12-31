@@ -43,7 +43,8 @@ const HANDOFF_DELAY_MS = 2_000;`,
   replace(
     launcher,
     "    const paths = runtimePaths(this.#baseDir, version);",
-    `    verifyWorkRuntime(this.#baseDir, version);
+    `    await verifyWorkRuntime(this.#baseDir, version);
+    if (this.#stopping) return;
     const paths = runtimePaths(this.#baseDir, version);`,
   );
   replace(

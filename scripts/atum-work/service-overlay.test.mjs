@@ -106,7 +106,7 @@ NodeTest.test(
     NodeFS.mkdirSync(source);
     NodeFS.writeFileSync(NodePath.join(source, "t3"), "fixture", { mode: 0o700 });
     const version = "1.2.3";
-    const expected = runtimeDigest(source);
+    const expected = await runtimeDigest(source);
     const root = NodePath.join(baseDir, "runtime/versions", version);
     let checked = 0;
     const input = {
@@ -132,12 +132,18 @@ NodeTest.test(
     );
     NodeAssert.ok(!NodeFS.existsSync(root));
     NodeFS.symlinkSync(baseDir, NodePath.join(source, "link"));
-    NodeAssert.throws(() => runtimeDigest(source));
+    await NodeAssert.rejects(runtimeDigest(source), /runtime-link/);
     NodeFS.unlinkSync(NodePath.join(source, "link"));
     await stageWorkRuntime(input);
     await stageWorkRuntime(input);
     NodeAssert.equal(checked, 2);
-    verifyWorkRuntime(baseDir, version, expected);
+    // RPC must get a turn while the running service verifies an update. No timing threshold.
+    let responsive = false;
+    setImmediate(() => {
+      responsive = true;
+    });
+    await verifyWorkRuntime(baseDir, version, expected);
+    NodeAssert.ok(responsive);
     NodeFS.appendFileSync(NodePath.join(root, "t3"), "damage");
     await NodeAssert.rejects(stageWorkRuntime(input), /integrity/);
     NodeAssert.equal(checked, 2);
