@@ -121,7 +121,11 @@ function allowance(
     limits.credits.unlimited === false &&
     limits.credits.balance === "0" &&
     valid(limits.primary) &&
-    valid(limits.secondary) &&
+    // Pro reports one weekly window and no secondary. Any other missing window is ambiguous.
+    (valid(limits.secondary) ||
+      (approval.plan === "pro" &&
+        limits.secondary == null &&
+        limits.primary?.windowDurationMins === 10080)) &&
     (!response.rateLimitsByLimitId ||
       canonical(response.rateLimitsByLimitId) === canonical({ codex: limits }))
   );

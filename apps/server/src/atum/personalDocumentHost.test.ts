@@ -183,6 +183,17 @@ const exercise = Effect.fn("PersonalDocumentTest.exercise")(function* (
         { ...usage, rateLimits: { ...usage.rateLimits, credits: { hasCredits: true } } },
       ],
       [
+        "account/rateLimits/read",
+        {
+          ...usage,
+          rateLimits: {
+            ...usage.rateLimits,
+            primary: { ...usage.rateLimits.primary, windowDurationMins: 10080 },
+            secondary: null,
+          },
+        },
+      ],
+      [
         "config/read",
         {
           ...(replies["config/read"] as object),
@@ -393,6 +404,50 @@ it.live("rechecks included allowance after thread creation and never retries", (
 );
 it.live("withholds a response differing only by a missing final newline", () =>
   exercise("wrong-output").pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+it.live("admits Pro on a single weekly window and refuses any other missing window", () =>
+  Effect.gen(function* () {
+    const { layer, scope, base, usage, replies } = yield* makePersonalDocumentTestGraph(
+      { owner, agent },
+      "pro",
+    );
+    const unexpected = () => Effect.die("unexpected authority call");
+    const { primary } = usage.rateLimits;
+    yield* Effect.gen(function* () {
+      const host = yield* makePersonalDocumentHost({
+        ...base,
+        resolve: unexpected,
+        original: unexpected,
+        claim: unexpected,
+        fenceStop: unexpected,
+        unseal: unexpected,
+      });
+      const probe = { challenge, connectionId: base.connectionId };
+      for (const change of [
+        { primary: null },
+        { primary: { usedPercent: primary.usedPercent, resetsAt: primary.resetsAt } },
+        { primary: { ...primary, windowDurationMins: 300 } },
+        { primary: { ...primary, usedPercent: 100 } },
+        { credits: { hasCredits: true, unlimited: false, balance: "1" } },
+        { credits: null },
+        { planType: "plus" },
+      ]) {
+        replies["account/rateLimits/read"] = {
+          ...usage,
+          rateLimits: { ...usage.rateLimits, ...change },
+        };
+        yield* host.probe(probe).pipe(Effect.flip);
+      }
+      replies["account/rateLimits/read"] = { ...usage, ordinaryUsageAllowed: false };
+      yield* host.probe(probe).pipe(Effect.flip);
+      replies["account/rateLimits/read"] = usage;
+      assert.equal((yield* host.probe(probe)).host.environmentId, scope.environmentId);
+    }).pipe(
+      Effect.provide(layer),
+      Effect.provideService(McpInvocationContext, scope),
+      Effect.scoped,
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
 it.live("accepts late binding and a fresh probe during each claim in one disposable graph", () =>

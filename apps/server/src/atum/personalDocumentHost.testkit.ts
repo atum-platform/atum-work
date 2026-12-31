@@ -58,7 +58,7 @@ type FixtureOptions = { owner: string; agent: string; hold?: boolean } & {
 
 export const makePersonalDocumentTestGraph = Effect.fn("PersonalDocumentTest.graph")(function* (
   { owner, agent }: Pick<FixtureOptions, "owner" | "agent">,
-  scenario: "stop" | "lost" | "complete" | "revoke" | "wrong-output" | "fixture",
+  scenario: "stop" | "lost" | "complete" | "revoke" | "wrong-output" | "fixture" | "pro",
 ) {
   const random = yield* SecureRandom.pipe(Effect.provide(NodeCrypto.layer));
   const connectionId = yield* random.uuidV4();
@@ -74,6 +74,7 @@ export const makePersonalDocumentTestGraph = Effect.fn("PersonalDocumentTest.gra
     Effect.provide(Config.layerTest(directory, directory)),
   );
   const accountId = "disposable-account";
+  const plan = scenario === "pro" ? "pro" : "plus";
   const approval: PersonalCodexApproval = {
     connectionId,
     owner,
@@ -84,7 +85,7 @@ export const makePersonalDocumentTestGraph = Effect.fn("PersonalDocumentTest.gra
     driver: "codex",
     buildSha256: "a".repeat(64),
     version: "0.166.0",
-    plan: "plus",
+    plan,
     permission: "encrypted_owner_dm_document",
     accountIdSha256: companySha256Hex(accountId),
     liveOwnerOnlyRecipient: true,
@@ -118,16 +119,16 @@ export const makePersonalDocumentTestGraph = Effect.fn("PersonalDocumentTest.gra
     ordinaryUsageAllowed: true,
     rateLimits: {
       limitId: "codex",
-      planType: "plus",
-      primary: window,
-      secondary: window,
+      planType: plan,
+      primary: plan === "pro" ? { ...window, windowDurationMins: 10080 } : window,
+      secondary: plan === "pro" ? null : window,
       spendControlReached: false,
       credits: { hasCredits: false, unlimited: false, balance: "0" },
     },
   };
   const login = {
     requiresOpenaiAuth: true,
-    account: { type: "chatgpt", planType: "plus", email: null },
+    account: { type: "chatgpt", planType: plan, email: null },
   };
   const replies: Record<string, unknown> = {
     "config/read": {
