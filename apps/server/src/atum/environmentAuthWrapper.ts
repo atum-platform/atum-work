@@ -7,6 +7,9 @@ import {
   type AuthEnvironmentScope,
   type AuthSessionState,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { workServiceGrants } from "./workServiceTrust.ts";
+import { isMainSubject, isWorkService, mainSubject } from "./workService.ts";
 import { isValidDesktopBootstrapToken } from "@t3tools/shared/desktopBootstrapToken";
 import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
 import * as Clock from "effect/Clock";
@@ -109,8 +112,18 @@ export const wrapEnvironmentAuthForAtum = <E, R>(
 ) => {
   const sessionStoreWrapped = wrapSessionStoreForAtum(SessionStore.layer);
   const makeAuth = Effect.gen(function* () {
-    if ((yield* getActiveCompanyMode) === null) return yield* EnvironmentAuth.make;
     const grants = yield* PairingGrantStore.PairingGrantStore;
+    if ((yield* getActiveCompanyMode) === null) {
+      const { baseDir } = yield* ServerConfig.ServerConfig;
+      const env = yield* HostProcess.Environment;
+      if (!isWorkService(baseDir, env)) return yield* EnvironmentAuth.make;
+      return yield* EnvironmentAuth.make.pipe(
+        Effect.provideService(
+          PairingGrantStore.PairingGrantStore,
+          yield* workServiceGrants(grants, baseDir, env),
+        ),
+      );
+    }
     // Check the actual consumed subject, including grants issued after startup cleanup.
     // A loopback address alone does not authorize a remote pairing grant.
     return yield* EnvironmentAuth.make.pipe(
@@ -259,6 +272,13 @@ export const wrapEnvironmentAuthForAtum = <E, R>(
         return Effect.succeed(session);
       };
 
+      const localService = isWorkService(config.baseDir, yield* HostProcess.Environment);
+      if (localService) {
+        // A trial can restore an older database, including credentials revoked since backup.
+        // All clients must obtain a fresh session, including trusted proof keys.
+        yield* sessions.revokeAllExcept(DESKTOP_BOOTSTRAP_LOOPBACK_SESSION_ID);
+      }
+
       // Startup cleanup: revoke disallowed remote clients in company mode and unbound desktop peers.
       if (companyModeActive !== null) {
         const activeSessions = (yield* sessions.listActive()).filter(
@@ -301,9 +321,10 @@ export const wrapEnvironmentAuthForAtum = <E, R>(
           }
           const sessionOpt = yield* base.authenticateHttpRequest(request).pipe(
             Effect.flatMap((session) =>
-              assertCompanySessionAllowed(session).pipe(
-                Effect.andThen(gateDesktopPeer(session, request, "http")),
-              ),
+              (isMainSubject(session.subject)
+                ? Effect.fail(new EnvironmentAuth.ServerAuthInvalidCredentialError({}))
+                : assertCompanySessionAllowed(session)
+              ).pipe(Effect.andThen(gateDesktopPeer(session, request, "http"))),
             ),
             Effect.asSome,
             Effect.catchIf(EnvironmentAuth.isServerAuthCredentialError, () => Effect.succeedNone),
@@ -335,6 +356,25 @@ export const wrapEnvironmentAuthForAtum = <E, R>(
                   tryLoopbackBootstrap(request, allowLoopback, error),
               }),
             );
+            if (
+              isMainSubject(session.subject) ||
+              (session.subject === DESKTOP_BOOTSTRAP_LOOPBACK_SUBJECT &&
+                session.sessionId !== DESKTOP_BOOTSTRAP_LOOPBACK_SESSION_ID)
+            ) {
+              if (
+                !localService ||
+                companyModeActive !== null ||
+                !allowLoopback ||
+                !isDirectLoopbackRequest(request) ||
+                session.method !== "bearer-access-token" ||
+                session.subject !== mainSubject(config.baseDir) ||
+                session.scopes.length !== DESKTOP_BOOTSTRAP_LOOPBACK_SCOPES.length ||
+                !DESKTOP_BOOTSTRAP_LOOPBACK_SCOPES.every((scope) => session.scopes.includes(scope))
+              ) {
+                return yield* new EnvironmentAuth.ServerAuthInvalidCredentialError({});
+              }
+              return { ...session, subject: DESKTOP_BOOTSTRAP_LOOPBACK_SUBJECT };
+            }
             yield* assertCompanySessionAllowed(session);
             return yield* gateDesktopPeer(session, request, "http");
           },
@@ -354,6 +394,8 @@ export const wrapEnvironmentAuthForAtum = <E, R>(
                 tryLoopbackBootstrap(request, allowLoopback, error),
             }),
           );
+          if (isMainSubject(session.subject))
+            return yield* new EnvironmentAuth.ServerAuthInvalidCredentialError({});
           if (companyModeActive !== null && !isCompanyHostSessionSubject(session.subject)) {
             return yield* new EnvironmentAuth.ServerAuthInvalidCredentialError({
               diagnostic: "Remote client WebSocket sessions are not accepted in company mode.",
@@ -434,7 +476,9 @@ export const wrapEnvironmentAuthForAtum = <E, R>(
                 managedPolicy,
                 "so this server cannot issue T3 Connect client credentials in company mode",
               )
-            : base.issueConnectCredential(input),
+            : base.issueConnectCredential(
+                localService ? { ...input, requireApproval: true } : input,
+              ),
         approveConnectDevice: Effect.fn("EnvironmentAuth.atum.approveConnectDevice")(
           function* (pairingLinkId) {
             return companyModeActive !== null

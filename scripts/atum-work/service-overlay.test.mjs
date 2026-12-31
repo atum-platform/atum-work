@@ -1,0 +1,189 @@
+import * as NodeAssert from "node:assert/strict";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as NodeTest from "node:test";
+import { planBrand, readBrandMap } from "./brand.mjs";
+import { planWorkService } from "./service-overlay.mjs";
+import {
+  assertRepairVersion,
+  assertWorkHome,
+  bundledWorkRuntime,
+  isWorkService,
+  runtimeDigest,
+  stageWorkRuntime,
+  verifyWorkRuntime,
+  workServiceLabel,
+  workReconnectIdentity,
+  workSelection,
+} from "../../apps/server/src/atum/workService.ts";
+
+function fixture(t) {
+  const home = NodeFS.realpathSync(
+    NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "work-overlay-")),
+  );
+  t.after(() => NodeFS.rmSync(home, { recursive: true, force: true }));
+  const baseDir = NodePath.join(
+    home,
+    "Library/Application Support/Atum/WorkServices",
+    "a".repeat(64),
+  );
+  NodeFS.mkdirSync(baseDir, { recursive: true, mode: 0o700 });
+  const env = {
+    HOME: home,
+    T3CODE_HOME: baseDir,
+    T3_BOOT_SERVICE_UNIT: workServiceLabel(baseDir) + ".plist",
+  };
+  return { home, baseDir, env };
+}
+NodeTest.test(
+  "archive overlay composes with the exact brand map and renders native per-profile launchd units",
+  async (t) => {
+    const repo = NodePath.resolve(import.meta.dirname, "../..");
+    const writes = planBrand(repo, readBrandMap(NodePath.join(repo, "atum-work/brand.json")));
+    planWorkService(repo, writes);
+    NodeAssert.throws(() => planWorkService(repo, writes), /anchor changed/);
+    const { home, baseDir, env } = fixture(t);
+    const old = process.env.T3CODE_HOME;
+    t.after(() => {
+      if (old === undefined) delete process.env.T3CODE_HOME;
+      else process.env.T3CODE_HOME = old;
+    });
+    process.env.T3CODE_HOME = baseDir;
+    await import("./service-source.mjs");
+    const boot = await import("../../apps/server/src/cloud/bootService.ts");
+    const plist = boot.renderBootServicePlist(
+      {
+        program: [NodePath.join(baseDir, "runtime/launcher/t3"), "__service-launcher"],
+        baseDir,
+        logPath: NodePath.join(home, "log"),
+      },
+      { homeDir: home, environmentPath: "/usr/bin:/bin" },
+    );
+    NodeAssert.equal(boot.BOOT_SERVICE_PLIST_FILE, env.T3_BOOT_SERVICE_UNIT);
+    for (const value of [
+      workServiceLabel(baseDir),
+      env.T3_BOOT_SERVICE_UNIT,
+      baseDir,
+      "127.0.0.1",
+      home,
+    ])
+      NodeAssert.ok(plist.includes("<string>" + value + "</string>"));
+    NodeAssert.ok(!plist.includes("com.t3tools"));
+    NodeAssert.ok(
+      !writes
+        .get(NodePath.join(repo, "apps/server/src/cloud/bootService.ts"))
+        .after.includes("ensurePinnedRuntimeInstalled("),
+    );
+  },
+);
+NodeTest.test(
+  "stock, mismatched, unmanaged, company, symlink and public homes cannot claim Work identity",
+  (t) => {
+    const { baseDir, env } = fixture(t);
+    NodeAssert.ok(isWorkService(baseDir, env));
+    NodeAssert.ok(!isWorkService("/stock", {}));
+    NodeAssert.throws(() => isWorkService(baseDir, {}));
+    for (const unit of [
+      "com.t3tools.t3code.service.plist",
+      workServiceLabel(baseDir + "b") + ".plist",
+    ])
+      NodeAssert.throws(() => isWorkService(baseDir, { ...env, T3_BOOT_SERVICE_UNIT: unit }));
+    NodeAssert.throws(() => assertWorkHome(baseDir, { ...env, ATUM_COMPANY_MODE: "1" }));
+    NodeFS.chmodSync(baseDir, 0o755);
+    NodeAssert.throws(() => assertWorkHome(baseDir, env));
+    NodeFS.chmodSync(baseDir, 0o700);
+    NodeFS.symlinkSync(env.HOME, NodePath.join(baseDir, "runtime"));
+    NodeAssert.throws(() => assertWorkHome(baseDir, env));
+    NodeAssert.throws(() => bundledWorkRuntime("1.0.0"));
+  },
+);
+NodeTest.test(
+  "only publish preflighted immutable local versions and never repair around the launcher",
+  async (t) => {
+    const { home, baseDir } = fixture(t);
+    const source = NodePath.join(home, "runtime");
+    NodeFS.mkdirSync(source);
+    NodeFS.writeFileSync(NodePath.join(source, "t3"), "fixture", { mode: 0o700 });
+    const version = "1.2.3";
+    const expected = runtimeDigest(source);
+    const root = NodePath.join(baseDir, "runtime/versions", version);
+    let checked = 0;
+    const input = {
+      baseDir,
+      source,
+      expected,
+      version,
+      preflight: async (entry) => {
+        checked++;
+        NodeAssert.equal(NodeFS.readFileSync(entry, "utf8"), "fixture");
+      },
+    };
+    await NodeAssert.rejects(stageWorkRuntime({ ...input, version: "../bad" }));
+    await NodeAssert.rejects(stageWorkRuntime({ ...input, expected: "a".repeat(64) }));
+    await NodeAssert.rejects(
+      stageWorkRuntime({
+        ...input,
+        preflight: async () => {
+          throw new Error("blocked");
+        },
+      }),
+      /blocked/,
+    );
+    NodeAssert.ok(!NodeFS.existsSync(root));
+    NodeFS.symlinkSync(baseDir, NodePath.join(source, "link"));
+    NodeAssert.throws(() => runtimeDigest(source));
+    NodeFS.unlinkSync(NodePath.join(source, "link"));
+    await stageWorkRuntime(input);
+    await stageWorkRuntime(input);
+    NodeAssert.equal(checked, 2);
+    verifyWorkRuntime(baseDir, version, expected);
+    NodeFS.appendFileSync(NodePath.join(root, "t3"), "damage");
+    await NodeAssert.rejects(stageWorkRuntime(input), /integrity/);
+    NodeAssert.equal(checked, 2);
+    const state = NodePath.join(baseDir, "runtime/service-state.json");
+    NodeFS.writeFileSync(state, JSON.stringify({ protocol: 4, activeVersion: version }));
+    assertRepairVersion(baseDir, version);
+    NodeAssert.throws(() => assertRepairVersion(baseDir, "1.2.4"));
+    NodeFS.writeFileSync(state, "{}");
+    NodeAssert.throws(() => assertRepairVersion(baseDir, version));
+  },
+);
+
+NodeTest.test(
+  "legacy, missing, mismatched and foreign selections cannot authorize reconnect",
+  (t) => {
+    const { baseDir, env } = fixture(t);
+    const dir = NodePath.join(baseDir, "runtime");
+    NodeFS.mkdirSync(dir);
+    const file = NodePath.join(dir, "service-state.json");
+    NodeAssert.throws(() => workSelection(baseDir));
+    const activeVersion = "1.2.3";
+    for (const state of [
+      { protocol: 3, activeVersion },
+      {
+        protocol: 4,
+        activeVersion,
+        update: {
+          id: "../../unsafe",
+          fromVersion: activeVersion,
+          targetVersion: "1.2.4",
+          status: "pending",
+          dbPath: "/foreign",
+        },
+      },
+    ]) {
+      NodeFS.writeFileSync(file, JSON.stringify(state));
+      NodeAssert.throws(() => workSelection(baseDir));
+    }
+    NodeFS.writeFileSync(file, JSON.stringify({ protocol: 4, activeVersion }));
+    NodeAssert.equal(workReconnectIdentity(baseDir, env), undefined);
+    NodeAssert.equal(
+      workReconnectIdentity(baseDir, {
+        ...env,
+        T3_SERVICE_LAUNCHER_CONTEXT: JSON.stringify({ protocol: 4, childVersion: "1.2.4" }),
+      }),
+      undefined,
+    );
+  },
+);

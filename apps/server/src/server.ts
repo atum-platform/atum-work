@@ -289,7 +289,8 @@ import {
 } from "./cloud/managedTunnelStartup.ts";
 import * as CloudCliTokenManager from "./cloud/CliTokenManager.ts";
 import * as CloudCliState from "./cloud/CliState.ts";
-import * as ServerSelfUpdate from "./cloud/selfUpdate.ts";
+import { layerWorkServiceUpdate } from "./atum/workServiceUpdate.ts";
+import { isWorkService } from "./atum/workService.ts";
 import * as DesktopAppUpdate from "./desktopUpdate/DesktopAppUpdate.ts";
 import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
 import * as ProcessDiagnostics from "./diagnostics/ProcessDiagnostics.ts";
@@ -1229,7 +1230,7 @@ const layerMakeRoutes = Layer.mergeAll(
   ),
   Layer.provide(layerServerSettings),
   Layer.provide(PreviewAutomationBroker.layer),
-  Layer.provide(ServerSelfUpdate.layer.pipe(Layer.provide(layerDesktopAppUpdate))),
+  Layer.provide(layerWorkServiceUpdate.pipe(Layer.provide(layerDesktopAppUpdate))),
   Layer.provide(ProviderMaintenanceRunner.layer),
   Layer.provide(Layer.merge(layerCommandReadiness, layerCompanyRemoteSurfaceMiddleware)),
   Layer.provide(layerWorkBrowserApiCors),
@@ -1239,6 +1240,20 @@ const layerMakeRoutes = Layer.mergeAll(
 const layerMakeServer = Layer.unwrap(
   Effect.gen(function* () {
     const config = yield* ServerConfig.ServerConfig;
+    if (isWorkService(config.baseDir, yield* HostProcess.Environment)) {
+      const launcher = yield* ServiceLauncherClient.resolveServiceLauncherMode();
+      if (
+        !launcher.managed ||
+        config.mode !== "web" ||
+        config.host !== "127.0.0.1" ||
+        config.tailscaleServeEnabled ||
+        config.devUrl ||
+        config.devAuthToken ||
+        config.desktopBootstrapToken ||
+        config.desktopBootstrapSecret
+      )
+        return yield* Effect.die("work-service-local-only");
+    }
     // Before anything opens the database: one server per T3 home.
     const ownership = yield* ServerOwnership.acquireServerOwnership(config.serverRuntimeStatePath);
     const activation = yield* Deferred.make<void>();
