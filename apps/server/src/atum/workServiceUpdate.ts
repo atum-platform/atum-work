@@ -41,7 +41,10 @@ export const layerWorkServiceUpdate = Layer.unwrap(
           managedUpdateMirror(document)
         )
           return yield* denied();
-        yield* Effect.try({ try: () => verifyWorkRuntime(baseDir, targetVersion), catch: denied });
+        yield* Effect.tryPromise({
+          try: () => verifyWorkRuntime(baseDir, targetVersion),
+          catch: denied,
+        });
         yield* runStagedServicePreflight({
           runner,
           runtime: pinnedRuntimePaths(path, baseDir, targetVersion, "darwin"),

@@ -63,15 +63,47 @@ vp exec effect-tsgo vp check apps/server/src/atum/workService*.ts apps/server/sr
 
 All 19 Node tests and 93 tests in five focused server suites passed locally. The focused 12-file check passed formatting, lint and type checks. The sandboxed source proof above passed through failed-trial recovery and data retention during this change. The standard hosted verification job now includes the overlay and reconnect tests. Hosted execution and device-level acceptance are outstanding.
 
+## Keeping the server responsive during an update
+
+The running server checks the proposed local bundle before the launcher
+accepts a trial. A synchronous read of the whole runtime can stall the RPC
+connection through its heartbeat interval. Digest traversal now awaits
+filesystem operations in the same sorted order, sharing a single 1 MiB buffer.
+It checks the same files, executable bits, lengths and bytes. Installation,
+preflight and child launch all await the result. A launcher that is stopping
+during verification must leave the child stopped.
+
+On an arm64 test Mac, a 25 ms timer measured the longest gap during one
+verification of a 4,006-file bundle. On internal storage the gap went from
+1,163 to 38 ms. On a busy external volume it went from 6,561 to 30 ms.
+The latter read took 8,155 ms in total, up from 6,537 ms. These are individual
+samples of the digest routine. They exclude copying and starting the service.
+Both returned the same pinned digest. The service overlay test also checks
+that another event loop turn can run before verification finishes.
+
+Run `node --test scripts/atum-work/service-overlay.test.mjs apps/server/scripts/work-service-trust.test.mjs`
+and the source proof above for integrity, ownership, session revocation and
+failed-trial recovery. Run the packaged exercise below before distribution.
+
 ## Packaged acceptance on a disposable Mac only
 
 Use a logged-in isolated GUI test user on an offline Apple silicon Mac with Node 26.14.0 and this checkout's dependencies. Provide two independently reviewed Work-enabled bundles with increasing stable versions and their trusted final tree hashes. No installed application is needed. The digest helper hashes sorted regular file paths, executable bits, sizes and bytes, excluding only root installer markers. At release time calculate it after signing, separately from the archive SHA-256.
 
 ```sh
-node --input-type=module -e 'import {runtimeDigest} from "./apps/server/src/atum/workService.ts"; console.log(runtimeDigest(process.argv[1]))' "$APP/Contents/Resources/work-runtime"
+node --input-type=module -e 'import {runtimeDigest} from "./apps/server/src/atum/workService.ts"; console.log(await runtimeDigest(process.argv[1]))' "$APP/Contents/Resources/work-runtime"
 ```
 
-With the six inputs supplied by the release operator, run from the repository root.
+For a direct launcher check, supply the same six bundle inputs below, omit
+`ATUM_PROOF_LAUNCHD` and run
+`node apps/server/scripts/verify-work-service.mjs --packaged`.
+This starts the real packaged launcher as a child in a temporary profile
+without registering a login job. It checks a failed trial and a successful
+upgrade, reports setup and restart times, and removes its profile on exit.
+The fixture uses a local model double. A direct run cannot establish login,
+repair or KeepAlive behavior.
+
+For the full launchd acceptance run, supply the six release inputs from
+the repository root.
 
 ```sh
 ATUM_PROOF_LAUNCHD=disposable-mac \

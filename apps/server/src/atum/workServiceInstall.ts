@@ -24,11 +24,11 @@ export const ensureBundledRuntime: typeof ensurePinnedRuntimeInstalled = Effect.
 )(function* (input: Parameters<typeof ensurePinnedRuntimeInstalled>[0]) {
   const { baseDir, version, path, platform } = input;
   const runtime = pinnedRuntimePaths(path, baseDir, version, platform);
-  yield* Effect.try({
-    try: () => {
+  yield* Effect.tryPromise({
+    try: async () => {
       assertWorkHome(baseDir);
       assertRepairVersion(baseDir, version);
-      verifyWorkRuntime(baseDir, version, bundledWorkRuntime(version).expected);
+      await verifyWorkRuntime(baseDir, version, bundledWorkRuntime(version).expected);
     },
     catch: (cause) => new PinnedRuntimeInstallError({ step: "work-service-install", cause }),
   });

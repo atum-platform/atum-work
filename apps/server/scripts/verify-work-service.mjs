@@ -24,7 +24,9 @@ import {
 import { isServerOwnershipHeld } from "../src/serverOwnership.ts";
 import manifest from "../package.json" with { type: "json" };
 
-const launchd = process.env.ATUM_PROOF_LAUNCHD === "disposable-mac";
+const directBundle = process.argv.includes("--packaged");
+const launchd = !directBundle && process.env.ATUM_PROOF_LAUNCHD === "disposable-mac";
+const bundled = launchd || directBundle;
 const home = NodeFS.realpathSync(
   NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "atum-work-proof-")),
 );
@@ -353,7 +355,7 @@ async function source() {
     baseDir: base,
     version,
     source: bundle,
-    expected: runtimeDigest(bundle),
+    expected: await runtimeDigest(bundle),
     preflight: async (file) => {
       const result = JSON.parse(
         NodeChildProcess.execFileSync(
@@ -372,10 +374,8 @@ async function source() {
     },
   });
   cli = NodePath.join(base, "runtime/versions", version, "t3");
-  NodeFS.mkdirSync(NodePath.join(base, "runtime/launcher"), { mode: 0o700 });
-  NodeFS.writeFileSync(state, JSON.stringify({ protocol: 4, activeVersion: version }));
 }
-function packaged(id) {
+async function packaged(id) {
   const pin = (key) => process.env["ATUM_PROOF_" + id + "_" + key];
   const app = pin("APP");
   NodeAssert.ok(
@@ -389,7 +389,7 @@ function packaged(id) {
   const entry = NodePath.join(dir, "t3");
   NodeAssert.equal(NodeFS.realpathSync(entry), entry);
   const sha = pin("SHA256");
-  NodeAssert.equal(runtimeDigest(dir), sha);
+  NodeAssert.equal(await runtimeDigest(dir), sha);
   const pinned = pin("VERSION");
   NodeAssert.ok(/^\d+\.\d+\.\d+$/.test(pinned));
   const variables = { ATUM_WORK_RUNTIME_VERSION: pinned, ATUM_WORK_RUNTIME_SHA256: sha };
@@ -411,7 +411,7 @@ function packaged(id) {
 async function trial(info, token) {
   const original = version;
   const candidate = "0.1.99";
-  if (launchd) packaged("V2");
+  if (bundled) await packaged("V2");
   else {
     // A test double accepts the real preflight invocation and dies before opening the DB.
     version = candidate;
@@ -427,7 +427,7 @@ async function trial(info, token) {
     await stageWorkRuntime({
       baseDir: base,
       source: dir,
-      expected: runtimeDigest(dir),
+      expected: await runtimeDigest(dir),
       version,
       preflight: async (file) =>
         NodeAssert.equal(
@@ -450,7 +450,7 @@ async function trial(info, token) {
   NodeAssert.equal(NodeFS.realpathSync(entry), entry);
   NodeAssert.equal(NodeFS.statSync(entry).nlink, 1);
   const mode = NodeFS.statSync(entry).mode & 0o777;
-  if (launchd) NodeFS.chmodSync(entry, 0o600);
+  if (bundled) NodeFS.chmodSync(entry, 0o600);
   version = original;
   const outcome = (id, status) =>
     sleepUntil(status, () => {
@@ -461,35 +461,49 @@ async function trial(info, token) {
         record.activeVersion === version
       );
     });
-  await outcome(id, launchd ? "failed" : "rolled-back");
+  await outcome(id, bundled ? "failed" : "rolled-back");
   NodeAssert.match(read(state).update.reason, /^candidate-(start-failed|exited:7)$/);
   const restored = await ready(info);
   NodeAssert.equal((await request(restored, token, "/api/auth/sessions")).status, 401);
   const fresh = await pair(restored);
   await history(restored, fresh);
   console.log("PASS failed trial, database rollback, credential reset and history");
-  if (!launchd) return;
+  if (!bundled) return;
   NodeFS.chmodSync(entry, mode);
   version = targetVersion;
   await outcome(await update(restored, fresh), "committed");
   const committed = await ready(restored);
   NodeAssert.equal((await request(committed, fresh, "/api/auth/sessions")).status, 401);
   await history(committed, await pair(committed));
-  NodeAssert.ok(run("service", "status", "--base-dir", base).includes("installed · t3@" + version));
+  if (launchd) {
+    NodeAssert.ok(
+      run("service", "status", "--base-dir", base).includes("installed · t3@" + version),
+    );
+  }
   console.log("PASS packaged trial commit, launcher and history");
 }
 try {
+  const started = performance.now();
   setup();
+  if (bundled) await packaged("V1");
+  else await source();
   if (launchd) {
-    packaged("V1");
     NodeAssert.ok(!NodeFS.existsSync(unit));
     NodeAssert.throws(() =>
       NodeChildProcess.execFileSync("/bin/launchctl", ["print", target], opts),
     );
-  } else await source();
+  } else {
+    NodeFS.mkdirSync(NodePath.join(base, "runtime/launcher"), { mode: 0o700 });
+    NodeFS.writeFileSync(state, JSON.stringify({ protocol: 4, activeVersion: version }), {
+      flag: "wx",
+    });
+  }
   start();
   const first = await ready();
-  console.log("PASS native launcher ownership");
+  console.log(
+    "PASS native launcher ownership, setup to ready (ms)",
+    Math.round(performance.now() - started),
+  );
   const ui = await prove(first);
   let previous = first;
   if (launchd) {
@@ -506,8 +520,10 @@ try {
   }
   const unused = auth("pairing", "create", "--ttl", "2m").credential;
   await stop();
+  const restart = performance.now();
   start();
   const second = await ready(previous);
+  console.log("Restart to ready (ms)", Math.round(performance.now() - restart));
   NodeAssert.equal((await request(second, ui, "/api/auth/sessions")).status, 401);
   NodeAssert.ok(!(await exchange(second, unused)).ok);
   const secondUi = await pair(second);

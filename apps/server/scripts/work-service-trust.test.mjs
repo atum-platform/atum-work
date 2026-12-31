@@ -164,7 +164,7 @@ NodeTest.test(
       baseDir,
       version,
       source,
-      expected: runtimeDigest(source),
+      expected: await runtimeDigest(source),
       preflight: async () => {},
     });
     const state = { protocol: 4, activeVersion: version, update };
