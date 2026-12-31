@@ -173,6 +173,11 @@ WorkTest.test(
     const writes = planBrand(root, readBrandMap(NodePath.join(root, "atum-work/brand.json")));
     planWorkService(root, writes);
     assertBrandedProviderIdentity(root, writes);
+    const callback = writes.get(
+      NodePath.join(root, "apps/server/src/provider/CodexAuthCallbackPage.ts"),
+    ).after;
+    NodeAssert.ok(callback.includes("<strong>Atum</strong> Work"));
+    NodeAssert.doesNotMatch(callback, /\bT3\b/);
     const providerAfter = writes.get(
       NodePath.join(root, "apps/server/src/provider/CodexProvider.ts"),
     ).after;
