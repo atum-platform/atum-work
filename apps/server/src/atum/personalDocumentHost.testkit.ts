@@ -50,7 +50,7 @@ type Authority = Pick<
   PersonalDocumentConnection,
   "resolve" | "original" | "unseal" | "claim" | "fenceStop"
 >;
-type FixtureOptions = { owner: string; agent: string } & {
+type FixtureOptions = { owner: string; agent: string; hold?: boolean } & {
   [K in keyof Authority]: (
     ...args: Parameters<Authority[K]>
   ) => Promise<Effect.Success<ReturnType<Authority[K]>>>;
@@ -330,8 +330,8 @@ const live =
     Effect.tryPromise({ try: () => callback(input), catch: () => "unavailable" as const });
 
 const openFixture = Effect.fn("PersonalDocumentTest.open")(function* (options: FixtureOptions) {
-  const { base, scope, services, model, readDocument, turnCount } =
-    yield* makePersonalDocumentTestGraph(options, "fixture");
+  const { base, scope, services, model, readDocument, turnCount, started, hasDocument } =
+    yield* makePersonalDocumentTestGraph(options, options.hold ? "stop" : "fixture");
   // Keep the worker and SQLite pool alive across asynchronous and nested calls.
   const { host, keyPem } = yield* Effect.gen(function* () {
     const host = yield* openPersonalDocumentRuntime({
@@ -363,6 +363,8 @@ const openFixture = Effect.fn("PersonalDocumentTest.open")(function* (options: F
     providerBindingSha256: vector.providerBindingSha256,
     model,
     turnCount,
+    waitForStart: () => run(Deferred.await(started).pipe(Effect.timeout("8 seconds"))),
+    hasDocument: call(hasDocument),
     current: () => !lifetime.aborted,
     probe: call(host.probe),
     launch: call(host.launch),

@@ -24,6 +24,8 @@ Read `work.connectionId`, `environmentId`, normalized public `environmentKeyPem`
 
 Await `work.launch(requestId)`, then `work.waitForTerminal(requestId)` for the original native run. Check `work.lookup(requestId)` for a completed receipt before `work.document(requestId)`. Compare `work.readDocument(documentId)` with the expected UTF-8 text and assert `work.turnCount() === 1`. The fixture also exposes `stop` and `reconcile`. The late-binding test verifies both reentrant claims and that `work.current()` becomes false on scope exit. All authority callbacks in this test are in memory. It does not verify an external receiver or publication.
 
+For a Stop exercise, pass `hold: true` to the same fixture. After launch, await `work.waitForStart()` (eight-second timeout), fence the original request and interrupt it. Reconcile the same run, repeat the Stop and check `await work.hasDocument(documentId)` is false and `work.turnCount()` remains one. Only the synthetic adapter pauses. These test helpers create no service or user setting. The focused checks above still passed. A separate disposable receiver test on two Macs recovered the interruption after a lost fence acknowledgement, with one original turn and no file.
+
 ## Verify before enabling
 
 Use [makePersonalDocumentAdapter](../../apps/server/src/atum/personalDocumentDriver.ts) in a disposable scoped Work graph with `layerPersonalDocumentSettings` and the native ID allocator. Both the application and host require explicit opt-in. Return that exact adapter from the connection’s eligibility check. The runtime registers it as the sole instance. Close the scope on replacement. The adapter binds one request UUID and consumes its single dispatch before attempting the write.
