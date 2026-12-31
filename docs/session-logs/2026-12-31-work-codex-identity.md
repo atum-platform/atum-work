@@ -52,3 +52,19 @@ runs on the busy build host also timed out waiting for initial navigation.
 This was a local archive exercise. It did not install a service or contact
 a model. Hosted service lifecycle verification and any product pin remain
 separate.
+
+### Browser verification on the hosted runner
+
+The document history scenario in the twelve-file Chromium group reached
+its 15 second limit on the third editor layout. The file and history
+assertions had already succeeded. Replaying the group on a busy Mac
+showed time spent waiting for editor layout and pointer actions. Splitting
+the scenario or starting the editor import earlier still produced a stall.
+
+Run just this browser group one file at a time. Keep its twelve inputs,
+all assertions, the test deadline and other groups intact. To reproduce,
+run the browser command containing EventRouter from the Work workflow
+under apps/web with Chromium installed. Two serial local runs passed
+64/64 in 95.62 and 86.94 seconds. The history test took 7.073 and 6.336
+seconds. The local cold build allowed 240 seconds for browser connection
+during dependency optimization. Hosted startup settings are unchanged.
