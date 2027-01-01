@@ -1,7 +1,7 @@
 name: Atum Work Mobile Apple Verification
 
 # Public PR verification for the Atum Work iOS brownfield producer on a standard
-# GitHub-hosted macos-26 arm64 runner from a fresh neutral /private/tmp root.
+# GitHub-hosted xcode-27 arm64 runner from a fresh neutral /private/tmp root.
 # Verification only: read-only contents, no signing, no secrets, no caches, no uploads.
 
 on:
@@ -18,13 +18,13 @@ concurrency:
 
 jobs:
   verify-apple-producer:
-    name: Verify Apple brownfield producer (macos-26 arm64)
+    name: Verify Apple brownfield producer (xcode-27 arm64)
     # atum-work is itself a fork. Compare repository IDs to exclude external PRs.
     if: >-
       github.repository == 'atum-platform/atum-work' &&
       github.event.repository.visibility == 'public' &&
       github.event.pull_request.head.repo.id == github.event.repository.id
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 90
     permissions:
       contents: read
@@ -55,7 +55,7 @@ jobs:
           cache: false
           run-install: false
 
-      - name: Stage fresh neutral checkout and verify toolchain
+      - name: Stage fresh neutral checkout and verify Xcode 27.1 toolchain
         shell: bash
         run: |
           set -euo pipefail
@@ -85,10 +85,19 @@ jobs:
           if [ -d "/Applications/Xcode_27.1.app/Contents/Developer" ]; then
             echo "DEVELOPER_DIR=/Applications/Xcode_27.1.app/Contents/Developer" >> "$GITHUB_ENV"
             export DEVELOPER_DIR="/Applications/Xcode_27.1.app/Contents/Developer"
+          elif [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
+            echo "DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer" >> "$GITHUB_ENV"
+            export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
           else
-            echo "::notice::Xcode_27.1.app not installed on macos-26; using default Xcode."
+            echo "::error::Xcode 27.1 is not installed on this runner."
+            exit 1
           fi
-          xcodebuild -version
+          xcode_version="$(xcodebuild -version)"
+          printf '%s\n' "$xcode_version"
+          if ! printf '%s\n' "$xcode_version" | grep -Eq '^Xcode 27\.1(\.|$)'; then
+            echo "::error::Expected Xcode 27.1, got: ${xcode_version%%$'\n'*}"
+            exit 1
+          fi
           xcrun --sdk iphoneos --show-sdk-version
           xcrun --sdk iphoneos --show-sdk-build-version
           swift --version
