@@ -29,6 +29,7 @@ jobs:
     permissions:
       contents: read
     env:
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
       NEUTRAL_ROOT: /private/tmp/atum-work-mobile-${{ github.run_id }}-${{ github.run_attempt }}
       PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
@@ -82,22 +83,8 @@ jobs:
           test "$(node -p process.versions.node)" = "$(node -p "require('./package.json').engines.node")"
           test "$("$vp_pnpm_bin/pnpm" --version)" = "$pnpm_version"
           ls -d /Applications/Xcode*.app
-          if [ -d "/Applications/Xcode_27.1.app/Contents/Developer" ]; then
-            echo "DEVELOPER_DIR=/Applications/Xcode_27.1.app/Contents/Developer" >> "$GITHUB_ENV"
-            export DEVELOPER_DIR="/Applications/Xcode_27.1.app/Contents/Developer"
-          elif [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
-            echo "DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer" >> "$GITHUB_ENV"
-            export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
-          else
-            echo "::error::Xcode 27.1 is not installed on this runner."
-            exit 1
-          fi
-          xcode_version="$(xcodebuild -version)"
-          printf '%s\n' "$xcode_version"
-          if ! printf '%s\n' "$xcode_version" | grep -Eq '^Xcode 27\.1(\.|$)'; then
-            echo "::error::Expected Xcode 27.1, got: ${xcode_version%%$'\n'*}"
-            exit 1
-          fi
+          test -d "$DEVELOPER_DIR"
+          xcodebuild -version | grep -E '^Xcode 27\.1(\.|$)'
           xcrun --sdk iphoneos --show-sdk-version
           xcrun --sdk iphoneos --show-sdk-build-version
           swift --version
