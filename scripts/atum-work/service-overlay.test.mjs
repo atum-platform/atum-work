@@ -5,6 +5,7 @@ import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 import { planBrand, readBrandMap } from "./brand.mjs";
 import { planWorkService } from "./service-overlay.mjs";
+import { compareExactServiceVersions } from "../../apps/server/src/cloud/serviceProtocol.ts";
 import {
   assertRepairVersion,
   assertWorkHome,
@@ -191,5 +192,56 @@ NodeTest.test(
       }),
       undefined,
     );
+  },
+);
+
+NodeTest.test(
+  "hosted archive workflow gates optional two-version launchd proof without weakening defaults",
+  () => {
+    NodeAssert.ok(compareExactServiceVersions("0.1.60", "0.1.17") > 0);
+    NodeAssert.equal(compareExactServiceVersions("0.1.17", "0.1.17"), 0);
+    NodeAssert.ok(compareExactServiceVersions("0.1.17", "0.1.60") < 0);
+
+    const repo = NodePath.resolve(import.meta.dirname, "../..");
+    const workflow = NodeFS.readFileSync(
+      NodePath.join(repo, ".github/workflows/atum-work-archive.yml"),
+      "utf8",
+    );
+    NodeAssert.match(workflow, /^permissions:\n  contents: read$/m);
+    NodeAssert.doesNotMatch(workflow, /secrets\.|contents:\s*write|write-all/);
+    NodeAssert.equal(workflow.match(/^  [a-z0-9_-]+:\n    runs-on:/gm)?.length, 1);
+    NodeAssert.match(
+      workflow,
+      /upgrade_launchd:\n[\s\S]*?type: boolean\n\s+default: false\n\s+required: false/,
+    );
+    NodeAssert.match(
+      workflow,
+      /if: \$\{\{ github\.event_name == 'workflow_dispatch' && inputs\.upgrade_launchd == true \}\}/,
+    );
+    for (const token of [
+      "compareExactServiceVersions",
+      "--disposable-archive",
+      'ATUM_PROOF_HOST:-}" = "github-hosted"',
+      'GITHUB_ACTIONS:-}" = "true"',
+      "runtimeDigest",
+      "ATUM_PROOF_LAUNCHD=disposable-mac",
+      "ATUM_PROOF_V1_APP=",
+      "ATUM_PROOF_V1_VERSION=",
+      "ATUM_PROOF_V1_SHA256=",
+      "ATUM_PROOF_V2_APP=",
+      "ATUM_PROOF_V2_VERSION=",
+      "ATUM_PROOF_V2_SHA256=",
+      "node apps/server/scripts/verify-work-service.mjs",
+      "retention-days: 5",
+    ]) {
+      NodeAssert.ok(workflow.includes(token), `Missing expected workflow guard: ${token}`);
+    }
+    const upload = workflow.split("uses: actions/upload-artifact@")[1] ?? "";
+    NodeAssert.equal(workflow.split("uses: actions/upload-artifact@").length, 2);
+    NodeAssert.ok(upload.includes("name: atum-work-${{ env.WORK_VERSION }}-darwin-arm64"));
+    NodeAssert.ok(!upload.includes("upgrade-v1"));
+    for (const block of workflow.matchAll(/^ {8}run: \|\n((?: {10}.*\n|\n)*)/gm)) {
+      NodeAssert.doesNotMatch(block[1] ?? "", /\$\{\{/);
+    }
   },
 );

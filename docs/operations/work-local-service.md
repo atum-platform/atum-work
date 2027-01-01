@@ -93,6 +93,12 @@ The [smoke script](../../scripts/atum-work/smoke.mjs) hashes the extracted tree 
 
 Only this hosted mode omits the second-version trial. Its digest checks continuity within one build. Publisher verification, offline two-bundle rollback and upgrade, and persistence across a login still need separate acceptance. Keep the six-input proof below for release testing.
 
+### Optional two-version launchd trial in hosted CI
+
+Manual `workflow_dispatch` on [atum-work-archive.yml](../../.github/workflows/atum-work-archive.yml) accepts `upgrade_launchd: true` with strictly increasing stable versions (`version > pin`, for example `pin: v0.1.17` and `version: v0.1.60`). Normal branch pushes and default dispatches keep `upgrade_launchd: false` and the single-archive flow above.
+
+When `upgrade_launchd` is enabled on the hosted macOS runner, the job validates `version > pin` with `compareExactServiceVersions` before building, runs candidate `smoke.mjs` without `--disposable-archive` (retaining archive, brand, addon, browser and Codex probe checks without duplicating a single-archive `launchd` pass), builds the older `pin` version from the same verified checkout into a disposable directory, verifies both archive checksums, signatures, `--version` outputs and `runtimeDigest` tree hashes, and runs `apps/server/scripts/verify-work-service.mjs` in native two-version `launchd` mode (`ATUM_PROOF_LAUNCHD=disposable-mac` with all six `ATUM_PROOF_V{1,2}_*` inputs and an isolated temporary `HOME`). The disposable `pin` build is removed on exit and only the candidate `version` archive and `SHA256SUMS` are uploaded with the same 5-day retention. Because both bundles come from one commit with ad-hoc signing, this exercises native `launchd` upgrade/rollback on macOS 15 but does not replace publisher signing/notarization, cross-revision migration testing or OS login persistence.
+
 Local verification on Node 26.14.0 covered the four overlay tests, the two-script check, YAML and Bash syntax, and seven read-only guard cases covering local, self-hosted, conflicting and unknown modes. No launch agent was registered locally. GUI results must come from the archive job for the exact revision.
 
 ```sh
