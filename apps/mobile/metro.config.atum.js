@@ -5,14 +5,17 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const { createAtumResolveRequest } = require("./src/atum/graftAliases.cjs");
-const { serializeLicenseManifest } = require("./src/atum/paymentHosts.cjs");
+const {
+  loadGraftLicenseEntries,
+  serializeLicenseManifest,
+} = require("./src/atum/paymentHosts.cjs");
 
 // When staged, upstream's config is moved aside so the shim can take its name.
 const upstreamConfigPath = fs.existsSync(path.join(__dirname, "metro.config.upstream.js"))
   ? "./metro.config.upstream.js"
   : "./metro.config.js";
 
-function withAtumGraft(config) {
+async function withAtumGraft(config) {
   // Remove two banned shorthand names, keeping the rest of GitHub's emoji table and its license.
   const aliases = fs
     .readFileSync(
@@ -32,15 +35,20 @@ function withAtumGraft(config) {
   const helperPath = path.join(path.dirname(generated), "navigationHelpers.ts");
   if (!fs.existsSync(helperPath) || fs.readFileSync(helperPath, "utf8") !== helpers)
     fs.writeFileSync(helperPath, helpers);
-  // Upstream has just written its license manifest. Suppress payment-host `sourceUrl`s to `null`
-  // (the contract's optional value) and fail the build if any payment host appears elsewhere.
+  // Upstream has just written its license manifest. Append the graft-only custom notices without
+  // re-walking production dependencies, suppress payment-host `sourceUrl`s to `null`, and fail
+  // the build if any payment host appears elsewhere.
   const licensesSource = path.join(__dirname, ".generated/third-party-licenses/index.js");
   const licensesPrefix = "module.exports = ";
   const upstreamLicenses = fs.readFileSync(licensesSource, "utf8");
   if (!upstreamLicenses.startsWith(licensesPrefix))
     throw new Error("Upstream third-party license manifest format changed");
   const manifest = JSON.parse(upstreamLicenses.slice(licensesPrefix.length).replace(/;\s*$/, ""));
-  const licenseJson = serializeLicenseManifest(manifest);
+  const extraEntries = await loadGraftLicenseEntries(path.resolve(__dirname, "../.."));
+  const licenseJson = serializeLicenseManifest({
+    ...manifest,
+    entries: [...manifest.entries, ...extraEntries],
+  });
   const licensesRoot = path.join(path.dirname(generated), "third-party-licenses");
   fs.mkdirSync(licensesRoot, { recursive: true });
   for (const [file, contents] of [

@@ -40,7 +40,9 @@ export async function verifyNotices(workspaceRoot, expectedGraftSha, decoder) {
   const graftSha256 = sha256(grPath);
   if (expectedGraftSha && graftSha256 !== expectedGraftSha)
     throw new Error("License SHA-256 mismatch.");
-  const { ATUM_PAYMENT_HOST_PATTERN } = require(NodePath.join(mobile, "src/atum/paymentHosts.cjs"));
+  const { ATUM_PAYMENT_HOST_PATTERN, loadGraftLicenseEntries } = require(
+    NodePath.join(mobile, "src/atum/paymentHosts.cjs"),
+  );
   const readMod = (file) => {
     const raw = NodeFS.readFileSync(file, "utf8");
     if (!raw.startsWith("module.exports = "))
@@ -59,19 +61,29 @@ export async function verifyNotices(workspaceRoot, expectedGraftSha, decoder) {
       );
   const up = shared.decodeThirdPartyLicenseManifest(upMod.data);
   const gr = shared.decodeThirdPartyLicenseManifest(grMod.data);
-  if (!up.entries.length || up.entries.length !== gr.entries.length)
-    throw new Error("License entry count mismatch.");
+  const extraEntries = await loadGraftLicenseEntries(workspaceRoot);
+  if (!up.entries.length || !extraEntries.length) throw new Error("Missing license entries.");
   let suppressedUrls = 0;
-  for (let i = 0; i < up.entries.length; i++) {
-    const [u, g] = [up.entries[i], gr.entries[i]];
-    const pay = typeof u.sourceUrl === "string" && ATUM_PAYMENT_HOST_PATTERN.test(u.sourceUrl);
-    if (!NodeUtil.isDeepStrictEqual(pay ? { ...u, sourceUrl: null } : u, g)) {
-      throw new Error(`Notice text or attribution drift at ${u.name}.`);
+  const expected = [
+    ...up.entries.map((u) => {
+      if (typeof u.sourceUrl === "string" && ATUM_PAYMENT_HOST_PATTERN.test(u.sourceUrl)) {
+        suppressedUrls++;
+        return { ...u, sourceUrl: null };
+      }
+      return u;
+    }),
+    ...extraEntries,
+  ];
+  if (gr.entries.length !== expected.length) throw new Error("License entry count mismatch.");
+  for (let i = 0; i < expected.length; i++) {
+    if (!NodeUtil.isDeepStrictEqual(expected[i], gr.entries[i])) {
+      throw new Error(`Notice text or attribution drift at ${expected[i].name}.`);
     }
-    if (pay) suppressedUrls++;
   }
   return {
     entries: gr.entries.length,
+    upstreamEntries: up.entries.length,
+    addedEntries: extraEntries.length,
     suppressedUrls,
     upstreamSha256: sha256(upPath),
     graftSha256,

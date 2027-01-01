@@ -16,7 +16,10 @@ import {
 } from "../../scripts/atum-work/mobile/verify-apple-output.mjs";
 
 const require = NodeModule.createRequire(import.meta.url);
-const { serializeLicenseManifest } = require("../../apps/mobile/src/atum/paymentHosts.cjs");
+const {
+  loadGraftLicenseEntries,
+  serializeLicenseManifest,
+} = require("../../apps/mobile/src/atum/paymentHosts.cjs");
 const sha256 = (s) => NodeCrypto.createHash("sha256").update(s).digest("hex");
 
 function withTmp(fn) {
@@ -43,12 +46,26 @@ NodeTest.test("verifyNotices preserves notice texts and suppresses payment-host 
   withTmp(async (ws) => {
     const up = NodePath.join(ws, "apps/mobile/.generated/third-party-licenses/index.js");
     const gr = NodePath.join(ws, "apps/mobile/.generated/atum/third-party-licenses/index.js");
-    for (const p of [up, gr, NodePath.join(ws, "apps/mobile/src/atum/paymentHosts.cjs")]) {
+    for (const rel of [
+      "apps/mobile/src/atum/paymentHosts.cjs",
+      "scripts/lib/third-party-licenses.ts",
+    ]) {
+      const dst = NodePath.join(ws, rel);
+      NodeFS.mkdirSync(NodePath.dirname(dst), { recursive: true });
+      NodeFS.copyFileSync(new URL(`../../${rel}`, import.meta.url), dst);
+    }
+    for (const p of [up, gr, NodePath.join(ws, "apps/server/src/device/deviceToolVersions.json")]) {
       NodeFS.mkdirSync(NodePath.dirname(p), { recursive: true });
     }
-    NodeFS.copyFileSync(
-      new URL("../../apps/mobile/src/atum/paymentHosts.cjs", import.meta.url),
-      NodePath.join(ws, "apps/mobile/src/atum/paymentHosts.cjs"),
+    NodeFS.writeFileSync(
+      NodePath.join(ws, "apps/server/src/device/deviceToolVersions.json"),
+      "{}\n",
+    );
+    NodeFS.writeFileSync(NodePath.join(ws, "EXTRA-LICENSE"), "MIT Extra\n");
+    const graftConfig = NodePath.join(ws, "third-party-licenses.mobile-graft.config.json");
+    NodeFS.writeFileSync(
+      graftConfig,
+      '{"customNotices":[{"bundles":["mobile"],"license":"MIT","name":"Extra","noticeFile":"EXTRA-LICENSE"}]}\n',
     );
     const manifest = {
       schemaVersion: 1,
@@ -73,19 +90,30 @@ NodeTest.test("verifyNotices preserves notice texts and suppresses payment-host 
         },
       ],
     };
-    const graftJson = serializeLicenseManifest(manifest);
+    const extraEntries = await loadGraftLicenseEntries(ws);
+    const graftJson = serializeLicenseManifest({
+      ...manifest,
+      entries: [...manifest.entries, ...extraEntries],
+    });
     NodeFS.writeFileSync(up, `module.exports = ${JSON.stringify(manifest)};\n`);
     NodeFS.writeFileSync(gr, `module.exports = ${graftJson};\n`);
-    const decoder = {
-      decodeThirdPartyLicenseManifest: (v) => v,
-    };
+    const decoder = { decodeThirdPartyLicenseManifest: (v) => v };
     const res = await verifyNotices(ws, sha256(NodeFS.readFileSync(gr)), decoder);
-    NodeAssert.deepEqual([res.entries, res.suppressedUrls], [2, 1]);
+    NodeAssert.deepEqual(
+      [res.entries, res.upstreamEntries, res.addedEntries, res.suppressedUrls],
+      [3, 2, 1, 1],
+    );
 
     const mutated = JSON.parse(graftJson);
     mutated.entries[1].noticeText = "altered";
     NodeFS.writeFileSync(gr, `module.exports = ${JSON.stringify(mutated)};\n`);
     await NodeAssert.rejects(() => verifyNotices(ws, null, decoder), /Notice text/);
+
+    NodeFS.writeFileSync(gr, `module.exports = ${serializeLicenseManifest(manifest)};\n`);
+    await NodeAssert.rejects(() => verifyNotices(ws, null, decoder), /entry count mismatch/);
+
+    NodeFS.unlinkSync(graftConfig);
+    await NodeAssert.rejects(() => verifyNotices(ws, null, decoder), /ENOENT/);
   }),
 );
 

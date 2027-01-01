@@ -16,6 +16,10 @@ const require = NodeModule.createRequire(import.meta.url);
 const hosts = require("./paymentHosts.cjs") as {
   ATUM_PAYMENT_HOSTS: ReadonlyArray<string>;
   ATUM_PAYMENT_HOST_PATTERN: RegExp;
+  loadGraftLicenseEntries: (
+    workspaceRoot: string,
+    configFile?: string,
+  ) => Promise<ReadonlyArray<ThirdPartyLicenseEntry>>;
   serializeLicenseManifest: (manifest: unknown) => string;
 };
 
@@ -135,21 +139,42 @@ describe("payment hosts", () => {
     expect(entries[0]).toMatchObject(fields);
   });
 
-  it("decodes every upstream notice when Metro has generated the manifest", () => {
-    const file = NodePath.join(projectRoot, ".generated/third-party-licenses/index.js");
-    if (!NodeFS.existsSync(file)) return;
-    const original = decodeThirdPartyLicenseManifest(require(file));
-    const json = hosts.serializeLicenseManifest(original);
-    const { entries } = decodeThirdPartyLicenseManifest(JSON.parse(json));
-    expect(entries.map((entry) => entry.noticeText)).toEqual(
-      original.entries.map((entry) => entry.noticeText),
-    );
+  it("appends real graft custom notices, rejects duplicates, and redacts payment links", async () => {
+    const workspaceRoot = NodePath.resolve(projectRoot, "../..");
+    const extra = await hosts.loadGraftLicenseEntries(workspaceRoot);
+    expect(extra.every((entry) => entry.kind === "custom")).toBe(true);
+    expect(extra.map((entry) => entry.name)).toEqual([
+      "@pierre/trees",
+      "@pierre/vscode-icons",
+      "Lucide Icons",
+      "Phosphor Icons",
+      "remend (C++ port in react-native-enriched-markdown)",
+      "selfh.st/icons (Azure DevOps SVG)",
+      "T3 Code",
+    ]);
+    const json = hosts.serializeLicenseManifest({
+      schemaVersion: 1,
+      entries: [TRANSITIVE_STRIPE_ENTRY, ...extra],
+    });
     expect(hosts.ATUM_PAYMENT_HOST_PATTERN.test(json)).toBe(false);
+    const decoded = decodeThirdPartyLicenseManifest(JSON.parse(json));
+    expect(decoded.entries).toEqual([{ ...TRANSITIVE_STRIPE_ENTRY, sourceUrl: null }, ...extra]);
+    expect(() =>
+      hosts.serializeLicenseManifest({ schemaVersion: 1, entries: [...extra, extra[0]] }),
+    ).toThrow("Duplicate");
   });
 
-  it("keeps payment hosts out of the generated graft when present", () => {
-    const file = NodePath.join(projectRoot, ".generated/atum/third-party-licenses/index.js");
-    if (!NodeFS.existsSync(file)) return;
-    expect(hosts.ATUM_PAYMENT_HOST_PATTERN.test(NodeFS.readFileSync(file, "utf8"))).toBe(false);
+  it("fails when a graft notice references a missing file", async () => {
+    const workspaceRoot = NodePath.resolve(projectRoot, "../..");
+    const badConfig = NodePath.join(scratch, "missing-notice.config.json");
+    NodeFS.writeFileSync(
+      badConfig,
+      JSON.stringify({
+        customNotices: [
+          { bundles: ["mobile"], license: "MIT", name: "Missing", noticeFile: "missing/LICENSE" },
+        ],
+      }),
+    );
+    await expect(hosts.loadGraftLicenseEntries(workspaceRoot, badConfig)).rejects.toThrow(/ENOENT/);
   });
 });
