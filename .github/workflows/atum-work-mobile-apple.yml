@@ -1,0 +1,130 @@
+name: Atum Work Mobile Apple Verification
+
+# Public PR verification for the Atum Work iOS brownfield producer on a standard
+# GitHub-hosted macos-26 arm64 runner from a fresh neutral /private/tmp root.
+# Verification only: read-only contents, no signing, no secrets, no caches, no uploads.
+
+on:
+  pull_request:
+    branches:
+      - release/mobile-work-ios
+
+permissions:
+  contents: read
+
+concurrency:
+  group: atum-work-mobile-apple-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-apple-producer:
+    name: Verify Apple brownfield producer (macos-26 arm64)
+    if: >-
+      github.repository == 'atum-platform/atum-work' &&
+      github.event.repository.visibility == 'public' &&
+      github.event.pull_request.head.repo.full_name == 'atum-platform/atum-work' &&
+      github.event.pull_request.head.repo.fork == false
+    runs-on: macos-26
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      NEUTRAL_ROOT: /private/tmp/atum-work-mobile-${{ github.run_id }}-${{ github.run_attempt }}
+      PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Checkout PR head SHA (submodules off, arm64 terminal libs kept)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 1
+          submodules: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Drop checkout credentials
+        uses: ./.github/actions/drop-checkout-credentials
+
+      - name: Setup Vite+ (pinned Node and pnpm, no cache)
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        env:
+          VP_DOWNLOAD_TIMEOUT: "120"
+        with:
+          node-version-file: package.json
+          cache: false
+          run-install: false
+
+      - name: Stage fresh neutral checkout and verify toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "arm64"
+          neutral_src="$NEUTRAL_ROOT/src"
+          mkdir "$NEUTRAL_ROOT" "$neutral_src"
+          git -C "$neutral_src" init --quiet
+          git -C "$neutral_src" sparse-checkout set --no-cone '/*' '!/.repos/'
+          git -C "$neutral_src" fetch --quiet --depth 1 "$GITHUB_WORKSPACE" "$PR_HEAD_SHA"
+          git -C "$neutral_src" checkout --quiet --detach FETCH_HEAD
+          test "$(cd "$neutral_src" && pwd -P)" = "$neutral_src"
+          test "$(git -C "$neutral_src" rev-parse HEAD)" = "$PR_HEAD_SHA"
+          test -z "$(git -C "$neutral_src" status --porcelain)"
+          test -z "$(git -C "$neutral_src" remote)"
+          status=0
+          git -C "$neutral_src" config --local --get-regexp 'extraheader|includeif' >/dev/null 2>&1 || status=$?
+          test "$status" -eq 1
+          for slice in ios-arm64 ios-arm64-simulator; do
+            test -s "$neutral_src/apps/mobile/modules/t3-terminal/Vendor/libghostty-vt/ghostty-vt.xcframework/$slice/libghostty-vt-fat.a"
+          done
+          vp pm cache dir >/dev/null
+          pnpm_version="$(node -p "require('./package.json').packageManager.split('@').pop()")"
+          vp_pnpm_bin="$HOME/.vite-plus/package_manager/pnpm/$pnpm_version/pnpm/bin"
+          echo "$vp_pnpm_bin" >> "$GITHUB_PATH"
+          test "$(node -p process.versions.node)" = "$(node -p "require('./package.json').engines.node")"
+          test "$("$vp_pnpm_bin/pnpm" --version)" = "$pnpm_version"
+          ls -d /Applications/Xcode*.app
+          if [ -d "/Applications/Xcode_27.1.app/Contents/Developer" ]; then
+            echo "DEVELOPER_DIR=/Applications/Xcode_27.1.app/Contents/Developer" >> "$GITHUB_ENV"
+            export DEVELOPER_DIR="/Applications/Xcode_27.1.app/Contents/Developer"
+          else
+            echo "::notice::Xcode_27.1.app not installed on macos-26; using default Xcode."
+          fi
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun --sdk iphoneos --show-sdk-build-version
+          swift --version
+          pod --version
+          df -h /private/tmp
+
+      - name: Build and verify Apple brownfield package
+        shell: bash
+        env:
+          ATUM_BUILD_HOST: "1"
+        run: |
+          set -euo pipefail
+          neutral_src="$NEUTRAL_ROOT/src"
+          neutral_out="$NEUTRAL_ROOT/out"
+          xcconfig="$NEUTRAL_ROOT/neutral-prefix.xcconfig"
+          host_home="$(cd "$HOME" && pwd -P)"
+          workspace_real="$(cd "$GITHUB_WORKSPACE" && pwd -P)"
+          runner_tmp="$(cd "${RUNNER_TEMP:-/private/tmp}" && pwd -P)"
+          node --test "$neutral_src/.github/scripts/atum-work-apple-output.test.mjs"
+          node "$neutral_src/scripts/atum-work/mobile/verify-module-graph.mjs" --targets-only
+          c_flags="-ffile-prefix-map=${neutral_src}=/src -ffile-prefix-map=${NEUTRAL_ROOT}=/build -ffile-prefix-map=${host_home}=/build-home"
+          s_flags="-file-prefix-map ${neutral_src}=/src -file-prefix-map ${NEUTRAL_ROOT}=/build -file-prefix-map ${host_home}=/build-home -debug-prefix-map ${neutral_src}=/src -debug-prefix-map ${NEUTRAL_ROOT}=/build -debug-prefix-map ${host_home}=/build-home"
+          if [ "$runner_tmp" != "/private/tmp" ] && [ "$runner_tmp" != "$host_home" ]; then
+            c_flags="$c_flags -ffile-prefix-map=${runner_tmp}=/build-tmp"
+            s_flags="$s_flags -file-prefix-map ${runner_tmp}=/build-tmp -debug-prefix-map ${runner_tmp}=/build-tmp"
+          fi
+          printf 'OTHER_CFLAGS = $(inherited) %s\nOTHER_CPLUSPLUSFLAGS = $(inherited) %s\nOTHER_SWIFT_FLAGS = $(inherited) %s\n' \
+            "$c_flags" "$c_flags" "$s_flags" > "$xcconfig"
+          XCODE_XCCONFIG_FILE="$xcconfig" pnpm_config_store_dir="$NEUTRAL_ROOT/pnpm-store" pnpm_config_cache_dir="$NEUTRAL_ROOT/pnpm-cache" \
+            node "$neutral_src/scripts/atum-work/mobile/build-apple.mjs" \
+              --out "$neutral_out" --install-filter --simulator-arm64-only
+          node "$neutral_src/scripts/atum-work/mobile/verify-apple-output.mjs" \
+            --workspace "$neutral_src" --out "$neutral_out" --expected-commit "$PR_HEAD_SHA" \
+            --simulator-arm64-only --forbid-path "$host_home" --forbid-path "$workspace_real" \
+            --forbid-path "/Users/runner" --remapped-root "$NEUTRAL_ROOT"
+          test -z "$(git -C "$neutral_src" status --porcelain)"
+          test -z "$(git -C "$GITHUB_WORKSPACE" status --porcelain)"
+          df -h /private/tmp

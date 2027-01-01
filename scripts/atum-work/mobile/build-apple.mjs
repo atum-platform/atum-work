@@ -227,6 +227,14 @@ function describeFrameworks(artifactsDir, zipDir) {
  */
 export const ARM64_SIMULATOR_XCCONFIG = "EXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64\n";
 
+export function composeSimulatorXcconfig(baseXcconfig) {
+  const base = baseXcconfig?.trim();
+  if (!base) return ARM64_SIMULATOR_XCCONFIG;
+  const resolved = NodeFS.realpathSync(base);
+  if (/[\r\n"]/.test(resolved)) throw new Error("Invalid XCODE_XCCONFIG_FILE path.");
+  return `#include "${resolved}"\n${ARM64_SIMULATOR_XCCONFIG}`;
+}
+
 export function parseArgs(argv) {
   const args = {
     out: null,
@@ -431,7 +439,9 @@ async function build(args) {
         '\nexport SOURCEMAP_FILE="$PROJECT_DIR/atum-$PLATFORM_NAME.map"\n',
       );
       const xcconfig = NodePath.join(args.out, "atum-arm64-simulator.xcconfig");
-      if (args.simulatorArm64Only) NodeFS.writeFileSync(xcconfig, ARM64_SIMULATOR_XCCONFIG);
+      if (args.simulatorArm64Only) {
+        NodeFS.writeFileSync(xcconfig, composeSimulatorXcconfig(env.XCODE_XCCONFIG_FILE));
+      }
       await runBuildStep(
         commands[3],
         args.simulatorArm64Only ? { ...env, XCODE_XCCONFIG_FILE: xcconfig } : env,
