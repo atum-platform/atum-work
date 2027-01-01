@@ -69,7 +69,7 @@ Expo's `export:embed` ignores `--config`. To bundle by hand on a development mac
 
 ### Verify the iPhone package
 
-Same-repository pull requests into `release/mobile-work-ios` build the exact head on a standard public macOS runner. The source checkout pins the terminal libraries and excludes unrelated gitlinks. The arm64 simulator configuration includes the supplied compiler path maps. Both device and simulator builds must pass. Nothing is signed for distribution, cached for reuse or uploaded.
+Same-repository pull requests into `release/mobile-work-ios` build the exact head on a standard public macOS runner. The workflow compares repository IDs because Atum Work is itself a fork. It copies the credential-free sparse checkout to a neutral path and removes its remote, keeping the terminal libraries without fetching the excluded reference trees. The arm64 simulator configuration includes the supplied compiler path maps. Both device and simulator builds must pass. Nothing is signed for distribution, cached for reuse or uploaded.
 
 Run `node --test .github/scripts/atum-work-apple-output.test.mjs` for the small fixtures. After the arm64 build, use the original clean checkout and its generated notices to verify the result.
 

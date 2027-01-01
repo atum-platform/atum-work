@@ -19,11 +19,11 @@ concurrency:
 jobs:
   verify-apple-producer:
     name: Verify Apple brownfield producer (macos-26 arm64)
+    # atum-work is itself a fork. Compare repository IDs to exclude external PRs.
     if: >-
       github.repository == 'atum-platform/atum-work' &&
       github.event.repository.visibility == 'public' &&
-      github.event.pull_request.head.repo.full_name == 'atum-platform/atum-work' &&
-      github.event.pull_request.head.repo.fork == false
+      github.event.pull_request.head.repo.id == github.event.repository.id
     runs-on: macos-26
     timeout-minutes: 90
     permissions:
@@ -61,11 +61,10 @@ jobs:
           set -euo pipefail
           test "$(uname -m)" = "arm64"
           neutral_src="$NEUTRAL_ROOT/src"
-          mkdir "$NEUTRAL_ROOT" "$neutral_src"
-          git -C "$neutral_src" init --quiet
-          git -C "$neutral_src" sparse-checkout set --no-cone '/*' '!/.repos/'
-          git -C "$neutral_src" fetch --quiet --depth 1 "$GITHUB_WORKSPACE" "$PR_HEAD_SHA"
-          git -C "$neutral_src" checkout --quiet --detach FETCH_HEAD
+          mkdir "$NEUTRAL_ROOT"
+          # A local fetch from checkout's partial clone would require the omitted .repos blobs.
+          cp -R "$GITHUB_WORKSPACE" "$neutral_src"
+          git -C "$neutral_src" remote remove origin
           test "$(cd "$neutral_src" && pwd -P)" = "$neutral_src"
           test "$(git -C "$neutral_src" rev-parse HEAD)" = "$PR_HEAD_SHA"
           test -z "$(git -C "$neutral_src" status --porcelain)"
@@ -116,7 +115,7 @@ jobs:
             c_flags="$c_flags -ffile-prefix-map=${runner_tmp}=/build-tmp"
             s_flags="$s_flags -file-prefix-map ${runner_tmp}=/build-tmp -debug-prefix-map ${runner_tmp}=/build-tmp"
           fi
-          printf 'OTHER_CFLAGS = $(inherited) %s\nOTHER_CPLUSPLUSFLAGS = $(inherited) %s\nOTHER_SWIFT_FLAGS = $(inherited) %s\n' \
+          printf 'CODE_SIGNING_ALLOWED = NO\nCODE_SIGNING_REQUIRED = NO\nOTHER_CFLAGS = $(inherited) %s\nOTHER_CPLUSPLUSFLAGS = $(inherited) %s\nOTHER_SWIFT_FLAGS = $(inherited) %s\n' \
             "$c_flags" "$c_flags" "$s_flags" > "$xcconfig"
           XCODE_XCCONFIG_FILE="$xcconfig" pnpm_config_store_dir="$NEUTRAL_ROOT/pnpm-store" pnpm_config_cache_dir="$NEUTRAL_ROOT/pnpm-cache" \
             node "$neutral_src/scripts/atum-work/mobile/build-apple.mjs" \
