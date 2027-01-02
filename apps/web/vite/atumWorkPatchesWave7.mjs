@@ -5,19 +5,33 @@
  * - Repo-relative `packages/client-runtime/src/operations/commands.ts` (preserving `vi.mock` module IDs)
  */
 export const TRANSFORM_PATCHES_WAVE7 = {
+  "state/browserTraceUpload.ts": [
+    [
+      'import { environmentSession } from "./session";',
+      'import { AuthOrchestrationOperateScope } from "@t3tools/contracts";\nimport { environmentSession, sessionHasScope } from "./session";',
+    ],
+    [
+      "  const connection = AsyncResult.getOrElse(get(environmentCatalog.stateAtom(id)), () => null);",
+      "  if (!sessionHasScope(get(environmentSession.sessionStateAtom(id)), AuthOrchestrationOperateScope)) return null;\n  const connection = AsyncResult.getOrElse(get(environmentCatalog.stateAtom(id)), () => null);",
+    ],
+  ],
+  "components/chat/useProviderWorkspaceSnapshotRefresh.ts": [
+    [
+      'import { serverEnvironment } from "../../state/server";',
+      'import { AuthOrchestrationOperateScope } from "@t3tools/contracts";\nimport { useEnvironmentScope } from "../../state/session";\nimport { serverEnvironment } from "../../state/server";',
+    ],
+    [
+      "  const atom =\n    environmentId && gitCwd && instanceId",
+      "  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);\n  const atom =\n    canOperate && environmentId && gitCwd && instanceId",
+    ],
+  ],
   "components/ChatView.tsx": [
     [
       'import { ScrollToEndButton, WorkspaceFileDropOverlay } from "./chat/TimelineOverlays";\n',
       'import { WorkspaceFileDropOverlay } from "./chat/TimelineOverlays";\nimport {\n  atumDraftOverlayStyle,\n  filterPanelSurfaces,\n  findAtumDeliverableRun,\n  isAtumWorkBuild,\n  panelSurfaceFilter,\n  resolveAtumModeCommand,\n  useAtumChatModeAndPanelSync,\n  useAtumDraftTitleOverride,\n  useAtumHostChromeOffers,\n  useAtumHostDraftDefaultSync,\n  useAtumWorkPanelSubscription,\n  useAtumWorkStarters,\n  useAutoswitchCoversLimit,\n  useWorkMachinePresence,\n  workModeDisabledShortcuts,\n} from "../atum/overrides/chatViewHooks";\nimport {\n  AtumDeliverableReceiptSlot,\n  AtumHostNamedHeaderSlot,\n  AtumWorkMachinePickerStrip,\n  AtumWorkPetOverlay,\n  AtumWorkProjectSlot,\n  PeerMachineStatus,\n  WorkSessionChips,\n  WorkThreadDetailsPanel,\n} from "../atum/overrides/ChatViewWorkSlots";\nimport {\n  ChatComposer,\n  ChatRightPanel,\n  DraftHeroHeadline,\n  ScrollToEndButton,\n  useComposerSend,\n  usePendingThreadRequests,\n} from "../atum/overrides/patchedExports";\n',
     ],
-    [
-      'import { useComposerSend } from "./chat/useComposerSend";\n',
-      "",
-    ],
-    [
-      'import { usePendingThreadRequests } from "./chat/usePendingThreadRequests";\n',
-      "",
-    ],
+    ['import { useComposerSend } from "./chat/useComposerSend";\n', ""],
+    ['import { usePendingThreadRequests } from "./chat/usePendingThreadRequests";\n', ""],
     [
       'import type { UsageLimitSourceSnapshots } from "@t3tools/contracts";\n',
       'import type { RunId, UsageLimitSourceSnapshots } from "@t3tools/contracts";\n',
@@ -26,14 +40,8 @@ export const TRANSFORM_PATCHES_WAVE7 = {
       'import { ChatComposer, type ChatComposerHandle } from "./chat/ChatComposer";\n',
       'import type { ChatComposerHandle } from "./chat/ChatComposer";\n',
     ],
-    [
-      'import { DraftHeroHeadline } from "./chat/DraftHeroHeadline";\n',
-      "",
-    ],
-    [
-      'import { ChatRightPanel } from "./chat/ChatRightPanel";\n',
-      "",
-    ],
+    ['import { DraftHeroHeadline } from "./chat/DraftHeroHeadline";\n', ""],
+    ['import { ChatRightPanel } from "./chat/ChatRightPanel";\n', ""],
     [
       '      embedded?: SideChatParentPanel;\n      routeKind: "server";\n      draftId?: never;\n',
       '      embedded?: SideChatParentPanel;\n      routeKind: "server";\n      relayRunId?: RunId | undefined;\n      draftId?: never;\n',
@@ -48,7 +56,7 @@ export const TRANSFORM_PATCHES_WAVE7 = {
     ],
     [
       "  const serverThreadProjection = useQuietThreadProjection(routeThreadDetailRef);\n  const serverProjection = serverThreadProjection?.projection ?? null;\n",
-      "  const serverThreadProjection = useQuietThreadProjection(routeThreadDetailRef);\n  useAtumWorkPanelSubscription(routeThreadDetailRef);\n  const serverProjection = serverThreadProjection?.projection ?? null;\n",
+      "  const serverThreadProjection = useQuietThreadProjection(routeThreadDetailRef);\n  const workPanelRef = canOperateThread ? routeThreadDetailRef : null;\n  useAtumWorkPanelSubscription(workPanelRef);\n  const serverProjection = serverThreadProjection?.projection ?? null;\n",
     ],
     [
       "  const draftFallback = draftModelResolution?.fallback ? draftModelResolution : null;\n  const localDraftThread = draftThread\n    ? buildLocalDraftThread(\n        threadId,\n        draftThread,\n        (draftFallback ? draftFallback.selection : draftDefaultModelSelection) ??\n          NO_PROVIDER_MODEL_SELECTION,\n        messages,\n      )\n    : undefined;\n",
@@ -76,7 +84,7 @@ export const TRANSFORM_PATCHES_WAVE7 = {
     ],
     [
       "  const keybindings = useAtomValue(primaryServerKeybindingsAtom);\n  const backgroundThread = use(BackgroundThreadContext);\n  const ownerDocument = view.document;\n",
-      "  const keybindings = useAtomValue(primaryServerKeybindingsAtom);\n  const backgroundThread = use(BackgroundThreadContext);\n  const { atumMode, atumWork, panelReady, hostNamesThread } = useAtumChatModeAndPanelSync({\n    activeProjectId: activeProject?.id ?? null,\n    environmentId,\n    embedded,\n    backgroundThread,\n    routeThreadDetailRef,\n  });\n  const ownerDocument = view.document;\n",
+      "  const keybindings = useAtomValue(primaryServerKeybindingsAtom);\n  const backgroundThread = use(BackgroundThreadContext);\n  const {\n    atumMode,\n    atumWork,\n    panelReady: workPanelSynced,\n    hostNamesThread,\n  } = useAtumChatModeAndPanelSync({\n    activeProjectId: activeProject?.id ?? null,\n    environmentId,\n    embedded,\n    backgroundThread,\n    routeThreadDetailRef: workPanelRef,\n  });\n  // Without a sync the Work panel was never hydrated, so it stays closed until access arrives.\n  const panelReady =\n    workPanelSynced && (canOperateThread || !atumWork || routeThreadDetailRef === null);\n  const ownerDocument = view.document;\n",
     ],
     [
       "  const showComposerContextStrip =\n    !embedded &&\n    shouldShowComposerContextStrip({\n      isDraftHeroState,\n      persistInActiveThreads: settings.persistComposerContextStrip,\n      hasActiveProject: activeProject !== null && !showProviderSubagentBar,\n      isGitRepo,\n      showEnvironmentIndicator: showComposerEnvironmentIndicator,\n    });\n",
@@ -184,7 +192,7 @@ export const TRANSFORM_PATCHES_WAVE7 = {
     ],
     [
       "                <ThreadDetailsPanel\n                  anchor={threadPanelPopoverAnchorRef}\n",
-      "                {atumWork ? (\n                  <WorkThreadDetailsPanel\n                    anchor={threadPanelPopoverAnchorRef}\n                    handle={threadPanelPopoverHandle}\n                    environmentId={detailsEnvironmentId}\n                    threadId={detailsThreadId}\n                    {...(draftId ? { draftId } : {})}\n                    usage={{\n                      providerInstanceId: activeProviderInstanceId,\n                      model: activeUsageModel,\n                      sources: serverConfig?.usageLimitSources ?? EMPTY_USAGE_LIMIT_SOURCES,\n                      contextWindow: activeContextWindow,\n                    }}\n                    keybindings={keybindings}\n                    availableEditors={availableEditors}\n                    showOpenInPicker={showOpenInPicker}\n                    openInShortcutEnabled={\n                      !(\n                        rightPanelOpen &&\n                        renderedRightPanelSurface?.kind === \"file\" &&\n                        renderedRightPanelSurface.attachment === undefined\n                      )\n                    }\n                    openInCwd={gitCwd}\n                  />\n                ) : (\n                <ThreadDetailsPanel\n                  anchor={threadPanelPopoverAnchorRef}\n",
+      '                {atumWork ? (\n                  <WorkThreadDetailsPanel\n                    anchor={threadPanelPopoverAnchorRef}\n                    handle={threadPanelPopoverHandle}\n                    environmentId={detailsEnvironmentId}\n                    threadId={detailsThreadId}\n                    {...(draftId ? { draftId } : {})}\n                    usage={{\n                      providerInstanceId: activeProviderInstanceId,\n                      model: activeUsageModel,\n                      sources: serverConfig?.usageLimitSources ?? EMPTY_USAGE_LIMIT_SOURCES,\n                      contextWindow: activeContextWindow,\n                    }}\n                    keybindings={keybindings}\n                    availableEditors={availableEditors}\n                    showOpenInPicker={showOpenInPicker}\n                    openInShortcutEnabled={\n                      !(\n                        rightPanelOpen &&\n                        renderedRightPanelSurface?.kind === "file" &&\n                        renderedRightPanelSurface.attachment === undefined\n                      )\n                    }\n                    openInCwd={gitCwd}\n                  />\n                ) : (\n                <ThreadDetailsPanel\n                  anchor={threadPanelPopoverAnchorRef}\n',
     ],
     [
       "                  taskList={detailsTaskList}\n                />\n\n                <PullRequestThreadDialogHost\n",
@@ -216,34 +224,34 @@ export const TRANSFORM_REPO_PATCHES_WAVE7 = {
       "const ROUTE_CHECK_HEAD_START_MS = 500;\nconst NEARBY_ROUTE_GRACE_MS = 100;\n",
     ],
     [
-      "      routeOrder === \"responsive\"\n        ? yield* Effect.forkChild(Effect.sleep(ROUTE_CHECK_HEAD_START_MS))\n        : undefined;\n    const silent: Array<{ readonly route: ConnectionRoute; readonly index: number }> = [];\n",
-      "      routeOrder === \"responsive\"\n        ? yield* Effect.forkChild(Effect.sleep(ROUTE_CHECK_HEAD_START_MS))\n        : undefined;\n    const isNearby = routes.map((route) => {\n      const kind = connectionRouteKind(route);\n      return kind === \"loopback\" || kind === \"lan\";\n    });\n    const nearbyHeadStart =\n      headStart === undefined || !isNearby.includes(false)\n        ? headStart\n        : yield* Effect.raceAll(\n            checks\n              .filter((_, index) => !isNearby[index])\n              .map((check) =>\n                Fiber.join(check).pipe(Effect.filterOrFail((answer) => answer === \"answered\")),\n              ),\n          ).pipe(\n            Effect.andThen(Effect.sleep(NEARBY_ROUTE_GRACE_MS)),\n            Effect.catch(() => Effect.never),\n            Effect.raceFirst(Fiber.join(headStart)),\n            Effect.forkChild,\n          );\n    const silent: Array<{ readonly route: ConnectionRoute; readonly index: number }> = [];\n",
+      '      routeOrder === "responsive"\n        ? yield* Effect.forkChild(Effect.sleep(ROUTE_CHECK_HEAD_START_MS))\n        : undefined;\n    const silent: Array<{ readonly route: ConnectionRoute; readonly index: number }> = [];\n',
+      '      routeOrder === "responsive"\n        ? yield* Effect.forkChild(Effect.sleep(ROUTE_CHECK_HEAD_START_MS))\n        : undefined;\n    const isNearby = routes.map((route) => {\n      const kind = connectionRouteKind(route);\n      return kind === "loopback" || kind === "lan";\n    });\n    const nearbyHeadStart =\n      headStart === undefined || !isNearby.includes(false)\n        ? headStart\n        : yield* Effect.raceAll(\n            checks\n              .filter((_, index) => !isNearby[index])\n              .map((check) =>\n                Fiber.join(check).pipe(Effect.filterOrFail((answer) => answer === "answered")),\n              ),\n          ).pipe(\n            Effect.andThen(Effect.sleep(NEARBY_ROUTE_GRACE_MS)),\n            Effect.catch(() => Effect.never),\n            Effect.raceFirst(Fiber.join(headStart)),\n            Effect.forkChild,\n          );\n    const silent: Array<{ readonly route: ConnectionRoute; readonly index: number }> = [];\n',
     ],
     [
-      "      if (end - start === 1) {\n        const route = routes[start]!;\n        const checked = Fiber.join(checks[start]!);\n        const check = yield* headStart === undefined\n          ? checked\n          : Effect.raceFirst(checked, Fiber.join(headStart).pipe(Effect.as<RouteCheck>(\"silent\")));\n",
-      "      const patience = isNearby[start] ? nearbyHeadStart : headStart;\n      if (end - start === 1) {\n        const route = routes[start]!;\n        const checked = Fiber.join(checks[start]!);\n        const check = yield* patience === undefined\n          ? checked\n          : Effect.raceFirst(checked, Fiber.join(patience).pipe(Effect.as<RouteCheck>(\"silent\")));\n",
+      '      if (end - start === 1) {\n        const route = routes[start]!;\n        const checked = Fiber.join(checks[start]!);\n        const check = yield* headStart === undefined\n          ? checked\n          : Effect.raceFirst(checked, Fiber.join(headStart).pipe(Effect.as<RouteCheck>("silent")));\n',
+      '      const patience = isNearby[start] ? nearbyHeadStart : headStart;\n      if (end - start === 1) {\n        const route = routes[start]!;\n        const checked = Fiber.join(checks[start]!);\n        const check = yield* patience === undefined\n          ? checked\n          : Effect.raceFirst(checked, Fiber.join(patience).pipe(Effect.as<RouteCheck>("silent")));\n',
     ],
     [
-      "            Fiber.join(headStart!).pipe(Effect.as({ _tag: \"HeadStartExpired\" as const })),\n",
-      "            Fiber.join(patience!).pipe(Effect.as({ _tag: \"HeadStartExpired\" as const })),\n",
+      '            Fiber.join(headStart!).pipe(Effect.as({ _tag: "HeadStartExpired" as const })),\n',
+      '            Fiber.join(patience!).pipe(Effect.as({ _tag: "HeadStartExpired" as const })),\n',
     ],
   ],
   "packages/client-runtime/src/operations/commands.ts": [
     [
-      "      input.regenerateTitle !== undefined ||\n      input.linkedPullRequest !== undefined ||\n      input.limitRecovery !== undefined\n    ) {\n      result = yield* dispatch({\n        type: \"thread.metadata.update\",\n        ...(input.limitRecovery === undefined ? {} : { limitRecovery: input.limitRecovery }),\n",
-      "      input.regenerateTitle !== undefined ||\n      input.linkedPullRequest !== undefined ||\n      (input as { readonly providerFallbackOrder?: unknown }).providerFallbackOrder !== undefined ||\n      input.limitRecovery !== undefined\n    ) {\n      const providerFallbackOrder = (input as { readonly providerFallbackOrder?: ReadonlyArray<import(\"@t3tools/contracts\").ProviderInstanceId> | null }).providerFallbackOrder;\n      result = yield* dispatch({\n        type: \"thread.metadata.update\",\n        ...(providerFallbackOrder === undefined ? {} : { providerFallbackOrder }),\n        ...(input.limitRecovery === undefined ? {} : { limitRecovery: input.limitRecovery }),\n",
+      '      input.regenerateTitle !== undefined ||\n      input.linkedPullRequest !== undefined ||\n      input.limitRecovery !== undefined\n    ) {\n      result = yield* dispatch({\n        type: "thread.metadata.update",\n        ...(input.limitRecovery === undefined ? {} : { limitRecovery: input.limitRecovery }),\n',
+      '      input.regenerateTitle !== undefined ||\n      input.linkedPullRequest !== undefined ||\n      (input as { readonly providerFallbackOrder?: unknown }).providerFallbackOrder !== undefined ||\n      input.limitRecovery !== undefined\n    ) {\n      const providerFallbackOrder = (input as { readonly providerFallbackOrder?: ReadonlyArray<import("@t3tools/contracts").ProviderInstanceId> | null }).providerFallbackOrder;\n      result = yield* dispatch({\n        type: "thread.metadata.update",\n        ...(providerFallbackOrder === undefined ? {} : { providerFallbackOrder }),\n        ...(input.limitRecovery === undefined ? {} : { limitRecovery: input.limitRecovery }),\n',
     ],
     [
       "      initialMessage: {\n        messageId: input.message.messageId,\n        text: input.message.text,\n        ...(context ? { context } : {}),\n        attachments,\n      },\n",
-      "      initialMessage: {\n        messageId: input.message.messageId,\n        text: input.message.text,\n        ...(context ? { context } : {}),\n        ...((input.message as { readonly activePanelContext?: import(\"@t3tools/contracts\").ActivePanelContext }).activePanelContext === undefined\n          ? {}\n          : { activePanelContext: (input.message as { readonly activePanelContext?: import(\"@t3tools/contracts\").ActivePanelContext }).activePanelContext }),\n        attachments,\n      },\n",
+      '      initialMessage: {\n        messageId: input.message.messageId,\n        text: input.message.text,\n        ...(context ? { context } : {}),\n        ...((input.message as { readonly activePanelContext?: import("@t3tools/contracts").ActivePanelContext }).activePanelContext === undefined\n          ? {}\n          : { activePanelContext: (input.message as { readonly activePanelContext?: import("@t3tools/contracts").ActivePanelContext }).activePanelContext }),\n        attachments,\n      },\n',
     ],
     [
       "            ? MANUAL_CONTINUATION_FALLBACK_TEXT\n            : input.message.text,\n        ...(context ? { context } : {}),\n        ...(input.message.idleCompaction === undefined\n",
-      "            ? MANUAL_CONTINUATION_FALLBACK_TEXT\n            : input.message.text,\n        ...(context ? { context } : {}),\n        ...((input.message as { readonly activePanelContext?: import(\"@t3tools/contracts\").ActivePanelContext }).activePanelContext === undefined\n          ? {}\n          : { activePanelContext: (input.message as { readonly activePanelContext?: import(\"@t3tools/contracts\").ActivePanelContext }).activePanelContext }),\n        ...(input.message.idleCompaction === undefined\n",
+      '            ? MANUAL_CONTINUATION_FALLBACK_TEXT\n            : input.message.text,\n        ...(context ? { context } : {}),\n        ...((input.message as { readonly activePanelContext?: import("@t3tools/contracts").ActivePanelContext }).activePanelContext === undefined\n          ? {}\n          : { activePanelContext: (input.message as { readonly activePanelContext?: import("@t3tools/contracts").ActivePanelContext }).activePanelContext }),\n        ...(input.message.idleCompaction === undefined\n',
     ],
     [
       "      messageId: input.message.messageId,\n      text: input.message.text,\n      ...(context ? { context } : {}),\n      ...(input.message.idleCompaction === undefined\n",
-      "      messageId: input.message.messageId,\n      text: input.message.text,\n      ...(context ? { context } : {}),\n      ...((input.message as { readonly activePanelContext?: import(\"@t3tools/contracts\").ActivePanelContext }).activePanelContext === undefined\n        ? {}\n        : { activePanelContext: (input.message as { readonly activePanelContext?: import(\"@t3tools/contracts\").ActivePanelContext }).activePanelContext }),\n      ...(input.message.idleCompaction === undefined\n",
+      '      messageId: input.message.messageId,\n      text: input.message.text,\n      ...(context ? { context } : {}),\n      ...((input.message as { readonly activePanelContext?: import("@t3tools/contracts").ActivePanelContext }).activePanelContext === undefined\n        ? {}\n        : { activePanelContext: (input.message as { readonly activePanelContext?: import("@t3tools/contracts").ActivePanelContext }).activePanelContext }),\n      ...(input.message.idleCompaction === undefined\n',
     ],
   ],
 };
