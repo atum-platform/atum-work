@@ -1,8 +1,14 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, ProviderInstanceId, ServerProvider } from "@t3tools/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  type EnvironmentId,
+  type ProviderInstanceId,
+  type ServerProvider,
+} from "@t3tools/contracts";
 import { useEffect } from "react";
 
 import { serverEnvironment } from "../state/server";
+import { useEnvironmentScope } from "../state/session";
 import { useAtomCommand } from "../state/use-atom-command";
 
 export const ATUM_MANAGED_INSTANCE_ID = "atum-managed" as ProviderInstanceId;
@@ -22,7 +28,8 @@ export function isProviderUnreadyForColdOpen(provider: ServerProvider): boolean 
   // A live probe that already confirmed a non-managed CLI is missing does not need an immediate retry.
   if (
     !provider.installed &&
-    (provider as ServerProvider & { readonly freshness?: "cached" | "live" }).freshness === "live" &&
+    (provider as ServerProvider & { readonly freshness?: "cached" | "live" }).freshness ===
+      "live" &&
     provider.status === "error" &&
     provider.instanceId !== ATUM_MANAGED_INSTANCE_ID
   ) {
@@ -106,9 +113,10 @@ export function useWorkColdOpenProviderRefresh(input: {
   readonly providers: ReadonlyArray<ServerProvider> | null;
   readonly activeInstanceId?: ProviderInstanceId | null;
 }) {
-  const canRefresh = useAtomValue(
-    serverEnvironment.refreshProviders.permissionAtom(input.environmentId),
-  );
+  const canOperate = useEnvironmentScope(input.environmentId, AuthOrchestrationOperateScope);
+  const canRefresh =
+    useAtomValue(serverEnvironment.refreshProviders.permissionAtom(input.environmentId)) &&
+    canOperate;
   const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
     reportFailure: false,
   });

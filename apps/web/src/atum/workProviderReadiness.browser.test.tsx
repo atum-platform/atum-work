@@ -1,48 +1,57 @@
-import { EnvironmentId, ProviderDriverKind, type ServerProvider } from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
+import { RegistryContext } from "@effect/atom-react";
+import {
+  type AuthEnvironmentScopes,
+  type AuthSessionState,
+  EnvironmentId,
+  ProviderDriverKind,
+  type ServerProvider,
+} from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { render } from "../../test/render";
-
-const state = vi.hoisted(() => ({
-  canRefresh: true,
-  calls: [] as Array<{ environmentId: EnvironmentId; input: unknown }>,
-}));
-
-vi.mock(import("~/state/server"), () => ({
-  serverEnvironment: {
-    refreshProviders: {
-      permissionAtom: () => Atom.make(state.canRefresh),
-    },
-  } as never,
-}));
-
-vi.mock(import("~/state/use-atom-command"), () => ({
-  useAtomCommand: (() => async (request: { environmentId: EnvironmentId; input: unknown }) => {
-    state.calls.push(request);
-    return AsyncResult.success({ providers: [] });
-  }) as never,
-}));
-
+import { serverEnvironment } from "../state/server";
+import { environmentSession } from "../state/session";
 import {
   ATUM_MANAGED_INSTANCE_ID,
   resetColdOpenProviderRefreshDeduperForTests,
   useWorkColdOpenProviderRefresh,
 } from "./workProviderReadiness";
 
-function Harness(props: Parameters<typeof useWorkColdOpenProviderRefresh>[0]) {
-  useWorkColdOpenProviderRefresh(props);
+const environmentId = EnvironmentId.make("env-work");
+const refresh = serverEnvironment.refreshProviders;
+
+function Harness({ providers }: { providers: ServerProvider[] }) {
+  useWorkColdOpenProviderRefresh({ enabled: true, environmentId, connected: true, providers });
   return null;
 }
 
-function withReadinessFixture(canRefresh = true): Disposable {
-  state.canRefresh = canRefresh;
-  state.calls = [];
-  resetColdOpenProviderRefreshDeduperForTests();
+function withSession(scopes: AuthEnvironmentScopes | null) {
+  const session = environmentSession.sessionStateAtom(environmentId);
+  const value =
+    scopes === null
+      ? AsyncResult.initial<AuthSessionState>()
+      : AsyncResult.success<AuthSessionState>({
+          authenticated: true,
+          auth: {
+            policy: "remote-reachable",
+            bootstrapMethods: ["one-time-token"],
+            sessionMethods: ["bearer-access-token"],
+            sessionCookieName: "t3_session",
+          },
+          scopes,
+        });
+  const registry = AtomRegistry.make({ initialValues: [Atom.initialValue(session, value)] });
+  registry.mount(session);
   return {
+    view: (providers = [makeAtum()]) => (
+      <RegistryContext.Provider value={registry}>
+        <Harness providers={providers} />
+      </RegistryContext.Provider>
+    ),
     [Symbol.dispose]() {
-      state.canRefresh = true;
-      state.calls = [];
+      registry.dispose();
       resetColdOpenProviderRefreshDeduperForTests();
     },
   };
@@ -64,36 +73,23 @@ const makeAtum = (overrides: Partial<ServerProvider> = {}): ServerProvider => ({
 });
 
 describe("useWorkColdOpenProviderRefresh", () => {
-  it("refreshes an unpopulated atum-managed provider once on cold open without spamming on rerender", async () => {
-    using _fixture = withReadinessFixture(true);
-    const environmentId = EnvironmentId.make("env-work");
-    const unready = [makeAtum({ models: [] })];
+  it("refreshes an unpopulated managed provider only once across rerenders", async () => {
+    using session = withSession(["orchestration:read", "orchestration:operate"]);
+    using run = vi.spyOn(refresh, "run").mockReturnValue(Effect.succeed({ providers: [] }));
+    await using screen = await render(session.view(), { router: false });
 
-    await using screen = await render(
-      <Harness enabled environmentId={environmentId} connected providers={unready} />,
-      { router: false },
-    );
-
-    await vi.waitFor(() => {
-      expect(state.calls).toEqual([
-        { environmentId, input: { instanceId: ATUM_MANAGED_INSTANCE_ID } },
-      ]);
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+    expect(run.mock.calls[0]?.[1]).toEqual({
+      environmentId,
+      input: { instanceId: ATUM_MANAGED_INSTANCE_ID },
     });
-
-    await screen.rerender(
-      <Harness
-        enabled
-        environmentId={environmentId}
-        connected
-        providers={[makeAtum({ status: "warning", models: [] })]}
-      />,
-    );
-    expect(state.calls).toHaveLength(1);
+    await screen.rerender(session.view([makeAtum({ status: "warning" })]));
+    expect(run).toHaveBeenCalledTimes(1);
   });
 
-  it("does not fire refreshProviders when enabled providers are already ready and populated", async () => {
-    using _fixture = withReadinessFixture(true);
-    const environmentId = EnvironmentId.make("env-ready");
+  it("leaves a ready, populated provider alone", async () => {
+    using session = withSession(["orchestration:read", "orchestration:operate"]);
+    using run = vi.spyOn(refresh, "run").mockReturnValue(Effect.succeed({ providers: [] }));
     const ready = [
       makeAtum({
         models: [
@@ -107,23 +103,22 @@ describe("useWorkColdOpenProviderRefresh", () => {
       }),
     ];
 
-    await using _screen = await render(
-      <Harness enabled environmentId={environmentId} connected providers={ready} />,
-      { router: false },
-    );
-
-    expect(state.calls).toEqual([]);
+    await using _screen = await render(session.view(ready), { router: false });
+    expect(run).not.toHaveBeenCalled();
   });
 
-  it("does not fire refreshProviders when disabled or lacking permission", async () => {
-    using _fixture = withReadinessFixture(false);
-    const environmentId = EnvironmentId.make("env-denied");
+  it("probes only after both refresh and operate permissions are available", async () => {
+    using pending = withSession(null);
+    using reader = withSession(["orchestration:read"]);
+    using noRead = withSession(["orchestration:operate"]);
+    using operator = withSession(["orchestration:read", "orchestration:operate"]);
+    using run = vi.spyOn(refresh, "run").mockReturnValue(Effect.succeed({ providers: [] }));
+    await using screen = await render(pending.view(), { router: false });
+    await screen.rerender(reader.view());
+    await screen.rerender(noRead.view());
+    expect(run).not.toHaveBeenCalled();
 
-    await using _screen = await render(
-      <Harness enabled environmentId={environmentId} connected providers={[makeAtum()]} />,
-      { router: false },
-    );
-
-    expect(state.calls).toEqual([]);
+    await screen.rerender(operator.view());
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
   });
 });

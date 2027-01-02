@@ -28,6 +28,21 @@ Only direct, non-browser, unproxied bearer requests with the exact subject and s
 7. On logout, revocation or identity change, fence access immediately, close clients, discard secrets, revoke sessions and run `"$T3" service uninstall --base-dir "$T3CODE_HOME"` for the old profile. Require the job and plist gone and lock released before accepting another account. A failed stop is a blocking error. Keep userdata. Every managed child startup, including rollback, invalidates sessions and unused pairing links before serving. An unchanged personal service can retain approved Connect proof keys. Require fresh approval on owner change. Desktop owns account authorization and this logout sequence.
 8. For upgrade, stage the newer signed bundle using its pins, then invoke authorized native `server.updateServer({targetVersion})` on the existing client. Check updateId in `runtime/service-state.json`, wait for a terminal status and confirm the active version and owner. On failure reattach only to the verified restored version. Never overwrite pending state or select a new version via repair.
 
+## Read-only task startup
+
+The Work web client waits for the active environment to grant
+`orchestration:operate` before starting panel synchronization, uploading
+browser traces, or automatically probing providers and workspace skills.
+A read-only session can still display the existing thread. Granting access
+starts the deferred checks. Revocation stops the subscriptions. This is
+client behavior. Server permissions stay unchanged and a read grant still
+covers the environment. Use a separate profile to isolate a single task.
+
+Check the Work build with `node scripts/atum-work/verify-web-anchors.mjs`
+and the provider readiness suites under `apps/web/src/atum`. Verify that
+a read-only view attempts no panel calls, automatic probes or trace uploads,
+then grant operation access and recheck the same thread.
+
 ## Connect restart contract
 
 The personal Work service always requires native Connect approval for an unknown proof key. A returning phone on the same verified profile requests a new proof-bound grant and exchanges it with its existing key. It cannot reuse a session, a pending request, an approved but unspent link or a Main bearer. Closing the UI leaves the service and its approvals intact. This does not change the company sidecar.
