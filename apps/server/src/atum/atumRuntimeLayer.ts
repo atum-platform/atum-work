@@ -515,26 +515,6 @@ const layerCommandOutput = CommandOutputHub.layer.pipe(
   Layer.provide(Layer.merge(layerEventSink, layerProjectionStore)),
 );
 
-// A private profile supplies its own adapter, no script runner or forge environment.
-// Keep the same Work launch, session, projection, and effect layers as the server.
-export const layerPersonalDocumentExecution = Layer.mergeAll(
-  layerThreadLaunch,
-  layerManagedProjectFoldersProvided,
-  layerThreadManagementProvided,
-  layerEffectWorkerProvided,
-).pipe(
-  Layer.provide(
-    Layer.mergeAll(
-      layerRuntimePolicy.pipe(Layer.provide(AgentSourceControlEnvironment.layerNone)),
-      layerCommandOutput,
-      layerThreadWorktreeRestore,
-      layerProjectionStore,
-      ProviderContinuationRequests.layer,
-    ),
-  ),
-  Layer.provide(layerProjectService),
-);
-
 const layerLeaves = Layer.mergeAll(
   wrapProviderAdapterRegistryForAtum(
     wrapProviderAdapterRegistryForCompanyMode(

@@ -247,6 +247,8 @@ import * as RemoteOpenTargets from "./environment/RemoteOpenTargets.ts";
 import * as AuthHttp from "./auth/http.ts";
 import * as ReplayMarkers from "./auth/replayMarkers.ts";
 import { layerRelayBinding } from "./atum/relayBinding.ts";
+import * as PersonalAgentHttp from "./atum/personalAgentHttp.ts";
+import * as PersonalMatrixBridge from "./atum/matrix/layerPersonalMatrixBridge.ts";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import * as CodexManagedTokenBroker from "./provider/CodexManagedTokenBroker.ts";
 import { retireAllCodexUnattendedTempDirs } from "./provider/Drivers/CodexUnattendedHomeLayout.ts";
@@ -1133,6 +1135,11 @@ const layerMakeRoutes = Layer.mergeAll(
     ),
   ),
   AtumAdmission.layer,
+  PersonalAgentHttp.layerPersonalAgentRoute.pipe(
+    Layer.provide(
+      PersonalAgentHttp.PersonalAgentRuntime.layer.pipe(Layer.provide(ServerSecretStore.layer)),
+    ),
+  ),
   // Mounts only with ATUM_WORK_DESKTOP_PEER_ENABLED=1, outside company mode and managed policy.
   DesktopPeerHttp.layer,
   CompanyDoorHttp.layer.pipe(
@@ -1622,6 +1629,7 @@ const layerMakeServer = Layer.unwrap(
       layerDesktopReadySignal,
       layerRuntimeState.pipe(Layer.provide(layerLauncher)),
       layerCloudDesiredLinkReconcile,
+      PersonalMatrixBridge.layer,
       HeapSnapshot.layer,
     );
 
@@ -1643,7 +1651,7 @@ const layerMakeServer = Layer.unwrap(
           Layer.provide(layerServerEnvironment),
         ),
       ),
-      Layer.provide(Layer.merge(layerActivation, layerSharedCompanyDoorTunnelRegistry)),
+      Layer.provide(Layer.mergeAll(layerActivation, layerSharedCompanyDoorTunnelRegistry)),
       Layer.provideMerge(
         RelayTracing.layerServerRelayBroker.pipe(Layer.provide(layerManagedPolicyAndCompanyMode)),
       ),

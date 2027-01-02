@@ -14,7 +14,26 @@ export function planWorkService(repo, writes) {
   replace(
     "binMain.ts",
     '  if (command === "__remove-worktree-contents") {',
-    `  if (command === "__work-stage") {
+    `  if (process.argv.length === 3 && process.connected && typeof process.send === "function") {
+    const path = await import("node:path");
+    const matrixBridgeChild = path.join(
+      path.dirname(process.execPath),
+      "matrix-bridge",
+      "engine-child.mjs",
+    );
+    if (command === matrixBridgeChild) {
+      const { realpathSync } = await import("node:fs");
+      const realDir = realpathSync(path.dirname(process.execPath));
+      if (
+        realpathSync(matrixBridgeChild) !== path.join(realDir, "matrix-bridge", "engine-child.mjs")
+      )
+        throw new Error("work-matrix-bridge-link");
+      const { pathToFileURL } = await import("node:url");
+      await import(pathToFileURL(matrixBridgeChild).href);
+      return;
+    }
+  }
+  if (command === "__work-stage") {
     const { stageCurrentBundle } = await import("./atum/workServiceInstall.ts");
     await stageCurrentBundle();
     return;

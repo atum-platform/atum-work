@@ -39,10 +39,6 @@
       "types": "./src/atumAcpSessionRuntime.ts",
       "import": "./src/atumAcpSessionRuntime.ts"
     },
-    "./companyLaunchGuard": {
-      "types": "./src/companyLaunchGuard.ts",
-      "import": "./src/companyLaunchGuard.ts"
-    },
     "./atumServerSettings": {
       "types": "./src/atumServerSettings.ts",
       "import": "./src/atumServerSettings.ts"

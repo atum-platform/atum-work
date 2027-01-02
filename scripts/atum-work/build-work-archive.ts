@@ -276,13 +276,123 @@ export const stageWorkWebClient = Effect.fn("buildWorkArchive.stageWorkWebClient
   const licensePath = path.join(target, "third-party-licenses.json");
   if (yield* fs.exists(licensePath)) {
     const raw = yield* fs.readFileString(licensePath);
-    const minified = yield* decodeJsonString(raw).pipe(
-      Effect.flatMap(encodeJsonString),
-    );
+    const minified = yield* decodeJsonString(raw).pipe(Effect.flatMap(encodeJsonString));
     if (minified.length < raw.length) {
       yield* fs.writeFileString(licensePath, minified);
     }
   }
+});
+
+const MATRIX_BRIDGE_REQUIRED_FILES = ["bridge.mjs", "engine-child.mjs"] as const;
+const MATRIX_BRIDGE_FORBIDDEN_FILE = "engine-host.mjs";
+
+const validateMatrixBridgeDirectory = Effect.fn("buildWorkArchive.validateMatrixBridgeDirectory")(
+  function* (
+    fs: FileSystem.FileSystem,
+    path: Path.Path,
+    dir: string,
+  ): Effect.fn.Return<void, PlatformError.PlatformError | CliArchiveInputMissingError> {
+    const entries = (yield* fs.readDirectory(dir)).toSorted();
+    for (const entry of entries) {
+      const fullPath = path.join(dir, entry);
+      const stat = yield* fs.lstat(fullPath);
+      if (entry === MATRIX_BRIDGE_FORBIDDEN_FILE) {
+        return yield* new CliArchiveInputMissingError({
+          inputPath: fullPath,
+          hint: "ATUM_WORK_MATRIX_BRIDGE_DIR must never contain proof-only engine-host.mjs.",
+        });
+      }
+      if (stat.type === "SymbolicLink") {
+        return yield* new CliArchiveInputMissingError({
+          inputPath: fullPath,
+          hint: "ATUM_WORK_MATRIX_BRIDGE_DIR must not contain symlinks inside the staged tree.",
+        });
+      }
+      if (stat.type === "Directory") {
+        yield* validateMatrixBridgeDirectory(fs, path, fullPath);
+      } else if (stat.type !== "File") {
+        return yield* new CliArchiveInputMissingError({
+          inputPath: fullPath,
+          hint: `Unsupported entry type (${stat.type}) in ATUM_WORK_MATRIX_BRIDGE_DIR.`,
+        });
+      }
+    }
+  },
+);
+
+/**
+ * Validates and stages an optional `matrix-bridge` directory into the archive
+ * before signing and hashing so macOS codesigning and `runtimeDigest` cover it.
+ */
+export const stageWorkMatrixBridge = Effect.fn("buildWorkArchive.stageWorkMatrixBridge")(function* (
+  sourceDir: string,
+  targetDir: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const rootStat = yield* fs.lstat(sourceDir).pipe(Effect.option);
+  if (Option.isNone(rootStat)) {
+    return yield* new CliArchiveInputMissingError({
+      inputPath: sourceDir,
+      hint: "ATUM_WORK_MATRIX_BRIDGE_DIR must point to an existing directory.",
+    });
+  }
+  if (rootStat.value.type !== "Directory") {
+    return yield* new CliArchiveInputMissingError({
+      inputPath: sourceDir,
+      hint: "ATUM_WORK_MATRIX_BRIDGE_DIR must be a real directory, not a symlink or file.",
+    });
+  }
+
+  const forbiddenPath = path.join(sourceDir, MATRIX_BRIDGE_FORBIDDEN_FILE);
+  const forbiddenPresent = yield* fs.lstat(forbiddenPath).pipe(
+    Effect.as(true),
+    Effect.orElseSucceed(() => false),
+  );
+  if (forbiddenPresent) {
+    return yield* new CliArchiveInputMissingError({
+      inputPath: forbiddenPath,
+      hint: "ATUM_WORK_MATRIX_BRIDGE_DIR must never contain proof-only engine-host.mjs.",
+    });
+  }
+
+  for (const requiredFile of MATRIX_BRIDGE_REQUIRED_FILES) {
+    const filePath = path.join(sourceDir, requiredFile);
+    const stat = yield* fs.lstat(filePath).pipe(Effect.option);
+    if (Option.isNone(stat)) {
+      return yield* new CliArchiveInputMissingError({
+        inputPath: filePath,
+        hint: `ATUM_WORK_MATRIX_BRIDGE_DIR must contain ${requiredFile}.`,
+      });
+    }
+    if (stat.value.type !== "File") {
+      return yield* new CliArchiveInputMissingError({
+        inputPath: filePath,
+        hint: `${requiredFile} inside ATUM_WORK_MATRIX_BRIDGE_DIR must be a regular file, not a symlink or directory.`,
+      });
+    }
+  }
+
+  const sourceNodeModules = path.join(sourceDir, "node_modules");
+  const nodeModulesStat = yield* fs.lstat(sourceNodeModules).pipe(Effect.option);
+  if (Option.isSome(nodeModulesStat)) {
+    if (nodeModulesStat.value.type !== "Directory") {
+      return yield* new CliArchiveInputMissingError({
+        inputPath: sourceNodeModules,
+        hint: "node_modules inside ATUM_WORK_MATRIX_BRIDGE_DIR must be a real directory, not a symlink.",
+      });
+    }
+    yield* validateMatrixBridgeDirectory(fs, path, sourceNodeModules);
+  }
+
+  yield* fs.makeDirectory(targetDir, { recursive: true });
+  for (const requiredFile of MATRIX_BRIDGE_REQUIRED_FILES) {
+    yield* fs.copyFile(path.join(sourceDir, requiredFile), path.join(targetDir, requiredFile));
+  }
+  if (Option.isSome(nodeModulesStat)) {
+    yield* fs.copy(sourceNodeModules, path.join(targetDir, "node_modules"));
+  }
+  yield* validateMatrixBridgeDirectory(fs, path, targetDir);
 });
 
 const MacSigningConfig = Config.all({
@@ -301,18 +411,24 @@ const NotarySubmission = Schema.Struct({
 const rejectedNotaryStatuses: ReadonlySet<string> = new Set(["Invalid", "Rejected"]);
 const decodeNotarySubmission = Schema.decodeEffect(Schema.fromJsonString(NotarySubmission));
 
-const resolveNotaryCredentials = Effect.fn("buildWorkArchive.resolveNotaryCredentials")(function* () {
-  const signing = yield* MacSigningConfig;
-  const identity = Option.getOrUndefined(signing.identity)?.trim() || "-";
-  const key = Option.getOrUndefined(signing.appleApiKey);
-  const keyId = Option.getOrUndefined(signing.appleApiKeyId);
-  const issuer = Option.getOrUndefined(signing.appleApiIssuer);
-  const credentials =
-    identity !== "-" && key && keyId && issuer
-      ? Option.some(["--key", key, "--key-id", keyId, "--issuer", issuer])
-      : Option.none<ReadonlyArray<string>>();
-  return { identity, credentials, gzipLevel: resolveWorkGzipLevel(Option.getOrUndefined(signing.gzipLevel)) };
-});
+const resolveNotaryCredentials = Effect.fn("buildWorkArchive.resolveNotaryCredentials")(
+  function* () {
+    const signing = yield* MacSigningConfig;
+    const identity = Option.getOrUndefined(signing.identity)?.trim() || "-";
+    const key = Option.getOrUndefined(signing.appleApiKey);
+    const keyId = Option.getOrUndefined(signing.appleApiKeyId);
+    const issuer = Option.getOrUndefined(signing.appleApiIssuer);
+    const credentials =
+      identity !== "-" && key && keyId && issuer
+        ? Option.some(["--key", key, "--key-id", keyId, "--issuer", issuer])
+        : Option.none<ReadonlyArray<string>>();
+    return {
+      identity,
+      credentials,
+      gzipLevel: resolveWorkGzipLevel(Option.getOrUndefined(signing.gzipLevel)),
+    };
+  },
+);
 
 const notarytool = Effect.fn("buildWorkArchive.notarytool")(function* (
   args: ReadonlyArray<string>,
@@ -543,6 +659,13 @@ export const buildWorkArchive = Effect.fn("buildWorkArchive.buildWorkArchive")(f
       yield* fs.chmod(workCli, 0o755);
     }
     yield* Effect.promise(() => writeRuntimeNotices(contentDir, repoRoot));
+  }
+
+  const rawMatrixBridgeDir = Option.getOrUndefined(
+    yield* Config.String("ATUM_WORK_MATRIX_BRIDGE_DIR").pipe(Config.option),
+  )?.trim();
+  if (rawMatrixBridgeDir) {
+    yield* stageWorkMatrixBridge(rawMatrixBridgeDir, path.join(contentDir, "matrix-bridge"));
   }
 
   const executablePath = path.join(contentDir, executableName);
