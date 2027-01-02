@@ -69,7 +69,9 @@ Expo's `export:embed` ignores `--config`. To bundle by hand on a development mac
 
 ### Verify the iPhone package
 
-Same-repository pull requests into `release/mobile-work-ios` build the exact head on GitHub's standard public `xcode-27` arm64 runner. The job selects Xcode 27.1 through `DEVELOPER_DIR` and checks the version before building. The workflow compares repository IDs because Atum Work is itself a fork. It copies the credential-free sparse checkout to a neutral path and removes its remote, keeping the terminal libraries without fetching the excluded reference trees. The arm64 simulator configuration includes the supplied compiler path maps. Both device and simulator builds must pass. Nothing is signed for distribution, cached for reuse or uploaded.
+Same-repository pull requests into `release/mobile-work-ios` build the exact head on GitHub's standard public `macos-26-intel` (`x86_64`) runner, cross-compiling `arm64` device and `arm64` simulator slices for unsigned verification on the [standard GitHub image](https://github.com/actions/runner-images/blob/main/images/macos/macos-26-Readme.md). Xcode 26.6 includes the iOS 26.5 SDK. The filtered Expo build excludes the separate `apps/mobile-nitro` Swift 6.4 packages. Verify code gated on the iOS 27.1 SDK separately with the release toolchain.
+
+The job pins `DEVELOPER_DIR` to `/Applications/Xcode_26.6.app/Contents/Developer` and fails if Xcode 26.6 is absent. The workflow compares repository IDs because Atum Work is itself a fork. It copies the credential-free sparse checkout to a neutral path and removes its remote, keeping the terminal libraries without fetching the excluded reference trees. The arm64 simulator configuration includes the supplied compiler path maps. Both device and simulator builds must pass. Nothing is signed for distribution, cached for reuse or uploaded.
 
 Run `node --test .github/scripts/atum-work-apple-output.test.mjs` for the small fixtures. After the arm64 build, use the original clean checkout and its generated notices to verify the result.
 

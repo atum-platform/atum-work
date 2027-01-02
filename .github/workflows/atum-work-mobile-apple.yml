@@ -1,8 +1,9 @@
 name: Atum Work Mobile Apple Verification
 
 # Public PR verification for the Atum Work iOS brownfield producer on a standard
-# GitHub-hosted xcode-27 arm64 runner from a fresh neutral /private/tmp root.
-# Verification only: read-only contents, no signing, no secrets, no caches, no uploads.
+# GitHub-hosted macos-26-intel host cross-compiling arm64 iOS slices from a fresh
+# neutral /private/tmp root. Verification only (release builds use Xcode 27.1 on
+# Mac mini): read-only contents, no signing, no secrets, no caches, no uploads.
 
 on:
   pull_request:
@@ -18,18 +19,18 @@ concurrency:
 
 jobs:
   verify-apple-producer:
-    name: Verify Apple brownfield producer (xcode-27 arm64)
+    name: Verify Apple brownfield producer (macos-26-intel -> arm64)
     # atum-work is itself a fork. Compare repository IDs to exclude external PRs.
     if: >-
       github.repository == 'atum-platform/atum-work' &&
       github.event.repository.visibility == 'public' &&
       github.event.pull_request.head.repo.id == github.event.repository.id
-    runs-on: xcode-27
+    runs-on: macos-26-intel
     timeout-minutes: 90
     permissions:
       contents: read
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       NEUTRAL_ROOT: /private/tmp/atum-work-mobile-${{ github.run_id }}-${{ github.run_attempt }}
       PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
@@ -56,11 +57,11 @@ jobs:
           cache: false
           run-install: false
 
-      - name: Stage fresh neutral checkout and verify Xcode 27.1 toolchain
+      - name: Stage fresh neutral checkout and verify Xcode 26.6 toolchain
         shell: bash
         run: |
           set -euo pipefail
-          test "$(uname -m)" = "arm64"
+          test "$(uname -m)" = "x86_64"
           neutral_src="$NEUTRAL_ROOT/src"
           mkdir "$NEUTRAL_ROOT"
           # A local fetch from checkout's partial clone would require the omitted .repos blobs.
@@ -84,7 +85,9 @@ jobs:
           test "$("$vp_pnpm_bin/pnpm" --version)" = "$pnpm_version"
           ls -d /Applications/Xcode*.app
           test -d "$DEVELOPER_DIR"
-          xcodebuild -version | grep -E '^Xcode 27\.1(\.|$)'
+          xcode_version="$(xcodebuild -version)"
+          printf '%s\n' "$xcode_version"
+          printf '%s\n' "$xcode_version" | grep -Eq '^Xcode 26\.6(\.|$)'
           xcrun --sdk iphoneos --show-sdk-version
           xcrun --sdk iphoneos --show-sdk-build-version
           swift --version
