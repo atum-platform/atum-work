@@ -1,8 +1,10 @@
 import * as NodeAssert from "node:assert/strict";
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
+import * as NodeURL from "node:url";
 import { planBrand, readBrandMap } from "./brand.mjs";
 import { planWorkService } from "./service-overlay.mjs";
 import { compareExactServiceVersions } from "../../apps/server/src/cloud/serviceProtocol.ts";
@@ -76,6 +78,149 @@ NodeTest.test(
         .get(NodePath.join(repo, "apps/server/src/cloud/bootService.ts"))
         .after.includes("ensurePinnedRuntimeInstalled("),
     );
+    const binMainAfter = writes.get(NodePath.join(repo, "apps/server/src/binMain.ts")).after;
+    const matrixDispatchIdx = binMainAfter.indexOf('"matrix-bridge"');
+    const workStageIdx = binMainAfter.indexOf('if (command === "__work-stage") {');
+    NodeAssert.ok(matrixDispatchIdx >= 0, "Expected matrix-bridge dispatch in patched binMain.ts");
+    NodeAssert.ok(workStageIdx >= 0, "Expected __work-stage branch in patched binMain.ts");
+    NodeAssert.ok(
+      matrixDispatchIdx < workStageIdx,
+      "Expected matrix-bridge SEA child dispatch right before __work-stage",
+    );
+  },
+);
+
+NodeTest.test(
+  "patched binMain.ts dispatches matrix-bridge/engine-child.mjs only on exact path with active IPC and argv.length === 3",
+  async (t) => {
+    const repo = NodePath.resolve(import.meta.dirname, "../..");
+    const temp = NodeFS.realpathSync(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "work-sea-r1-")),
+    );
+    t.after(() => NodeFS.rmSync(temp, { recursive: true, force: true }));
+
+    const binDir = NodePath.join(temp, "bin");
+    const bridgeDir = NodePath.join(binDir, "matrix-bridge");
+    NodeFS.mkdirSync(bridgeDir, { recursive: true });
+    const fakeExecPath = NodePath.join(binDir, "t3");
+    const engineChildPath = NodePath.join(bridgeDir, "engine-child.mjs");
+    const otherBridgePath = NodePath.join(bridgeDir, "other.mjs");
+    const outsideScriptPath = NodePath.join(temp, "evil.mjs");
+    const markerPath = NodePath.join(temp, "ran.txt");
+
+    NodeFS.writeFileSync(
+      engineChildPath,
+      `import * as fs from "node:fs";
+fs.writeFileSync(${JSON.stringify(markerPath)}, "engine-child");
+process.send?.({ dispatched: "engine-child" });
+`,
+    );
+    NodeFS.writeFileSync(
+      otherBridgePath,
+      `import * as fs from "node:fs";
+fs.writeFileSync(${JSON.stringify(markerPath)}, "other");
+`,
+    );
+    NodeFS.writeFileSync(
+      outsideScriptPath,
+      `import * as fs from "node:fs";
+fs.writeFileSync(${JSON.stringify(markerPath)}, "outside");
+`,
+    );
+
+    const harnessPath = NodePath.join(temp, "harness.mjs");
+    const serviceSourceUrl = NodeURL.pathToFileURL(
+      NodePath.join(repo, "scripts/atum-work/service-source.mjs"),
+    ).href;
+    const binMainUrl = NodeURL.pathToFileURL(
+      NodePath.join(repo, "apps/server/src/binMain.ts"),
+    ).href;
+    const binCliUrl = NodeURL.pathToFileURL(NodePath.join(repo, "apps/server/src/binCli.ts")).href;
+    const outboundHttpUrl = NodeURL.pathToFileURL(
+      NodePath.join(repo, "apps/server/src/outboundHttp.ts"),
+    ).href;
+    const consoleStdinUrl = NodeURL.pathToFileURL(
+      NodePath.join(repo, "apps/server/src/cli/consoleStdin.ts"),
+    ).href;
+    const cliCompileCacheUrl = NodeURL.pathToFileURL(
+      NodePath.join(repo, "apps/server/src/cliCompileCache.ts"),
+    ).href;
+
+    NodeFS.writeFileSync(
+      harnessPath,
+      `import * as NodeModule from "node:module";
+await import(${JSON.stringify(serviceSourceUrl)});
+NodeModule.registerHooks({
+  load(url, context, next) {
+    if (url === ${JSON.stringify(binCliUrl)}) {
+      return { source: "export function runCli() { process.exit(42); }", format: "module", shortCircuit: true };
+    }
+    if (url === ${JSON.stringify(outboundHttpUrl)}) {
+      return { source: "export function ignoreMacosTypeOfServiceEinval() {} export function extendConnectionAttemptTimeout() {}", format: "module", shortCircuit: true };
+    }
+    if (url === ${JSON.stringify(consoleStdinUrl)}) {
+      return { source: "export function attachConsoleStdin() {}", format: "module", shortCircuit: true };
+    }
+    if (url === ${JSON.stringify(cliCompileCacheUrl)}) {
+      return { source: "export function enableCliCompileCache() {}", format: "module", shortCircuit: true };
+    }
+    return next(url, context);
+  },
+});
+Object.defineProperty(process, "execPath", { value: ${JSON.stringify(fakeExecPath)}, configurable: true });
+const { runCliCommand } = await import(${JSON.stringify(binMainUrl)});
+await runCliCommand();
+`,
+    );
+
+    const runCase = ({ withIpc, args }) =>
+      new Promise((resolve, reject) => {
+        const messages = [];
+        const child = withIpc
+          ? NodeChildProcess.fork(harnessPath, args, { stdio: ["ignore", "pipe", "pipe", "ipc"] })
+          : NodeChildProcess.spawn(process.execPath, [harnessPath, ...args], {
+              stdio: ["ignore", "pipe", "pipe"],
+            });
+        let stderr = "";
+        child.stderr?.on("data", (chunk) => {
+          stderr += String(chunk);
+        });
+        child.on("message", (msg) => messages.push(msg));
+        child.on("error", reject);
+        child.on("exit", (code) => resolve({ code, messages, stderr }));
+      });
+
+    // Allowed: active IPC, exact argv.length === 3, exact dirname(execPath)/matrix-bridge/engine-child.mjs
+    const ok = await runCase({ withIpc: true, args: [engineChildPath] });
+    NodeAssert.equal(ok.code, 0, `Expected exit 0, stderr: ${ok.stderr}`);
+    NodeAssert.deepEqual(ok.messages, [{ dispatched: "engine-child" }]);
+    NodeAssert.equal(NodeFS.readFileSync(markerPath, "utf8"), "engine-child");
+    NodeFS.rmSync(markerPath, { force: true });
+
+    // Rejected: non-IPC (process.connected is false / no process.send)
+    const nonIpc = await runCase({ withIpc: false, args: [engineChildPath] });
+    NodeAssert.equal(nonIpc.code, 42, `Expected fallback exit 42, stderr: ${nonIpc.stderr}`);
+    NodeAssert.equal(NodeFS.existsSync(markerPath), false);
+
+    // Rejected: wrong argv.length (extra argument)
+    const extraArg = await runCase({ withIpc: true, args: [engineChildPath, "--extra"] });
+    NodeAssert.equal(extraArg.code, 42, `Expected fallback exit 42, stderr: ${extraArg.stderr}`);
+    NodeAssert.equal(NodeFS.existsSync(markerPath), false);
+
+    // Rejected: arbitrary scripts outside or sibling to engine-child.mjs, or unnormalized traversal
+    for (const badPath of [
+      outsideScriptPath,
+      otherBridgePath,
+      NodePath.join(bridgeDir, "..", "matrix-bridge", "engine-child.mjs") + "/../engine-child.mjs",
+    ]) {
+      const denied = await runCase({ withIpc: true, args: [badPath] });
+      NodeAssert.equal(
+        denied.code,
+        42,
+        `Expected fallback exit 42 for ${badPath}, stderr: ${denied.stderr}`,
+      );
+      NodeAssert.equal(NodeFS.existsSync(markerPath), false);
+    }
   },
 );
 NodeTest.test(

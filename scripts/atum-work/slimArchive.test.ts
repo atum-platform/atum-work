@@ -2,12 +2,15 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import { runtimeDigest } from "../../apps/server/src/atum/workService.ts";
 import {
   resolveWorkGzipLevel,
+  stageWorkMatrixBridge,
   stageWorkRuntimeExternals,
   stageWorkWebClient,
 } from "./build-work-archive.ts";
@@ -81,7 +84,9 @@ it.layer(NodeServices.layer)("Work archive", (it) => {
         assert.isTrue(yield* fs.exists(path.join(dst, "assets/app.js")));
         assert.isFalse(yield* fs.exists(path.join(dst, ".vite")));
         assert.isFalse(yield* fs.exists(path.join(dst, "assets/app.js.map")));
-        const stagedLicenses = yield* fs.readFileString(path.join(dst, "third-party-licenses.json"));
+        const stagedLicenses = yield* fs.readFileString(
+          path.join(dst, "third-party-licenses.json"),
+        );
         assert.isBelow(stagedLicenses.length, prettyLicenses.length);
         assert.deepStrictEqual(JSON.parse(stagedLicenses), JSON.parse(prettyLicenses));
       }).pipe(Effect.scoped),
@@ -177,5 +182,115 @@ it.layer(NodeServices.layer)("Work archive", (it) => {
       }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, install));
       assert.isFalse(yield* fs.exists(path.join(stageDir, "package.json")));
     }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "stages validated matrix-bridge tree while rejecting missing files, engine-host.mjs, and symlinks",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped();
+
+        const validSrc = path.join(root, "valid-src");
+        const validDst = path.join(root, "staged-matrix-bridge");
+        yield* fs.makeDirectory(path.join(validSrc, "node_modules/sample-pkg"), {
+          recursive: true,
+        });
+        yield* fs.writeFileString(path.join(validSrc, "bridge.mjs"), "export const bridge = 1;\n");
+        yield* fs.writeFileString(
+          path.join(validSrc, "engine-child.mjs"),
+          "export const child = 1;\n",
+        );
+        yield* fs.writeFileString(
+          path.join(validSrc, "node_modules/sample-pkg/index.mjs"),
+          "export const ok = true;\n",
+        );
+        yield* fs.writeFileString(path.join(validSrc, "proof-only.mjs"), "// excluded proof\n");
+
+        yield* stageWorkMatrixBridge(validSrc, validDst);
+        assert.isTrue(yield* fs.exists(path.join(validDst, "bridge.mjs")));
+        assert.isTrue(yield* fs.exists(path.join(validDst, "engine-child.mjs")));
+        assert.isTrue(yield* fs.exists(path.join(validDst, "node_modules/sample-pkg/index.mjs")));
+        assert.isFalse(yield* fs.exists(path.join(validDst, "proof-only.mjs")));
+        const digest = yield* Effect.promise(() => runtimeDigest(validDst));
+        assert.match(digest, /^[0-9a-f]{64}$/u);
+
+        // Missing source directory fails
+        assert.isTrue(
+          Exit.isFailure(
+            yield* Effect.exit(
+              stageWorkMatrixBridge(path.join(root, "does-not-exist"), path.join(root, "out-1")),
+            ),
+          ),
+        );
+
+        // Symlink source directory fails
+        const linkedSrc = path.join(root, "linked-src");
+        yield* fs.symlink(validSrc, linkedSrc);
+        assert.isTrue(
+          Exit.isFailure(
+            yield* Effect.exit(stageWorkMatrixBridge(linkedSrc, path.join(root, "out-2"))),
+          ),
+        );
+
+        // Missing engine-child.mjs fails
+        const missingChildSrc = path.join(root, "missing-child");
+        yield* fs.makeDirectory(missingChildSrc, { recursive: true });
+        yield* fs.writeFileString(path.join(missingChildSrc, "bridge.mjs"), "export {};\n");
+        assert.isTrue(
+          Exit.isFailure(
+            yield* Effect.exit(stageWorkMatrixBridge(missingChildSrc, path.join(root, "out-3"))),
+          ),
+        );
+
+        // Proof-only engine-host.mjs at top level or nested inside node_modules fails
+        const hostSrc = path.join(root, "with-host");
+        yield* fs.copy(validSrc, hostSrc);
+        yield* fs.writeFileString(path.join(hostSrc, "engine-host.mjs"), "// forbidden\n");
+        assert.isTrue(
+          Exit.isFailure(
+            yield* Effect.exit(stageWorkMatrixBridge(hostSrc, path.join(root, "out-4"))),
+          ),
+        );
+
+        const nestedHostSrc = path.join(root, "with-nested-host");
+        yield* fs.copy(validSrc, nestedHostSrc);
+        yield* fs.writeFileString(
+          path.join(nestedHostSrc, "node_modules/sample-pkg/engine-host.mjs"),
+          "// forbidden\n",
+        );
+        assert.isTrue(
+          Exit.isFailure(
+            yield* Effect.exit(stageWorkMatrixBridge(nestedHostSrc, path.join(root, "out-5"))),
+          ),
+        );
+
+        // Symlink inside staged tree (node_modules or required file) fails
+        const symlinkInnerSrc = path.join(root, "with-inner-symlink");
+        yield* fs.copy(validSrc, symlinkInnerSrc);
+        yield* fs.symlink(
+          path.join(symlinkInnerSrc, "bridge.mjs"),
+          path.join(symlinkInnerSrc, "node_modules/sample-pkg/link.mjs"),
+        );
+        assert.isTrue(
+          Exit.isFailure(
+            yield* Effect.exit(stageWorkMatrixBridge(symlinkInnerSrc, path.join(root, "out-6"))),
+          ),
+        );
+
+        const symlinkRequiredSrc = path.join(root, "with-required-symlink");
+        yield* fs.makeDirectory(symlinkRequiredSrc, { recursive: true });
+        yield* fs.writeFileString(path.join(symlinkRequiredSrc, "bridge.mjs"), "export {};\n");
+        yield* fs.symlink(
+          path.join(symlinkRequiredSrc, "bridge.mjs"),
+          path.join(symlinkRequiredSrc, "engine-child.mjs"),
+        );
+        assert.isTrue(
+          Exit.isFailure(
+            yield* Effect.exit(stageWorkMatrixBridge(symlinkRequiredSrc, path.join(root, "out-7"))),
+          ),
+        );
+      }).pipe(Effect.scoped),
   );
 });

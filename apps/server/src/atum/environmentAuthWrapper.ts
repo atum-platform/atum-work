@@ -1,5 +1,6 @@
 import {
   AuthAccessReadScope,
+  AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthRelayReadScope,
   authScopeResponse,
@@ -64,6 +65,18 @@ const DESKTOP_BOOTSTRAP_LOOPBACK_SCOPES: ReadonlyArray<AuthEnvironmentScope> = [
   AuthRelayReadScope,
   AuthAccessReadScope,
 ];
+
+/** Exact HTTP control route for the local personal-agent bridge (Contract C3). */
+export const PERSONAL_AGENT_CONTROL_PATH = "/api/atum/personal-agent" as const;
+
+export const isPersonalAgentControlRoute = (
+  request: HttpServerRequest.HttpServerRequest,
+): boolean => {
+  if (request.method !== "POST") return false;
+  const url = requestUrl(request);
+  if (Option.isNone(url)) return false;
+  return url.value.pathname === PERSONAL_AGENT_CONTROL_PATH && !url.value.search;
+};
 
 const RENEWABLE_SESSION_WINDOW = Duration.days(30);
 
@@ -348,6 +361,31 @@ export const wrapEnvironmentAuthForAtum = <E, R>(
               return yield* new EnvironmentAuth.ServerAuthInvalidCredentialError({
                 diagnostic: "Remote native sessions are not accepted in company mode.",
               });
+            }
+            const parsedUrl = requestUrl(request);
+            const isPersonalAgentPath =
+              Option.isSome(parsedUrl) && parsedUrl.value.pathname === PERSONAL_AGENT_CONTROL_PATH;
+            if (isPersonalAgentControlRoute(request)) {
+              if (
+                !localService ||
+                companyModeActive !== null ||
+                !isDirectLoopbackRequest(request)
+              ) {
+                return yield* new EnvironmentAuth.ServerAuthInvalidCredentialError({});
+              }
+              const session = yield* base.authenticateHttpRequest(request);
+              if (
+                session.method !== "bearer-access-token" ||
+                session.subject !== mainSubject(config.baseDir) ||
+                session.scopes.length !== 1 ||
+                session.scopes[0] !== AuthOrchestrationOperateScope
+              ) {
+                return yield* new EnvironmentAuth.ServerAuthInvalidCredentialError({});
+              }
+              return session;
+            }
+            if (isPersonalAgentPath) {
+              return yield* new EnvironmentAuth.ServerAuthInvalidCredentialError({});
             }
             const allowLoopback = isLoopbackDesktopBootstrapAllowedHttpRoute(request);
             const session = yield* base.authenticateHttpRequest(request).pipe(
