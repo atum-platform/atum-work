@@ -69,6 +69,8 @@ Expo's `export:embed` ignores `--config`. To bundle by hand on a development mac
 
 ### Verify the iPhone package
 
+The public verification job allows 150 minutes for a clean build. In [run 53275492418](https://github.com/atum-platform/atum-work/actions/runs/53275492418), setup took about 16 minutes and the 90-minute limit interrupted Xcode before package verification. Keep both ARM64 slices and the final checks in the same job.
+
 Same-repository pull requests into `release/mobile-work-ios` build the exact head on GitHub's standard public `macos-26-intel` (`x86_64`) runner, cross-compiling `arm64` device and `arm64` simulator slices for unsigned verification on the [standard GitHub image](https://github.com/actions/runner-images/blob/main/images/macos/macos-26-Readme.md). Xcode 26.6 includes the iOS 26.5 SDK. The filtered Expo build excludes the separate `apps/mobile-nitro` Swift 6.4 packages. Verify code gated on the iOS 27.1 SDK separately with the release toolchain.
 
 The job pins `DEVELOPER_DIR` to `/Applications/Xcode_26.6.app/Contents/Developer` and fails if Xcode 26.6 is absent. The workflow compares repository IDs because Atum Work is itself a fork. It copies the credential-free sparse checkout to a neutral path and removes its remote, keeping the terminal libraries without fetching the excluded reference trees. The arm64 simulator configuration includes the supplied compiler path maps. Both device and simulator builds must pass. Nothing is signed for distribution, cached for reuse or uploaded.

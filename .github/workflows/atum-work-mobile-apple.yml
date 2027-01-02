@@ -26,7 +26,7 @@ jobs:
       github.event.repository.visibility == 'public' &&
       github.event.pull_request.head.repo.id == github.event.repository.id
     runs-on: macos-26-intel
-    timeout-minutes: 90
+    timeout-minutes: 150
     permissions:
       contents: read
     env:
