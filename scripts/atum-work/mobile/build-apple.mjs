@@ -10,6 +10,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
+import { ratexSources } from "./apple-provenance.mjs";
 import {
   loadModulesFromSourceMap,
   verifyModuleGraph,
@@ -22,6 +23,27 @@ export const PROJECT_ROOT = NodePath.join(WORKSPACE_ROOT, "apps/mobile");
 export const PACKAGE_NAME = "AtumWorkMobile";
 export const BUILD_HOST_PATTERN = /mac-?mini/i;
 const JOURNAL = ".atum-graft-staging.json";
+
+// Upstream Ghostty debug objects otherwise transfer the builder's home path to
+// our dSYMs. Keep the originals outside the xcframework until journal recovery.
+export const terminalSteps = ["ios-arm64", "ios-arm64-simulator"].map((slice) => ({
+  kind: "strip",
+  file: `modules/t3-terminal/Vendor/libghostty-vt/ghostty-vt.xcframework/${slice}/libghostty-vt-fat.a`,
+  backup: `.atum-ghostty-${slice}.a`,
+}));
+
+function stageTerminal(file, original) {
+  const symbols = (input) => {
+    const names = capture("xcrun", ["nm", "-gjU", input]);
+    if (!names || capture("xcrun", ["lipo", "-archs", input]) !== "arm64")
+      throw new Error("Invalid arm64 terminal archive.");
+    return names.split("\n").sort().join("\n");
+  };
+  const before = symbols(original);
+  NodeChildProcess.execFileSync("xcrun", ["strip", "-S", "-o", file, original]);
+  if (symbols(file) !== before) throw new Error("Terminal symbols changed.");
+  return { original: sha256(original), staged: sha256(file) };
+}
 
 /** The staged files. Shims only import the committed overlay; nothing is generated from templates. */
 export function stagingPlan(projectRoot = PROJECT_ROOT, stagedPackageJson) {
@@ -74,12 +96,16 @@ export function applyStaging(plan, projectRoot = PROJECT_ROOT) {
   }
   // Write ahead once. Every step uses an atomic rename before creating a replacement.
   NodeFS.writeFileSync(journalPath, JSON.stringify(done), { flag: "wx" });
+  const terminal = [];
   try {
     for (const step of plan) {
       const file = NodePath.join(projectRoot, step.file);
-      NodeFS.renameSync(file, NodePath.join(projectRoot, step.aside ?? step.backup));
-      NodeFS.writeFileSync(file, step.shim ?? step.contents);
+      const original = NodePath.join(projectRoot, step.aside ?? step.backup);
+      NodeFS.renameSync(file, original);
+      if (step.kind === "strip") terminal.push(stageTerminal(file, original));
+      else NodeFS.writeFileSync(file, step.shim ?? step.contents);
     }
+    return terminal;
   } catch (error) {
     restoreStaging(projectRoot);
     throw error;
@@ -91,7 +117,7 @@ export function restoreStaging(projectRoot = PROJECT_ROOT) {
   const journalPath = NodePath.join(projectRoot, JOURNAL);
   if (!NodeFS.existsSync(journalPath)) return false;
   const done = JSON.parse(NodeFS.readFileSync(journalPath, "utf8"));
-  const allowed = stagingPlan(projectRoot, "");
+  const allowed = [...stagingPlan(projectRoot, ""), ...terminalSteps];
   if (
     !Array.isArray(done) ||
     !done.every(
@@ -103,13 +129,8 @@ export function restoreStaging(projectRoot = PROJECT_ROOT) {
     throw new Error("Invalid staging journal");
   for (const step of [...done].reverse()) {
     const file = NodePath.join(projectRoot, step.file);
-    if (step.kind === "move") {
-      const aside = NodePath.join(projectRoot, step.aside);
-      if (NodeFS.existsSync(aside)) NodeFS.renameSync(aside, file);
-    } else {
-      const backup = NodePath.join(projectRoot, step.backup);
-      if (NodeFS.existsSync(backup)) NodeFS.renameSync(backup, file);
-    }
+    const original = NodePath.join(projectRoot, step.aside ?? step.backup);
+    if (NodeFS.existsSync(original)) NodeFS.renameSync(original, file);
   }
   NodeFS.unlinkSync(journalPath);
   return true;
@@ -166,7 +187,7 @@ function readVersion(name, from = PROJECT_ROOT) {
   }
 }
 
-function listFiles(root, predicate, found = []) {
+export function listFiles(root, predicate, found = []) {
   if (!NodeFS.existsSync(root)) return found;
   for (const entry of NodeFS.readdirSync(root, { withFileTypes: true })) {
     const full = NodePath.join(root, entry.name);
@@ -174,6 +195,42 @@ function listFiles(root, predicate, found = []) {
     if (entry.isDirectory() && !entry.isSymbolicLink()) listFiles(full, predicate, found);
   }
   return found;
+}
+
+// Node's recursive copy can turn the three upstream Catalyst links into
+// absolute references to Pods. Preserve the published, self-contained layout.
+export function restoreHermesLinks(packageDir, projectRoot = PROJECT_ROOT) {
+  const catalyst = "hermesvm.xcframework/ios-arm64_x86_64-maccatalyst/hermesvm.framework";
+  const source = NodePath.join(
+    projectRoot,
+    "ios/Pods/hermes-engine/destroot/Library/Frameworks/universal",
+    catalyst,
+  );
+  const dest = NodePath.join(packageDir, "xcframeworks", catalyst);
+  for (const [leaf, target] of [
+    ["Versions/Current", "1"],
+    ["Resources", "Versions/Current/Resources"],
+    ["hermesvm", "Versions/Current/hermesvm"],
+  ]) {
+    const link = NodePath.join(dest, leaf);
+    const original = NodePath.join(source, leaf);
+    const value = NodeFS.readlinkSync(link);
+    const expected = NodePath.resolve(NodePath.dirname(original), target);
+    if (
+      NodeFS.readlinkSync(original) !== target ||
+      ![target, expected, NodeFS.realpathSync(expected)].includes(value) ||
+      NodeFS.realpathSync(NodePath.dirname(link)) !==
+        NodePath.join(
+          NodeFS.realpathSync(packageDir),
+          NodePath.relative(packageDir, NodePath.dirname(link)),
+        )
+    )
+      throw new Error("Unexpected Hermes link.");
+    if (value !== target) {
+      NodeFS.unlinkSync(link);
+      NodeFS.symlinkSync(target, link);
+    }
+  }
 }
 
 /** One record per xcframework: zip for SwiftPM, checksums, per-slice minos and size. */
@@ -226,6 +283,14 @@ function describeFrameworks(artifactsDir, zipDir) {
  * settings. Excluding x86_64 halves the simulator slice; Apple Silicon simulators need only arm64.
  */
 export const ARM64_SIMULATOR_XCCONFIG = "EXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64\n";
+
+export function composeSimulatorXcconfig(baseXcconfig) {
+  const base = baseXcconfig?.trim();
+  if (!base) return ARM64_SIMULATOR_XCCONFIG;
+  const resolved = NodeFS.realpathSync(base);
+  if (/[\r\n"]/.test(resolved)) throw new Error("Invalid XCODE_XCCONFIG_FILE path.");
+  return `#include "${resolved}"\n${ARM64_SIMULATOR_XCCONFIG}`;
+}
 
 export function parseArgs(argv) {
   const args = {
@@ -295,7 +360,7 @@ async function build(args) {
       "expo-brownfield must be pinned to 58.0.20 in package.json and pnpm-lock.yaml.",
     );
   }
-  const plan = stagingPlan(PROJECT_ROOT, await stagedPackageJsonText());
+  const plan = [...stagingPlan(PROJECT_ROOT, await stagedPackageJsonText()), ...terminalSteps];
   const artifactsDir = NodePath.join(args.out, "artifacts-release");
   const preflightMap = NodePath.join(args.out, "preflight", "main.jsbundle.map");
   const embeddedDir = NodePath.join(args.out, "embedded");
@@ -402,7 +467,7 @@ async function build(args) {
   };
   process.on("SIGINT", interrupted);
   process.on("SIGTERM", interrupted);
-  applyStaging(plan);
+  const terminal = applyStaging(plan);
   try {
     env.NODE_ENV = "production";
     NodeFS.mkdirSync(NodePath.dirname(preflightMap), { recursive: true });
@@ -420,6 +485,7 @@ async function build(args) {
     if (!NodeFS.existsSync(NodePath.join(PROJECT_ROOT, "ios/Podfile.lock"))) {
       throw new Error("expo prebuild did not produce ios/Podfile.lock (pod install failed).");
     }
+    ratexSources(PROJECT_ROOT);
     NodeFS.mkdirSync(embeddedDir);
     // Both destinations build concurrently. Source a literal expression in Expo's bundle phase,
     // so the platform is resolved by Xcode and no user-controlled path becomes shell code.
@@ -431,7 +497,9 @@ async function build(args) {
         '\nexport SOURCEMAP_FILE="$PROJECT_DIR/atum-$PLATFORM_NAME.map"\n',
       );
       const xcconfig = NodePath.join(args.out, "atum-arm64-simulator.xcconfig");
-      if (args.simulatorArm64Only) NodeFS.writeFileSync(xcconfig, ARM64_SIMULATOR_XCCONFIG);
+      if (args.simulatorArm64Only) {
+        NodeFS.writeFileSync(xcconfig, composeSimulatorXcconfig(env.XCODE_XCCONFIG_FILE));
+      }
       await runBuildStep(
         commands[3],
         args.simulatorArm64Only ? { ...env, XCODE_XCCONFIG_FILE: xcconfig } : env,
@@ -441,6 +509,7 @@ async function build(args) {
       else NodeFS.writeFileSync(localEnv, originalEnv);
     }
     artifact = inspectSwiftPackage(artifactsDir);
+    restoreHermesLinks(artifact.packageDir);
     for (const [platform, bundle] of Object.entries(artifact.bundles)) {
       const embeddedMap = NodePath.join(embeddedDir, platform + ".map");
       NodeFS.copyFileSync(
@@ -523,6 +592,7 @@ async function build(args) {
 
   const receipt = {
     schema: "atum-work-mobile-build-receipt/1",
+    terminal,
     swiftPackage: NodePath.relative(args.out, artifact.packageDir),
     atumWorkCommit: commit,
     upstreamTag: forkSurface.upstreamTag,

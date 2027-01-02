@@ -44,6 +44,10 @@ const baseline: GraphModule[] = [
   { path: at("index.atum.ts"), source: "registerRootComponent(AtumGraftRoot);" },
   { path: at("src/atum/openExternalUrl.ts"), source: "opener.send(message);" },
   {
+    path: at(".generated/atum/third-party-licenses/index.js"),
+    source: 'module.exports = {"schemaVersion":1,"entries":[]};\n',
+  },
+  {
     path: at("src/features/threads/ThreadScreen.tsx"),
     source: "export function ThreadScreen() {}",
   },
@@ -177,6 +181,39 @@ describe("verify-module-graph", () => {
     const result = run(baseline.slice(1));
     expect(result.ok).toBe(false);
     expect(result.missingRequired).toEqual(["apps/mobile/index.atum.ts"]);
+  });
+
+  it("requires the graft third-party license manifest and rejects the upstream one", () => {
+    const graftPath = at(".generated/atum/third-party-licenses/index.js");
+    const upstreamModule = {
+      path: at(".generated/third-party-licenses/index.js"),
+      source: 'module.exports = {"schemaVersion":1,"entries":[]};\n',
+    };
+    const withoutGraft = baseline.filter((entry) => entry.path !== graftPath);
+
+    const missing = run(withoutGraft);
+    expect(missing.ok).toBe(false);
+    expect(missing.missingRequired).toEqual([
+      "apps/mobile/.generated/atum/third-party-licenses/index.js",
+    ]);
+
+    const replaced = run([...withoutGraft, upstreamModule]);
+    expect(replaced.ok).toBe(false);
+    expect(replaced.missingRequired).toEqual([
+      "apps/mobile/.generated/atum/third-party-licenses/index.js",
+    ]);
+    expect(replaced.forbidden).toContainEqual({
+      module: "apps/mobile/.generated/third-party-licenses/index.js",
+      rule: "real ../.generated/third-party-licenses/*",
+    });
+
+    const alongside = run([...baseline, upstreamModule]);
+    expect(alongside.ok).toBe(false);
+    expect(alongside.missingRequired).toEqual([]);
+    expect(alongside.forbidden).toContainEqual({
+      module: "apps/mobile/.generated/third-party-licenses/index.js",
+      rule: "real ../.generated/third-party-licenses/*",
+    });
   });
 
   it("reads Metro source maps, plain and sectioned, and skips virtual modules", () => {

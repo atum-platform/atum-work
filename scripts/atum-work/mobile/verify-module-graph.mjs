@@ -23,6 +23,7 @@ export const FORBIDDEN_SOURCE_PREFIXES = Object.freeze([
   "features/voice-input/",
   "../modules/t3-preview-tunnel/",
   "../modules/t3-voice-transcription/",
+  "../.generated/third-party-licenses/",
 ]);
 
 /**
@@ -257,6 +258,7 @@ export function verifyModuleGraph({
     ...requiredWrappers,
     NodePath.join(projectRoot, "index.atum.ts"),
     NodePath.join(srcRoot, "atum/openExternalUrl.ts"),
+    NodePath.join(projectRoot, ".generated/atum/third-party-licenses/index.js"),
   ];
   const missingRequired = required
     .filter((file) => !present.has(NodePath.resolve(file)))

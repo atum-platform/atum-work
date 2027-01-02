@@ -1,0 +1,7 @@
+Azure DevOps SVG artwork sourced from selfh.st/icons (commit 6e0e196eb824ba991eddf63e0975af0bd54bbf31):
+https://github.com/selfhst/icons/blob/6e0e196eb824ba991eddf63e0975af0bd54bbf31/svg/azure-devops.svg
+
+Licensed under Creative Commons Attribution 4.0 International (CC BY 4.0):
+https://creativecommons.org/licenses/by/4.0/
+
+Changes made: SVG gradients and paths were converted into TypeScript icon descriptors (packages/source-control-azure-devops/src/shared/icon.ts) and rasterized to PNG (apps/mobile/assets/link-icons/azure-devops.png).
