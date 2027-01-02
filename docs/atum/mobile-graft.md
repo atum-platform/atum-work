@@ -81,7 +81,7 @@ node scripts/atum-work/mobile/verify-apple-output.mjs --out "$OUT" \
   --forbid-path "$HOME" --remapped-root "$(pwd -P)"
 ```
 
-The verifier checks the two actual bundle digests and storage manifests against the receipt, decodes both licence lists, checks the Apple slices and tries importing the package for both SDKs. Keep the dependency lock, module maps, symbols and notices with the build for release review. A green verification run alone does not publish the package or approve its privacy and attribution disclosures.
+The verifier checks the two actual bundle digests and storage manifests against the receipt, decodes both licence lists, checks the Apple slices and tries importing the package for both SDKs. A module path alone cannot confirm which text shipped. The verifier also requires the full text of every graft notice in each packaged `main.jsbundle`, accepting Hermes strings or escaped JSON. Keep the dependency lock, module maps, symbols and notices with the build for release review. A green verification run alone does not publish the package or approve its privacy and attribution disclosures.
 
 ## Module-graph proof
 

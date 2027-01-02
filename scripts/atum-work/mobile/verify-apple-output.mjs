@@ -16,7 +16,7 @@ import { verifyArtifact } from "./verify-module-graph.mjs";
 const require = NodeModule.createRequire(import.meta.url);
 const sha256 = (file) =>
   NodeCrypto.createHash("sha256").update(NodeFS.readFileSync(file)).digest("hex");
-const hasPath = (bytes, needles) =>
+const hasText = (bytes, needles) =>
   needles.some((s) => s && (bytes.includes(s) || bytes.includes(Buffer.from(s, "utf16le"))));
 
 function exec(cmd, args) {
@@ -33,7 +33,7 @@ function exec(cmd, args) {
   return res.stdout.trim();
 }
 
-export async function verifyNotices(workspaceRoot, expectedGraftSha, decoder) {
+export async function verifyNotices(workspaceRoot, expectedGraftSha, bundlePaths, decoder) {
   const mobile = NodePath.join(workspaceRoot, "apps/mobile");
   const upPath = NodePath.join(mobile, ".generated/third-party-licenses/index.js");
   const grPath = NodePath.join(mobile, ".generated/atum/third-party-licenses/index.js");
@@ -78,6 +78,16 @@ export async function verifyNotices(workspaceRoot, expectedGraftSha, decoder) {
   for (let i = 0; i < expected.length; i++) {
     if (!NodeUtil.isDeepStrictEqual(expected[i], gr.entries[i])) {
       throw new Error(`Notice text or attribution drift at ${expected[i].name}.`);
+    }
+  }
+  // A Metro map identifies the module path, even if a different payload was packaged.
+  // Hermes stores literal strings, while a JavaScript bundle can contain escaped JSON.
+  for (const platform of ["iphoneos", "iphonesimulator"]) {
+    const bytes = NodeFS.readFileSync(bundlePaths[platform]);
+    for (const { name, noticeText } of extraEntries) {
+      if (!hasText(bytes, [noticeText, JSON.stringify(noticeText)])) {
+        throw new Error(`Missing graft notice in ${platform}: ${name}.`);
+      }
     }
   }
   return {
@@ -206,17 +216,17 @@ export function verifyOutput({
     const bytes = NodeFS.readFileSync(file);
     if (file.includes(".dSYM/")) {
       dsymFiles++;
-      if (hasPath(bytes, forbidPaths))
+      if (hasText(bytes, forbidPaths))
         throw new Error(`Forbidden path in dSYM: ${NodePath.relative(artifactsDir, file)}`);
-      if (hasPath(bytes, remappedRoots)) dsymUnremapped++;
+      if (hasText(bytes, remappedRoots)) dsymUnremapped++;
       continue;
     }
     const rel = NodePath.relative(artifact.packageDir, file);
     if (rel.startsWith("..")) continue;
-    if (hasPath(bytes, forbidPaths)) throw new Error(`Forbidden path in shipped file: ${rel}`);
+    if (hasText(bytes, forbidPaths)) throw new Error(`Forbidden path in shipped file: ${rel}`);
     if (
       rel.startsWith(`xcframeworks/${PACKAGE_NAME}.xcframework/`) &&
-      hasPath(bytes, remappedRoots)
+      hasText(bytes, remappedRoots)
     ) {
       throw new Error(`Unremapped build root in ${rel}`);
     }
@@ -281,6 +291,7 @@ export function verifyOutput({
   return {
     receipt,
     receiptSha256,
+    bundlePaths: artifact.bundles,
     bundles,
     frameworks,
     privacyCount,
@@ -316,8 +327,8 @@ if (
     forbidPaths: values["forbid-path"],
     remappedRoots: values["remapped-root"],
   });
-  const notices = await verifyNotices(workspaceRoot, out.receipt.licenseManifestSha256);
-  const { receipt, ...summary } = out;
+  const { receipt, bundlePaths, ...summary } = out;
+  const notices = await verifyNotices(workspaceRoot, receipt.licenseManifestSha256, bundlePaths);
   console.log(
     JSON.stringify(
       {

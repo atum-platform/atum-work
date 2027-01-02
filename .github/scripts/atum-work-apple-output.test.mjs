@@ -61,7 +61,7 @@ NodeTest.test("verifyNotices preserves notice texts and suppresses payment-host 
       NodePath.join(ws, "apps/server/src/device/deviceToolVersions.json"),
       "{}\n",
     );
-    NodeFS.writeFileSync(NodePath.join(ws, "EXTRA-LICENSE"), "MIT Extra\n");
+    NodeFS.writeFileSync(NodePath.join(ws, "EXTRA-LICENSE"), "MIT Extra\nCopyright © Test\n");
     const graftConfig = NodePath.join(ws, "third-party-licenses.mobile-graft.config.json");
     NodeFS.writeFileSync(
       graftConfig,
@@ -98,22 +98,38 @@ NodeTest.test("verifyNotices preserves notice texts and suppresses payment-host 
     NodeFS.writeFileSync(up, `module.exports = ${JSON.stringify(manifest)};\n`);
     NodeFS.writeFileSync(gr, `module.exports = ${graftJson};\n`);
     const decoder = { decodeThirdPartyLicenseManifest: (v) => v };
-    const res = await verifyNotices(ws, sha256(NodeFS.readFileSync(gr)), decoder);
+    const bundles = {
+      iphoneos: NodePath.join(ws, "device.jsbundle"),
+      iphonesimulator: NodePath.join(ws, "simulator.jsbundle"),
+    };
+    NodeFS.writeFileSync(bundles.iphoneos, graftJson);
+    NodeFS.writeFileSync(bundles.iphonesimulator, extraEntries[0].noticeText, "utf16le");
+    const verify = (digest = null) => verifyNotices(ws, digest, bundles, decoder);
+    const digest = sha256(NodeFS.readFileSync(gr));
+    const res = await verify(digest);
     NodeAssert.deepEqual(
       [res.entries, res.upstreamEntries, res.addedEntries, res.suppressedUrls],
       [3, 2, 1, 1],
     );
 
+    for (const [platform, file] of Object.entries(bundles)) {
+      const original = NodeFS.readFileSync(file);
+      NodeFS.writeFileSync(file, serializeLicenseManifest(manifest));
+      const missing = new RegExp(`Missing graft notice in ${platform}`);
+      await NodeAssert.rejects(() => verify(digest), missing);
+      NodeFS.writeFileSync(file, original);
+    }
+
     const mutated = JSON.parse(graftJson);
     mutated.entries[1].noticeText = "altered";
     NodeFS.writeFileSync(gr, `module.exports = ${JSON.stringify(mutated)};\n`);
-    await NodeAssert.rejects(() => verifyNotices(ws, null, decoder), /Notice text/);
+    await NodeAssert.rejects(() => verify(), /Notice text/);
 
     NodeFS.writeFileSync(gr, `module.exports = ${serializeLicenseManifest(manifest)};\n`);
-    await NodeAssert.rejects(() => verifyNotices(ws, null, decoder), /entry count mismatch/);
+    await NodeAssert.rejects(() => verify(), /entry count mismatch/);
 
     NodeFS.unlinkSync(graftConfig);
-    await NodeAssert.rejects(() => verifyNotices(ws, null, decoder), /ENOENT/);
+    await NodeAssert.rejects(() => verify(), /ENOENT/);
   }),
 );
 
