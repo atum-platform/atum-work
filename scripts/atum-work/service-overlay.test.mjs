@@ -294,7 +294,9 @@ NodeTest.test(
     await NodeAssert.rejects(stageWorkRuntime(input), /integrity/);
     NodeAssert.equal(checked, 2);
     const state = NodePath.join(baseDir, "runtime/service-state.json");
-    NodeFS.writeFileSync(state, JSON.stringify({ protocol: 4, activeVersion: version }));
+    NodeFS.writeFileSync(state, JSON.stringify({ protocol: 4, activeVersion: version }), {
+      mode: 0o600,
+    });
     assertRepairVersion(baseDir, version);
     NodeAssert.throws(() => assertRepairVersion(baseDir, "1.2.4"));
     NodeFS.writeFileSync(state, "{}");
@@ -325,10 +327,10 @@ NodeTest.test(
         },
       },
     ]) {
-      NodeFS.writeFileSync(file, JSON.stringify(state));
+      NodeFS.writeFileSync(file, JSON.stringify(state), { mode: 0o600 });
       NodeAssert.throws(() => workSelection(baseDir));
     }
-    NodeFS.writeFileSync(file, JSON.stringify({ protocol: 4, activeVersion }));
+    NodeFS.writeFileSync(file, JSON.stringify({ protocol: 4, activeVersion }), { mode: 0o600 });
     NodeAssert.equal(workReconnectIdentity(baseDir, env), undefined);
     NodeAssert.equal(
       workReconnectIdentity(baseDir, {

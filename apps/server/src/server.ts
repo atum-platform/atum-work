@@ -247,6 +247,7 @@ import * as RemoteOpenTargets from "./environment/RemoteOpenTargets.ts";
 import * as AuthHttp from "./auth/http.ts";
 import * as ReplayMarkers from "./auth/replayMarkers.ts";
 import { layerRelayBinding } from "./atum/relayBinding.ts";
+import * as PersonalAgentHttp from "./atum/personalAgentHttp.ts";
 import * as PersonalMatrixBridge from "./atum/matrix/layerPersonalMatrixBridge.ts";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import * as CodexManagedTokenBroker from "./provider/CodexManagedTokenBroker.ts";
@@ -1134,6 +1135,11 @@ const layerMakeRoutes = Layer.mergeAll(
     ),
   ),
   AtumAdmission.layer,
+  PersonalAgentHttp.layerPersonalAgentRoute.pipe(
+    Layer.provide(
+      PersonalAgentHttp.PersonalAgentRuntime.layer.pipe(Layer.provide(ServerSecretStore.layer)),
+    ),
+  ),
   // Mounts only with ATUM_WORK_DESKTOP_PEER_ENABLED=1, outside company mode and managed policy.
   DesktopPeerHttp.layer,
   CompanyDoorHttp.layer.pipe(

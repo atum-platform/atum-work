@@ -28,7 +28,7 @@ const AgentSchema = Schema.Struct({
 });
 export const PersonalMatrixConfig = Schema.Struct({
   enabled: Schema.Boolean,
-  bridgeModulePath: S,
+  bridgeModulePath: Opt(Schema.String),
   baseUrl: S,
   workspaceDir: S,
   agents: Schema.Array(AgentSchema),

@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Dynamic bridge import and workspaceDir setup.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import * as NodeSea from "node:sea";
 import * as NodeURL from "node:url";
 // oxlint-enable effecttsgo/node-builtin-import
 import { CommandId, ProjectId } from "@t3tools/contracts";
@@ -39,6 +40,20 @@ export const layer = Layer.effectDiscard(
       Effect.logWarning(e.message).pipe(Effect.as(Option.none()));
     const loaded = yield* loadPersonalMatrixConfig({ stateDir, env }).pipe(Effect.catch(onErr));
     if (Option.isNone(loaded)) return;
+    const cfg = loaded.value;
+    const isSea = NodeSea.isSea();
+    const packagedBridge = NodePath.join(
+      NodePath.dirname(process.execPath),
+      "matrix-bridge",
+      "bridge.mjs",
+    );
+    const bridgePath =
+      cfg.bridgeModulePath?.trim() ||
+      (isSea && NodeFS.existsSync(packagedBridge) ? packagedBridge : "");
+    if (!bridgePath) {
+      yield* Effect.logWarning("Personal Matrix (config_invalid): missing bridgeModulePath");
+      return;
+    }
     const startup = yield* Startup.ServerRuntimeStartup;
     const providers = yield* ProviderRegistry.ProviderRegistry;
     const projects = yield* ProjectService.ProjectService;
@@ -69,15 +84,19 @@ export const layer = Layer.effectDiscard(
       launch: launcher.launch,
       resolveProjectId,
     };
-    const cfg = loaded.value;
     const boot = Effect.gen(function* () {
       yield* startup.awaitCommandReady;
       for (const agent of cfg.agents) {
         const job = Effect.gen(function* () {
           const signal = yield* Effect.abortSignal;
-          const opts = { ...agent, baseUrl: cfg.baseUrl, signal };
+          const opts = {
+            ...agent,
+            baseUrl: cfg.baseUrl,
+            ...(isSea ? { engineProcess: { execPath: process.execPath } } : {}),
+            signal,
+          };
           const bridge = yield* Effect.tryPromise({
-            try: () => openBridge(cfg.bridgeModulePath, opts),
+            try: () => openBridge(bridgePath, opts),
             catch: (cause) => new Runner.PersonalMatrixBridgeError({ cause }),
           });
           yield* Effect.addFinalizer(() =>
