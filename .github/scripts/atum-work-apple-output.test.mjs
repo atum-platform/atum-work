@@ -6,9 +6,11 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
+import { verifyLinkedSources } from "../../scripts/atum-work/mobile/apple-provenance.mjs";
 import {
   ARM64_SIMULATOR_XCCONFIG,
   composeSimulatorXcconfig,
+  restoreHermesLinks,
 } from "../../scripts/atum-work/mobile/build-apple.mjs";
 import {
   verifyNotices,
@@ -90,6 +92,12 @@ NodeTest.test("verifyNotices preserves notice texts and suppresses payment-host 
         },
       ],
     };
+    for (const name of ["libghostty-vt", "RaTeX", "KaTeX mathematical fonts"]) {
+      const noticeText = name.startsWith("KaTeX")
+        ? "KaTeX — fonts\nLicense"
+        : name + " native notice";
+      manifest.entries.push({ ...manifest.entries[1], name, noticeText });
+    }
     const extraEntries = await loadGraftLicenseEntries(ws);
     const graftJson = serializeLicenseManifest({
       ...manifest,
@@ -103,13 +111,13 @@ NodeTest.test("verifyNotices preserves notice texts and suppresses payment-host 
       iphonesimulator: NodePath.join(ws, "simulator.jsbundle"),
     };
     NodeFS.writeFileSync(bundles.iphoneos, graftJson);
-    NodeFS.writeFileSync(bundles.iphonesimulator, extraEntries[0].noticeText, "utf16le");
+    NodeFS.writeFileSync(bundles.iphonesimulator, graftJson, "utf16le");
     const verify = (digest = null) => verifyNotices(ws, digest, bundles, decoder);
     const digest = sha256(NodeFS.readFileSync(gr));
     const res = await verify(digest);
     NodeAssert.deepEqual(
       [res.entries, res.upstreamEntries, res.addedEntries, res.suppressedUrls],
-      [3, 2, 1, 1],
+      [6, 5, 1, 1],
     );
 
     for (const [platform, file] of Object.entries(bundles)) {
@@ -117,6 +125,12 @@ NodeTest.test("verifyNotices preserves notice texts and suppresses payment-host 
       NodeFS.writeFileSync(file, serializeLicenseManifest(manifest));
       const missing = new RegExp(`Missing graft notice in ${platform}`);
       await NodeAssert.rejects(() => verify(digest), missing);
+      NodeFS.writeFileSync(file, graftJson.replace("RaTeX native notice", "other"));
+      await NodeAssert.rejects(() => verify(digest), /Missing graft notice.*RaTeX/);
+      NodeFS.writeFileSync(file, graftJson.replace("—", "\\u2014"));
+      await verify(digest);
+      NodeFS.writeFileSync(file, graftJson.replace("—", "\\u2013"));
+      await NodeAssert.rejects(() => verify(digest), /Missing graft notice.*KaTeX/);
       NodeFS.writeFileSync(file, original);
     }
 
@@ -233,6 +247,12 @@ NodeTest.test("verifyOutput checks receipt, slices, privacy, and UTF-8/UTF-16LE 
       },
     };
     NodeAssert.equal(verifyOutput(opts).privacyCount, 2);
+    const link = NodePath.join(xcf, "hermesvm.xcframework/link");
+    for (const target of [pkg, "../AtumWorkMobile.xcframework"]) {
+      NodeFS.symlinkSync(target, link);
+      NodeAssert.throws(() => verifyOutput(opts), /Invalid link/);
+      NodeFS.unlinkSync(link);
+    }
 
     const bin = NodePath.join(
       xcf,
@@ -245,7 +265,60 @@ NodeTest.test("verifyOutput checks receipt, slices, privacy, and UTF-8/UTF-16LE 
     NodeFS.writeFileSync(bin, Buffer.from("/Users/private/a.mm", "utf16le"));
     NodeAssert.throws(() => verifyOutput(opts), /Forbidden path/);
 
+    NodeFS.writeFileSync(bin, Buffer.from("/tmp/neutral/source.swift", "utf16le"));
+    NodeAssert.throws(() => verifyOutput(opts), /Unremapped build root/);
     NodeFS.writeFileSync(bin, Buffer.from("/private/tmp/neutral/a.mm", "utf8"));
     NodeAssert.throws(() => verifyOutput(opts), /Unremapped build root/);
+  }),
+);
+
+NodeTest.test(
+  "linked Rust locations must match one complete input string inside __TEXT,__cstring",
+  () => {
+    const path = "/Users/runner/.cargo/registry/src/example/src/lib.rs";
+    const strings = new Set([path + "\0"]);
+    const verify = (data, offset = 1, size = data.length - offset) =>
+      verifyLinkedSources(
+        Buffer.from(data),
+        `Section\n  sectname __cstring\n   segname __TEXT\n      addr 0x200\n      size 0x${size.toString(16)}\n    offset ${offset}\n`,
+        strings,
+      );
+    const valid = "!" + path + "\0";
+    NodeAssert.equal(verify(valid), 1);
+    for (const bytes of [
+      valid + path + "\0",
+      valid + "/Users/runner/local\0",
+      "!more" + path + "\0",
+      "!" + path + "X\0",
+      "!" + path,
+      valid.replace(".rs", ".js"),
+    ]) {
+      NodeAssert.throws(() => verify(bytes), /Unrecognized/);
+    }
+    NodeAssert.throws(() => verify(valid, 2), /Unrecognized/);
+    NodeAssert.throws(() => verify(valid, 1, valid.length - 2), /Unrecognized/);
+    NodeAssert.throws(() => verify(valid, 1, 999), /bounds/);
+  },
+);
+
+NodeTest.test("the CocoaPods copy can be removed after packaging Hermes links", () =>
+  withTmp((project) => {
+    const rel = "hermesvm.xcframework/ios-arm64_x86_64-maccatalyst/hermesvm.framework";
+    const src = NodePath.join(
+      project,
+      "ios/Pods/hermes-engine/destroot/Library/Frameworks/universal",
+      rel,
+    );
+    const dest = NodePath.join(project, "xcframeworks", rel);
+    NodeFS.mkdirSync(NodePath.join(src, "Versions/1/Resources"), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(src, "Versions/1/hermesvm"), "library");
+    NodeFS.symlinkSync("1", NodePath.join(src, "Versions/Current"));
+    NodeFS.symlinkSync("Versions/Current/Resources", NodePath.join(src, "Resources"));
+    NodeFS.symlinkSync("Versions/Current/hermesvm", NodePath.join(src, "hermesvm"));
+    NodeFS.cpSync(src, dest, { recursive: true });
+    restoreHermesLinks(project, project);
+    NodeFS.rmSync(src, { recursive: true });
+    NodeAssert.equal(NodeFS.readFileSync(NodePath.join(dest, "hermesvm"), "utf8"), "library");
+    NodeAssert.ok(NodeFS.statSync(NodePath.join(dest, "Resources")).isDirectory());
   }),
 );

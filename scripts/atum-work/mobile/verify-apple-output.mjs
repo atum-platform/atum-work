@@ -10,7 +10,8 @@ import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import * as NodeUtil from "node:util";
 
-import { PACKAGE_NAME, WORKSPACE_ROOT, inspectSwiftPackage } from "./build-apple.mjs";
+import { publicRunnerCheck } from "./apple-provenance.mjs";
+import { PACKAGE_NAME, WORKSPACE_ROOT, inspectSwiftPackage, listFiles } from "./build-apple.mjs";
 import { verifyArtifact } from "./verify-module-graph.mjs";
 
 const require = NodeModule.createRequire(import.meta.url);
@@ -82,10 +83,22 @@ export async function verifyNotices(workspaceRoot, expectedGraftSha, bundlePaths
   }
   // A Metro map identifies the module path, even if a different payload was packaged.
   // Hermes stores literal strings, while a JavaScript bundle can contain escaped JSON.
+  const bundled = [...extraEntries];
+  for (const name of ["libghostty-vt", "RaTeX", "KaTeX mathematical fonts"]) {
+    const notice = up.entries.find((entry) => entry.name === name);
+    if (!notice?.noticeText) throw new Error(`Missing native notice: ${name}.`);
+    bundled.push(notice);
+  }
   for (const platform of ["iphoneos", "iphonesimulator"]) {
     const bytes = NodeFS.readFileSync(bundlePaths[platform]);
-    for (const { name, noticeText } of extraEntries) {
-      if (!hasText(bytes, [noticeText, JSON.stringify(noticeText)])) {
+    for (const { name, noticeText } of bundled) {
+      const literal = JSON.stringify(noticeText);
+      // Metro can ASCII-escape the em dash in the KaTeX notice.
+      const ascii = literal.replace(
+        /[\u0080-\uffff]/g,
+        (ch) => "\\u" + ch.charCodeAt(0).toString(16).padStart(4, "0"),
+      );
+      if (!hasText(bytes, [noticeText, literal, ascii])) {
         throw new Error(`Missing graft notice in ${platform}: ${name}.`);
       }
     }
@@ -107,6 +120,7 @@ export function verifyOutput({
   simulatorArm64Only = false,
   forbidPaths = [],
   remappedRoots = [],
+  verifyPublicRunner = false,
   smokeSwift = true,
   tools = {},
 }) {
@@ -149,6 +163,29 @@ export function verifyOutput({
       throw new Error(`Graph check failed: ${label}`);
   }
   const artifactsDir = NodePath.join(outDir, "artifacts-release");
+  // readdirSync({ recursive: true }) follows directory symlinks, including cycles.
+  const entries = listFiles(artifactsDir, (_file, entry) => !entry.isDirectory());
+  const roots = remappedRoots.flatMap((root) =>
+    root.startsWith("/private/tmp/") ? [root, root.slice(8)] : [root],
+  );
+  const files = [];
+  for (const file of entries) {
+    const stat = NodeFS.lstatSync(file);
+    if (stat.isFile()) {
+      files.push(file);
+      continue;
+    }
+    if (!stat.isSymbolicLink()) throw new Error("Unexpected Apple output entry.");
+    const target = NodeFS.readlinkSync(file);
+    const dir = /^(.+?\.xcframework)\//.exec(file)?.[1];
+    if (
+      !dir ||
+      NodePath.isAbsolute(target) ||
+      hasText(Buffer.from(target), [...forbidPaths, ...roots, "/Users/runner"]) ||
+      !NodeFS.realpathSync(file).startsWith(NodeFS.realpathSync(dir) + NodePath.sep)
+    )
+      throw new Error("Invalid link in Apple output.");
+  }
   const artifact = inspectSwiftPackage(artifactsDir);
   const manifestSha = sha256(NodePath.join(outDir, "storageManifest.json"));
   if (receipt.t3StorageManifest?.sha256 !== manifestSha)
@@ -168,6 +205,7 @@ export function verifyOutput({
   }
   const xcfRoot = NodePath.join(artifact.packageDir, "xcframeworks");
   const frameworks = [];
+  const workBinaries = new Set();
   for (const entry of NodeFS.readdirSync(xcfRoot, { withFileTypes: true })
     .filter((e) => e.isDirectory() && e.name.endsWith(".xcframework"))
     .sort((a, b) => a.name.localeCompare(b.name))) {
@@ -192,6 +230,12 @@ export function verifyOutput({
           ? NodePath.join(lib.LibraryPath, NodePath.basename(lib.LibraryPath, ".framework"))
           : lib.LibraryPath);
       const bin = NodePath.join(dir, lib.LibraryIdentifier, relBin);
+      if (name === PACKAGE_NAME) {
+        const id = plat === "iphoneos" ? "ios-arm64" : "ios-arm64-simulator";
+        if (verifyPublicRunner && bin !== NodePath.join(dir, id, `${name}.framework`, name))
+          throw new Error("Unexpected Work binary path.");
+        workBinaries.add(bin);
+      }
       const archs = readArchs(bin);
       if (!lib.SupportedArchitectures?.includes("arm64") || !archs.includes("arm64")) {
         throw new Error(`Missing arm64: ${name}/${plat}`);
@@ -207,36 +251,48 @@ export function verifyOutput({
     }
     frameworks.push({ name, slices });
   }
+  const upstream = verifyPublicRunner
+    ? publicRunnerCheck(NodePath.join(workspaceRoot, "apps/mobile"), workBinaries, (file) =>
+        exec("xcrun", ["otool", "-l", file]),
+      )
+    : null;
+  const failures = new Set();
   let privacyCount = 0;
   let dsymFiles = 0;
   let dsymUnremapped = 0;
-  for (const entry of NodeFS.readdirSync(artifactsDir, { recursive: true, withFileTypes: true })) {
-    if (!entry.isFile()) continue;
-    const file = NodePath.join(entry.parentPath, entry.name);
+  for (const file of files) {
+    const rel = NodePath.relative(artifact.packageDir, file);
+    const symbols = file.includes(".dSYM/");
+    if (!symbols && rel.startsWith("../")) continue;
     const bytes = NodeFS.readFileSync(file);
-    if (file.includes(".dSYM/")) {
+    const label = /^xcframeworks\/([\w.-]+\.xcframework\/[\w-]+)\//.exec(rel)?.[1] ?? "package";
+    const scope = (symbols ? "dSYM " : "shipped file ") + label;
+    if (hasText(bytes, forbidPaths)) failures.add("Forbidden path in " + scope);
+    try {
+      upstream?.inspect(rel, file, bytes);
+    } catch {
+      failures.add("Unverified public runner path in " + scope);
+    }
+    if (symbols) {
       dsymFiles++;
-      if (hasText(bytes, forbidPaths))
-        throw new Error(`Forbidden path in dSYM: ${NodePath.relative(artifactsDir, file)}`);
-      if (hasText(bytes, remappedRoots)) dsymUnremapped++;
+      if (hasText(bytes, roots)) dsymUnremapped++;
       continue;
     }
-    const rel = NodePath.relative(artifact.packageDir, file);
-    if (rel.startsWith("..")) continue;
-    if (hasText(bytes, forbidPaths)) throw new Error(`Forbidden path in shipped file: ${rel}`);
-    if (
-      rel.startsWith(`xcframeworks/${PACKAGE_NAME}.xcframework/`) &&
-      hasText(bytes, remappedRoots)
-    ) {
-      throw new Error(`Unremapped build root in ${rel}`);
-    }
-    if (entry.name === "PrivacyInfo.xcprivacy") {
+    if (hasText(bytes, roots)) failures.add("Unremapped build root in " + scope);
+    if (NodePath.basename(file) === "PrivacyInfo.xcprivacy") {
       lintPlist(file);
       if (readPlist(file).NSPrivacyTracking === true)
         throw new Error(`NSPrivacyTracking enabled in ${rel}`);
       privacyCount++;
     }
   }
+  let publicInputs;
+  try {
+    publicInputs = upstream?.finish();
+  } catch (error) {
+    failures.add(error.message);
+  }
+  if (failures.size) throw new Error([...failures].join("\n"));
   const dsymUuidSlices = [];
   for (const [plat, s] of Object.entries(frameworks.find((f) => f.name === PACKAGE_NAME).slices)) {
     const sliceDir = NodePath.join(xcfRoot, `${PACKAGE_NAME}.xcframework`, s.id);
@@ -295,6 +351,7 @@ export function verifyOutput({
     bundles,
     frameworks,
     privacyCount,
+    publicInputs,
     dsymFiles,
     dsymUnremapped,
     dsymUuidSlices,
@@ -313,6 +370,7 @@ if (
       out: { type: "string" },
       "expected-commit": { type: "string" },
       "simulator-arm64-only": { type: "boolean", default: false },
+      "verify-public-runner": { type: "boolean", default: false },
       "forbid-path": { type: "string", multiple: true, default: [] },
       "remapped-root": { type: "string", multiple: true, default: [] },
     },
@@ -325,6 +383,7 @@ if (
     expectedCommit: values["expected-commit"] ?? null,
     simulatorArm64Only: values["simulator-arm64-only"],
     forbidPaths: values["forbid-path"],
+    verifyPublicRunner: values["verify-public-runner"],
     remappedRoots: values["remapped-root"],
   });
   const { receipt, bundlePaths, ...summary } = out;

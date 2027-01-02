@@ -110,19 +110,24 @@ jobs:
           node "$neutral_src/scripts/atum-work/mobile/verify-module-graph.mjs" --targets-only
           c_flags="-ffile-prefix-map=${neutral_src}=/src -ffile-prefix-map=${NEUTRAL_ROOT}=/build -ffile-prefix-map=${host_home}=/build-home"
           s_flags="-file-prefix-map ${neutral_src}=/src -file-prefix-map ${NEUTRAL_ROOT}=/build -file-prefix-map ${host_home}=/build-home -debug-prefix-map ${neutral_src}=/src -debug-prefix-map ${NEUTRAL_ROOT}=/build -debug-prefix-map ${host_home}=/build-home"
+          # Xcode also spells /private/tmp as /tmp. Map both forms in compiled sources.
+          c_flags="$c_flags -ffile-prefix-map=${neutral_src#/private}=/src -ffile-prefix-map=${NEUTRAL_ROOT#/private}=/build"
+          s_flags="$s_flags -file-prefix-map ${neutral_src#/private}=/src -file-prefix-map ${NEUTRAL_ROOT#/private}=/build -debug-prefix-map ${neutral_src#/private}=/src -debug-prefix-map ${NEUTRAL_ROOT#/private}=/build"
+          private_paths=(--forbid-path "$workspace_real")
+          if [ "$host_home" != "/Users/runner" ]; then private_paths+=(--forbid-path "$host_home"); fi
           if [ "$runner_tmp" != "/private/tmp" ] && [ "$runner_tmp" != "$host_home" ]; then
+            private_paths+=(--forbid-path "$runner_tmp")
             c_flags="$c_flags -ffile-prefix-map=${runner_tmp}=/build-tmp"
             s_flags="$s_flags -file-prefix-map ${runner_tmp}=/build-tmp -debug-prefix-map ${runner_tmp}=/build-tmp"
           fi
-          printf 'CODE_SIGNING_ALLOWED = NO\nCODE_SIGNING_REQUIRED = NO\nOTHER_CFLAGS = $(inherited) %s\nOTHER_CPLUSPLUSFLAGS = $(inherited) %s\nOTHER_SWIFT_FLAGS = $(inherited) %s\n' \
+          printf 'CODE_SIGNING_ALLOWED = NO\nCODE_SIGNING_REQUIRED = NO\nOTHER_CFLAGS = $(inherited) %s\nOTHER_CPLUSPLUSFLAGS = $(inherited) %s\nOTHER_SWIFT_FLAGS = $(inherited) %s -Xfrontend -enable-experimental-concise-pound-file\nDEPLOYMENT_POSTPROCESSING = YES\nSTRIP_INSTALLED_PRODUCT = YES\nSTRIP_STYLE = debugging\n' \
             "$c_flags" "$c_flags" "$s_flags" > "$xcconfig"
           XCODE_XCCONFIG_FILE="$xcconfig" pnpm_config_store_dir="$NEUTRAL_ROOT/pnpm-store" pnpm_config_cache_dir="$NEUTRAL_ROOT/pnpm-cache" \
             node "$neutral_src/scripts/atum-work/mobile/build-apple.mjs" \
               --out "$neutral_out" --install-filter --simulator-arm64-only
           node "$neutral_src/scripts/atum-work/mobile/verify-apple-output.mjs" \
             --workspace "$neutral_src" --out "$neutral_out" --expected-commit "$PR_HEAD_SHA" \
-            --simulator-arm64-only --forbid-path "$host_home" --forbid-path "$workspace_real" \
-            --forbid-path "/Users/runner" --remapped-root "$NEUTRAL_ROOT"
+            --simulator-arm64-only --verify-public-runner "${private_paths[@]}" --remapped-root "$NEUTRAL_ROOT"
           test -z "$(git -C "$neutral_src" status --porcelain)"
           test -z "$(git -C "$GITHUB_WORKSPACE" status --porcelain)"
           df -h /private/tmp
