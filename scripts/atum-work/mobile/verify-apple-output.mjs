@@ -241,11 +241,11 @@ export function verifyOutput({
         throw new Error(`Missing arm64: ${name}/${plat}`);
       }
       if (
-        name === PACKAGE_NAME &&
+        (name === PACKAGE_NAME || name === "ExpoModulesJSI") &&
         (plat === "iphoneos" || simulatorArm64Only) &&
         (archs.join(",") !== "arm64" || lib.SupportedArchitectures.join(",") !== "arm64")
       ) {
-        throw new Error(`Expected arm64-only ${PACKAGE_NAME}/${plat}, got ${archs.join(",")}`);
+        throw new Error(`Expected arm64-only ${name}/${plat}, got ${archs.join(",")}`);
       }
       slices[plat] = { id: lib.LibraryIdentifier, archs, sizeBytes: NodeFS.statSync(bin).size };
     }

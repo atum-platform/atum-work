@@ -75,6 +75,10 @@ Same-repository pull requests into `release/mobile-work-ios` build the exact hea
 
 The job pins `DEVELOPER_DIR` to `/Applications/Xcode_26.6.app/Contents/Developer` and fails if Xcode 26.6 is absent. The workflow compares repository IDs because Atum Work is itself a fork. It copies the credential-free sparse checkout to a neutral path and removes its remote, keeping the terminal libraries without fetching the excluded reference trees. The arm64 simulator configuration includes the supplied compiler path maps. Both device and simulator builds must pass. Nothing is signed for distribution, cached for reuse or uploaded.
 
+ExpoModulesJSI 58.0.23 runs a nested SwiftPM build with a fresh environment. Its pnpm patch passes `XCODE_XCCONFIG_FILE` into that build so the compiler path maps and simulator architecture apply there too. When an override is present, rebuild the slice because the upstream source hash omits the configuration and its includes. With no override the original cache still applies. Check the actual binary and plist for both source-built frameworks. The prebuilt Hermes simulator can remain universal.
+
+To verify in isolation, use the pinned React Native 0.88.1 and Hermes 260318099.0.5 headers with the package’s `apple/scripts/build-xcframework.sh`. Supply the workflow’s neutral configuration through the simulator configuration. Repackage both frameworks with `xcodebuild -create-xcframework`, compare arm64 exports with `xcrun nm -arch arm64 -gjU`, and compare framework and dSYM UUIDs with `xcrun dwarfdump --uuid`. On Xcode 27.3 the two destinations each preserved 1,392 exported symbols and matching UUIDs. A disposable C++ `__FILE__` marker retained the temporary path before the patch and used the mapped path afterwards. The unmodified sources on 27.3 did not reproduce the shipped path finding from 26.6. The Intel job remains the release check.
+
 Run `node --test .github/scripts/atum-work-apple-output.test.mjs` for the small fixtures. After the arm64 build, use the original clean checkout and its generated notices to verify the result.
 
 ```sh

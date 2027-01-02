@@ -1,0 +1,21 @@
+diff --git a/apple/scripts/build-xcframework.sh b/apple/scripts/build-xcframework.sh
+--- a/apple/scripts/build-xcframework.sh
++++ b/apple/scripts/build-xcframework.sh
+@@ -241,6 +241,7 @@
+   # default toolchain.
+   (cd "$PACKAGE_DIR" && env -i PATH="$PATH" HOME="$HOME" PODS_ROOT="$PODS_ROOT" RN_ROOT="$RN_ROOT" \
+     ${DEVELOPER_DIR:+"DEVELOPER_DIR=$DEVELOPER_DIR"} ${TOOLCHAINS:+"TOOLCHAINS=$TOOLCHAINS"} \
++    ${XCODE_XCCONFIG_FILE:+"XCODE_XCCONFIG_FILE=$XCODE_XCCONFIG_FILE"} \
+     EXPO_CUSTOM_BUILD_ROOT="$BUILD_ROOT" \
+     xcodebuild \
+     build \
+@@ -485,7 +486,8 @@
+ for platform in "${PLATFORMS[@]}"; do
+   slice_id=$(platform_slice_id "$platform")
+   slice_hash_file="${XCFRAMEWORK_PATH}/${slice_id}/.build-hash"
+-  if [[ -f "$slice_hash_file" ]] && [[ "$(cat "$slice_hash_file")" == "$current_hash" ]]; then
++  # An override and its nested includes are outside the source hash.
++  if [[ -z "${XCODE_XCCONFIG_FILE:-}" && -f "$slice_hash_file" ]] && [[ "$(cat "$slice_hash_file")" == "$current_hash" ]]; then
+     continue
+   fi
+   platforms_to_build+=("$platform")
