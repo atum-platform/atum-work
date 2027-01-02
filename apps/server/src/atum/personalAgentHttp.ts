@@ -118,6 +118,8 @@ const mk = Effect.fn("PersonalAgentRuntime.make")(function* (hooks?: PersonalAge
         if (hooks?.onConfirm) yield* hooks.onConfirm(next);
         return { state: "ready" as const };
       }
+      const pinned = readState(file).assignment?.executorId;
+      if (pinned !== undefined && pinned !== op.executorId) return yield* fail(409);
       if (hooks?.onRemove) yield* hooks.onRemove(op.executorId);
       _cred = undefined;
       yield* try0(() => NodeFS.rmSync(file, { force: true }));

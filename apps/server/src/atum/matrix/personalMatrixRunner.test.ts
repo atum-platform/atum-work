@@ -18,6 +18,7 @@ import {
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { assert, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -28,6 +29,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../../config.ts";
+import * as CompanyMode from "../company/companyMode.ts";
 import * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
@@ -306,6 +308,11 @@ const makeHarness = (options?: {
           interrupts.push({ threadId: input.threadId, runId: input.runId });
           return { type: "no_active_run" as const };
         }),
+      waitForThread: (input) =>
+        Effect.sync(() => {
+          const run = projections.get(input.threadId)!.runs.find((r) => r.id === input.runId)!;
+          return { threadId: input.threadId, run, timedOut: false };
+        }),
       getThreadProjection: (threadId) => Effect.succeed(projections.get(threadId)!),
       getThreadEventSequence: () => Effect.succeed(0),
       streamStoredEventsFrom: (opts) =>
@@ -543,6 +550,63 @@ it.effect(
     ),
 );
 
+it.effect("a repeated push while the turn runs is a duplicate and commits one reply", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const h = yield* makeHarness({ autoComplete: false });
+      h.receivedPayloads.set("ev-dup", { requestId: "req-dup", text: "Once only" });
+      const runner = yield* makePersonalMatrixRunner({
+        stateDir: h.tmpDir,
+        workspaceDir: h.tmpDir,
+        agent: makeAgent(),
+        bridge: h.bridge,
+        runtime: h.runtime,
+      });
+      const fiber = yield* Effect.forkChild(runner.handleEvent("ev-dup"));
+      const launched = yield* Queue.take(h.launchGate);
+      yield* Queue.take(h.streamGate);
+
+      assert.equal((yield* runner.handleEvent("ev-dup")).outcome, "duplicate");
+      assert.deepEqual(h.typingCalls, [true]);
+
+      yield* h.completeRun(launched.threadId, launched.runId, "Done once.");
+      assert.equal((yield* Fiber.join(fiber)).outcome, "completed");
+      assert.equal(h.committedReplies.length, 1);
+      assert.deepEqual(h.deliveredEvents, ["ev-dup"]);
+    }),
+  ),
+);
+
+it.effect("stop while the launch is still starting interrupts the run and keeps the fence", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const h = yield* makeHarness({ autoComplete: true });
+      h.receivedPayloads.set("ev-early", { requestId: "req-early", text: "Stop me early" });
+      const release = yield* Deferred.make<void>();
+      const runner = yield* makePersonalMatrixRunner({
+        stateDir: h.tmpDir,
+        workspaceDir: h.tmpDir,
+        agent: makeAgent(),
+        bridge: h.bridge,
+        runtime: {
+          ...h.runtime,
+          launch: (input) =>
+            h.runtime.launch(input).pipe(Effect.tap(() => Deferred.await(release))),
+        },
+      });
+      const fiber = yield* Effect.forkChild(runner.handleEvent("ev-early"));
+      const launched = yield* Queue.take(h.launchGate);
+      yield* runner.stop("req-early");
+      yield* Deferred.succeed(release, undefined);
+
+      assert.equal((yield* Fiber.join(fiber)).outcome, "stopped");
+      assert.deepEqual(h.interrupts, [{ threadId: launched.threadId, runId: launched.runId }]);
+      assert.equal(h.committedReplies.length, 0);
+      assert.equal(h.deliveredEvents.length, 0);
+    }),
+  ),
+);
+
 it.effect("provider unavailable / signed out fails honestly without silent fallback", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -615,6 +679,7 @@ it.effect(
               Layer.mergeAll(
                 Layer.succeed(ServerConfig.ServerConfig, { stateDir: tmpDir } as never),
                 Layer.succeed(HostProcess.Environment, {}),
+                Layer.succeed(CompanyMode.CompanyMode, CompanyMode.INACTIVE_COMPANY_MODE),
                 Layer.succeed(ServerRuntimeStartup.ServerRuntimeStartup, {
                   awaitCommandReady: Effect.sync(() => {
                     awaitedReady = true;

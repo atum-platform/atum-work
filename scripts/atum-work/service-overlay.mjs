@@ -22,6 +22,12 @@ export function planWorkService(repo, writes) {
       "engine-child.mjs",
     );
     if (command === matrixBridgeChild) {
+      const { realpathSync } = await import("node:fs");
+      const realDir = realpathSync(path.dirname(process.execPath));
+      if (
+        realpathSync(matrixBridgeChild) !== path.join(realDir, "matrix-bridge", "engine-child.mjs")
+      )
+        throw new Error("work-matrix-bridge-link");
       const { pathToFileURL } = await import("node:url");
       await import(pathToFileURL(matrixBridgeChild).href);
       return;

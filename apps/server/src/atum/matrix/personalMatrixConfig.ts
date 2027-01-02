@@ -61,7 +61,14 @@ export const loadPersonalMatrixConfig = ({ stateDir, env }: { stateDir: string; 
           if (st.mode & 0o077) throw fail("secret_file_too_permissive", sp);
         }
       }
-      return Option.some(cfg);
+      // The bridge must open exactly the paths checked above.
+      const agents = cfg.agents.map((a) => ({
+        ...a,
+        storeDir: expandHomeDir(a.storeDir),
+        keyPath: expandHomeDir(a.keyPath),
+        ...(a.accessTokenFile ? { accessTokenFile: expandHomeDir(a.accessTokenFile) } : {}),
+      }));
+      return Option.some({ ...cfg, agents });
     },
     catch: (e) =>
       e instanceof Error && "code" in e && !("syscall" in e)

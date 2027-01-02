@@ -221,6 +221,14 @@ await runCliCommand();
       );
       NodeAssert.equal(NodeFS.existsSync(markerPath), false);
     }
+
+    // Rejected: the exact path, but replaced with a link to another script
+    NodeFS.rmSync(engineChildPath);
+    NodeFS.symlinkSync(outsideScriptPath, engineChildPath);
+    const linked = await runCase({ withIpc: true, args: [engineChildPath] });
+    NodeAssert.equal(linked.code, 1);
+    NodeAssert.match(linked.stderr, /work-matrix-bridge-link/);
+    NodeAssert.equal(NodeFS.existsSync(markerPath), false);
   },
 );
 NodeTest.test(
