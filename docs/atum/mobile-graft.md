@@ -86,12 +86,12 @@ The verifier checks the two actual bundle digests and storage manifests against 
 `verify-module-graph.mjs --sourcemap <map> --bundle <bundle>` reads Metro's module list. Expo writes sources relative to the server root, with a leading `/`. The proof fails on any of these:
 
 - any module of a stripped package (including every `@clerk/*` package);
-- the real file behind any tier-1 or tier-2 alias (except the `ATUM_WRAPPED_SOURCES` modules, which stay in the bundle behind their wrappers), any real `features/voice-input/*` file, and `modules/t3-preview-tunnel` / `t3-voice-transcription`;
+- the real file behind any tier-1 or tier-2 alias (except the `ATUM_WRAPPED_SOURCES` modules, which stay in the bundle behind their wrappers), any real `features/voice-input/*` file, `modules/t3-preview-tunnel` / `t3-voice-transcription`, and upstream `.generated/third-party-licenses/*` (in place of or alongside the graft manifest);
 - any non-English catalog;
 - these call sites:
   - `Linking.openURL(` in any module, dependencies included;
   - `setAudioModeAsync(` and `setIsAudioActiveAsync(` in first-party code;
-- a missing `index.atum.ts` or `src/atum/openExternalUrl.ts`;
+- a missing `index.atum.ts`, `src/atum/openExternalUrl.ts`, or `.generated/atum/third-party-licenses/index.js` (in both preflight and embedded graphs);
 - any alias target, or aliased upstream module, that is missing on disk;
 - any payment host from `paymentHosts.cjs` (bare `stripe.com`, `stripe.network`, `vnpayment.vn` and the rest, subdomains included) in any module, and in the bundle and artifact bytes (UTF-8 and UTF-16).
 
